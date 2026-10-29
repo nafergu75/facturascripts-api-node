@@ -86,7 +86,7 @@ export const FICHAS: FichaFAQ[] = [
     pregunta: '¿Para qué sirven las proformas?',
     variantes: ['que es una proforma', 'como hago un presupuesto', 'presupuesto para un cliente', 'proforma se contabiliza', 'pasar proforma a factura', 'diferencia entre proforma y factura'],
     respuesta:
-      'Una proforma es una oferta con forma de factura, en la serie P. Se guarda sin contabilizarse y no cuenta para el IVA. Las tienes en Ventas → Proformas. Si el cliente la acepta, desde la propia proforma la pasas a factura y entonces sí se emite y se contabiliza. Si la rechaza, la marcas como rechazada.',
+      'Una proforma es una oferta con forma de factura. Va en la serie PC (servicios) o, si vendes envases o cerámica, en la PA o la PB, cada una con el modelo de su factura. Se guarda sin contabilizarse y no cuenta para el IVA. Las tienes en Ventas → Proformas. Si el cliente la acepta, desde la propia proforma la pasas a factura (la PA va a la serie A, la PB a la B y la PC a la C) y entonces sí se emite y se contabiliza. Si la rechaza, la marcas como rechazada.',
     fuente: APP('/dashboard/proformas', 'Proformas'),
     ...VERIFICADA,
     enlaceApp: { texto: 'Ir a Proformas', href: '/dashboard/proformas' },

@@ -18,7 +18,7 @@ export const PANTALLAS: PantallaApp[] = [
   { ruta: 'Ventas → Clientes', href: '/dashboard/clientes', descripcion: 'Alta, edición y búsqueda de clientes.' },
   { ruta: 'Ventas → Productos', href: '/dashboard/productos', descripcion: 'Catálogo de productos y servicios.' },
   { ruta: 'Ventas → Facturas de ingreso', href: '/dashboard/facturas', descripcion: 'Emitir facturas, rectificativas, envío por email, cobros y recurrencias.' },
-  { ruta: 'Ventas → Proformas', href: '/dashboard/proformas', descripcion: 'Proformas (serie P): no se contabilizan y se pasan a factura si el cliente acepta.' },
+  { ruta: 'Ventas → Proformas', href: '/dashboard/proformas', descripcion: 'Proformas (series PA, PB y PC, con el modelo de las facturas A, B y C): no se contabilizan y se pasan a factura si el cliente acepta.' },
   { ruta: 'Compras → Proveedores', href: '/dashboard/proveedores', descripcion: 'Proveedores y sus datos fiscales.' },
   { ruta: 'Compras → Compras', href: '/dashboard/compras', descripcion: 'Facturas recibidas y gastos de proveedor: alta, corrección, anulación y pagos.' },
   { ruta: 'Compras → Lector de gastos', href: '/dashboard/compras/lector-gastos', descripcion: 'Lee con IA una factura en PDF o foto y la registra tras revisarla.' },
