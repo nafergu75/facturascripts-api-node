@@ -384,20 +384,17 @@ describe('borradores, copias y rectificativas', () => {
     expect([f.obra, f.pesoNetoKg, f.pesoBrutoKg]).toEqual([null, null, 373]);
   });
 
-  it('duplicar: a la serie B con sus datos; una proforma en la B pasa a factura en la B', async () => {
+  it('duplicar: a la serie B con sus datos; una proforma en la PB pasa a factura en la B', async () => {
     const copia = await incomeInvoicesService.duplicar(ES, emitidaId);
     expect([copia.serie, copia.plantillaId, copia.estadoDocumento, copia.pesoNetoKg, copia.observaciones]).toEqual(['B', 'B', 'BORRADOR', 353, TOTALES_NZ013.observaciones]);
     cifrasMuestra(copia);
-    // La serie P con la plantilla B.
-    const p = (await listarSeries(ES, 'PROFORMA')).find((s) => s.codigo === 'P')!;
-    await actualizarSerie(ES, p.id, { plantilla: 'B' });
-    const proforma = await alta({ serie: undefined, proforma: true });
-    expect([proforma.serie, proforma.plantillaId]).toEqual(['P', 'B']);
+    // La PB (proformas de ceramica) se creo al marcar «Vendo ceramica» y usa sola la B.
+    const proforma = await alta({ serie: 'PB', proforma: true });
+    expect([proforma.serie, proforma.plantillaId]).toEqual(['PB', 'B']);
     cifrasMuestra(proforma);
     const factura = await incomeInvoicesService.pasarProformaAFactura(ES, proforma.id);
     expect([factura.serie, factura.plantillaId, factura.pesoNetoKg, factura.pesoBrutoKg]).toEqual(['B', 'B', 353, 373]);
     cifrasMuestra(factura);
-    await actualizarSerie(ES, p.id, { plantilla: null });
   });
 
   it('duplicar sin ninguna serie con la B: 400 SIN_SERIE_CERAMICA', async () => {
