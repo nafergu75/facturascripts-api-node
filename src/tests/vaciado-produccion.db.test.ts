@@ -333,7 +333,7 @@ d('vaciado de producción (base local de usar y tirar)', () => {
     expect(salida).toContain('Los certificados de VERI*FACTU no iban en la copia: vuelve a subirlos');
   }, 20 * MINUTOS);
 
-  it('vaciar otra vez y empezar de cero con la API: empresa nueva con el mismo NIF, A-1, R-1, P-1 y A-2', async () => {
+  it('vaciar otra vez y empezar de cero con la API: empresa nueva con el mismo NIF, A-1, R-1, PC-1 y A-2', async () => {
     const { codigo } = lanzar(['--borrar'], '\nBORRAR TODO\n\n');
     expect(codigo).toBe(0);
     expect(await db.company.count()).toBe(0);
@@ -376,13 +376,13 @@ d('vaciado de producción (base local de usar y tirar)', () => {
       .set(auth)
       .send({ proforma: true, customer: { id: cliente.body.data.id }, fechaEmision: hoy, lineas: [{ descripcion: 'Presupuesto', cantidad: 1, precioUnitario: 50, tipoIva: 21 }] });
     expect([200, 201]).toContain(proforma.status);
-    expect(proforma.body.data.invoice.numeroCompleto).toBe('P-1');
+    expect(proforma.body.data.invoice.numeroCompleto).toBe('PC-1');
     const segunda = await request(app)
       .post(`/companies/${empresa}/income-invoices`)
       .set(auth)
       .send({ customer: { id: cliente.body.data.id }, fechaEmision: hoy, lineas: [{ descripcion: 'Segunda venta', cantidad: 1, precioUnitario: 100, tipoIva: 21 }] });
     expect(segunda.body.data.invoice.numeroCompleto).toBe('A-2');
-    // Marcar «Vendo cerámica» crea la serie B, desde 1 y sin tocar la numeración de la A.
+    // Marcar «Vendo cerámica» crea la serie B y la PB, desde 1 y sin tocar la numeración de la A ni de la PC.
     const ceramica = await request(app).put(`/companies/${empresa}/ajustes-facturacion`).set(auth).send({ vendeCeramica: true });
     expect([ceramica.status, ceramica.body.data.serieCeramica]).toEqual([200, { codigo: 'B', estado: 'creada', aviso: null }]);
     const series = await request(app).get(`/companies/${empresa}/series?tipoDocumento=FACTURA`).set(auth);
@@ -390,6 +390,11 @@ d('vaciado de producción (base local de usar y tirar)', () => {
       (series.body.data as Array<{ codigo: string; numeroSiguiente: number; porDefecto: boolean; plantilla: string }>).map((s) => [s.codigo, [s.numeroSiguiente, s.porDefecto, s.plantilla]]),
     );
     expect(porCodigo).toEqual({ A: [3, true, 'default'], B: [1, false, 'B'], C: [1, false, 'C'] });
+    const proformas = await request(app).get(`/companies/${empresa}/series?tipoDocumento=PROFORMA`).set(auth);
+    const porCodigoProforma = Object.fromEntries(
+      (proformas.body.data as Array<{ codigo: string; numeroSiguiente: number; porDefecto: boolean; plantilla: string }>).map((s) => [s.codigo, [s.numeroSiguiente, s.porDefecto, s.plantilla]]),
+    );
+    expect(porCodigoProforma).toEqual({ PB: [1, false, 'B'], PC: [2, true, 'C'] });
   }, 20 * MINUTOS);
 
   it('la copia no se restaura sobre una base que ya tiene empresas', async () => {
