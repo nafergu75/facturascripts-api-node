@@ -6,9 +6,9 @@
  * base 7.152,63 (articulos 6.974,88 + IEEPNR 177,75), IVA 1.502,05 (por tipo)
  * y total 8.654,68; kg 394,992, packs 9.826 y uds 46.320.
  *
- * Ademas: columnas guardadas y resumenEnvases, proforma y pasar a factura,
- * duplicar, los 400 nuevos, sin repercutir el IEEPNR, el tipo de los ajustes
- * cambiado despues, el lector y la serie con la plantilla de siempre.
+ * Ademas: columnas guardadas y resumenEnvases, proforma en la PA y pasarla a
+ * factura en la A, duplicar, los 400 nuevos, sin repercutir el IEEPNR, el tipo
+ * de los ajustes cambiado despues, el lector y la serie con la plantilla de siempre.
  */
 import { describe, it, expect, beforeAll } from '@jest/globals';
 import { prisma } from '../config/database';
@@ -24,7 +24,6 @@ const SUFIJO = Date.now();
 const ES = `plantilla-a-es-${SUFIJO}`;
 let cliente: string;
 let serieA: string;
-let serieP: string;
 
 const lineasNz = (extra: Partial<CrearLineaIngresoDTO> = {}): CrearLineaIngresoDTO[] =>
   LINEAS_NZ004.map((l) => ({
@@ -58,7 +57,6 @@ beforeAll(async () => {
   cliente = (await prisma.customer.create({ data: { companyId: ES, nombreFiscal: 'CLIENTE FICTICIO BEBIDAS SL', nifCif: '00000000T', direccion: 'CALLE FALSA, 1', cp: '46000', municipio: 'VALENCIA', provincia: 'VALENCIA' } })).id;
   const series = await listarSeries(ES);
   serieA = series.find((s) => s.codigo === 'A')!.id;
-  serieP = series.find((s) => s.codigo === 'P')!.id;
   // Una serie con la de siempre (la S) y sin la C de servicios, para que la S sea la unica que admite descuento.
   await crearSerie(ES, { codigo: 'S', descripcion: 'Estandar', tipoDocumento: 'FACTURA', activa: true, porDefecto: false });
   await prisma.invoiceSeries.updateMany({ where: { companyId: ES, codigo: 'C' }, data: { activa: false } });
@@ -140,17 +138,15 @@ describe('NZ004_26 con la plantilla A', () => {
     await guardarAjustesFacturacion(ES, 'u-test', { ieepnrRepercute: true });
   });
 
-  it('proforma con la serie P en la A, y pasarla a factura', async () => {
-    // La P es estandar: con envases, 400.
+  it('proforma en la PA (plantilla A, creada al marcar el IEEPNR), y pasarla a factura en la A', async () => {
+    // La predeterminada de proformas es la PC (plantilla C): con envases, 400.
     await expect(alta({ proforma: true })).rejects.toMatchObject({ statusCode: 400, details: { codigo: 'PLANTILLA_SIN_ENVASES' } });
-    await actualizarSerie(ES, serieP, { plantilla: 'A' });
-    const p = await alta({ proforma: true, pesoBrutoKg: 100.5 });
+    const p = await alta({ proforma: true, serie: 'PA', pesoBrutoKg: 100.5 });
     cifrasMuestra(p);
-    expect([p.estadoDocumento, p.pesoBrutoKg]).toEqual(['PROFORMA', 100.5]);
+    expect([p.serie, p.estadoDocumento, p.pesoBrutoKg]).toEqual(['PA', 'PROFORMA', 100.5]);
     const f = await incomeInvoicesService.pasarProformaAFactura(ES, p.id);
     cifrasMuestra(f);
     expect([f.serie, f.estadoDocumento, f.pesoBrutoKg, f.ieepnrPorKg]).toEqual(['A', 'BORRADOR', 100.5, 0.45]);
-    await actualizarSerie(ES, serieP, { plantilla: null });
   });
 
   it('duplicar: a la serie A con sus envases; sin ninguna serie A, 400 SIN_SERIE_ENVASES', async () => {
@@ -199,11 +195,20 @@ describe('descuentos de antes cuando la serie A pasa a la plantilla A', () => {
     expect([emitida.serie, emitida.plantillaId, emitida.baseTotal, emitida.totalFactura]).toEqual(['A', 'default', 90, 108.9]);
   });
 
-  it('pasar a factura una proforma estandar con descuento: a la serie S (sin la A), no a la A', async () => {
-    const p = await alta({ proforma: true, lineas: [{ descripcion: 'Azulejo', cantidad: 3, precioUnitario: 10, descuentoPorcentaje: 5, tipoIva: 21 }] });
+  it('pasar a factura una proforma estandar con descuento (de una serie de proformas creada a mano): a la serie S (sin la A), no a la A', async () => {
+    const descuento = [{ descripcion: 'Azulejo', cantidad: 3, precioUnitario: 10, descuentoPorcentaje: 5, tipoIva: 21 }];
+    await crearSerie(ES, { codigo: 'PX', descripcion: 'Proformas estandar', tipoDocumento: 'PROFORMA', activa: true, porDefecto: false });
+    const p = await alta({ proforma: true, serie: 'PX', lineas: descuento });
     expect(p.plantillaId).toBe('default');
     const f = await incomeInvoicesService.pasarProformaAFactura(ES, p.id);
     expect([f.serie, f.plantillaId, f.estadoDocumento, f.baseTotal]).toEqual(['S', 'default', 'BORRADOR', 28.5]);
+    // La PC va siempre a la C, que aqui esta desactivada: 400, sin buscar otra.
+    const pc = await alta({ proforma: true, lineas: descuento });
+    expect([pc.serie, pc.plantillaId]).toEqual(['PC', 'C']);
+    await expect(incomeInvoicesService.pasarProformaAFactura(ES, pc.id)).rejects.toMatchObject({
+      statusCode: 400,
+      details: { codigo: 'SIN_SERIE_SERVICIOS', campo: 'serie', serieDestino: 'C' },
+    });
   });
 
   it('duplicar una factura con descuento de la serie A, que ahora usa la A: el borrador va a la S', async () => {
