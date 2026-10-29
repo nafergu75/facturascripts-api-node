@@ -70,6 +70,7 @@ app.use('/companies/:companyId/income-invoices', incomeInvoicesRoutes);
 app.use(errorMiddleware);
 
 type SerieResp = {
+  observacionesDefecto: string | null;
   id: string;
   codigo: string;
   descripcion: string;
@@ -418,7 +419,9 @@ describe('errores al pasar a factura: 400 sin crear nada y la proforma sigue pen
     try {
       let res = await pasarPorHttp(NZ, pa.id);
       expect([res.status, res.body.details]).toEqual([400, { codigo: 'SIN_SERIE_ENVASES', campo: 'serie', serieDestino: 'A' }]);
-      expect(String(res.body.message ?? res.body.error)).toMatch(/lleva packs, kg de plástico o IEEPNR, y la serie A de facturas no usa la plantilla A\. Elige la plantilla A \(envases\) en la serie A/);
+      expect(String(res.body.message ?? res.body.error)).toMatch(
+        /lleva datos de la plantilla A \(packs, kg de plástico, IEEPNR, texto adicional o peso bruto\), y la serie A de facturas no usa la plantilla A\. Elige la plantilla A \(envases\) en la serie A/,
+      );
       res = await pasarPorHttp(NZ, pb.id);
       expect([res.status, res.body.details]).toEqual([400, { codigo: 'SIN_SERIE_CERAMICA', campo: 'serie', serieDestino: 'B' }]);
       res = await pasarPorHttp(NZ, pc.id);
@@ -432,14 +435,24 @@ describe('errores al pasar a factura: 400 sin crear nada y la proforma sigue pen
     }
   });
 
-  it('sin la casilla del IEEPNR, la A pasa a la estándar: el aviso pide marcarla', async () => {
+  it('sin la casilla del IEEPNR, la A pasa a la estándar: el aviso pide marcarla (también con una PA que solo lleva texto adicional)', async () => {
     const pa = await proformaNz004(NZ);
+    // Sin packs, kg ni IEEPNR: solo el texto adicional, que la estándar tampoco lleva.
+    const soloTexto = await proforma(NZ, { serie: 'PA', lineas: [servicio(100, { textoAdicional: 'Lote ficticio 1' })] });
+    expect(soloTexto.lineas.map((l) => [l.packs ?? null, l.kgPlastico ?? null, l.textoAdicional])).toEqual([[null, null, 'Lote ficticio 1']]);
     expect((await guardarAjustes(NZ, { ieepnrRepercute: false })).status).toBe(200);
     try {
       const res = await pasarPorHttp(NZ, pa.id);
       expect([res.status, res.body.details?.codigo]).toEqual([400, 'SIN_SERIE_ENVASES']);
       expect(String(res.body.message ?? res.body.error)).toMatch(/Marca «Repercuto el IEEPNR» en Configuración > Facturación y vuelve a pasar la proforma a factura\./);
       await sigueSinPasar(NZ, pa.id);
+      // El aviso no dice que lleve packs: dice qué datos de la plantilla A pueden ser.
+      const res2 = await pasarPorHttp(NZ, soloTexto.id);
+      expect([res2.status, res2.body.details]).toEqual([400, { codigo: 'SIN_SERIE_ENVASES', campo: 'serie', serieDestino: 'A' }]);
+      expect(String(res2.body.message ?? res2.body.error)).toMatch(
+        new RegExp(`La proforma ${soloTexto.numeroCompleto} lleva datos de la plantilla A \\(packs, kg de plástico, IEEPNR, texto adicional o peso bruto\\)`),
+      );
+      await sigueSinPasar(NZ, soloTexto.id);
     } finally {
       expect((await guardarAjustes(NZ, { ieepnrRepercute: true })).status).toBe(200);
     }
@@ -474,19 +487,22 @@ describe('casillas marcadas después y empresa extranjera', () => {
 });
 
 describe('empresas de antes con la serie P', () => {
-  /** Las series de una empresa de antes: A, R y P, predeterminadas, como las creaba la semilla. */
-  async function seriesDeAntes(empresa: string, ultimoNumeroP: number) {
+  /** Las series de una empresa de antes: A, R y P, predeterminadas, como las creaba la semilla. La P, con sus observaciones por defecto. */
+  async function seriesDeAntes(empresa: string, ultimoNumeroP: number, observacionesP: string | null = null) {
     for (const [codigo, descripcion, tipoDocumento, ultimoNumero] of [
       ['A', 'Serie general', 'FACTURA', 0],
       ['R', 'Facturas rectificativas', 'RECTIFICATIVA', 0],
       ['P', 'Facturas proforma', 'PROFORMA', ultimoNumeroP],
     ] as const) {
-      await prisma.invoiceSeries.create({ data: { companyId: empresa, codigo, descripcion, tipoDocumento, activa: true, porDefecto: true, ultimoNumero } });
+      await prisma.invoiceSeries.create({
+        data: { companyId: empresa, codigo, descripcion, tipoDocumento, activa: true, porDefecto: true, ultimoNumero, ...(codigo === 'P' ? { observacionesDefecto: observacionesP } : {}) },
+      });
     }
   }
+  const OBS_P = 'Validez de la oferta: 30 días. Pago por transferencia a la cuenta ficticia ES00 0000 0000 0000 0000 0000.';
 
   it('con proformas en la P: recibe la PC, pero la P sigue siendo la predeterminada (y las proformas nuevas siguen en la P y pasan como siempre)', async () => {
-    await seriesDeAntes(ANTES_CON, 2);
+    await seriesDeAntes(ANTES_CON, 2, OBS_P);
     for (const numero of [1, 2]) {
       await prisma.incomeInvoice.create({
         data: {
@@ -507,6 +523,11 @@ describe('empresas de antes con la serie P', () => {
       ['P', 'Facturas proforma', true, true, 'default', 2],
       ['PC', 'Proformas de servicios', true, false, 'C', 0],
     ]);
+    // Aunque no sea la predeterminada, la PC se lleva las observaciones por defecto de la P.
+    expect(proformas.map((s) => [s.codigo, s.observacionesDefecto])).toEqual([
+      ['P', OBS_P],
+      ['PC', OBS_P],
+    ]);
     // Otra vez: nada cambia.
     expect((await series(ANTES_CON, 'PROFORMA')).map((s) => [s.codigo, s.porDefecto])).toEqual([
       ['P', true],
@@ -521,17 +542,19 @@ describe('empresas de antes con la serie P', () => {
   });
 
   it('con la P vacía (aunque tenga número inicial): la PC pasa a ser la predeterminada y la P sigue activa', async () => {
-    await seriesDeAntes(ANTES_VACIA, 5);
+    await seriesDeAntes(ANTES_VACIA, 5, OBS_P);
     const proformas = await series(ANTES_VACIA, 'PROFORMA');
-    expect(proformas.map((s) => [s.codigo, s.activa, s.porDefecto, s.numeroSiguiente])).toEqual([
-      ['P', true, false, 6],
-      ['PC', true, true, 1],
+    expect(proformas.map((s) => [s.codigo, s.activa, s.porDefecto, s.numeroSiguiente, s.observacionesDefecto, s.plantillaElegida])).toEqual([
+      ['P', true, false, 6, OBS_P, null],
+      ['PC', true, true, 1, OBS_P, null],
     ]);
     expect((await series(ANTES_VACIA, 'PROFORMA')).map((s) => [s.codigo, s.porDefecto])).toEqual([
       ['P', false],
       ['PC', true],
     ]);
-    expect((await proforma(ANTES_VACIA)).numeroCompleto).toBe('PC-1');
+    // La primera proforma va a la PC con las observaciones que llevaban las de la P.
+    const pc1 = await proforma(ANTES_VACIA);
+    expect([pc1.numeroCompleto, pc1.plantillaId, pc1.observaciones]).toEqual(['PC-1', 'C', OBS_P]);
   });
 
   it('abrir las series varias veces a la vez: una sola PC y una sola predeterminada de proformas', async () => {
