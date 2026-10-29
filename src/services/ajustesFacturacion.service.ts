@@ -296,7 +296,7 @@ async function serieCeramicaAlGuardar(companyId: string, casillas: CasillasSerie
   try {
     return await prepararSerieCeramica(companyId, casillas);
   } catch (err) {
-    logger.warn('[ajustes-facturacion] No se pudo crear la serie B', { companyId, error: err instanceof Error ? err.message : String(err) });
+    logger.warn('[ajustes-facturacion] No se pudieron crear las series de las casillas (B, PB o PA)', { companyId, casillas, error: err instanceof Error ? err.message : String(err) });
     const ahora = await estadoSerieCeramica(companyId).catch(() => null);
     if (ahora && ahora.estado !== 'pendiente') return ahora;
     return {
