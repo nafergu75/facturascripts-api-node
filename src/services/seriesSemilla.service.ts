@@ -7,8 +7,9 @@
  * que ya lee de allí los ajustes (sería una importación circular).
  *
  *  - A (facturas, predeterminada), R (rectificativas) y PC (proformas de
- *    servicios, predeterminada; P «Facturas proforma» si el código PC ya es
- *    otra serie): solo en el tipo que aún no tiene ninguna serie.
+ *    servicios, predeterminada; la P «Facturas proforma» si el código PC ya es
+ *    otra serie, y la PF si también lo es la P): solo en el tipo que aún no
+ *    tiene ninguna serie.
  *  - C (prestaciones de servicios): en todas las empresas, activa y no
  *    predeterminada, si ninguna serie usa ya el código C.
  *  - B (cerámica y materiales de construcción) y PB (proformas de cerámica):
@@ -23,7 +24,8 @@
  *  - Empresa de antes (ya tenía series de proformas, normalmente la P): recibe
  *    la PC una sola vez (incorporarSeriePC). La P no se borra, no se renombra ni
  *    se desactiva. La PC pasa a ser la predeterminada solo si la predeterminada
- *    de proformas no tiene ninguna proforma numerada.
+ *    de proformas no tiene ninguna proforma numerada, y se lleva sus
+ *    observaciones por defecto (no su plantilla: la PC es la de servicios).
  *
  * Todo por (empresa, código) con upsert. En MySQL, el upsert de Prisma lee y
  * después inserta, así que dos peticiones a la vez pueden chocar con el único
@@ -56,18 +58,25 @@ export const SERIE_PB = { codigo: 'PB', descripcion: 'Proformas de cerámica', t
 /**
  * Series que toda empresa necesita: la general de facturas, la de rectificativas
  * y la de proformas de servicios (PC-1, PC-2...; no son facturas, no cuentan
- * para nada fiscal). Si el codigo ya lo usa otra serie de otro tipo, se prueba
- * con el alternativo (para las proformas, la P «Facturas proforma» de siempre).
+ * para nada fiscal). Si el codigo ya lo usa otra serie de otro tipo, se prueban
+ * los alternativos por orden (para las proformas, la P «Facturas proforma» de
+ * siempre y, si tambien esta ocupada, la PF).
  */
 const SEMILLAS: Array<{
   codigo: string;
   descripcion: string;
   tipoDocumento: TipoDocumentoSerie;
-  alternativo?: { codigo: string; descripcion: string };
+  alternativos?: Array<{ codigo: string; descripcion: string }>;
 }> = [
   { codigo: 'A', descripcion: 'Serie general', tipoDocumento: 'FACTURA' },
   { codigo: 'R', descripcion: 'Facturas rectificativas', tipoDocumento: 'RECTIFICATIVA' },
-  { ...SERIE_PC, alternativo: { codigo: 'P', descripcion: 'Facturas proforma' } },
+  {
+    ...SERIE_PC,
+    alternativos: [
+      { codigo: 'P', descripcion: 'Facturas proforma' },
+      { codigo: 'PF', descripcion: 'Facturas proforma' },
+    ],
+  },
 ];
 
 /**
@@ -120,11 +129,12 @@ export async function sembrarSeries(companyId: string, casillas: () => Promise<C
   const codigos = new Set(existentes.map((s) => s.codigo));
   // La C, la B, la PB y la PA, despues de las de siempre: en una empresa nueva,
   // la A y la PC se crean igual (y son las predeterminadas).
-  for (const { alternativo, ...semilla } of SEMILLAS) {
+  for (const { alternativos = [], ...semilla } of SEMILLAS) {
     if (tipos.has(semilla.tipoDocumento)) continue;
-    const s = await crearSiFalta(companyId, semilla.codigo, { companyId, ...semilla, activa: true, porDefecto: true });
-    if (s.tipoDocumento !== semilla.tipoDocumento && alternativo) {
-      await crearSiFalta(companyId, alternativo.codigo, { companyId, ...semilla, ...alternativo, activa: true, porDefecto: true });
+    // La primera cuyo codigo no sea ya una serie de otro tipo.
+    for (const codigo of [semilla, ...alternativos]) {
+      const s = await crearSiFalta(companyId, codigo.codigo, { companyId, ...semilla, ...codigo, activa: true, porDefecto: true });
+      if (s.tipoDocumento === semilla.tipoDocumento) break;
     }
   }
   if (!codigos.has(SERIE_C.codigo)) {
@@ -150,8 +160,11 @@ export async function sembrarSeries(companyId: string, casillas: () => Promise<C
  * Empresa de antes (con series de proformas y sin la PC): crea la PC, activa.
  * Pasa a ser la predeterminada de proformas solo si la predeterminada de hoy
  * (normalmente la P) no tiene ninguna proforma numerada; si la tiene, la P
- * sigue siendo la predeterminada (Configuración > Series lo avisa). La P no se
- * toca. Todo dentro de una transacción, con las series de proformas de la
+ * sigue siendo la predeterminada (Configuración > Series lo avisa). En los dos
+ * casos la PC se lleva las observaciones por defecto de esa serie (condiciones,
+ * datos del banco...), para que las proformas nuevas no las pierdan; su
+ * plantilla no, porque la PC usa la C. La P no se toca. Todo dentro de una
+ * transacción, con las series de proformas de la
  * empresa bloqueadas (como en actualizarSerie): dos peticiones a la vez crean
  * una sola PC y dejan una sola predeterminada. Si aun así la PC ya existe
  * (P2002), no se hace nada.
@@ -164,12 +177,17 @@ async function incorporarSeriePC(companyId: string): Promise<void> {
         await tx.$queryRaw`SELECT id FROM InvoiceSeries WHERE companyId = ${companyId} AND tipoDocumento = ${tipo} FOR UPDATE`;
         const ya = await tx.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo: SERIE_PC.codigo } }, select: { id: true } });
         if (ya) return;
-        const actual = await tx.invoiceSeries.findFirst({ where: { companyId, tipoDocumento: tipo, porDefecto: true, activa: true }, select: { codigo: true } });
+        const actual = await tx.invoiceSeries.findFirst({
+          where: { companyId, tipoDocumento: tipo, porDefecto: true, activa: true },
+          select: { codigo: true, observacionesDefecto: true },
+        });
         const conProformas = actual ? (await tx.incomeInvoice.count({ where: { companyId, serie: actual.codigo, numero: { not: null } } })) > 0 : false;
         if (!conProformas) {
           await tx.invoiceSeries.updateMany({ where: { companyId, tipoDocumento: tipo, porDefecto: true }, data: { porDefecto: false } });
         }
-        await tx.invoiceSeries.create({ data: { companyId, ...SERIE_PC, activa: true, porDefecto: !conProformas } });
+        await tx.invoiceSeries.create({
+          data: { companyId, ...SERIE_PC, activa: true, porDefecto: !conProformas, observacionesDefecto: actual?.observacionesDefecto ?? null },
+        });
       });
       return;
     } catch (err) {
