@@ -100,7 +100,16 @@ import {
   type CasillasSeries,
 } from '../services/seriesSemilla.service';
 
-type Fila = { companyId: string; codigo: string; descripcion: string; tipoDocumento: string; activa: boolean; porDefecto: boolean; plantilla: string | null };
+type Fila = {
+  companyId: string;
+  codigo: string;
+  descripcion: string;
+  tipoDocumento: string;
+  activa: boolean;
+  porDefecto: boolean;
+  plantilla: string | null;
+  observacionesDefecto?: string | null;
+};
 const bd = prisma as unknown as {
   __filas: Fila[];
   __facturas: Array<{ companyId: string; serie: string; origen: string | null; numero: number | null }>;
@@ -209,10 +218,11 @@ describe('semilla de series', () => {
   it('empresa de antes con proformas en la P: recibe la PC, pero la P sigue siendo la predeterminada', async () => {
     alta('e-conp', 'A', 'FACTURA', { porDefecto: true });
     alta('e-conp', 'R', 'RECTIFICATIVA', { porDefecto: true });
-    alta('e-conp', 'P', 'PROFORMA', { porDefecto: true });
+    alta('e-conp', 'P', 'PROFORMA', { porDefecto: true, plantilla: 'A', observacionesDefecto: 'Datos del banco (ficticios)' });
     proforma('e-conp', 'P', 1);
     await sembrarSeries('e-conp', ninguna);
-    expect(serie('e-conp', 'PC')).toMatchObject({ tipoDocumento: 'PROFORMA', activa: true, porDefecto: false });
+    // Se lleva las observaciones por defecto de la P, no su plantilla (la PC es la de servicios).
+    expect(serie('e-conp', 'PC')).toMatchObject({ tipoDocumento: 'PROFORMA', activa: true, porDefecto: false, plantilla: null, observacionesDefecto: 'Datos del banco (ficticios)' });
     expect(predeterminadas('e-conp', 'PROFORMA')).toEqual(['P']);
     // Ya tiene la PC: no se vuelve a mirar aunque la P se quede sin proformas.
     bd.__facturas.splice(bd.__facturas.findIndex((f) => f.companyId === 'e-conp'), 1);
@@ -266,6 +276,15 @@ describe('semilla de series', () => {
     bd.$transaction.mockRejectedValueOnce(interbloqueo()).mockRejectedValueOnce(interbloqueo()).mockRejectedValueOnce(interbloqueo());
     await expect(sembrarSeries('e-bloqueo2', ninguna)).rejects.toMatchObject({ code: 'P2034' });
     expect(serie('e-bloqueo2', 'PC')).toBeUndefined();
+  });
+
+  it('empresa nueva con la PC y la P ya ocupadas por otras series: se crea la PF «Facturas proforma», como antes', async () => {
+    alta('e-pcp', 'PC', 'FACTURA');
+    alta('e-pcp', 'P', 'RECTIFICATIVA', { activa: false });
+    await sembrarSeries('e-pcp', ninguna);
+    expect(serie('e-pcp', 'PF')).toMatchObject({ tipoDocumento: 'PROFORMA', descripcion: 'Facturas proforma', activa: true, porDefecto: true });
+    expect([serie('e-pcp', 'PC')?.tipoDocumento, serie('e-pcp', 'P')?.tipoDocumento]).toEqual(['FACTURA', 'RECTIFICATIVA']);
+    expect(predeterminadas('e-pcp', 'PROFORMA')).toEqual(['PF']);
   });
 
   it('empresa nueva con el código PC ya ocupado por otra serie: se crea la P «Facturas proforma» de siempre, y la PC no se toca', async () => {
