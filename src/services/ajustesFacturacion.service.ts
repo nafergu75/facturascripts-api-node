@@ -13,7 +13,8 @@
  *  - el IEEPNR (plantilla A): si la empresa lo repercute y a qué tipo por kg. El
  *    tipo queda guardado en cada factura (IncomeInvoice.ieepnrPorKg): cambiarlo
  *    aquí no cambia las emitidas. Si la empresa lo repercute, la serie A usa sola
- *    la plantilla A (series.service, contextoPlantillas).
+ *    la plantilla A (series.service, contextoPlantillas), y al guardarlo se crea
+ *    la serie PA de proformas de envases si no existe (seriesSemilla.service).
  * Lo único que cambia un asiento es ieepnrCuenta: con ella, el IEEPNR de las
  * ventas que se emitan después va a esa cuenta en vez de a la de ingresos de su
  * línea. Cada factura la guarda al emitirse (IncomeInvoice.ieepnrCuenta; su
@@ -23,10 +24,12 @@
  *
  * vendeCeramica (plantilla B): si la empresa vende ceramica, la serie B usa sola
  * la plantilla B (series.service, contextoPlantillas); si no, la estandar. Al
- * guardar con la casilla marcada (empresa española) se crea la serie B si no
- * existe (seriesSemilla.service); si ya existe y no puede usar la B
- * (desactivada, de otro tipo o con otra plantilla elegida) no se toca y
- * serieCeramica.aviso dice qué hacer. Desmarcarla no borra ni desactiva nada.
+ * guardar con la casilla marcada (empresa española) se crean la serie B y la
+ * PB (proformas de cerámica) si no existen (seriesSemilla.service); si la B ya
+ * existe y no puede usar la B (desactivada, de otro tipo o con otra plantilla
+ * elegida) no se toca y serieCeramica.aviso dice qué hacer (solo habla de la
+ * B: la pantalla mira la PB en la lista de series). Desmarcarla no borra ni
+ * desactiva nada.
  * cuentaPalets (plantilla B): la cuenta de ingresos (70x) que se pone en la
  * línea del cargo de palets de madera que no lleve otra, al guardar la factura;
  * queda en la línea, así que cambiarla aquí no cambia las ya guardadas. Si deja
@@ -52,7 +55,7 @@ import { badRequest } from '../utils/http-errors';
 import { errorDeValidacion } from '../utils/zod-errores';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import { problemaCuentasLinea } from './cuentasLinea.service';
-import { estadoSerieCeramica, prepararSerieCeramica, type SerieCeramica } from './seriesSemilla.service';
+import { estadoSerieCeramica, prepararSerieCeramica, prepararSeriesDeCasillas, type CasillasSeries, type SerieCeramica } from './seriesSemilla.service';
 import { logger } from '../config/logger';
 
 type Db = ClienteBD | TransaccionBD;
@@ -260,21 +263,38 @@ export async function guardarAjustesFacturacion(companyId: string, userId: strin
 
   const datos = { ...nuevo, updatedBy: userId };
   await prisma.ajustesFacturacion.upsert({ where: { companyId }, create: { companyId, ...datos }, update: datos });
-  // Vende ceramica: la serie B, si no existe, se crea ahora (despues de las de siempre).
-  const serieCeramica = nuevo.vendeCeramica ? await serieCeramicaAlGuardar(companyId) : null;
+  // Las series de las casillas, si no existen, se crean ahora (despues de las de
+  // siempre): con «Vendo ceramica», la B y la PB; con «Repercuto el IEEPNR», la PA.
+  const casillas: CasillasSeries = { vendeCeramica: nuevo.vendeCeramica, repercuteIeepnr: nuevo.ieepnrRepercute };
+  const serieCeramica = nuevo.vendeCeramica ? await serieCeramicaAlGuardar(companyId, casillas) : null;
+  if (!nuevo.vendeCeramica && nuevo.ieepnrRepercute) await seriesProformaAlGuardar(companyId, casillas);
   const resp = await obtenerAjustesFacturacion(companyId);
   return serieCeramica ? { ...resp, serieCeramica } : resp;
 }
 
 /**
- * Crea la serie B al guardar con «Vendo cerámica» marcada. Los ajustes ya
- * están guardados: si la serie no se puede crear ahora, no se pierden; se avisa
- * y la B se crea sola la próxima vez que se abran las series. Antes de avisar
- * se vuelve a mirar: otra petición pudo crearla a la vez.
+ * Crea la PA (proformas de envases) al guardar con «Repercuto el IEEPNR»
+ * marcada y «Vendo cerámica» sin marcar. Los ajustes ya están guardados: si
+ * no se puede crear ahora, se crea sola la próxima vez que se abran las series.
  */
-async function serieCeramicaAlGuardar(companyId: string): Promise<SerieCeramica> {
+async function seriesProformaAlGuardar(companyId: string, casillas: CasillasSeries): Promise<void> {
   try {
-    return await prepararSerieCeramica(companyId);
+    await prepararSeriesDeCasillas(companyId, casillas);
+  } catch (err) {
+    logger.warn('[ajustes-facturacion] No se pudo crear la serie PA', { companyId, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
+ * Crea la serie B (y la PB, y la PA si también repercute el IEEPNR) al
+ * guardar con «Vendo cerámica» marcada. Los ajustes ya están guardados: si la
+ * serie no se puede crear ahora, no se pierden; se avisa y la B se crea sola
+ * la próxima vez que se abran las series. Antes de avisar se vuelve a mirar:
+ * otra petición pudo crearla a la vez.
+ */
+async function serieCeramicaAlGuardar(companyId: string, casillas: CasillasSeries): Promise<SerieCeramica> {
+  try {
+    return await prepararSerieCeramica(companyId, casillas);
   } catch (err) {
     logger.warn('[ajustes-facturacion] No se pudo crear la serie B', { companyId, error: err instanceof Error ? err.message : String(err) });
     const ahora = await estadoSerieCeramica(companyId).catch(() => null);
