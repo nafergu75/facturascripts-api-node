@@ -42,7 +42,7 @@ beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Series Test SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
   await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Series Test SL', nif: 'B11000000' } });
   customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Series SL', nifCif: 'B12000000' } })).id;
-  await listarSeries(COMPANY_ID); // semilla: A y C (facturas), R (rectificativas), P (proformas)
+  await listarSeries(COMPANY_ID); // semilla: A y C (facturas), R (rectificativas), PC (proformas)
 });
 
 describe('permisos', () => {
@@ -50,7 +50,7 @@ describe('permisos', () => {
     const contable = appCon('contable');
     const res = await request(contable).get(ruta);
     expect(res.status).toBe(200);
-    expect(res.body.data.map((s: { codigo: string }) => s.codigo)).toEqual(expect.arrayContaining(['A', 'R', 'P']));
+    expect(res.body.data.map((s: { codigo: string }) => s.codigo)).toEqual(expect.arrayContaining(['A', 'R', 'PC']));
     expect((await request(contable).post(ruta).send({ codigo: 'X', tipoDocumento: 'FACTURA' })).status).toBe(403);
   });
 
@@ -199,9 +199,9 @@ describe('rectificativas de tickets (RECTIFICATIVA_SIMPLIFICADA)', () => {
     await prisma.company.create({ data: { id: OTRA, name: 'Series Tickets SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
   });
 
-  it('no se siembra en todas las empresas: solo A, C, R y P', async () => {
+  it('no se siembra en todas las empresas: solo A, C, R y PC', async () => {
     const series = await listarSeries(OTRA);
-    expect(series.map((s) => s.codigo).sort()).toEqual(['A', 'C', 'P', 'R']);
+    expect(series.map((s) => s.codigo).sort()).toEqual(['A', 'C', 'PC', 'R']);
     expect(series.map((s) => s.tipoDocumento).sort()).toEqual(['FACTURA', 'FACTURA', 'PROFORMA', 'RECTIFICATIVA']);
   });
 
