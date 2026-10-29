@@ -11,10 +11,12 @@ import {
   admiteEnvases,
   esPlantillaVenta,
   motivoPlantillaSerie,
+  normalizarPlantillaId,
   plantillaDisenada,
   plantillaDisponible,
   plantillaEfectivaSerie,
   PLANTILLAS_VENTA,
+  serieFacturaDeProforma,
   type ContextoPlantillas,
 } from '../domain/plantillasFactura';
 
@@ -483,9 +485,7 @@ export async function serieCompatible(
 ): Promise<string> {
   const series = (await listarSeries(companyId, tipo)).filter((s) => s.activa);
   const candidatas = [preferida ? series.find((s) => s.codigo === preferida) : undefined, series.find((s) => s.porDefecto), ...series];
-  const vale = (s: SerieDocumento) =>
-    necesita === 'envases' ? admiteEnvases(s.plantilla) : necesita === 'ceramica' ? admiteCeramica(s.plantilla) : admiteDescuento(s.plantilla);
-  const elegida = candidatas.find((s): s is SerieDocumento => !!s && vale(s));
+  const elegida = candidatas.find((s): s is SerieDocumento => !!s && plantillaAdmite(s.plantilla, necesita));
   if (elegida) return elegida.codigo;
   const [doc, plural] = tipo === 'PROFORMA' ? ['proforma', 'proformas'] : ['factura', 'facturas'];
   if (necesita === 'envases') {
@@ -509,6 +509,89 @@ export async function serieCompatible(
 /** Serie de facturas para un documento con envases (serieCompatible con 'envases'). */
 export function serieParaEnvases(companyId: string, preferida?: string | null): Promise<string> {
   return serieCompatible(companyId, 'FACTURA', preferida, 'envases');
+}
+
+/** La plantilla admite lo que trae un documento copiado (ver NecesidadPlantilla). */
+export function plantillaAdmite(plantilla: unknown, necesita: NecesidadPlantilla): boolean {
+  return necesita === 'envases' ? admiteEnvases(plantilla) : necesita === 'ceramica' ? admiteCeramica(plantilla) : admiteDescuento(plantilla);
+}
+
+/** Codigo del 400 cuando falta la serie de facturas de una proforma PA, PB o PC. */
+const SIN_SERIE_DESTINO: Record<'A' | 'B' | 'C', string> = { A: 'SIN_SERIE_ENVASES', B: 'SIN_SERIE_CERAMICA', C: 'SIN_SERIE_SERVICIOS' };
+
+/** Codigo del 400 cuando la serie de destino existe pero su plantilla no admite lo que trae la proforma. */
+const SIN_PLANTILLA_DESTINO: Record<NecesidadPlantilla, string> = {
+  envases: 'SIN_SERIE_ENVASES',
+  ceramica: 'SIN_SERIE_CERAMICA',
+  descuento: 'SIN_SERIE_DESCUENTO',
+};
+
+const NOMBRE_PLANTILLA: Record<string, string> = {
+  default: 'plantilla Estándar',
+  A: 'plantilla A (envases)',
+  B: 'plantilla B (cerámica)',
+  C: 'plantilla C (servicios)',
+};
+
+/**
+ * Serie de facturas a la que pasa una proforma («Pasar a factura»). Solo lee
+ * (salvo la semilla de las series, como cualquier lectura). Devuelve el codigo.
+ *
+ *  - PA, PB y PC van a la A, la B y la C (serieFacturaDeProforma), sin buscar
+ *    otra. Si esa serie no existe, no es de facturas, esta desactivada o
+ *    guarda facturas de otro programa: 400 SIN_SERIE_ENVASES (PA),
+ *    SIN_SERIE_CERAMICA (PB) o SIN_SERIE_SERVICIOS (PC). Si la plantilla de la
+ *    serie es la misma que la de la proforma, vale sin mas; si no, y no admite
+ *    lo que trae la proforma (`necesita`): 400 SIN_SERIE_ENVASES,
+ *    SIN_SERIE_CERAMICA o SIN_SERIE_DESCUENTO. Los dos llevan `campo: 'serie'`
+ *    y `serieDestino`.
+ *  - Las demas (la P de las empresas de antes, la PF o una creada a mano), como
+ *    siempre: la predeterminada de facturas si su plantilla admite lo que trae
+ *    la proforma; si no, la primera que lo admita (serieCompatible).
+ */
+export async function serieFacturaParaProforma(
+  companyId: string,
+  proforma: { serie: string; numeroCompleto: string | null; plantillaId: string | null },
+  necesita: NecesidadPlantilla | null,
+): Promise<string> {
+  const destino = serieFacturaDeProforma(proforma.serie);
+  if (!destino) {
+    const porDefecto = await resolverCodSerieFactura(companyId, {});
+    return necesita ? serieCompatible(companyId, 'FACTURA', porDefecto, necesita) : porDefecto;
+  }
+  const doc = `La proforma ${proforma.numeroCompleto ?? proforma.serie}`;
+  const sinSerie = (texto: string) => badRequest(`${doc} pasa a factura en la serie ${destino}, ${texto}`, { codigo: SIN_SERIE_DESTINO[destino], campo: 'serie', serieDestino: destino });
+  const otraSerie = 'Para facturarla, haz una factura nueva en otra serie con los datos de la proforma.';
+  const s = await buscarSeriePorCodigo(companyId, destino);
+  if (!s) throw sinSerie(`y no tienes ninguna serie ${destino} de facturas. Créala en Configuración > Series y vuelve a pasar la proforma a factura.`);
+  if (s.tipoDocumento !== 'FACTURA') {
+    throw sinSerie(`pero tu serie ${destino} es de ${NOMBRE_TIPO[s.tipoDocumento] ?? 'otro tipo de documento'}, no de facturas. ${otraSerie}`);
+  }
+  if (!s.activa) {
+    throw sinSerie(
+      (await esSerieHistorica(companyId, s))
+        ? `pero esa serie guarda facturas de otro programa registradas con el lector, y la app no factura en ella. ${otraSerie}`
+        : 'que está desactivada. Actívala en Configuración > Series y vuelve a pasar la proforma a factura.',
+    );
+  }
+
+  // Con la misma plantilla que la proforma, todo lo que trae cabe en la factura.
+  if (s.plantilla === normalizarPlantillaId(proforma.plantillaId) || !necesita || plantillaAdmite(s.plantilla, necesita)) return s.codigo;
+
+  const casilla = necesita === 'envases' && destino === 'A' ? '«Repercuto el IEEPNR»' : necesita === 'ceramica' && destino === 'B' ? '«Vendo cerámica y materiales de construcción»' : null;
+  const necesaria = necesita === 'envases' ? 'A' : 'B';
+  const arreglo =
+    casilla && !s.plantillaElegida
+      ? `Marca ${casilla} en Configuración > Facturación`
+      : `Elige la ${NOMBRE_PLANTILLA[necesaria]} en la serie ${destino} (Configuración > Series)`;
+  const texto =
+    necesita === 'envases'
+      ? `${doc} lleva packs, kg de plástico o IEEPNR, y la serie ${destino} de facturas no usa la plantilla A. ${arreglo} y vuelve a pasar la proforma a factura.`
+      : necesita === 'ceramica'
+        ? `${doc} lleva palets, cajas, m², piezas, obra o pesos, y la serie ${destino} de facturas no usa la plantilla B. ${arreglo} y vuelve a pasar la proforma a factura.`
+        : `${doc} lleva descuento por línea, y la serie ${destino} de facturas usa la ${NOMBRE_PLANTILLA[s.plantilla] ?? s.plantilla}, que no lo admite. ` +
+          `Elige otra plantilla en la serie ${destino} (Configuración > Series) o quita el descuento de la proforma, y vuelve a pasarla a factura.`;
+  throw badRequest(texto, { codigo: SIN_PLANTILLA_DESTINO[necesita], campo: 'serie', serieDestino: destino });
 }
 
 /**
