@@ -1,20 +1,29 @@
 /**
- * Series que se crean solas: las de toda empresa y la B de cerámica.
+ * Series que se crean solas: las de toda empresa, la B de cerámica y las
+ * proformas PA, PB y PC.
  *
  * Va aparte de series.service para que Configuración > Facturación
  * (ajustesFacturacion.service) pueda crear la B sin importar series.service,
  * que ya lee de allí los ajustes (sería una importación circular).
  *
- *  - A (facturas, predeterminada), R (rectificativas) y P (proformas; PF si P
- *    ya es otra serie): solo en el tipo que aún no tiene ninguna serie.
+ *  - A (facturas, predeterminada), R (rectificativas) y PC (proformas de
+ *    servicios, predeterminada; P «Facturas proforma» si el código PC ya es
+ *    otra serie): solo en el tipo que aún no tiene ninguna serie.
  *  - C (prestaciones de servicios): en todas las empresas, activa y no
  *    predeterminada, si ninguna serie usa ya el código C.
- *  - B (cerámica y materiales de construcción): solo si la empresa es española
- *    y tiene marcada «Vendo cerámica y materiales de construcción»
- *    (Configuración > Facturación). Activa, no predeterminada y sin plantilla
- *    elegida, así usa sola la plantilla B. Si el código B ya lo usa otra serie
- *    (desactivada, histórica del lector, de otro tipo o con otra plantilla),
- *    no se toca: se avisa. Desmarcar la casilla no borra ni desactiva nada.
+ *  - B (cerámica y materiales de construcción) y PB (proformas de cerámica):
+ *    solo si la empresa es española y tiene marcada «Vendo cerámica y
+ *    materiales de construcción» (Configuración > Facturación). Activas, no
+ *    predeterminadas y sin plantilla elegida, así usan solas la plantilla B. Si
+ *    el código B ya lo usa otra serie (desactivada, histórica del lector, de
+ *    otro tipo o con otra plantilla), no se toca: se avisa. Desmarcar la
+ *    casilla no borra ni desactiva nada.
+ *  - PA (proformas de envases): igual, con «Repercuto el IEEPNR»; usa sola la
+ *    plantilla A.
+ *  - Empresa de antes (ya tenía series de proformas, normalmente la P): recibe
+ *    la PC una sola vez (incorporarSeriePC). La P no se borra, no se renombra ni
+ *    se desactiva. La PC pasa a ser la predeterminada solo si la predeterminada
+ *    de proformas no tiene ninguna proforma numerada.
  *
  * Todo por (empresa, código) con upsert. En MySQL, el upsert de Prisma lee y
  * después inserta, así que dos peticiones a la vez pueden chocar con el único
@@ -22,26 +31,43 @@
  * C van siempre después de la A: en una empresa nueva la semilla solo crea la
  * A si no hay ninguna serie de facturas, y así la A sigue siendo la
  * predeterminada aunque lo primero que se haga sea marcar la casilla. Cada
- * serie lleva su propia numeración desde 1: la B no cambia la de la A.
+ * serie lleva su propia numeración desde 1: la B no cambia la de la A, ni la PA
+ * la de la PC.
  *
  * Aquí está también saber si una serie es histórica (esSerieHistorica), que
  * usan la B y series.service.
  */
 import type { InvoiceSeries, Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
+import { logger } from '../config/logger';
 import type { TipoDocumentoSerie } from '../domain/series.model';
 import { normalizarPlantillaId } from '../domain/plantillasFactura';
 import { esClaveRepetida } from '../utils/reintento';
 
+/** Serie de proformas de servicios (usa sola la plantilla C; al pasarla a factura, va a la C). */
+export const SERIE_PC = { codigo: 'PC', descripcion: 'Proformas de servicios', tipoDocumento: 'PROFORMA' } as const;
+
+/** Serie de proformas de envases (usa sola la plantilla A si la empresa repercute el IEEPNR; a factura, va a la A). */
+export const SERIE_PA = { codigo: 'PA', descripcion: 'Proformas de envases', tipoDocumento: 'PROFORMA' } as const;
+
+/** Serie de proformas de cerámica (usa sola la plantilla B si la empresa vende cerámica; a factura, va a la B). */
+export const SERIE_PB = { codigo: 'PB', descripcion: 'Proformas de cerámica', tipoDocumento: 'PROFORMA' } as const;
+
 /**
  * Series que toda empresa necesita: la general de facturas, la de rectificativas
- * y la de facturas proforma (P-1, P-2...; no son facturas, no cuentan para nada fiscal).
- * Si el codigo ya lo usa otra serie de otro tipo, se prueba con el alternativo.
+ * y la de proformas de servicios (PC-1, PC-2...; no son facturas, no cuentan
+ * para nada fiscal). Si el codigo ya lo usa otra serie de otro tipo, se prueba
+ * con el alternativo (para las proformas, la P «Facturas proforma» de siempre).
  */
-const SEMILLAS: Array<{ codigo: string; descripcion: string; tipoDocumento: TipoDocumentoSerie; alternativo?: string }> = [
+const SEMILLAS: Array<{
+  codigo: string;
+  descripcion: string;
+  tipoDocumento: TipoDocumentoSerie;
+  alternativo?: { codigo: string; descripcion: string };
+}> = [
   { codigo: 'A', descripcion: 'Serie general', tipoDocumento: 'FACTURA' },
   { codigo: 'R', descripcion: 'Facturas rectificativas', tipoDocumento: 'RECTIFICATIVA' },
-  { codigo: 'P', descripcion: 'Facturas proforma', tipoDocumento: 'PROFORMA', alternativo: 'PF' },
+  { ...SERIE_PC, alternativo: { codigo: 'P', descripcion: 'Facturas proforma' } },
 ];
 
 /**
@@ -54,6 +80,16 @@ const SERIE_C = { codigo: 'C', descripcion: 'Prestaciones de servicios', tipoDoc
 
 /** Serie B de facturas (cerámica; usa sola la plantilla B si la empresa vende cerámica). */
 export const SERIE_B = { codigo: 'B', descripcion: 'Cerámica y materiales de construcción', tipoDocumento: 'FACTURA' } as const;
+
+/**
+ * Las casillas de Configuración > Facturación que crean series, ya con «la
+ * empresa es española» dentro (fuera de España, las dos son falsas): «Vendo
+ * cerámica y materiales de construcción» (B y PB) y «Repercuto el IEEPNR» (PA).
+ */
+export interface CasillasSeries {
+  vendeCeramica: boolean;
+  repercuteIeepnr: boolean;
+}
 
 /**
  * La serie (empresa, código): la que ya hay o, si no hay ninguna, la de
@@ -73,33 +109,70 @@ async function crearSiFalta(companyId: string, codigo: string, create: Prisma.In
 }
 
 /**
- * Crea las series que le falten a la empresa (idempotente). `conSerieB` solo
- * se consulta si ninguna serie usa el código B: dice si la empresa es española
- * y vende cerámica. Devuelve si se ha creado la B en esta llamada (o a la vez
- * en otra: las dos lo dicen).
+ * Crea las series que le falten a la empresa (idempotente). `casillas` solo
+ * se consulta (una vez) si falta alguna de las series B, PB o PA: dice si la
+ * empresa es española y vende cerámica o repercute el IEEPNR. Devuelve si se
+ * ha creado la B en esta llamada (o a la vez en otra: las dos lo dicen).
  */
-export async function sembrarSeries(companyId: string, conSerieB: () => Promise<boolean>): Promise<{ serieBCreada: boolean }> {
+export async function sembrarSeries(companyId: string, casillas: () => Promise<CasillasSeries>): Promise<{ serieBCreada: boolean }> {
   const existentes = await prisma.invoiceSeries.findMany({ where: { companyId }, select: { tipoDocumento: true, codigo: true } });
   const tipos = new Set(existentes.map((s) => s.tipoDocumento));
-  // La C y la B, despues de las de siempre: en una empresa nueva, la A se crea igual (y es la predeterminada).
-  const sinSerieC = !existentes.some((s) => s.codigo === SERIE_C.codigo);
-  const sinSerieB = !existentes.some((s) => s.codigo === SERIE_B.codigo);
+  const codigos = new Set(existentes.map((s) => s.codigo));
+  // La C, la B, la PB y la PA, despues de las de siempre: en una empresa nueva,
+  // la A y la PC se crean igual (y son las predeterminadas).
   for (const { alternativo, ...semilla } of SEMILLAS) {
     if (tipos.has(semilla.tipoDocumento)) continue;
     const s = await crearSiFalta(companyId, semilla.codigo, { companyId, ...semilla, activa: true, porDefecto: true });
     if (s.tipoDocumento !== semilla.tipoDocumento && alternativo) {
-      await crearSiFalta(companyId, alternativo, { companyId, ...semilla, codigo: alternativo, activa: true, porDefecto: true });
+      await crearSiFalta(companyId, alternativo.codigo, { companyId, ...semilla, ...alternativo, activa: true, porDefecto: true });
     }
   }
-  if (sinSerieC) {
+  if (!codigos.has(SERIE_C.codigo)) {
     await crearSiFalta(companyId, SERIE_C.codigo, { companyId, ...SERIE_C, activa: true, porDefecto: false });
   }
-  if (sinSerieB && (await conSerieB())) {
-    // Sin plantilla elegida: usa la B automatica mientras la casilla siga marcada.
-    const b = await crearSiFalta(companyId, SERIE_B.codigo, { companyId, ...SERIE_B, activa: true, porDefecto: false });
-    return { serieBCreada: b.tipoDocumento === SERIE_B.tipoDocumento && b.activa && !b.plantilla };
+  // Empresa de antes: ya tenia sus proformas (la P) y aun no tiene la PC.
+  if (tipos.has(SERIE_PC.tipoDocumento) && !codigos.has(SERIE_PC.codigo)) await incorporarSeriePC(companyId);
+
+  const faltan = [SERIE_B, SERIE_PB, SERIE_PA].filter((s) => !codigos.has(s.codigo));
+  if (faltan.length === 0) return { serieBCreada: false };
+  const { vendeCeramica, repercuteIeepnr } = await casillas();
+  let serieBCreada = false;
+  // Sin plantilla elegida: usan la B o la A automatica mientras su casilla siga marcada.
+  for (const serie of faltan) {
+    if (!(serie.codigo === SERIE_PA.codigo ? repercuteIeepnr : vendeCeramica)) continue;
+    const s = await crearSiFalta(companyId, serie.codigo, { companyId, ...serie, activa: true, porDefecto: false });
+    if (serie.codigo === SERIE_B.codigo) serieBCreada = s.tipoDocumento === SERIE_B.tipoDocumento && s.activa && !s.plantilla;
   }
-  return { serieBCreada: false };
+  return { serieBCreada };
+}
+
+/**
+ * Empresa de antes (con series de proformas y sin la PC): crea la PC, activa.
+ * Pasa a ser la predeterminada de proformas solo si la predeterminada de hoy
+ * (normalmente la P) no tiene ninguna proforma numerada; si la tiene, la P
+ * sigue siendo la predeterminada (Configuración > Series lo avisa). La P no se
+ * toca. Todo dentro de una transacción, con las series de proformas de la
+ * empresa bloqueadas (como en actualizarSerie): dos peticiones a la vez crean
+ * una sola PC y dejan una sola predeterminada. Si aun así la PC ya existe
+ * (P2002), no se hace nada.
+ */
+async function incorporarSeriePC(companyId: string): Promise<void> {
+  const tipo = SERIE_PC.tipoDocumento;
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM InvoiceSeries WHERE companyId = ${companyId} AND tipoDocumento = ${tipo} FOR UPDATE`;
+      const ya = await tx.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo: SERIE_PC.codigo } }, select: { id: true } });
+      if (ya) return;
+      const actual = await tx.invoiceSeries.findFirst({ where: { companyId, tipoDocumento: tipo, porDefecto: true, activa: true }, select: { codigo: true } });
+      const conProformas = actual ? (await tx.incomeInvoice.count({ where: { companyId, serie: actual.codigo, numero: { not: null } } })) > 0 : false;
+      if (!conProformas) {
+        await tx.invoiceSeries.updateMany({ where: { companyId, tipoDocumento: tipo, porDefecto: true }, data: { porDefecto: false } });
+      }
+      await tx.invoiceSeries.create({ data: { companyId, ...SERIE_PC, activa: true, porDefecto: !conProformas } });
+    });
+  } catch (err) {
+    if (!esClaveRepetida(err)) throw err;
+  }
 }
 
 /** ¿Hay en la serie alguna factura que no llegara del lector (la emitio la app)? */
@@ -221,12 +294,38 @@ export async function estadoSerieCeramica(companyId: string): Promise<SerieCeram
 }
 
 /**
+ * Configuración > Facturación acaba de guardarse con alguna de las casillas
+ * que crean series marcada (empresa española): crea las que falten (B y PB
+ * con cerámica, PA con el IEEPNR). Si el código PA o PB ya lo usa otra serie
+ * que no es de proformas, no se toca y queda en el log (la pantalla lo explica
+ * con la lista de series de proformas).
+ */
+export async function prepararSeriesDeCasillas(companyId: string, casillas: CasillasSeries): Promise<{ serieBCreada: boolean }> {
+  const r = await sembrarSeries(companyId, async () => casillas);
+  const quiere = [...(casillas.vendeCeramica ? [SERIE_PB.codigo] : []), ...(casillas.repercuteIeepnr ? [SERIE_PA.codigo] : [])];
+  if (quiere.length) {
+    const ocupadas = await prisma.invoiceSeries.findMany({
+      where: { companyId, codigo: { in: quiere }, NOT: { tipoDocumento: SERIE_PC.tipoDocumento } },
+      select: { codigo: true, tipoDocumento: true },
+    });
+    for (const o of ocupadas) {
+      logger.warn('[series] No se crea la serie de proformas: su código ya lo usa otra serie', { companyId, codigo: o.codigo, tipoDocumento: o.tipoDocumento });
+    }
+  }
+  return r;
+}
+
+/**
  * La empresa (española) acaba de quedar con «Vendo cerámica» marcada: crea las
- * series que falten, la B incluida si ninguna serie usa el código B, y dice
- * cómo queda. Una B que ya existe no se toca (ni se activa ni se le cambia la
+ * series que falten, la B y la PB incluidas si ninguna serie usa sus códigos
+ * (y la PA si `casillas` dice que también repercute el IEEPNR), y dice cómo
+ * queda la B. Una B que ya existe no se toca (ni se activa ni se le cambia la
  * plantilla): el aviso dice qué hacer.
  */
-export async function prepararSerieCeramica(companyId: string): Promise<SerieCeramica> {
-  const { serieBCreada } = await sembrarSeries(companyId, async () => true);
+export async function prepararSerieCeramica(
+  companyId: string,
+  casillas: CasillasSeries = { vendeCeramica: true, repercuteIeepnr: false },
+): Promise<SerieCeramica> {
+  const { serieBCreada } = await prepararSeriesDeCasillas(companyId, { ...casillas, vendeCeramica: true });
   return describirSerieB(companyId, serieBCreada);
 }

@@ -4,7 +4,7 @@ import { SerieDocumento, TipoDocumentoSerie, TIPOS_DOCUMENTO_SERIE, esTipoDocume
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { esEmpresaEspanola } from './perfilEmpresa.service';
 import { leerAjustesFacturacion } from './ajustesFacturacion.service';
-import { esSerieHistorica, sembrarSeries, tieneFacturasDeLaApp } from './seriesSemilla.service';
+import { esSerieHistorica, sembrarSeries, tieneFacturasDeLaApp, type CasillasSeries } from './seriesSemilla.service';
 import {
   admiteCeramica,
   admiteDescuento,
@@ -150,22 +150,26 @@ function aDominio(s: InvoiceSeries, ctx: ContextoPlantillas): SerieDocumento {
 
 /**
  * Crea las series por defecto que le falten a la empresa (idempotente; ver
- * seriesSemilla.service): A, R, P y C, y la B si la empresa es espanola y
- * vende ceramica (Configuracion > Facturacion).
+ * seriesSemilla.service): A, R, PC y C; la B y la PB si la empresa es
+ * espanola y vende ceramica, y la PA si repercute el IEEPNR (Configuracion >
+ * Facturacion). En una empresa de antes, la PC junto a su P.
  */
 async function asegurarSemilla(companyId: string): Promise<void> {
-  await sembrarSeries(companyId, () => vendeCeramicaEspanola(companyId));
+  await sembrarSeries(companyId, () => casillasEspanola(companyId));
 }
 
 /**
- * Configuracion > Facturacion dice que la empresa vende ceramica y es
- * espanola (la plantilla B solo vale en Espana). Solo lee; con un prisma
- * simulado sin LegalConfig (tests sin BD), no: ahi no se crea la B.
+ * Lo que Configuracion > Facturacion dice de la empresa para crear series: si
+ * vende ceramica y si repercute el IEEPNR, solo en una empresa espanola (las
+ * plantillas A y B solo valen en Espana). Solo lee; con un prisma simulado sin
+ * LegalConfig (tests sin BD), las dos a falso: ahi no se crean.
  */
-async function vendeCeramicaEspanola(companyId: string): Promise<boolean> {
-  if (!(await leerAjustesFacturacion(companyId)).vendeCeramica) return false;
+async function casillasEspanola(companyId: string): Promise<CasillasSeries> {
+  const ajustes = await leerAjustesFacturacion(companyId);
+  if (!ajustes.vendeCeramica && !ajustes.ieepnrRepercute) return { vendeCeramica: false, repercuteIeepnr: false };
   const conLegal = typeof (prisma as unknown as { legalConfig?: { findUnique?: unknown } }).legalConfig?.findUnique === 'function';
-  return conLegal ? esEmpresaEspanola(companyId) : false;
+  const espanola = conLegal ? await esEmpresaEspanola(companyId) : false;
+  return { vendeCeramica: espanola && ajustes.vendeCeramica, repercuteIeepnr: espanola && ajustes.ieepnrRepercute };
 }
 
 /**
