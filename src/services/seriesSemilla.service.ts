@@ -37,7 +37,7 @@
  * Aquí está también saber si una serie es histórica (esSerieHistorica), que
  * usan la B y series.service.
  */
-import type { InvoiceSeries, Prisma } from '@prisma/client';
+import { Prisma, type InvoiceSeries } from '@prisma/client';
 import { prisma } from '../config/database';
 import { logger } from '../config/logger';
 import type { TipoDocumentoSerie } from '../domain/series.model';
@@ -158,22 +158,32 @@ export async function sembrarSeries(companyId: string, casillas: () => Promise<C
  */
 async function incorporarSeriePC(companyId: string): Promise<void> {
   const tipo = SERIE_PC.tipoDocumento;
-  try {
-    await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM InvoiceSeries WHERE companyId = ${companyId} AND tipoDocumento = ${tipo} FOR UPDATE`;
-      const ya = await tx.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo: SERIE_PC.codigo } }, select: { id: true } });
-      if (ya) return;
-      const actual = await tx.invoiceSeries.findFirst({ where: { companyId, tipoDocumento: tipo, porDefecto: true, activa: true }, select: { codigo: true } });
-      const conProformas = actual ? (await tx.incomeInvoice.count({ where: { companyId, serie: actual.codigo, numero: { not: null } } })) > 0 : false;
-      if (!conProformas) {
-        await tx.invoiceSeries.updateMany({ where: { companyId, tipoDocumento: tipo, porDefecto: true }, data: { porDefecto: false } });
-      }
-      await tx.invoiceSeries.create({ data: { companyId, ...SERIE_PC, activa: true, porDefecto: !conProformas } });
-    });
-  } catch (err) {
-    if (!esClaveRepetida(err)) throw err;
+  for (let intento = 0; ; intento++) {
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM InvoiceSeries WHERE companyId = ${companyId} AND tipoDocumento = ${tipo} FOR UPDATE`;
+        const ya = await tx.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo: SERIE_PC.codigo } }, select: { id: true } });
+        if (ya) return;
+        const actual = await tx.invoiceSeries.findFirst({ where: { companyId, tipoDocumento: tipo, porDefecto: true, activa: true }, select: { codigo: true } });
+        const conProformas = actual ? (await tx.incomeInvoice.count({ where: { companyId, serie: actual.codigo, numero: { not: null } } })) > 0 : false;
+        if (!conProformas) {
+          await tx.invoiceSeries.updateMany({ where: { companyId, tipoDocumento: tipo, porDefecto: true }, data: { porDefecto: false } });
+        }
+        await tx.invoiceSeries.create({ data: { companyId, ...SERIE_PC, activa: true, porDefecto: !conProformas } });
+      });
+      return;
+    } catch (err) {
+      if (esClaveRepetida(err)) return;
+      // MySQL o TiDB pueden abortar una de las dos con un interbloqueo: se repite y ve lo que hizo la otra.
+      if (!esInterbloqueo(err) || intento >= 2) throw err;
+      await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
+    }
   }
 }
+
+/** Conflicto de escritura o interbloqueo de MySQL/TiDB (P2034, o 1213 en una consulta directa). */
+const esInterbloqueo = (e: unknown) =>
+  e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || (e.code === 'P2010' && /1213|deadlock/i.test(JSON.stringify(e.meta ?? {}))));
 
 /** ¿Hay en la serie alguna factura que no llegara del lector (la emitio la app)? */
 export async function tieneFacturasDeLaApp(companyId: string, serie: string): Promise<boolean> {

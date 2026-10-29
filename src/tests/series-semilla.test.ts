@@ -252,6 +252,22 @@ describe('semilla de series', () => {
     expect(predeterminadas('e-p2002', 'PROFORMA')).toEqual(['P']);
   });
 
+  it('un interbloqueo de MySQL al crear la PC se repite (y a la tercera, sale el error)', async () => {
+    alta('e-bloqueo', 'A', 'FACTURA', { porDefecto: true });
+    alta('e-bloqueo', 'P', 'PROFORMA', { porDefecto: true });
+    const interbloqueo = () => new Prisma.PrismaClientKnownRequestError('Transaction failed due to a write conflict or a deadlock', { code: 'P2034', clientVersion: 'test' });
+    const directa = () =>
+      new Prisma.PrismaClientKnownRequestError('Raw query failed', { code: 'P2010', clientVersion: 'test', meta: { code: '1213', message: 'Deadlock found when trying to get lock' } });
+    bd.$transaction.mockRejectedValueOnce(interbloqueo()).mockRejectedValueOnce(directa());
+    await sembrarSeries('e-bloqueo', ninguna);
+    expect(serie('e-bloqueo', 'PC')).toMatchObject({ porDefecto: true });
+    expect(predeterminadas('e-bloqueo', 'PROFORMA')).toEqual(['PC']);
+    alta('e-bloqueo2', 'P', 'PROFORMA', { porDefecto: true });
+    bd.$transaction.mockRejectedValueOnce(interbloqueo()).mockRejectedValueOnce(interbloqueo()).mockRejectedValueOnce(interbloqueo());
+    await expect(sembrarSeries('e-bloqueo2', ninguna)).rejects.toMatchObject({ code: 'P2034' });
+    expect(serie('e-bloqueo2', 'PC')).toBeUndefined();
+  });
+
   it('empresa nueva con el código PC ya ocupado por otra serie: se crea la P «Facturas proforma» de siempre, y la PC no se toca', async () => {
     alta('e-pcotro', 'PC', 'FACTURA');
     await sembrarSeries('e-pcotro', ninguna);
