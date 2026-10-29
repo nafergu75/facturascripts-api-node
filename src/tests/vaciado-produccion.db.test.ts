@@ -247,7 +247,8 @@ d('vaciado de producción (base local de usar y tirar)', () => {
     const { codigo, salida } = lanzar(['--comprobar'], '\n');
     expect(salida).toContain('COMPROBACIÓN CORRECTA: la base está a cero.');
     expect(salida).toContain('su primera factura será la A-1');
-    expect(salida).toContain('su primera factura será la B-1');
+    expect(salida).toContain('la primera proforma la PC-1');
+    expect(salida).toContain('(B-1, PB-1 y PA-1)');
     expect(salida).toContain('Prueba de acceso saltada.');
     expect(codigo).toBe(0);
   }, 10 * MINUTOS);
