@@ -151,27 +151,38 @@ function aDominio(s: InvoiceSeries, ctx: ContextoPlantillas): SerieDocumento {
 }
 
 /**
+ * contextoPlantillas leido una sola vez, y solo cuando alguien lo pide. Una
+ * lectura de series lo necesita dos veces: la semilla, para saber que
+ * casillas crean series, y la lista, para la plantilla de cada serie. Asi los
+ * ajustes y la configuracion legal se consultan una vez, no dos.
+ */
+function contextoUnaVez(companyId: string): () => Promise<ContextoPlantillas> {
+  let ctx: Promise<ContextoPlantillas> | undefined;
+  return () => (ctx ??= contextoPlantillas(companyId));
+}
+
+/**
  * Crea las series por defecto que le falten a la empresa (idempotente; ver
  * seriesSemilla.service): A, R, PC y C; la B y la PB si la empresa es
  * espanola y vende ceramica, y la PA si repercute el IEEPNR (Configuracion >
- * Facturacion). En una empresa de antes, la PC junto a su P.
+ * Facturacion). En una empresa de antes, la PC junto a su P. Las casillas
+ * salen de `ctx` (el de la misma lectura), y solo si falta la B, la PB o la PA.
  */
-async function asegurarSemilla(companyId: string): Promise<void> {
-  await sembrarSeries(companyId, () => casillasEspanola(companyId));
+async function asegurarSemilla(companyId: string, ctx: () => Promise<ContextoPlantillas>): Promise<void> {
+  await sembrarSeries(companyId, async () => casillasDeContexto(await ctx()));
 }
 
 /**
  * Lo que Configuracion > Facturacion dice de la empresa para crear series: si
  * vende ceramica y si repercute el IEEPNR, solo en una empresa espanola (las
- * plantillas A y B solo valen en Espana). Solo lee; con un prisma simulado sin
- * LegalConfig (tests sin BD), las dos a falso: ahi no se crean.
+ * plantillas A y B solo valen en Espana). Con un prisma simulado sin
+ * LegalConfig (tests sin BD), las dos a falso: ahi no se crean
+ * (contextoPlantillas, en cambio, da entonces la empresa por espanola).
  */
-async function casillasEspanola(companyId: string): Promise<CasillasSeries> {
-  const ajustes = await leerAjustesFacturacion(companyId);
-  if (!ajustes.vendeCeramica && !ajustes.ieepnrRepercute) return { vendeCeramica: false, repercuteIeepnr: false };
+function casillasDeContexto(ctx: ContextoPlantillas): CasillasSeries {
   const conLegal = typeof (prisma as unknown as { legalConfig?: { findUnique?: unknown } }).legalConfig?.findUnique === 'function';
-  const espanola = conLegal ? await esEmpresaEspanola(companyId) : false;
-  return { vendeCeramica: espanola && ajustes.vendeCeramica, repercuteIeepnr: espanola && ajustes.ieepnrRepercute };
+  const espanola = conLegal && ctx.espanola;
+  return { vendeCeramica: espanola && ctx.vendeCeramica === true, repercuteIeepnr: espanola && ctx.repercuteIeepnr };
 }
 
 /**
@@ -190,12 +201,13 @@ export async function listarSeriesConUso(companyId: string, tipoDocumento?: Tipo
 }
 
 export async function listarSeries(companyId: string, tipoDocumento?: TipoDocumentoSerie): Promise<SerieDocumento[]> {
-  await asegurarSemilla(companyId);
+  const contexto = contextoUnaVez(companyId);
+  await asegurarSemilla(companyId, contexto);
   const series = await prisma.invoiceSeries.findMany({
     where: { companyId, ...(tipoDocumento ? { tipoDocumento } : {}) },
     orderBy: [{ tipoDocumento: 'asc' }, { codigo: 'asc' }],
   });
-  const ctx = await contextoPlantillas(companyId);
+  const ctx = await contexto();
   return series.map((s) => aDominio(s, ctx));
 }
 
@@ -450,13 +462,14 @@ export async function resolverCodSerieFactura(
  * nada: una errata al teclear la serie ya no crea una serie nueva y activa.
  */
 export async function buscarSeriePorCodigo(companyId: string, codigo: string): Promise<SerieDocumento | null> {
-  await asegurarSemilla(companyId);
+  const contexto = contextoUnaVez(companyId);
+  await asegurarSemilla(companyId, contexto);
   const limpio = String(codigo ?? '').trim();
   if (!limpio) return null;
   const candidatos = [...new Set([limpio, limpio.toUpperCase()])];
   for (const c of candidatos) {
     const s = await prisma.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo: c } } });
-    if (s) return aDominio(s, await contextoPlantillas(companyId));
+    if (s) return aDominio(s, await contexto());
   }
   return null;
 }
