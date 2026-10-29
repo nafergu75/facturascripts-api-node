@@ -18,6 +18,8 @@ import {
   plantillaDisponible,
   plantillaEfectivaSerie,
   PLANTILLAS_VENTA,
+  SERIE_FACTURA_DE_PROFORMA,
+  serieFacturaDeProforma,
   type ContextoPlantillas,
 } from '../domain/plantillasFactura';
 
@@ -40,14 +42,14 @@ describe('plantillas de factura de venta', () => {
     expect(['default', 'A', 'B', 'C'].map(plantillaDisenada)).toEqual([true, true, true, true]);
   });
 
-  it('catalogo: seriesAutomaticas dice que serie A, B o C usa cada plantilla sin elegirla', () => {
+  it('catalogo: seriesAutomaticas dice que serie A, B o C (y sus proformas PA, PB o PC) usa cada plantilla sin elegirla', () => {
     const series = (ctx: ContextoPlantillas) => Object.fromEntries(catalogoPlantillas(ctx).map((p) => [p.id, p.seriesAutomaticas]));
-    expect(series(CON_IEEPNR)).toEqual({ default: ['B'], A: ['A'], B: [], C: ['C'] });
-    expect(series(SIN_IEEPNR)).toEqual({ default: ['A', 'B'], A: [], B: [], C: ['C'] });
-    expect(series(CERAMICA)).toEqual({ default: ['A'], A: [], B: ['B'], C: ['C'] });
-    expect(series({ ...CERAMICA, repercuteIeepnr: true })).toEqual({ default: [], A: ['A'], B: ['B'], C: ['C'] });
+    expect(series(CON_IEEPNR)).toEqual({ default: ['B', 'PB'], A: ['A', 'PA'], B: [], C: ['C', 'PC'] });
+    expect(series(SIN_IEEPNR)).toEqual({ default: ['A', 'B', 'PA', 'PB'], A: [], B: [], C: ['C', 'PC'] });
+    expect(series(CERAMICA)).toEqual({ default: ['A', 'PA'], A: [], B: ['B', 'PB'], C: ['C', 'PC'] });
+    expect(series({ ...CERAMICA, repercuteIeepnr: true })).toEqual({ default: [], A: ['A', 'PA'], B: ['B', 'PB'], C: ['C', 'PC'] });
     // Fuera de Espana la A y la B no estan: sus series usan la estandar.
-    expect(series({ ...FUERA, repercuteIeepnr: true, vendeCeramica: true })).toEqual({ default: ['A', 'B'], A: [], B: [], C: ['C'] });
+    expect(series({ ...FUERA, repercuteIeepnr: true, vendeCeramica: true })).toEqual({ default: ['A', 'B', 'PA', 'PB'], A: [], B: [], C: ['C', 'PC'] });
   });
 
   it('catalogo: automaticaSerieA marca la A solo si la empresa es espanola y repercute el IEEPNR', () => {
@@ -128,6 +130,60 @@ describe('plantillas de factura de venta', () => {
         if (m !== 'elegida') expect([m, plantillaEfectivaSerie({ codigo, plantilla: null }, ctx) === 'default']).toEqual([m, usaEstandar.includes(m)]);
       }
     }
+  });
+
+  it('proformas PA, PB y PC: la plantilla automatica de la A, la B y la C, por el codigo', () => {
+    const auto = (codigo: string, ctx: ContextoPlantillas) => plantillaEfectivaSerie({ codigo, plantilla: null }, ctx);
+    // PA como la A: la A si la empresa repercute el IEEPNR; si no, la estandar.
+    expect(auto('PA', CON_IEEPNR)).toBe('A');
+    expect(auto('PA', SIN_IEEPNR)).toBe('default');
+    // PB como la B: la B si vende ceramica; si no, la estandar.
+    expect(auto('PB', CERAMICA)).toBe('B');
+    expect(auto('PB', CON_IEEPNR)).toBe('default');
+    // PC, siempre la C.
+    expect(auto('PC', SIN_IEEPNR)).toBe('C');
+    expect(auto('PC', FUERA)).toBe('C');
+    // Fuera de Espana, PA y PB pasan a la estandar aunque las casillas digan que si.
+    expect(auto('PA', { ...FUERA, repercuteIeepnr: true })).toBe('default');
+    expect(auto('PB', { ...FUERA, vendeCeramica: true })).toBe('default');
+    // Sin mirar mayusculas ni espacios; elegida a mano, manda la elegida.
+    expect(plantillaAutomatica(' pa ', CON_IEEPNR)).toBe('A');
+    expect(plantillaAutomatica('pb', CERAMICA)).toBe('B');
+    expect(plantillaEfectivaSerie({ codigo: 'PA', plantilla: 'default' }, CON_IEEPNR)).toBe('default');
+    expect(plantillaEfectivaSerie({ codigo: 'PC', plantilla: 'B' }, CERAMICA)).toBe('B');
+    // Otras series de proformas siguen con la estandar.
+    for (const codigo of ['P', 'PF', 'PX', 'PAB', 'APC']) expect(auto(codigo, { ...CERAMICA, repercuteIeepnr: true })).toBe('default');
+  });
+
+  it('proformas PA, PB y PC: el motivo de su plantilla es el de la A, la B y la C', () => {
+    const motivo = (codigo: string, ctx: ContextoPlantillas, plantilla: string | null = null) => motivoPlantillaSerie({ codigo, plantilla }, ctx);
+    expect(motivo('PA', CON_IEEPNR)).toBe('ieepnr');
+    expect(motivo('PA', SIN_IEEPNR)).toBe('sinIeepnr');
+    expect(motivo('PB', CERAMICA)).toBe('ceramica');
+    expect(motivo('PB', SIN_IEEPNR)).toBe('sinCeramica');
+    expect(motivo('PC', SIN_IEEPNR)).toBe('serieC');
+    expect(motivo('PC', FUERA)).toBe('serieC');
+    expect(motivo('PA', { ...FUERA, repercuteIeepnr: true })).toBe('estandar');
+    expect(motivo('PB', { ...FUERA, vendeCeramica: true })).toBe('estandar');
+    expect(motivo('PA', SIN_IEEPNR, 'A')).toBe('elegida');
+    expect(motivo('PB', FUERA, 'B')).toBe('soloEspana');
+    expect(motivo('P', CON_IEEPNR)).toBe('estandar');
+    // El motivo cuadra con la plantilla que usa la serie.
+    const usaEstandar = ['sinIeepnr', 'sinCeramica', 'soloEspana', 'estandar'];
+    for (const ctx of [CON_IEEPNR, SIN_IEEPNR, CERAMICA, FUERA, { ...CERAMICA, repercuteIeepnr: true }]) {
+      for (const codigo of ['PA', 'PB', 'PC', 'P']) {
+        const m = motivo(codigo, ctx);
+        expect([codigo, m, plantillaEfectivaSerie({ codigo, plantilla: null }, ctx) === 'default']).toEqual([codigo, m, usaEstandar.includes(m)]);
+      }
+    }
+  });
+
+  it('serieFacturaDeProforma: PA a la A, PB a la B y PC a la C; el resto, ninguna', () => {
+    expect(['PA', 'PB', 'PC'].map(serieFacturaDeProforma)).toEqual(['A', 'B', 'C']);
+    expect(serieFacturaDeProforma(' pc ')).toBe('C');
+    expect(serieFacturaDeProforma('pa')).toBe('A');
+    for (const codigo of ['P', 'PF', 'PX', 'A', 'C', 'PAB', '', null, undefined]) expect(serieFacturaDeProforma(codigo)).toBeNull();
+    expect(SERIE_FACTURA_DE_PROFORMA).toEqual({ PA: 'A', PB: 'B', PC: 'C' });
   });
 
   it('la A lleva envases y la B ceramica; las dos, texto adicional, peso bruto, IVA por tipo, sin descuento y su propio diseno', () => {

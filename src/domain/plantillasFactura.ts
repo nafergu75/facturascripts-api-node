@@ -20,6 +20,10 @@
  * calculo ni de PDF sin enterarse. Para que se sepa, cada serie dice por que
  * usa la suya (motivoPlantillaSerie) y, al marcar «Vendo ceramica», se crea la
  * serie B si no existe (seriesSemilla.service).
+ *
+ * Las proformas tienen las mismas tres: PA (envases) va como la A, PB
+ * (ceramica) como la B y PC (servicios) como la C. Al pasarlas a factura, PA
+ * va a la serie A, PB a la B y PC a la C (serieFacturaDeProforma).
  */
 
 export const PLANTILLAS_VENTA = ['default', 'A', 'B', 'C'] as const;
@@ -99,8 +103,26 @@ export const CATALOGO_PLANTILLAS: readonly PlantillaVenta[] = [
   },
 ];
 
-/** Codigos de serie con plantilla automatica propia (el resto, la estandar). */
-export const SERIES_CON_PLANTILLA_AUTOMATICA = ['A', 'B', 'C'] as const;
+/** Codigos de serie con plantilla automatica propia (el resto, la estandar): las de facturas y sus proformas. */
+export const SERIES_CON_PLANTILLA_AUTOMATICA = ['A', 'B', 'C', 'PA', 'PB', 'PC'] as const;
+
+/**
+ * Serie de facturas a la que pasa cada serie de proformas con plantilla propia:
+ * PA (envases) a la A, PB (ceramica) a la B y PC (servicios) a la C.
+ */
+export const SERIE_FACTURA_DE_PROFORMA: Readonly<Record<'PA' | 'PB' | 'PC', 'A' | 'B' | 'C'>> = { PA: 'A', PB: 'B', PC: 'C' };
+
+/** Serie de facturas de una serie de proformas PA, PB o PC (sin mirar mayusculas ni espacios); null en cualquier otra. */
+export function serieFacturaDeProforma(codigo: unknown): 'A' | 'B' | 'C' | null {
+  const c = String(codigo ?? '').trim().toUpperCase();
+  return c === 'PA' || c === 'PB' || c === 'PC' ? SERIE_FACTURA_DE_PROFORMA[c] : null;
+}
+
+/** El codigo que decide la plantilla automatica: el de la serie, o el de su serie de facturas si es PA, PB o PC. */
+function codigoDePlantilla(codigo: unknown): string {
+  const c = String(codigo ?? '').trim().toUpperCase();
+  return serieFacturaDeProforma(c) ?? c;
+}
 
 export function esPlantillaVenta(v: unknown): v is PlantillaVentaId {
   return typeof v === 'string' && (PLANTILLAS_VENTA as readonly string[]).includes(v);
@@ -138,11 +160,13 @@ export function plantillaAutomaticaSerieB(ctx: ContextoPlantillas): PlantillaVen
 /**
  * Plantilla automatica de una serie sin plantilla elegida, por su codigo: la A
  * en la serie A (plantillaAutomaticaSerieA); la B en la serie B
- * (plantillaAutomaticaSerieB) y la C en la serie C; el resto, la estandar. Una
- * solo para Espana en una empresa extranjera pasa a la estandar.
+ * (plantillaAutomaticaSerieB) y la C en la serie C; las proformas PA, PB y PC,
+ * como la A, la B y la C; el resto, la estandar. Va por el codigo, no por el
+ * tipo de la serie. Una solo para Espana en una empresa extranjera pasa a la
+ * estandar.
  */
 export function plantillaAutomatica(codigo: string, ctx: ContextoPlantillas): PlantillaVentaId {
-  const c = String(codigo ?? '').trim().toUpperCase();
+  const c = codigoDePlantilla(codigo);
   const id: PlantillaVentaId = c === 'A' ? plantillaAutomaticaSerieA(ctx) : c === 'B' ? plantillaAutomaticaSerieB(ctx) : c === 'C' ? 'C' : 'default';
   return plantillaDisponible(id, ctx.espanola) ? id : 'default';
 }
@@ -150,8 +174,8 @@ export function plantillaAutomatica(codigo: string, ctx: ContextoPlantillas): Pl
 /**
  * El catalogo para una empresa. `disponible`: se puede elegir (la A y la B, no
  * en una extranjera). `automaticaSerieA`: es la que usa la serie A cuando no
- * tiene una elegida. `seriesAutomaticas`: las series de codigo A, B o C que la
- * usan sin elegirla (las demas series, sin elegir, usan la estandar).
+ * tiene una elegida. `seriesAutomaticas`: las series de codigo A, B, C, PA, PB
+ * o PC que la usan sin elegirla (las demas series, sin elegir, usan la estandar).
  */
 export function catalogoPlantillas(
   ctx: ContextoPlantillas,
@@ -190,12 +214,12 @@ export function plantillaEfectivaSerie(serie: { codigo: string; plantilla?: stri
  * Por que una serie usa su plantilla, para explicarlo en pantalla
  * (Configuracion > Series y el aviso de Nueva factura):
  *  - 'elegida': se eligio en la serie (Configuracion > Series);
- *  - 'ieepnr': la A, sola, en la serie A, porque la empresa repercute el IEEPNR;
- *  - 'ceramica': la B, sola, en la serie B, porque la empresa vende ceramica;
- *  - 'serieC': la C, sola, en la serie C;
- *  - 'sinIeepnr': la estandar en la serie A, porque la casilla «Repercuto el
- *    IEEPNR» (Configuracion > Facturacion) esta sin marcar;
- *  - 'sinCeramica': la estandar en la serie B, porque la casilla «Vendo
+ *  - 'ieepnr': la A, sola, en la serie A (o PA), porque la empresa repercute el IEEPNR;
+ *  - 'ceramica': la B, sola, en la serie B (o PB), porque la empresa vende ceramica;
+ *  - 'serieC': la C, sola, en la serie C (o PC);
+ *  - 'sinIeepnr': la estandar en la serie A (o PA), porque la casilla
+ *    «Repercuto el IEEPNR» (Configuracion > Facturacion) esta sin marcar;
+ *  - 'sinCeramica': la estandar en la serie B (o PB), porque la casilla «Vendo
  *    ceramica y materiales de construccion» esta sin marcar;
  *  - 'soloEspana': la estandar porque la elegida en la serie (la A o la B)
  *    solo vale en empresas espanolas;
@@ -207,7 +231,7 @@ export type MotivoPlantilla = 'elegida' | 'ieepnr' | 'ceramica' | 'serieC' | 'si
 /** Motivo de la plantilla que usa una serie (plantillaEfectivaSerie): ver MotivoPlantilla. */
 export function motivoPlantillaSerie(serie: { codigo: string; plantilla?: string | null }, ctx: ContextoPlantillas): MotivoPlantilla {
   if (serie.plantilla) return plantillaDisponible(normalizarPlantillaId(serie.plantilla), ctx.espanola) ? 'elegida' : 'soloEspana';
-  const c = String(serie.codigo ?? '').trim().toUpperCase();
+  const c = codigoDePlantilla(serie.codigo);
   if (c === 'A') return !ctx.espanola ? 'estandar' : ctx.repercuteIeepnr ? 'ieepnr' : 'sinIeepnr';
   if (c === 'B') return !ctx.espanola ? 'estandar' : ctx.vendeCeramica === true ? 'ceramica' : 'sinCeramica';
   if (c === 'C') return 'serieC';
