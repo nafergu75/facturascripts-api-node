@@ -93,7 +93,7 @@ Comprueba que no queda ninguna empresa ni dato de ninguna empresa, que solo qued
 
 Tiene sentido justo después del borrado. Cuando des de alta empresas, dirá que no cuadra, y es normal.
 
-Para comprobarlo a mano: entra en la app con tu usuario. Tiene que salir Administración y ninguna empresa. Da de alta una empresa y emite su primera factura: será la **A-1**. La primera rectificativa será la **R-1** y la primera proforma la **P-1**.
+Para comprobarlo a mano: entra en la app con tu usuario. Tiene que salir Administración y ninguna empresa. Da de alta una empresa y emite su primera factura: será la **A-1**. La primera rectificativa será la **R-1** y la primera proforma la **PC-1**. Si en Configuración > Facturación marcas «Vendo cerámica y materiales de construcción», aparecen la serie B y la PB (proformas de cerámica); si marcas «Repercuto el IEEPNR», la PA (proformas de envases). Todas empiezan en 1.
 
 ## Si algo sale mal
 

@@ -552,10 +552,11 @@ export async function comprobar(ctx: Contexto, manifiesto?: Manifiesto | null): 
   const series = tablas.some((t) => t.nombre === 'InvoiceSeries') ? await contar(db, 'InvoiceSeries') : 0;
   if (!series) {
     lineas.push(
-      'Series de facturación: no queda ninguna. Cada empresa nueva crea las suyas (A, C, R y P) al primer uso, empezando',
-      'en 0, así que su primera factura será la A-1, la primera rectificativa la R-1 y la primera proforma la P-1.',
-      'La serie B (cerámica) se crea cuando la empresa marca «Vendo cerámica y materiales de construcción» en',
-      'Configuración > Facturación, también desde 0: su primera factura será la B-1.',
+      'Series de facturación: no queda ninguna. Cada empresa nueva crea las suyas al primer uso (A y C de facturas,',
+      'R de rectificativas y PC de proformas), empezando en 0, así que su primera factura será la A-1, la primera',
+      'rectificativa la R-1 y la primera proforma la PC-1. Al marcar «Vendo cerámica y materiales de construcción» en',
+      'Configuración > Facturación se crean la B y la PB, y al marcar «Repercuto el IEEPNR», la PA, también desde 0',
+      '(B-1, PB-1 y PA-1).',
     );
   }
 
