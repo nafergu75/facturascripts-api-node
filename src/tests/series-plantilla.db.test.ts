@@ -3,9 +3,10 @@
  *
  *  - Automatica por el codigo: la serie A de una empresa espanola que
  *    repercute el IEEPNR usa la plantilla A; la B, la B (ceramica); la C, la C
- *    (servicios); R, P y RT, la estandar. En una espanola que no repercute el
- *    IEEPNR, la A sigue con la estandar. En una de EE. UU., la A y la B pasan a
- *    la estandar (son solo para Espana) y la C sigue con la C.
+ *    (servicios); las proformas PA, PB y PC, como la A, la B y la C; R, P y RT,
+ *    la estandar. En una espanola que no repercute el IEEPNR, la A sigue con la
+ *    estandar. En una de EE. UU., la A y la B pasan a la estandar (son solo
+ *    para Espana) y la C sigue con la C.
  *  - Serie C: se crea sola en todas las empresas (las de antes y las nuevas),
  *    activa, sin ser la predeterminada y con su propia numeracion.
  *  - GET /series/plantillas: el catalogo, con la A y la B no disponibles fuera
@@ -71,8 +72,9 @@ beforeAll(async () => {
     await prisma.company.create({ data: { id, name, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
   }
   await prisma.legalConfig.create({ data: { companyId: US, denominacion: 'Series Template Inc', nif: '12-3456789', pais: 'US', monedaCuenta: 'USD' } });
-  // Vende ceramica: al guardarlo se crean las series de siempre (A, R y P), la C y la B (activa,
-  // no predeterminada y sin plantilla elegida). La semilla solo crea la A en un tipo sin series.
+  // Vende ceramica y repercute el IEEPNR: al guardarlo se crean las series de siempre (A, R y PC),
+  // la C, la B y la PB (activas, no predeterminadas y sin plantilla elegida) y la PA. La semilla
+  // solo crea la A y la PC en un tipo sin series.
   await guardarAjustesFacturacion(ES, 'u-test', { ieepnrRepercute: true, vendeCeramica: true });
   await listarSeries(ES);
   await listarSeries(US);
@@ -86,7 +88,7 @@ beforeAll(async () => {
 });
 
 describe('plantilla automatica', () => {
-  it('empresa espanola que repercute el IEEPNR y vende ceramica: la A usa la A, la B la B y la C la C; R, P y RT, la estandar', async () => {
+  it('empresa espanola que repercute el IEEPNR y vende ceramica: la A y la PA usan la A, la B y la PB la B y la C y la PC la C; R y RT, la estandar', async () => {
     const series = await listar();
     // La B se creo sola al marcar «Vendo ceramica», detras de la A (que sigue siendo la predeterminada).
     expect(series.find((s) => s.codigo === 'B')).toMatchObject({ tipoDocumento: 'FACTURA', activa: true, porDefecto: false, descripcion: 'Cerámica y materiales de construcción' });
@@ -97,9 +99,12 @@ describe('plantilla automatica', () => {
       B: ['B', null],
       C: ['C', null],
       R: ['default', null],
-      P: ['default', null],
+      PA: ['A', null],
+      PB: ['B', null],
+      PC: ['C', null],
       RT: ['default', null],
     });
+    expect(series.some((s) => s.codigo === 'P')).toBe(false);
   });
 
   it('empresa de EE. UU.: la A y la B quedan en la estandar; la C sigue con la C', async () => {
@@ -141,14 +146,18 @@ describe('plantilla automatica', () => {
 
   it('el filtro por tipo tambien la trae', async () => {
     const res = await request(app).get(`/companies/${ES}/series?tipoDocumento=PROFORMA`);
-    expect(res.body.data[0]).toMatchObject({ codigo: 'P', plantilla: 'default', plantillaElegida: null });
+    expect(res.body.data.map((s: SerieResp) => [s.codigo, s.plantilla, s.plantillaElegida, s.porDefecto])).toEqual([
+      ['PA', 'A', null, false],
+      ['PB', 'B', null, false],
+      ['PC', 'C', null, true],
+    ]);
   });
 });
 
 describe('serie C', () => {
-  it('una empresa nueva tiene A (predeterminada), C, R y P; la C de facturas, activa, sin ser la predeterminada', async () => {
+  it('una empresa nueva tiene A (predeterminada), C, R y PC (y la PA, que llego al marcar el IEEPNR); la C de facturas, activa, sin ser la predeterminada', async () => {
     const series = await listar(ES_SIN);
-    expect(series.map((s) => s.codigo).sort()).toEqual(['A', 'C', 'P', 'R']);
+    expect(series.map((s) => s.codigo).sort()).toEqual(['A', 'C', 'PA', 'PC', 'R']);
     expect(series.find((s) => s.codigo === 'A')).toMatchObject({ tipoDocumento: 'FACTURA', porDefecto: true, activa: true });
     expect(series.find((s) => s.codigo === 'C')).toMatchObject({
       tipoDocumento: 'FACTURA',
@@ -166,10 +175,13 @@ describe('serie C', () => {
     const series = await listar(VIEJA);
     expect(series.find((s) => s.codigo === 'C')).toMatchObject({ tipoDocumento: 'FACTURA', porDefecto: false, activa: true, numeroSiguiente: 1 });
     expect(series.find((s) => s.codigo === 'A')).toMatchObject({ porDefecto: true, numeroSiguiente: 8 });
+    // Tambien la PC; su P (con numero inicial puesto pero sin proformas) sigue activa y deja de ser la predeterminada.
+    expect(series.find((s) => s.codigo === 'PC')).toMatchObject({ tipoDocumento: 'PROFORMA', porDefecto: true, activa: true, plantilla: 'C', numeroSiguiente: 1 });
+    expect(series.find((s) => s.codigo === 'P')).toMatchObject({ tipoDocumento: 'PROFORMA', porDefecto: false, activa: true, numeroSiguiente: 8 });
     // Idempotente: no se crea otra ni cambia nada al volver a listar.
     await listar(VIEJA);
     expect(await prisma.invoiceSeries.count({ where: { companyId: VIEJA, codigo: 'C' } })).toBe(1);
-    expect(await prisma.invoiceSeries.count({ where: { companyId: VIEJA } })).toBe(4);
+    expect(await prisma.invoiceSeries.count({ where: { companyId: VIEJA } })).toBe(5);
   });
 
   it('si el codigo C ya es otra serie (aqui, de proformas), no se crea ni se toca', async () => {
@@ -204,16 +216,16 @@ describe('GET /series/plantillas', () => {
       disenada: true,
       disponible: true,
       automaticaSerieA: false,
-      seriesAutomaticas: ['B'],
+      seriesAutomaticas: ['B', 'PB'],
     });
-    expect(es[1]).toMatchObject({ id: 'A', envases: true, ceramica: false, descuento: false, disponible: true, automaticaSerieA: true, seriesAutomaticas: ['A'] });
+    expect(es[1]).toMatchObject({ id: 'A', envases: true, ceramica: false, descuento: false, disponible: true, automaticaSerieA: true, seriesAutomaticas: ['A', 'PA'] });
     const us = (await request(app).get(`/companies/${US}/series/plantillas`)).body.data;
     expect(us.map((p: Item) => [p.id, p.disponible])).toEqual([['default', true], ['A', false], ['B', false], ['C', true]]);
-    expect(us.map((p: Item) => [p.id, p.seriesAutomaticas])).toEqual([['default', ['A', 'B']], ['A', []], ['B', []], ['C', ['C']]]);
+    expect(us.map((p: Item) => [p.id, p.seriesAutomaticas])).toEqual([['default', ['A', 'B', 'PA', 'PB']], ['A', []], ['B', []], ['C', ['C', 'PC']]]);
     // La automatica de la serie A: la A si se repercute el IEEPNR; la de la B, la B si se vende ceramica; si no, la estandar.
     const sin = (await request(app).get(`/companies/${ES_SIN}/series/plantillas`)).body.data;
     expect(sin.filter((p: Item) => p.automaticaSerieA).map((p: Item) => p.id)).toEqual(['default']);
-    expect(sin.map((p: Item) => [p.id, p.seriesAutomaticas])).toEqual([['default', ['A', 'B']], ['A', []], ['B', []], ['C', ['C']]]);
+    expect(sin.map((p: Item) => [p.id, p.seriesAutomaticas])).toEqual([['default', ['A', 'B', 'PA', 'PB']], ['A', []], ['B', []], ['C', ['C', 'PC']]]);
   });
 
   it('la ven el contable, el comercial y el de solo lectura', async () => {
@@ -343,8 +355,8 @@ describe('serieCompatible', () => {
     });
     await request(app).put(`/companies/${ES}/series/${b.id}`).send({ plantilla: null });
     await request(app).put(`/companies/${ES}/series/${b2.id}`).send({ plantilla: 'B' });
-    // Proformas: la P es estandar.
-    await expect(serieCompatible(ES, 'PROFORMA', 'P', 'ceramica')).rejects.toMatchObject({ details: { codigo: 'SIN_SERIE_CERAMICA' } });
+    // Proformas: la PC es la C; con ceramica, la PB.
+    expect(await serieCompatible(ES, 'PROFORMA', 'PC', 'ceramica')).toBe('PB');
   });
 
   it('con descuento: una serie cuya plantilla lo admita (ni la A ni la B); si no hay, 400', async () => {
@@ -362,8 +374,13 @@ describe('serieCompatible', () => {
     });
     await request(app).put(`/companies/${ES}/series/${c.id}`).send({ plantilla: null });
     await request(app).put(`/companies/${ES}/series/${obs.id}`).send({ plantilla: null });
-    // Proformas: la P es estandar.
-    expect(await serieCompatible(ES, 'PROFORMA', 'P', 'descuento')).toBe('P');
-    await expect(serieCompatible(ES, 'PROFORMA', 'P', 'envases')).rejects.toMatchObject({ details: { codigo: 'SIN_SERIE_ENVASES' } });
+    // Proformas: la PC (la C) admite el descuento; con envases, la PA.
+    expect(await serieCompatible(ES, 'PROFORMA', 'PC', 'descuento')).toBe('PC');
+    expect(await serieCompatible(ES, 'PROFORMA', 'PC', 'envases')).toBe('PA');
+    // Sin ninguna serie de proformas con la A, 400.
+    const pa = (await listar()).find((s) => s.codigo === 'PA')!;
+    await request(app).put(`/companies/${ES}/series/${pa.id}`).send({ activa: false });
+    await expect(serieCompatible(ES, 'PROFORMA', 'PC', 'envases')).rejects.toMatchObject({ details: { codigo: 'SIN_SERIE_ENVASES' } });
+    await request(app).put(`/companies/${ES}/series/${pa.id}`).send({ activa: true });
   });
 });
