@@ -3,7 +3,7 @@
  * (Configuración > Facturación), sobre BD real.
  *
  *  - Empresa española nueva que marca la casilla antes de nada: se crean A
- *    (predeterminada), R, P y C, y la B detrás: de facturas, activa, no
+ *    (predeterminada), R, PC y C, y la B y la PB detrás: la B de facturas, activa, no
  *    predeterminada, sin plantilla elegida (usa sola la B) y con su numeración.
  *  - Idempotente: guardar otra vez no crea otra; dos guardados a la vez, una B.
  *  - Desmarcar no borra ni desactiva la B: pasa a la estándar y dice por qué.
@@ -74,12 +74,22 @@ beforeAll(async () => {
 });
 
 describe('marcar «Vendo cerámica» crea la serie B', () => {
-  it('empresa nueva que lo marca antes de nada: A (predeterminada), R, P y C, y la B detrás, con su plantilla y su numeración', async () => {
+  it('empresa nueva que lo marca antes de nada: A (predeterminada), R, PC y C, y la B y la PB detrás, con su plantilla y su numeración', async () => {
     const res = await guardar(NUEVA, { vendeCeramica: true });
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ vendeCeramica: true, serieCeramica: { codigo: 'B', estado: 'creada', aviso: null } });
     const series = await listar(NUEVA);
-    expect(series.map((s) => s.codigo).sort()).toEqual(['A', 'B', 'C', 'P', 'R']);
+    expect(series.map((s) => s.codigo).sort()).toEqual(['A', 'B', 'C', 'PB', 'PC', 'R']);
+    expect(series.find((s) => s.codigo === 'PB')).toMatchObject({
+      tipoDocumento: 'PROFORMA',
+      descripcion: 'Proformas de cerámica',
+      activa: true,
+      porDefecto: false,
+      plantilla: 'B',
+      plantillaElegida: null,
+      motivoPlantilla: 'ceramica',
+      numeroSiguiente: 1,
+    });
     expect(series.find((s) => s.codigo === 'A')).toMatchObject({ tipoDocumento: 'FACTURA', porDefecto: true, activa: true });
     expect(series.find((s) => s.codigo === 'B')).toMatchObject({
       tipoDocumento: 'FACTURA',
@@ -91,8 +101,9 @@ describe('marcar «Vendo cerámica» crea la serie B', () => {
       motivoPlantilla: 'ceramica',
       numeroSiguiente: 1,
     });
-    // Solo una predeterminada de facturas: la A.
+    // Solo una predeterminada de facturas, la A, y una de proformas, la PC.
     expect(series.filter((s) => s.tipoDocumento === 'FACTURA' && s.porDefecto).map((s) => s.codigo)).toEqual(['A']);
+    expect(series.filter((s) => s.tipoDocumento === 'PROFORMA' && s.porDefecto).map((s) => s.codigo)).toEqual(['PC']);
   });
 
   it('idempotente: guardar otra vez (con la casilla ya marcada) no crea otra y dice «activa»; el GET dice lo mismo', async () => {
@@ -184,7 +195,8 @@ describe('marcar «Vendo cerámica» crea la serie B', () => {
       expect(r.body.data.serieCeramica.aviso).toBeNull();
     }
     expect(await filasB(CARRERA)).toHaveLength(1);
-    expect(await prisma.invoiceSeries.count({ where: { companyId: CARRERA, codigo: 'A' } })).toBe(1);
+    for (const codigo of ['A', 'PB', 'PC']) expect([codigo, await prisma.invoiceSeries.count({ where: { companyId: CARRERA, codigo } })]).toEqual([codigo, 1]);
+    expect(await prisma.invoiceSeries.count({ where: { companyId: CARRERA, tipoDocumento: 'PROFORMA', porDefecto: true } })).toBe(1);
   });
 });
 
@@ -198,16 +210,16 @@ describe('motivo de la plantilla y facturas de la A y de la C', () => {
     cliente = (await prisma.customer.create({ data: { companyId: FACTURAS, nombreFiscal: 'Cliente Series SL', nifCif: 'B12000000' } })).id;
   });
 
-  it('sin casillas: la A y la B (si existe) en la estándar por la casilla; la C, la C por su código; R y P, la estándar', async () => {
+  it('sin casillas: la A y la B (si existe) en la estándar por la casilla; la C y la PC, la C por su código; R, la estándar', async () => {
     const series = await listar(FACTURAS);
     const motivo = Object.fromEntries(series.map((s) => [s.codigo, [s.plantilla, s.motivoPlantilla]]));
-    expect(motivo).toEqual({ A: ['default', 'sinIeepnr'], C: ['C', 'serieC'], P: ['default', 'estandar'], R: ['default', 'estandar'] });
+    expect(motivo).toEqual({ A: ['default', 'sinIeepnr'], C: ['C', 'serieC'], PC: ['C', 'serieC'], R: ['default', 'estandar'] });
   });
 
   it('con el IEEPNR y la cerámica marcados, una factura de la A sigue con la A y otra de la C con la C, cada una con su numeración', async () => {
     await guardar(FACTURAS, { ieepnrRepercute: true, vendeCeramica: true });
     const motivo = Object.fromEntries((await listar(FACTURAS)).map((s) => [s.codigo, [s.plantilla, s.motivoPlantilla]]));
-    expect(motivo).toMatchObject({ A: ['A', 'ieepnr'], B: ['B', 'ceramica'], C: ['C', 'serieC'] });
+    expect(motivo).toMatchObject({ A: ['A', 'ieepnr'], B: ['B', 'ceramica'], C: ['C', 'serieC'], PA: ['A', 'ieepnr'], PB: ['B', 'ceramica'], PC: ['C', 'serieC'] });
     const a = await incomeInvoicesService.crearIngreso({ companyId: FACTURAS, customer: { id: cliente }, serie: 'A', fechaEmision: '2026-10-01', lineas: [linea] });
     const c = await incomeInvoicesService.crearIngreso({ companyId: FACTURAS, customer: { id: cliente }, serie: 'C', fechaEmision: '2026-10-01', lineas: [linea] });
     expect([a.numeroCompleto, a.plantillaId]).toEqual(['A-1', 'A']);
