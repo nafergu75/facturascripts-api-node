@@ -476,9 +476,10 @@ export async function buscarSeriePorCodigo(companyId: string, codigo: string): P
 
 /**
  * Lo que un documento copiado necesita de la plantilla de su serie: 'envases'
- * (lleva packs, kg o IEEPNR: la A), 'ceramica' (lleva palets, cajas, m2,
- * piezas, obra o pesos: la B) o 'descuento' (lleva descuento por linea: una
- * que lo admita, porque la A y la B no).
+ * (lleva packs, kg, IEEPNR, texto adicional o peso bruto: la A), 'ceramica'
+ * (lleva palets, cajas, m2, piezas, formato, calidad, unidad del precio, obra
+ * o pesos: la B) o 'descuento' (lleva descuento por linea: una que lo admita,
+ * porque la A y la B no).
  */
 export type NecesidadPlantilla = 'envases' | 'ceramica' | 'descuento';
 
@@ -503,13 +504,13 @@ export async function serieCompatible(
   const [doc, plural] = tipo === 'PROFORMA' ? ['proforma', 'proformas'] : ['factura', 'facturas'];
   if (necesita === 'envases') {
     throw badRequest(
-      `Esta ${doc} lleva packs, kg de plástico o IEEPNR y ninguna serie de ${plural} activa usa la plantilla A. Elige la plantilla A en una serie (Configuración > Series) o quita esos datos.`,
+      `Esta ${doc} lleva datos de la plantilla A (packs, kg de plástico, IEEPNR, texto adicional o peso bruto) y ninguna serie de ${plural} activa usa la plantilla A. Elige la plantilla A en una serie (Configuración > Series) o quita esos datos.`,
       { codigo: 'SIN_SERIE_ENVASES', campo: 'serie' },
     );
   }
   if (necesita === 'ceramica') {
     throw badRequest(
-      `Esta ${doc} lleva palets, cajas, m², piezas, obra o pesos y ninguna serie de ${plural} activa usa la plantilla B. Elige la plantilla B en una serie (Configuración > Series) o quita esos datos.`,
+      `Esta ${doc} lleva datos de la plantilla B (como palets, cajas, m², piezas, obra o pesos) y ninguna serie de ${plural} activa usa la plantilla B. Elige la plantilla B en una serie (Configuración > Series) o quita esos datos.`,
       { codigo: 'SIN_SERIE_CERAMICA', campo: 'serie' },
     );
   }
@@ -599,9 +600,9 @@ export async function serieFacturaParaProforma(
       : `Elige la ${NOMBRE_PLANTILLA[necesaria]} en la serie ${destino} (Configuración > Series)`;
   const texto =
     necesita === 'envases'
-      ? `${doc} lleva packs, kg de plástico o IEEPNR, y la serie ${destino} de facturas no usa la plantilla A. ${arreglo} y vuelve a pasar la proforma a factura.`
+      ? `${doc} lleva datos de la plantilla A (packs, kg de plástico, IEEPNR, texto adicional o peso bruto), y la serie ${destino} de facturas no usa la plantilla A. ${arreglo} y vuelve a pasar la proforma a factura.`
       : necesita === 'ceramica'
-        ? `${doc} lleva palets, cajas, m², piezas, obra o pesos, y la serie ${destino} de facturas no usa la plantilla B. ${arreglo} y vuelve a pasar la proforma a factura.`
+        ? `${doc} lleva datos de la plantilla B (como palets, cajas, m², piezas, obra o pesos), y la serie ${destino} de facturas no usa la plantilla B. ${arreglo} y vuelve a pasar la proforma a factura.`
         : `${doc} lleva descuento por línea, y la serie ${destino} de facturas usa la ${NOMBRE_PLANTILLA[s.plantilla] ?? s.plantilla}, que no lo admite. ` +
           `Elige otra plantilla en la serie ${destino} (Configuración > Series) o quita el descuento de la proforma, y vuelve a pasarla a factura.`;
   throw badRequest(texto, { codigo: SIN_PLANTILLA_DESTINO[necesita], campo: 'serie', serieDestino: destino });
