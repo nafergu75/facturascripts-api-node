@@ -828,8 +828,8 @@ export async function renderizarFactura(f: DatosFacturaPdf): Promise<Buffer> {
   const tipoOp = tipoDelDocumento(f);
   const cliente = { pais: f.cliente.pais, nifCif: f.cliente.nifCif, cp: f.cliente.cp };
 
-  // La proforma es el mismo documento con su numero P-n, sin marca de agua y
-  // con una nota de que no es una factura.
+  // La proforma es el mismo documento con su numero (PA-n, PB-n o PC-n, con el
+  // dibujo de su plantilla), sin marca de agua y con una nota de que no es una factura.
   const esProforma = f.estadoDocumento === 'PROFORMA';
   const esBorrador = !esProforma && f.estadoDocumento !== 'FINAL';
   const esRegistro = !esProforma && !esBorrador && f.registroLector === true;

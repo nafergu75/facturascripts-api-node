@@ -9,7 +9,7 @@ const router = Router({ mergeParams: true });
 /**
  * Crear factura de ingreso completa (cliente+líneas+totales).
  * POST /api/invoices/income
- * Con { proforma: true } crea una factura proforma (serie P, sin efectos fiscales).
+ * Con { proforma: true } crea una factura proforma (serie PA, PB o PC, o la predeterminada de proformas; sin efectos fiscales).
  */
 router.post('/', authorize('ventas:write'), exigirPlanAnterior, incomeInvoicesController.crearIngreso);
 
