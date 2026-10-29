@@ -9,6 +9,7 @@ import {
   problemaSerieAeat,
   resolverCodSerieFactura,
   serieCompatible,
+  serieFacturaParaProforma,
   type NecesidadPlantilla,
 } from './series.service';
 import {
@@ -98,11 +99,13 @@ import {
  *
  * Aparte va `estado`, que es el estado de COBRO (PENDING, PAID, OVERDUE...).
  *
- * Facturas PROFORMA: mismo documento, pero NO es una factura. Se numeran en su
- * serie propia (P-1, P-2...) al crearlas y no cuentan para impuestos, informes,
- * contabilidad, cobros ni archivo. Su `estado` es PENDIENTE, ACEPTADA o
- * RECHAZADA. Si el cliente la acepta, "Pasar a factura" crea un borrador de
- * factura enlazado (proformaId) y la proforma queda ACEPTADA.
+ * Facturas PROFORMA: mismo documento, pero NO es una factura. Se numeran en
+ * sus series propias al crearlas (PA-1 envases, PB-1 ceramica, PC-1 servicios,
+ * cada una con la plantilla de la A, la B o la C; la P-1 en las empresas de
+ * antes) y no cuentan para impuestos, informes, contabilidad, cobros ni
+ * archivo. Su `estado` es PENDIENTE, ACEPTADA o RECHAZADA. Si el cliente la
+ * acepta, "Pasar a factura" crea un borrador de factura enlazado (proformaId;
+ * PA en la serie A, PB en la B y PC en la C) y la proforma queda ACEPTADA.
  *
  * DIVISAS: los importes de siempre (baseTotal..., baseLine...) van SIEMPRE en
  * la moneda de cuenta de la empresa; las columnas *Doc, en la moneda de la
@@ -189,7 +192,7 @@ export interface CrearFacturaIngresoDTO {
   observaciones?: string;
   /** true: se guarda como borrador, sin numero. Por defecto se emite (final). */
   borrador?: boolean;
-  /** true: factura proforma (serie P, numero al crearla, sin efectos fiscales). */
+  /** true: factura proforma (serie PA, PB o PC, o la predeterminada de proformas; numero al crearla, sin efectos fiscales). */
   proforma?: boolean;
   tipoFactura?: TipoFactura;
   /** Transferencia bancaria, giro (recibo domiciliado) o contado. Defecto: el de Configuración > Facturación. */
@@ -1995,7 +1998,7 @@ async function prepararAlta(
   // factura rechazada por sus envases no deja nada creado. La plantilla la fija
   // el servidor, nunca el cuerpo: del lector, la estandar; una rectificativa de
   // una factura de la app, la de la original (y su IEEPNR: si lo repercutio y a
-  // que tipo); el resto, la de su serie (la proforma, la de la serie P).
+  // que tipo); el resto, la de su serie (la proforma, la de su serie PA, PB o PC).
   const deOriginal = original ? envasesDeOriginal(original) : null;
   const plantilla: PlantillaVentaId =
     origen === 'lector' ? 'default' : deOriginal ? deOriginal.plantilla : await plantillaDelAlta(dto.companyId, dto, { esRectificativa, tipoFactura });
@@ -2640,7 +2643,9 @@ export const incomeInvoicesService = {
 
   /**
    * "Pasar a factura" una proforma que el cliente acepta: crea un BORRADOR de
-   * factura en la serie de facturas por defecto, con el cliente, las lineas, la
+   * factura en su serie de facturas (PA en la A, PB en la B y PC en la C; las
+   * demas, en la de facturas por defecto), con el cliente, las lineas (con sus
+   * packs, kg, IEEPNR, palets, cajas, m2, piezas...), la obra, los pesos, la
    * forma de pago, las observaciones, la moneda y el tipo de operacion de la
    * proforma, enlazado a ella (proformaId). El tipo de cambio NO se hereda: se
    * pide el de hoy. La proforma queda ACEPTADA. Una proforma solo se pasa una vez.
@@ -2654,14 +2659,14 @@ export const incomeInvoicesService = {
     if (p.lineas.length === 0) throw badRequest('La proforma no tiene líneas.');
 
     const perfil = await perfilEmpresa(companyId);
-    // A la serie de facturas por defecto si su plantilla admite lo que trae la
-    // proforma; si no, a la primera que lo admita (serieCompatible): con envases
-    // (packs, kg, texto o peso bruto), una con la A; con descuento por linea, una
-    // sin la A. Si no hay, 400 SIN_SERIE_ENVASES o SIN_SERIE_DESCUENTO. La
-    // plantilla es la de esa serie (no la de la proforma).
-    const porDefecto = await resolverCodSerieFactura(companyId, {});
-    const necesita = necesidadPlantilla(p);
-    const serie = necesita ? await serieCompatible(companyId, 'FACTURA', porDefecto, necesita) : porDefecto;
+    // PA a la serie A, PB a la B y PC a la C, sin buscar otra; si esa serie
+    // falta, esta desactivada o su plantilla no admite lo que trae la proforma,
+    // 400 SIN_SERIE_ENVASES, SIN_SERIE_CERAMICA, SIN_SERIE_SERVICIOS o
+    // SIN_SERIE_DESCUENTO con serieDestino. Las demas (la P de las empresas de
+    // antes), a la de facturas por defecto si su plantilla lo admite; si no, a
+    // la primera que lo admita (serieFacturaParaProforma). La plantilla es la de
+    // esa serie (no la de la proforma).
+    const serie = await serieFacturaParaProforma(companyId, p, necesidadPlantilla(p));
     const plantilla = await plantillaDeSerie(companyId, serie);
     const hoy = hoyISO();
     const tipoFactura = p.tipoFactura.startsWith('R') ? 'F1' : p.tipoFactura;
