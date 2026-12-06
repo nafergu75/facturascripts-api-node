@@ -1,7 +1,7 @@
 /**
  * Lectura de las respuestas de la AEAT a los servicios de VERI*FACTU y
  * clasificacion del resultado de una llamada (spec verifactu, 6.5; plan F2,
- * 4.4 y 7.3). Funciones puras.
+ * 4.4 y 7.3; plan F3, B1). Funciones puras.
  *
  * - Se lee con fast-xml-parser sin prefijos (removeNSPrefix), sin convertir
  *   los valores (parseTagValue: false) y sin entidades (processEntities: false).
@@ -11,7 +11,8 @@
  *   consulta no lo cumple. Se admiten «Correcto»/«Correcta» y
  *   «Anulado»/«Anulada».
  *
- * La lectura del alta (RespuestaRegFactuSistemaFacturacion) llega en la fase F3.
+ * Dos usos: «Probar conexión» (leerRespuestaConsulta y clasificar) y el envio
+ * de registros (leerRespuestaRegFactu y clasificarEnvio, fase F3).
  */
 import { XMLParser } from 'fast-xml-parser';
 import type { EntornoVerifactu } from './cadena';
@@ -73,13 +74,13 @@ function sinEntidades(s: string): string {
 }
 const safeCodePoint = (n: number) => (Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '');
 
-/** Texto de la AEAT para enseñarlo: sin etiquetas, con espacios simples y como mucho 300 caracteres. */
-export function limpiarTextoAeat(t: string | null | undefined): string {
+/** Texto de la AEAT para enseñarlo: sin etiquetas, con espacios simples y como mucho `max` caracteres (300). */
+export function limpiarTextoAeat(t: string | null | undefined, max = 300): string {
   const s = sinEntidades(String(t ?? '').replace(/<[^>]*>/g, ' '))
     .replace(/[\x00-\x1F\x7F]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return Array.from(s).slice(0, 300).join('');
+  return Array.from(s).slice(0, max).join('');
 }
 
 export interface FaultAeat {
@@ -137,6 +138,157 @@ export function leerRespuestaConsulta(xml: string): RespuestaConsulta | null {
     return estadoRegistro(texto(e));
   });
   return { resultado, paginacion: pag === 'S' || pag === 'N' ? pag : null, registros: filas.length, estados };
+}
+
+// ---------- Respuesta al envio de registros (RespuestaSuministro.xsd) ----------
+
+/** EstadoEnvio del envio entero (EstadoEnvioType). */
+export type EstadoEnvioAeat = 'Correcto' | 'ParcialmenteCorrecto' | 'Incorrecto';
+/** EstadoRegistro de una linea (EstadoRegistroType). */
+export type EstadoLineaAeat = 'Correcto' | 'AceptadoConErrores' | 'Incorrecto';
+/** EstadoRegistroDuplicado (EstadoRegistroSFType). */
+export type EstadoDuplicadoAeat = 'Correcta' | 'AceptadaConErrores' | 'Anulada';
+
+/** Tope de DescripcionErrorRegistro de una linea (TextMax1500Type). */
+export const MAX_DESCRIPCION_LINEA = 1500;
+/** Tope de DescripcionErrorRegistro de RegistroDuplicado (TextMax500Type). */
+export const MAX_DESCRIPCION_DUPLICADO = 500;
+
+/** RegistroDuplicado: lo que la AEAT ya tenia de ese registro (solo con el rechazo por duplicado). */
+export interface DuplicadoAeat {
+  /** IdPeticionRegistroDuplicado. */
+  idPeticion: string | null;
+  estado: EstadoDuplicadoAeat;
+  codigo: number | null;
+  descripcion: string | null;
+}
+
+/** Una RespuestaLinea. Los textos de IDFactura y RefExterna, tal cual (sin entidades), para casarlos con el registro. */
+export interface LineaRespuestaAlta {
+  idEmisor: string;
+  numSerie: string;
+  /** dd-mm-aaaa */
+  fechaExpedicion: string;
+  tipoOperacion: 'Alta' | 'Anulacion';
+  /** Operacion/Subsanacion = S (si no viene, N). */
+  subsanacion: boolean;
+  /** Operacion/RechazoPrevio tal cual; null si no viene. */
+  rechazoPrevio: 'N' | 'S' | 'X' | null;
+  /** Operacion/SinRegistroPrevio = S (si no viene, N). */
+  sinRegistroPrevio: boolean;
+  /** RefExterna (IncomeInvoice.id): solo para comprobar. */
+  refExterna: string | null;
+  estado: EstadoLineaAeat;
+  /** CodigoErrorRegistro. */
+  codigo: number | null;
+  /** DescripcionErrorRegistro, limpia y como mucho 1500 caracteres. */
+  descripcion: string | null;
+  duplicado: DuplicadoAeat | null;
+}
+
+/** RespuestaRegFactuSistemaFacturacion. */
+export interface RespuestaRegFactu {
+  /** Solo si la AEAT no rechaza el envio entero. */
+  csv: string | null;
+  estadoEnvio: EstadoEnvioAeat;
+  /** TiempoEsperaEnvio en segundos; null si no viene o no es un numero. */
+  tiempoEsperaSeg: number | null;
+  /** DatosPresentacion/TimestampPresentacion, tal cual. */
+  timestampPresentacion: string | null;
+  lineas: LineaRespuestaAlta[];
+  /**
+   * Lineas que no se entienden (sin IDFactura, operacion o estado conocidos) y
+   * se dejan fuera: su registro se queda sin linea y se reenvia, y la AEAT
+   * contestara con el duplicado 3000 si ya lo tenia.
+   */
+  descartadas: number;
+}
+
+/** Texto de un dato (IDFactura, CSV...): sin entidades y sin espacios a los lados; null si no hay. */
+function dato(v: unknown): string | null {
+  const t = texto(v);
+  if (t === null) return null;
+  const s = sinEntidades(t).trim();
+  return s || null;
+}
+
+/** Entero de la AEAT (ErrorDetalleType); null si no es un numero. */
+function entero(v: unknown): number | null {
+  const t = texto(v)?.trim() ?? '';
+  return /^\d{1,9}$/.test(t) ? Number(t) : null;
+}
+
+function descripcionAeat(v: unknown, max: number): string | null {
+  const t = texto(v);
+  return t === null ? null : limpiarTextoAeat(t, max) || null;
+}
+
+const siNo = (v: unknown) => texto(v)?.trim() === 'S';
+
+function leerDuplicado(d: unknown): DuplicadoAeat | null {
+  if (!esNodo(d)) return null;
+  const e = estadoRegistro(texto(d.EstadoRegistroDuplicado));
+  const estado: EstadoDuplicadoAeat | null =
+    e === 'Correcto' ? 'Correcta' : e === 'AceptadoConErrores' ? 'AceptadaConErrores' : e === 'Anulado' ? 'Anulada' : null;
+  if (!estado) return null;
+  return {
+    idPeticion: dato(d.IdPeticionRegistroDuplicado),
+    estado,
+    codigo: entero(d.CodigoErrorRegistro),
+    descripcion: descripcionAeat(d.DescripcionErrorRegistro, MAX_DESCRIPCION_DUPLICADO),
+  };
+}
+
+function leerLinea(l: unknown): LineaRespuestaAlta | null {
+  if (!esNodo(l) || !esNodo(l.IDFactura) || !esNodo(l.Operacion)) return null;
+  const idEmisor = dato(l.IDFactura.IDEmisorFactura);
+  const numSerie = dato(l.IDFactura.NumSerieFactura);
+  const fechaExpedicion = dato(l.IDFactura.FechaExpedicionFactura);
+  const tipoOperacion = texto(l.Operacion.TipoOperacion)?.trim();
+  const estado = estadoRegistro(texto(l.EstadoRegistro));
+  if (!idEmisor || !numSerie || !fechaExpedicion) return null;
+  if (tipoOperacion !== 'Alta' && tipoOperacion !== 'Anulacion') return null;
+  if (!estado || estado === 'Anulado') return null;
+  const rechazo = texto(l.Operacion.RechazoPrevio)?.trim();
+  return {
+    idEmisor,
+    numSerie,
+    fechaExpedicion,
+    tipoOperacion,
+    subsanacion: siNo(l.Operacion.Subsanacion),
+    rechazoPrevio: rechazo === 'N' || rechazo === 'S' || rechazo === 'X' ? rechazo : null,
+    sinRegistroPrevio: siNo(l.Operacion.SinRegistroPrevio),
+    refExterna: dato(l.RefExterna),
+    estado,
+    codigo: entero(l.CodigoErrorRegistro),
+    descripcion: descripcionAeat(l.DescripcionErrorRegistro, MAX_DESCRIPCION_LINEA),
+    duplicado: leerDuplicado(l.RegistroDuplicado),
+  };
+}
+
+/**
+ * La respuesta a RegFactuSistemaFacturacion (el envio de registros), o null si
+ * no es una (o no trae un EstadoEnvio valido). Las lineas que no se entienden
+ * se descartan una a una: el resto, y el CSV, se aprovechan.
+ */
+export function leerRespuestaRegFactu(xml: string): RespuestaRegFactu | null {
+  const doc = leerXml(xml);
+  if (!doc) return null;
+  const r = cuerpo(doc).RespuestaRegFactuSistemaFacturacion;
+  if (!esNodo(r)) return null;
+  const estadoEnvio = texto(r.EstadoEnvio)?.trim();
+  if (estadoEnvio !== 'Correcto' && estadoEnvio !== 'ParcialmenteCorrecto' && estadoEnvio !== 'Incorrecto') return null;
+  const filas: unknown[] = Array.isArray(r.RespuestaLinea) ? r.RespuestaLinea : [];
+  const lineas = filas.map(leerLinea).filter((l): l is LineaRespuestaAlta => l !== null);
+  const espera = texto(r.TiempoEsperaEnvio)?.trim() ?? '';
+  return {
+    csv: dato(r.CSV),
+    estadoEnvio,
+    tiempoEsperaSeg: /^\d{1,4}$/.test(espera) ? Number(espera) : null,
+    timestampPresentacion: esNodo(r.DatosPresentacion) ? dato(r.DatosPresentacion.TimestampPresentacion) : null,
+    lineas,
+    descartadas: filas.length - lineas.length,
+  };
 }
 
 // ---------- Clasificacion del resultado de «Probar conexión» ----------
@@ -302,4 +454,84 @@ function clasificarRespuesta(resp: RespuestaHttp, entorno: EntornoVerifactu): Re
 export function clasificar(entrada: { respuesta: RespuestaHttp } | { error: unknown }, entorno: EntornoVerifactu): ResultadoClasificado {
   if ('respuesta' in entrada) return clasificarRespuesta(entrada.respuesta, entorno);
   return clasificarError(entrada.error);
+}
+
+// ---------- Clasificacion del resultado de un envio de registros ----------
+
+/** Por que un envio se reintenta solo (el vocabulario de «Probar conexión»). */
+export type MotivoTemporal = Extract<
+  TipoResultadoConexion,
+  'RED' | 'TIEMPO_AGOTADO' | 'TLS_CORTADO' | 'CERTIFICADO_RECHAZADO' | 'SERVIDOR_NO_FIABLE' | 'ERROR_AEAT' | 'RESPUESTA_INESPERADA'
+>;
+
+const MOTIVOS_TEMPORALES: ReadonlySet<string> = new Set<MotivoTemporal>([
+  'RED',
+  'TIEMPO_AGOTADO',
+  'TLS_CORTADO',
+  'CERTIFICADO_RECHAZADO',
+  'SERVIDOR_NO_FIABLE',
+  'ERROR_AEAT',
+  'RESPUESTA_INESPERADA',
+]);
+
+/** Codigos de Fault que son un fallo del XML de la app (el grupo XML de GRUPOS_FAULT: 4102 esquema...). */
+const CODIGOS_FALLO_APP: ReadonlySet<number> = new Set(GRUPOS_FAULT.find((g) => g.tipo === 'XML')!.codigos);
+
+export type ResultadoEnvio =
+  /** Sin respuesta valida: los registros del lote pasan a ERROR_TEMPORAL y se reenvian. */
+  | { tipo: 'TEMPORAL'; motivo: MotivoTemporal; httpStatus?: number; faultCode?: string; codigo?: number | null; texto?: string }
+  /** Fault que no es de servidor: el lote se para hasta «Reintentar». */
+  | { tipo: 'BLOQUEADO'; codigo: number | null; texto: string; faultCode: string; falloApp: boolean; httpStatus: number }
+  /** La AEAT ha contestado al envio: cada linea dice que pasa con su registro. */
+  | { tipo: 'RESPUESTA'; respuesta: RespuestaRegFactu; httpStatus: number };
+
+const temporal = (motivo: MotivoTemporal, extra: { httpStatus?: number; faultCode?: string; codigo?: number | null; texto?: string } = {}): ResultadoEnvio => ({
+  tipo: 'TEMPORAL',
+  motivo,
+  ...extra,
+});
+
+/**
+ * Resultado de un envio de registros (RegFactuSistemaFacturacion) a partir de
+ * la respuesta HTTP o del error de la llamada (plan F3, B1; spec 6.5):
+ *
+ *  - TEMPORAL: error de red o de TLS, tiempo agotado, HTML, DTD, cuerpo que no
+ *    se entiende, Fault de servidor (Server o Server.*), HTTP 5xx sin una
+ *    respuesta valida, y tambien una respuesta valida con un HTTP que no es 2xx.
+ *  - BLOQUEADO: cualquier otro Fault (Client y los demas), con su codigo.
+ *    `falloApp` si el codigo es de formato (4102 esquema...): hay que arreglar
+ *    el XML de la app.
+ *  - RESPUESTA: RespuestaRegFactuSistemaFacturacion con HTTP 2xx.
+ */
+export function clasificarEnvio(entrada: { respuesta: RespuestaHttp } | { error: unknown }): ResultadoEnvio {
+  if (!('respuesta' in entrada)) {
+    const tipo = clasificarError(entrada.error).tipo;
+    return temporal(MOTIVOS_TEMPORALES.has(tipo) ? (tipo as MotivoTemporal) : 'RESPUESTA_INESPERADA');
+  }
+  const resp = entrada.respuesta;
+  const httpStatus = resp.status;
+  if (pareceHtml(resp)) {
+    if (httpStatus === 401 || httpStatus === 403) return temporal('CERTIFICADO_RECHAZADO', { httpStatus });
+    return temporal(httpStatus >= 500 ? 'ERROR_AEAT' : 'RESPUESTA_INESPERADA', { httpStatus });
+  }
+  const cuerpoTxt = resp.cuerpo ?? '';
+  if (traeDtd(cuerpoTxt)) return temporal('RESPUESTA_INESPERADA', { httpStatus });
+  const respuesta = leerRespuestaRegFactu(cuerpoTxt);
+  if (respuesta) {
+    if (httpStatus >= 200 && httpStatus < 300) return { tipo: 'RESPUESTA', respuesta, httpStatus };
+    return temporal('RESPUESTA_INESPERADA', { httpStatus });
+  }
+  const fault = leerFault(cuerpoTxt);
+  if (fault) {
+    if (fault.tipo.split('.')[0] === 'Server') return temporal('ERROR_AEAT', { httpStatus, faultCode: fault.tipo, codigo: fault.codigo, texto: fault.texto });
+    return {
+      tipo: 'BLOQUEADO',
+      codigo: fault.codigo,
+      texto: fault.texto,
+      faultCode: fault.tipo,
+      falloApp: fault.codigo !== null && CODIGOS_FALLO_APP.has(fault.codigo),
+      httpStatus,
+    };
+  }
+  return temporal(httpStatus >= 500 ? 'ERROR_AEAT' : 'RESPUESTA_INESPERADA', { httpStatus });
 }
