@@ -252,14 +252,16 @@ const obligadoXml = (o: ObligadoXml) => sf('ObligadoEmision', sf('NombreRazon', 
 const FECHA_FIN_RE = /^31-12-\d{4}$/;
 
 /**
- * Envio RegFactuSistemaFacturacion: Cabecera (obligado y, si hace falta,
- * RemisionVoluntaria) y de 1 a 1000 registros (los fragmentos de
+ * Envio RegFactuSistemaFacturacion: Cabecera (obligado, representante si lo
+ * hay, y, si hace falta, RemisionVoluntaria) y de 1 a 1000 registros (los fragmentos de
  * xmlRegistroAlta/xmlRegistroAnulacion, todos del mismo obligado).
  * RemisionVoluntaria solo con `incidencia` (envio tras un fallo tecnico) o con
  * `fechaFinVerifactu` (renuncia, «31-12-AAAA»).
  */
 export function cuerpoRegFactu(d: {
   obligado: ObligadoXml;
+  /** Cabecera/Representante: el asesor que genera los registros por el obligado (VerifactuConfig.representante*). */
+  representante?: ObligadoXml | null;
   remisionVoluntaria?: { incidencia?: true; fechaFinVerifactu?: string };
   registros: string[];
 }): string {
@@ -276,7 +278,8 @@ export function cuerpoRegFactu(d: {
           (rv.fechaFinVerifactu ? sf('FechaFinVeriFactu', rv.fechaFinVerifactu) : '') + (rv.incidencia ? sf('Incidencia', 'S') : ''),
         )
       : '';
-  const cabecera = el('sfLR', 'Cabecera', obligadoXml(d.obligado) + remision);
+  const representante = d.representante ? sf('Representante', sf('NombreRazon', textoXml(d.representante.nombre)) + sf('NIF', textoXml(d.representante.nif))) : '';
+  const cabecera = el('sfLR', 'Cabecera', obligadoXml(d.obligado) + representante + remision);
   const registros = d.registros.map((x) => el('sfLR', 'RegistroFactura', x)).join('');
   return `<sfLR:RegFactuSistemaFacturacion xmlns:sfLR="${NS_SFLR}" xmlns:sf="${NS_SF}">${cabecera}${registros}</sfLR:RegFactuSistemaFacturacion>`;
 }
