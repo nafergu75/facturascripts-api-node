@@ -165,6 +165,7 @@ const factura = (id: string) => prisma.incomeInvoice.findUniqueOrThrow({ where: 
 const enviar = (companyId: string, ahora?: Date) => enviarPendientes({ companyId, presupuestoMs: PRESUPUESTO, ...(ahora ? { ahora } : {}) });
 const bitacora = (companyId: string, tipo: string) => prisma.verifactuBitacora.findMany({ where: { companyId, tipo }, orderBy: { createdAt: 'asc' } });
 const enMs = (ms: number) => new Date(Date.now() + ms);
+const UNA_CONEXION = /connection_limit=1/.test(process.env.DATABASE_URL ?? '');
 
 beforeAll(async () => {
   ca = crearCa();
@@ -580,6 +581,42 @@ describe('enviarPendientes (BD real, servidor local)', () => {
     expect(await registros(C)).toEqual([antesC]);
     expect(peticiones).toHaveLength(0);
     expect(await prisma.verifactuLote.count({ where: { companyId: { in: [E, C] } } })).toBe(0);
+  });
+
+  // Necesita dos conexiones: una retiene la factura mientras el trabajador guarda con la otra.
+  (UNA_CONEXION ? it.skip : it)('la respuesta no espera a una factura bloqueada por una emision (rectificativa): sin interbloqueo', async () => {
+    const E = await empresa();
+    const f = await emitir(E);
+    reiniciar();
+    let soltar!: () => void;
+    const suelta = new Promise<void>((ok) => (soltar = ok));
+    let avisar!: () => void;
+    const bloqueada = new Promise<void>((ok) => (avisar = ok));
+    // Como la emision de una rectificativa: la factura original primero (FOR UPDATE) y despues la cadena.
+    const emision = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM IncomeInvoice WHERE id = ${f.id} FOR UPDATE`;
+        avisar();
+        await suelta;
+        await tx.$queryRaw`SELECT id FROM VerifactuCadena WHERE companyId = ${E} AND entorno = 'PRUEBAS' FOR UPDATE`;
+      },
+      { timeout: 60_000 },
+    );
+    await bloqueada;
+    const envio = enviar(E);
+    // La respuesta se guarda (y la cadena se suelta) sin esperar a la factura.
+    let estado = '';
+    for (let i = 0; i < 100 && estado !== 'ACEPTADO'; i++) {
+      await new Promise((ok) => setTimeout(ok, 100));
+      estado = (await registros(E))[0].estadoEnvio;
+    }
+    expect(estado).toBe('ACEPTADO');
+    expect((await cadenaDe(E)).enviandoHasta).toBeNull();
+    // La emision sigue con la cadena y termina; despues el trabajador pone el estado de la factura.
+    soltar();
+    await emision;
+    expect(await envio).toMatchObject({ lotes: 1, aceptados: 1, omitidas: [] });
+    expect((await factura(f.id)).verifactuEstado).toBe('ACEPTADO');
   });
 
   it('con representante en la configuracion, la cabecera lo lleva', async () => {
