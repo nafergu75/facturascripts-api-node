@@ -12,6 +12,7 @@ import type { IncomeInvoiceResp } from '../services/income-invoices.service';
 import { resumenCobrosClientes } from '../services/cobrosClientes.service';
 import { ejercicioOActual } from '../utils/anios';
 import { detalleFalloBD, motivoSinAsiento } from '../utils/errores-bd';
+import { dispararEnvioTrasEmitir } from '../services/verifactu/disparoEnvio';
 
 /** Datos de divisa para la auditoria: total en moneda de cuenta y en la de la factura. */
 function metaDivisa(f: { totalFactura: number; moneda: string; totalFacturaDoc: number; tipoCambio: number; fuenteTipoCambio: string }) {
@@ -44,10 +45,10 @@ const fechaQuery = (v: unknown, campo: string): string | undefined => {
 };
 
 /**
- * Contabiliza una factura recien emitida y la guarda en el archivo de su
- * trimestre. No es critico: si falla (p. ej. sin plan contable o sin
- * almacenamiento), la factura queda emitida y se puede contabilizar o archivar
- * a mano (Archivo > Completar historial).
+ * Contabiliza una factura recien emitida, la guarda en el archivo de su
+ * trimestre y dispara su envio a VERI*FACTU. No es critico: si falla (p. ej.
+ * sin plan contable o sin almacenamiento), la factura queda emitida y se puede
+ * contabilizar o archivar a mano (Archivo > Completar historial).
  */
 async function contabilizar(companyId: string, invoiceId: string): Promise<ResultadoContabilizacion> {
   let r: ResultadoContabilizacion;
@@ -58,6 +59,8 @@ async function contabilizar(companyId: string, invoiceId: string): Promise<Resul
     r = { contabilizada: false, motivo: motivoSinAsiento(err) };
   }
   await archivarVentaSinRomper(companyId, invoiceId);
+  // Si lleva registro de VERI*FACTU, se envia a la AEAT en segundo plano (sin retrasar la respuesta).
+  dispararEnvioTrasEmitir(companyId, invoiceId);
   return r;
 }
 
