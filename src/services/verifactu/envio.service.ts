@@ -18,9 +18,12 @@
  *     factura (mismo IDFactura). Se marcan ENVIANDO y se crea el VerifactuLote
  *     (fuera de transaccion: el lote tiene clave ajena a Company).
  *  5. Envio (fuera de transaccion, con el certificado descifrado fuera).
- *  6. Respuesta en una transaccion corta, con el mismo orden de bloqueo que la
- *     emision: cadena -> registros -> facturas. Dentro, todo con `tx`, una
- *     consulta detras de otra. La bitacora (clave ajena a Company) va despues.
+ *  6. Respuesta en una transaccion corta: cadena -> registros -> lote. Dentro,
+ *     todo con `tx`, una consulta detras de otra. Las facturas van despues, en
+ *     otra transaccion corta: la emision de una rectificativa o una anulacion
+ *     bloquea la factura antes que la cadena, y tenerlas las dos aqui en el
+ *     orden contrario podria acabar en un interbloqueo. La bitacora (clave
+ *     ajena a Company) va al final.
  *
  * Un ENVIANDO cuyo bloqueadoHasta ha vencido (el proceso murio a mitad) se
  * vuelve a enviar: si la AEAT ya lo tenia, contesta con el duplicado 3000.
@@ -208,14 +211,22 @@ function agrupar(grupos: Map<string, Grupo>, clave: string, id: string, data: Pr
   else grupos.set(clave, { ids: [id], data });
 }
 
+/** Alta respondida de forma definitiva: su factura tiene que reflejar el estado. */
+interface AltaRespondida {
+  registroId: string;
+  incomeInvoiceId: string;
+  estado: EstadoEnvio;
+}
+
 /**
- * La respuesta, en una transaccion: cadena -> registros -> facturas -> lote.
- * Devuelve lo que se ha hecho con cada registro y lo que va a la bitacora.
+ * La respuesta, en una transaccion: cadena -> registros -> lote. Devuelve lo
+ * que se ha hecho con cada registro, las altas respondidas (sus facturas se
+ * actualizan despues, en otra transaccion) y lo que va a la bitacora.
  */
 async function guardarResultado(
   tx: TransaccionBD,
   o: { cadena: Cadena; loteId: string; claimHasta: Date; resultado: ResultadoEnvio; respuesta: RespuestaSoap | null; ahora: Date },
-): Promise<{ contador: Contador; bitacora: Bitacora[] }> {
+): Promise<{ contador: Contador; bitacora: Bitacora[]; altas: AltaRespondida[] }> {
   const { cadena, loteId, resultado, ahora } = o;
   const contador: Contador = { aceptados: 0, conErrores: 0, rechazados: 0, temporales: 0, bloqueados: 0 };
   const bitacora: Bitacora[] = [];
@@ -316,29 +327,10 @@ async function guardarResultado(
     await tx.verifactuRegistro.updateMany({ where: { id: { in: g.ids }, loteId, estadoEnvio: ENVIANDO }, data: g.data });
   }
 
-  // 3. Facturas: el estado de su registro de alta mas reciente (solo cambia con una respuesta definitiva).
-  const altas = registros.filter((r) => r.tipo === 'ALTA' && finales.has(r.id));
-  if (altas.length) {
-    const facturaIds = [...new Set(altas.map((r) => r.incomeInvoiceId))];
-    const ultimas = await tx.verifactuRegistro.findMany({
-      where: { incomeInvoiceId: { in: facturaIds }, tipo: 'ALTA' },
-      select: { id: true, incomeInvoiceId: true, numeroEnCadena: true },
-    });
-    const masReciente = new Map<string, { id: string; numeroEnCadena: number }>();
-    for (const u of ultimas) {
-      const m = masReciente.get(u.incomeInvoiceId);
-      if (!m || u.numeroEnCadena > m.numeroEnCadena) masReciente.set(u.incomeInvoiceId, u);
-    }
-    const porEstado = new Map<EstadoFactura, string[]>();
-    for (const r of altas) {
-      if (masReciente.get(r.incomeInvoiceId)?.id !== r.id) continue;
-      const e = estadoFactura(finales.get(r.id)!);
-      porEstado.set(e, [...(porEstado.get(e) ?? []), r.incomeInvoiceId]);
-    }
-    for (const [e, ids] of porEstado) {
-      await tx.incomeInvoice.updateMany({ where: { id: { in: ids }, companyId: cadena.companyId }, data: { verifactuEstado: e } });
-    }
-  }
+  // 3. Las altas con respuesta definitiva: sus facturas, despues del commit (actualizarFacturas).
+  const altas: AltaRespondida[] = registros
+    .filter((r) => r.tipo === 'ALTA' && finales.has(r.id))
+    .map((r) => ({ registroId: r.id, incomeInvoiceId: r.incomeInvoiceId, estado: finales.get(r.id)! }));
 
   // 4. El lote.
   const resp = resultado.tipo === 'RESPUESTA' ? resultado.respuesta : null;
@@ -375,7 +367,48 @@ async function guardarResultado(
     bitacora.push({ tipo: 'INCIDENCIA_FIN', detalle: { entorno: cadena.entorno, loteId, desde: formatearHusoMadrid(new Date(fc.incidenciaDesde)) } });
   }
   await tx.verifactuCadena.update({ where: { id: fc.id }, data: datosCadena });
-  return { contador, bitacora };
+  return { contador, bitacora, altas };
+}
+
+/**
+ * Facturas de las altas respondidas, en su propia transaccion corta y sin la
+ * cadena: facturas (FOR UPDATE, en orden de id, como bloquearFacturasVenta) ->
+ * lectura de sus altas -> facturas. Cada factura toma el estado de su registro
+ * de alta mas reciente; si hay otro despues (una subsanacion), no se toca.
+ */
+async function actualizarFacturas(tx: TransaccionBD, companyId: string, altas: AltaRespondida[]): Promise<void> {
+  const facturaIds = [...new Set(altas.map((a) => a.incomeInvoiceId))].sort();
+  await tx.$queryRaw`SELECT id FROM IncomeInvoice WHERE id IN (${Prisma.join(facturaIds)}) ORDER BY id FOR UPDATE`;
+  const ultimas = await tx.verifactuRegistro.findMany({
+    where: { incomeInvoiceId: { in: facturaIds }, tipo: 'ALTA' },
+    select: { id: true, incomeInvoiceId: true, numeroEnCadena: true },
+  });
+  const masReciente = new Map<string, { id: string; numeroEnCadena: number }>();
+  for (const u of ultimas) {
+    const m = masReciente.get(u.incomeInvoiceId);
+    if (!m || u.numeroEnCadena > m.numeroEnCadena) masReciente.set(u.incomeInvoiceId, u);
+  }
+  const porEstado = new Map<EstadoFactura, string[]>();
+  for (const a of altas) {
+    if (masReciente.get(a.incomeInvoiceId)?.id !== a.registroId) continue;
+    const e = estadoFactura(a.estado);
+    porEstado.set(e, [...(porEstado.get(e) ?? []), a.incomeInvoiceId]);
+  }
+  for (const [e, ids] of porEstado) {
+    await tx.incomeInvoice.updateMany({ where: { id: { in: ids }, companyId }, data: { verifactuEstado: e } });
+  }
+}
+
+/** Una transaccion corta, repetida si hay un interbloqueo. */
+async function enTransaccion<T>(fn: (tx: TransaccionBD) => Promise<T>): Promise<T> {
+  for (let intento = 1; ; intento++) {
+    try {
+      return await prisma.$transaction(fn);
+    } catch (e) {
+      if (!esInterbloqueo(e) || intento >= INTENTOS_TRANSACCION) throw e;
+      await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
+    }
+  }
 }
 
 /** Suelta el reclamo de la cadena si sigue siendo el nuestro (sin lanzar). */
@@ -522,13 +555,14 @@ async function enviarCadena(c: Cadena, reloj: () => Date, restanteMs: () => numb
 
     // 6. Respuesta, en una transaccion corta (repetida si hay un interbloqueo).
     const alResponder = reloj();
-    let guardado: Awaited<ReturnType<typeof guardarResultado>> | null = null;
-    for (let intento = 1; !guardado; intento++) {
+    const guardado = await enTransaccion((tx) => guardarResultado(tx, { cadena: c, loteId: l.id, claimHasta, resultado, respuesta, ahora: alResponder }));
+
+    // Las facturas, en otra transaccion. Si falla, los registros ya estan bien: solo queda el estado de la factura atrasado.
+    if (guardado.altas.length) {
       try {
-        guardado = await prisma.$transaction((tx) => guardarResultado(tx, { cadena: c, loteId: l.id, claimHasta, resultado, respuesta, ahora: alResponder }));
+        await enTransaccion((tx) => actualizarFacturas(tx, c.companyId, guardado.altas));
       } catch (e) {
-        if (!esInterbloqueo(e) || intento >= INTENTOS_TRANSACCION) throw e;
-        await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
+        logger.error(`[verifactu] envío: no se ha podido poner el estado de ${guardado.altas.length} facturas (empresa ${c.companyId})`, { detalle: String((e as Error)?.message ?? e) });
       }
     }
 
