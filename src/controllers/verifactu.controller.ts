@@ -12,6 +12,11 @@ import {
 import { borrarCertificado, subirCertificado } from '../services/verifactu/certificado.service';
 import { probarConexion } from '../services/verifactu/conexion.service';
 import { configuracionVerifactu } from '../services/verifactu/configuracion.service';
+import { enviarPendientes } from '../services/verifactu/envio.service';
+import { dispararEnvio, PRESUPUESTO_CRON_MS, resumenSinDatos } from '../services/verifactu/disparoEnvio';
+import { estadoEnvios, reintentarEnvios } from '../services/verifactu/estadoEnvios.service';
+import { autorizado } from '../services/rbac.service';
+import { exigirSecretoCron } from '../utils/cronSecreto';
 
 /** Estado del interruptor con el email de quien lo cambio (no su id). */
 async function conQuien(estado: EstadoInterruptor) {
@@ -50,6 +55,35 @@ export const verifactuController = {
    */
   probarConexion: asyncHandler(async (req, res) => {
     sendOk(res, { resultado: await probarConexion(req.companyId!, req.user!.userId) });
+  }),
+
+  /**
+   * GET /companies/:companyId/verifactu/envios (ventas:read): como van los
+   * envios a la AEAT, por entorno, y si quien pregunta puede «Reintentar»
+   * (config:write). Sin XML ni datos de clientes.
+   */
+  envios: asyncHandler(async (req, res) => {
+    sendOk(res, await estadoEnvios(req.companyId!, autorizado(req.user!, req.companyId, ['config:write'])));
+  }),
+
+  /**
+   * POST /companies/:companyId/verifactu/envios/reintentar (config:write): los
+   * registros parados por un rechazo del envio vuelven a la cola y se envian en
+   * segundo plano. Una vez por minuto y empresa (429 con esperarSegundos).
+   */
+  reintentarEnvios: asyncHandler(async (req, res) => {
+    const r = await reintentarEnvios(req.companyId!, req.user!.userId);
+    dispararEnvio(req.companyId!);
+    sendOk(res, r);
+  }),
+
+  /**
+   * GET y POST /cron/verifactu-envio (Bearer CRON_SECRET): envia lo pendiente
+   * de todas las empresas. Responde el resumen sin ids de empresa.
+   */
+  cronEnvio: asyncHandler(async (req, res) => {
+    exigirSecretoCron(req);
+    sendOk(res, resumenSinDatos(await enviarPendientes({ presupuestoMs: PRESUPUESTO_CRON_MS })));
   }),
 
   /** GET /companies/:companyId/verifactu/red-seguridad: si la red bloquea la emision y el aviso previo. */
