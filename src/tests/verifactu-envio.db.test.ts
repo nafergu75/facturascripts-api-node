@@ -549,6 +549,28 @@ describe('enviarPendientes (BD real, servidor local)', () => {
     expect((await registros(E)).map((x) => x.estadoEnvio)).toEqual(['ACEPTADO', 'ACEPTADO']);
   });
 
+  it('un resultado viejo, cuyos registros ya recupero otro trabajador, no abre incidencia ni cambia la espera de la cadena', async () => {
+    const E = await empresa();
+    await emitir(E);
+    const ahora = new Date();
+    const antes = await cadenaDe(E);
+    // Mientras este envio esta en vuelo, otro trabajador recupera el registro (bloqueo vencido) y la AEAT se lo acepta.
+    reiniciar(async (): Promise<Respuesta> => {
+      const otro = await prisma.verifactuLote.create({ data: { companyId: E, entorno: 'PRUEBAS', numRegistros: 1, peticionXml: '<x/>' } });
+      await prisma.verifactuRegistro.updateMany({ where: { companyId: E }, data: { estadoEnvio: 'ACEPTADO', loteId: otro.id, bloqueadoHasta: null, csv: CSV } });
+      return 'CORTAR';
+    });
+    expect(await enviar(E, ahora)).toMatchObject({ lotes: 1, temporales: 0, aceptados: 0 });
+    const [r] = await registros(E);
+    expect(r).toMatchObject({ estadoEnvio: 'ACEPTADO', intentos: 0 });
+    const c = await cadenaDe(E);
+    expect(c).toMatchObject({ incidenciaDesde: null, enviandoHasta: null, tiempoEsperaSeg: antes.tiempoEsperaSeg, proximoEnvioDesde: antes.proximoEnvioDesde, ultimoEnvioEn: antes.ultimoEnvioEn });
+    expect(await bitacora(E, 'INCIDENCIA_INICIO')).toHaveLength(0);
+    // El lote viejo queda cerrado.
+    const viejo = await prisma.verifactuLote.findFirstOrThrow({ where: { companyId: E, peticionXml: { not: '<x/>' } } });
+    expect(viejo.terminadoEn).not.toBeNull();
+  });
+
   it('PRODUCCION con el candado cerrado: ni se envia ni se toca nada', async () => {
     const E = await empresa({ produccion: true });
     const f = await emitir(E);
