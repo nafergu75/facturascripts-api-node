@@ -182,6 +182,15 @@ describe('doble candado y destino de los tests', () => {
     expect(() => exigirUrlPermitida(URL_SERVICIO.PRODUCCION.normal, { produccion: true })).not.toThrow();
   });
 
+  it('en los tests, sin servidor local no se envía nada (tampoco a prewww1)', async () => {
+    fijarDestinoParaTests(null);
+    try {
+      await expect(enviarSoap({ url: URL_SERVICIO.PRUEBAS.normal, pfx: cliente, passphrase: CLAVE, sobre, timeoutMs: 1000 })).rejects.toThrow(/servidor local/);
+    } finally {
+      fijarDestinoParaTests({ url, ca: ca.certPem });
+    }
+  });
+
   it('fijarDestinoParaTests solo funciona con NODE_ENV=test', () => {
     const antes = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
