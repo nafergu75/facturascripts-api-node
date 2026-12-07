@@ -151,6 +151,14 @@ describe('GET envios: estado por entorno', () => {
     });
   });
 
+  it('un bloqueo sin codigo de la AEAT (solo el faultcode) no da codigoBloqueo', async () => {
+    const id = await empresa();
+    await emitir(id);
+    const [r] = await registros(id);
+    await marcar([r.id], { estadoEnvio: 'BLOQUEADO', codigoError: 'Client', descripcionError: 'Algo sin codigo' });
+    expect((await estadoEnvios(id, true)).entornos[0]).toMatchObject({ bloqueados: 1, motivoParado: 'BLOQUEADO', codigoBloqueo: null });
+  });
+
   it('un rechazo ya corregido (corregidoPorId) no cuenta', async () => {
     const id = await empresa();
     await emitir(id);
