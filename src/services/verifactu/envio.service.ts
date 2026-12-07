@@ -279,10 +279,20 @@ async function guardarResultado(
       agrupar(grupos, 'B', r.id, { ...comun, estadoEnvio: BLOQUEADO, codigoError, descripcionError: resultado.texto || null });
       contador.bloqueados++;
     }
-    bitacora.push({
-      tipo: 'LOTE_BLOQUEADO',
-      detalle: { entorno: cadena.entorno, loteId, codigo: resultado.codigo, faultCode: resultado.faultCode, falloApp: resultado.falloApp, registros: registros.length },
-    });
+    if (registros.length) {
+      bitacora.push({
+        tipo: 'LOTE_BLOQUEADO',
+        detalle: {
+          entorno: cadena.entorno,
+          loteId,
+          codigo: resultado.codigo,
+          faultCode: resultado.faultCode || null,
+          falloApp: resultado.falloApp,
+          ...(resultado.motivo ? { motivo: resultado.motivo } : {}),
+          registros: registros.length,
+        },
+      });
+    }
   } else {
     const resp = resultado.respuesta;
     const csv = resp.csv && resp.csv.length <= 16 ? resp.csv : null;
@@ -352,6 +362,12 @@ async function guardarResultado(
   // 5. La cadena: control de flujo, incidencia y fin del reclamo (si sigue siendo el nuestro).
   const t = resp?.tiempoEsperaSeg ?? fc.tiempoEsperaSeg;
   const nuestro = fc.enviandoHasta !== null && new Date(fc.enviandoHasta).getTime() === o.claimHasta.getTime();
+  if (!registros.length) {
+    // Ninguno sigue en vuelo con este lote: otro trabajador los recupero al vencer el bloqueo y
+    // su envio es el que cuenta. Este resultado viejo no abre ni cierra la incidencia ni toca la espera.
+    if (nuestro) await tx.verifactuCadena.update({ where: { id: fc.id }, data: { enviandoHasta: null } });
+    return { contador, bitacora, altas };
+  }
   const datosCadena: Prisma.VerifactuCadenaUpdateInput = {
     tiempoEsperaSeg: t,
     proximoEnvioDesde: new Date(ahora.getTime() + t * 1000),
