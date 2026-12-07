@@ -140,7 +140,8 @@ export function claveRegistro(r: { idEmisor: string; numSerie: string; fechaExpe
 /**
  * El lote (puro): de los registros sin enviar en orden de la cadena, los
  * primeros que se pueden enviar ya, como mucho 1000, y cortando antes del
- * primero que no se puede (orden estricto) o que repite una factura del lote.
+ * primero que no se puede (orden estricto; un BLOQUEADO nunca se puede) o que
+ * repite una factura del lote.
  */
 export function elegirLote<R extends { estadoEnvio: string; proximoIntento: Date; bloqueadoHasta: Date | null; idEmisor: string; numSerie: string; fechaExpedicion: string }>(
   registros: R[],
@@ -505,9 +506,10 @@ async function enviarCadena(c: Cadena, reloj: () => Date, restanteMs: () => numb
   if (reclamo.count !== 1) return { tipo: 'NADA' };
 
   try {
-    // 4. Lote, leido despues del reclamo.
+    // 4. Lote, leido despues del reclamo. Con los BLOQUEADO: si uno ha aparecido despues de
+    // contarlos (otro trabajador guardo un Fault), elegirLote corta en el y no sale nada detras.
     const candidatos = await prisma.verifactuRegistro.findMany({
-      where: { ...base, estadoEnvio: { in: ESTADOS_SIN_ENVIAR } },
+      where: { ...base, estadoEnvio: { in: [...ESTADOS_SIN_ENVIAR, BLOQUEADO] } },
       orderBy: { numeroEnCadena: 'asc' },
       take: MAX_REGISTROS_ENVIO,
       select: {
