@@ -401,6 +401,37 @@ describe('enviarPendientes (BD real, servidor local)', () => {
     expect((await factura(f.id)).verifactuEstado).toBe('ACEPTADO');
   });
 
+  it('la incidencia sigue abierta mientras quede sin enviar algo generado antes de que la AEAT volviera', async () => {
+    const E = await empresa();
+    await emitir(E);
+    const f2 = await emitir(E);
+    reiniciar(() => 'CORTAR');
+    const t0 = new Date();
+    expect(await enviar(E, t0)).toMatchObject({ temporales: 2 });
+    expect((await cadenaDe(E)).incidenciaDesde!.getTime()).toBe(t0.getTime());
+
+    // La AEAT vuelve, pero el segundo registro se queda sin linea: sigue atrasado por la incidencia.
+    reiniciar((p) => ({ cuerpo: respuestaA(p, { linea: (_r, i) => (i === 0 ? { estado: 'Correcto' } : null) }) }));
+    const t1 = new Date(t0.getTime() + 61_000);
+    expect(await enviar(E, t1)).toMatchObject({ lotes: 1, aceptados: 1, temporales: 1 });
+    expect((await cadenaDe(E)).incidenciaDesde!.getTime()).toBe(t0.getTime());
+    expect(await bitacora(E, 'INCIDENCIA_FIN')).toHaveLength(0);
+
+    // Una factura emitida despues de que la AEAT volviera no la mantiene abierta.
+    const f3 = await emitir(E);
+    // (con SQL directo: la guarda de inmutabilidad no deja tocar el registro desde Prisma)
+    await prisma.$executeRaw`UPDATE VerifactuRegistro SET createdAt = ${new Date(t1.getTime() + 10_000)} WHERE incomeInvoiceId = ${f3.id}`;
+
+    // El atrasado sale con Incidencia=S y, aunque el nuevo se quede sin linea, la incidencia se cierra.
+    reiniciar((p) => ({ cuerpo: respuestaA(p, { linea: (r) => (r.ref === f2.id ? { estado: 'Correcto' } : null) }) }));
+    const t2 = new Date(t1.getTime() + 2 * MIN + 1000);
+    expect(await enviar(E, t2)).toMatchObject({ lotes: 1, registros: 2, aceptados: 1, temporales: 1 });
+    expect(peticiones[0]).toContain('<sf:Incidencia>S</sf:Incidencia>');
+    expect((await cadenaDe(E)).incidenciaDesde).toBeNull();
+    expect(await bitacora(E, 'INCIDENCIA_FIN')).toHaveLength(1);
+    expect((await registros(E)).map((x) => x.estadoEnvio)).toEqual(['ACEPTADO', 'ACEPTADO', 'ERROR_TEMPORAL']);
+  });
+
   it('Fault de servidor o HTML de error: ERROR_TEMPORAL, nunca BLOQUEADO', async () => {
     const E = await empresa();
     await emitir(E);
