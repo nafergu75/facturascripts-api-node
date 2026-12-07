@@ -42,7 +42,7 @@ import verifactuRoutes from '../routes/verifactu.routes';
 import incomeInvoicesRoutes from '../routes/income-invoices.routes';
 import { esperarSegundoPlano, segundoPlano } from '../config/segundoPlano';
 import { enviarPendientes, type ResumenEnvio } from '../services/verifactu/envio.service';
-import { estadoEnvios, reintentarEnvios } from '../services/verifactu/estadoEnvios.service';
+import { estadoEnvios, reintentarEnvios, type EnviosEntorno } from '../services/verifactu/estadoEnvios.service';
 import { incomeInvoicesService } from '../services/income-invoices.service';
 import { accountingHooksService } from '../services/accounting-hooks.service';
 import { PRESUPUESTO_CRON_MS, PRESUPUESTO_DISPARO_MS } from '../services/verifactu/disparoEnvio';
@@ -218,6 +218,43 @@ describe('GET /verifactu/envios', () => {
     estado.mockResolvedValue({ ...DATOS, puedeReintentar: true });
     expect((await request(app(['ventas:read', 'config:write'])).get('/verifactu/envios')).status).toBe(200);
     expect(estado).toHaveBeenCalledWith(E, true);
+    await esperarSegundoPlano();
+    expect(enviar).not.toHaveBeenCalled();
+  });
+
+  const entorno = (o: Partial<EnviosEntorno>): EnviosEntorno => ({
+    entorno: 'PRUEBAS',
+    pendientes: 0,
+    desde: null,
+    incidenciaDesde: null,
+    bloqueados: 0,
+    rechazados: 0,
+    conErrores: 0,
+    motivoParado: null,
+    codigoBloqueo: null,
+    ultimoEnvioEn: null,
+    ...o,
+  });
+
+  it('con registros esperando y nada que los pare: lanza el envío de la empresa en segundo plano', async () => {
+    estado.mockResolvedValue({ entornos: [entorno({ pendientes: 3, desde: '2027-01-04T09:00:00.000Z', incidenciaDesde: '2027-01-04T09:00:00.000Z' })], puedeReintentar: false });
+    expect((await request(app(['ventas:read'])).get('/verifactu/envios')).status).toBe(200);
+    await esperarSegundoPlano();
+    expect(enviar).toHaveBeenCalledWith({ companyId: E, presupuestoMs: PRESUPUESTO_DISPARO_MS });
+  });
+
+  it('parado (bloqueado, sin certificado, candado de producción) o sin pendientes: no lanza nada', async () => {
+    estado.mockResolvedValue({
+      entornos: [
+        entorno({ pendientes: 2, bloqueados: 1, motivoParado: 'BLOQUEADO' }),
+        entorno({ entorno: 'PRODUCCION', pendientes: 4, motivoParado: 'PRODUCCION_BLOQUEADA' }),
+        entorno({ entorno: 'PRUEBAS', rechazados: 1 }),
+      ],
+      puedeReintentar: false,
+    });
+    expect((await request(app(['ventas:read'])).get('/verifactu/envios')).status).toBe(200);
+    await esperarSegundoPlano();
+    expect(enviar).not.toHaveBeenCalled();
   });
 });
 
