@@ -10,6 +10,7 @@ import {
   leerRespuestaRegFactu,
   MAX_DESCRIPCION_DUPLICADO,
   MAX_DESCRIPCION_LINEA,
+  MENSAJES_CONEXION,
   type LineaRespuestaAlta,
   type RespuestaHttp,
 } from '../services/verifactu/respuestas';
@@ -338,9 +339,11 @@ describe('clasificarEnvio', () => {
     expect(clasificarEnvio(http(500, fault('Server.userException', 'Codigo[4108].Error técnico')))).toMatchObject({ tipo: 'TEMPORAL', codigo: 4108, faultCode: 'Server.userException' });
   });
 
-  it('HTML: TEMPORAL (401 y 403, certificado rechazado; 5xx, error de la AEAT; otro, inesperada)', () => {
+  it('HTML: 401 y 403 (certificado rechazado) BLOQUEADO; 5xx, TEMPORAL por error de la AEAT; otro, TEMPORAL inesperada', () => {
     const html = '<!DOCTYPE html><html><body>Error</body></html>';
-    expect(clasificarEnvio(http(403, html, 'text/html'))).toEqual({ tipo: 'TEMPORAL', motivo: 'CERTIFICADO_RECHAZADO', httpStatus: 403 });
+    const rechazado = { tipo: 'BLOQUEADO', codigo: null, texto: MENSAJES_CONEXION.certificadoRechazado, faultCode: '', falloApp: false, motivo: 'CERTIFICADO_RECHAZADO' };
+    expect(clasificarEnvio(http(403, html, 'text/html'))).toEqual({ ...rechazado, httpStatus: 403 });
+    expect(clasificarEnvio(http(401, html, null))).toEqual({ ...rechazado, httpStatus: 401 });
     expect(clasificarEnvio(http(503, html, 'text/html'))).toEqual({ tipo: 'TEMPORAL', motivo: 'ERROR_AEAT', httpStatus: 503 });
     expect(clasificarEnvio(http(200, html, null))).toEqual({ tipo: 'TEMPORAL', motivo: 'RESPUESTA_INESPERADA', httpStatus: 200 });
     // Una respuesta valida servida como HTML tampoco se lee.
@@ -368,11 +371,23 @@ describe('clasificarEnvio', () => {
     ['ETIMEDOUT', 'TIEMPO_AGOTADO'],
     ['ECONNABORTED', 'TIEMPO_AGOTADO'],
     ['ECONNRESET', 'TLS_CORTADO'],
-    ['EPROTO', 'CERTIFICADO_RECHAZADO'],
     ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SERVIDOR_NO_FIABLE'],
     ['ALGO_RARO', 'RESPUESTA_INESPERADA'],
   ])('error de red %s: TEMPORAL, %s', (code, motivo) => {
     expect(clasificarEnvio(errorNode(code))).toEqual({ tipo: 'TEMPORAL', motivo });
+  });
+
+  it.each(['EPROTO', 'ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED'])('la AEAT no acepta el certificado (%s): BLOQUEADO, sin codigo y sin incidencia', (code) => {
+    expect(clasificarEnvio(errorNode(code))).toEqual({
+      tipo: 'BLOQUEADO',
+      codigo: null,
+      texto: MENSAJES_CONEXION.certificadoRechazado,
+      faultCode: '',
+      falloApp: false,
+      motivo: 'CERTIFICADO_RECHAZADO',
+    });
+    const alerta = Object.assign(new Error('write EPROTO ... ssl3_read_bytes:sslv3 alert bad certificate'), { code: 'ALGO' });
+    expect(clasificarEnvio({ error: alerta })).toMatchObject({ tipo: 'BLOQUEADO', motivo: 'CERTIFICADO_RECHAZADO' });
   });
 
   it('el tiempo agotado del AbortSignal y un error que no es de Node: TEMPORAL', () => {
