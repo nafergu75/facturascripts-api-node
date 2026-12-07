@@ -284,6 +284,20 @@ describe('envio, consulta y sobre', () => {
     expect(sobre).toContain(x);
   });
 
+  it('con representante: va entre el obligado y RemisionVoluntaria, valido', async () => {
+    const x = cuerpoRegFactu({
+      obligado,
+      representante: { nombre: 'ASESORIA & CIA SL', nif: 'B12345674' },
+      remisionVoluntaria: { incidencia: true },
+      registros: [xmlRegistroAlta(COL_61, contenido())],
+    });
+    expect(x).toContain(
+      '</sf:ObligadoEmision><sf:Representante><sf:NombreRazon>ASESORIA &amp; CIA SL</sf:NombreRazon><sf:NIF>B12345674</sf:NIF></sf:Representante><sf:RemisionVoluntaria>',
+    );
+    await esperarValido(x, 'SuministroLR.xsd');
+    expect(cuerpoRegFactu({ obligado, representante: null, registros: [xmlRegistroAlta(COL_61, contenido())] })).not.toContain('Representante');
+  });
+
   it('sin RemisionVoluntaria si no hay incidencia ni renuncia', () => {
     expect(cuerpoRegFactu({ obligado, remisionVoluntaria: {}, registros: [xmlRegistroAlta(COL_61, contenido())] })).not.toContain('RemisionVoluntaria');
   });
