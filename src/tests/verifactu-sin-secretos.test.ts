@@ -4,8 +4,8 @@
  *    certificado.service.ts (y el esquema); la copia local del vaciado los
  *    nombra solo para dejarlos vacios;
  *  - nadie apaga la comprobacion del servidor TLS (rejectUnauthorized);
- *  - el cliente de la AEAT solo lo usa la prueba de conexion, que no abre
- *    transacciones de emision;
+ *  - el cliente de la AEAT solo lo usan la prueba de conexion y el envio de
+ *    registros (F3), siempre fuera de transaccion (enviarSoap lo comprueba);
  *  - node-forge solo se importa en certificado.ts (abrir el PKCS#12) y nunca
  *    se llama a sus verificaciones de firma.
  */
@@ -38,9 +38,9 @@ describe('VERI*FACTU F2: sin secretos ni atajos en el codigo', () => {
     expect(codigo.filter((f) => /rejectUnauthorized/.test(f.texto)).map((f) => f.ruta)).toEqual([]);
   });
 
-  it('cliente-aeat solo lo usa la prueba de conexion (fuera de transaccion)', () => {
+  it('cliente-aeat solo lo usan la prueba de conexion y el envio (fuera de transaccion)', () => {
     const usan = codigo.filter((f) => /from '[./a-zA-Z]*cliente-aeat'/.test(f.texto)).map((f) => f.ruta);
-    expect(usan).toEqual(['services/verifactu/conexion.service.ts']);
+    expect(usan).toEqual(['services/verifactu/conexion.service.ts', 'services/verifactu/envio.service.ts']);
   });
 
   it('node-forge solo en certificado.ts, y nunca para verificar firmas', () => {
