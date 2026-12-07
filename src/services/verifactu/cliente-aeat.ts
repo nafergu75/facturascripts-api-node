@@ -14,7 +14,8 @@
  *    clasificarlos (respuestas.ts), no como error.
  *
  * Solo en los tests (NODE_ENV=test) se puede cambiar el destino por un
- * servidor HTTPS local, con su CA (fijarDestinoParaTests).
+ * servidor HTTPS local, con su CA (fijarDestinoParaTests). En los tests, sin
+ * ese destino no se envia nada.
  */
 import https from 'https';
 import axios from 'axios';
@@ -87,6 +88,9 @@ export async function enviarSoap(
 ): Promise<RespuestaSoap> {
   if (dentroDeTransaccion()) throw new Error('VERI*FACTU: no se llama a la AEAT dentro de una transacción.');
   exigirUrlPermitida(o.url, cfg);
+  // En los tests, nunca a la AEAT de verdad: sin servidor local (por ejemplo, un
+  // envio en segundo plano tras emitir en un test que no lo espera), no se envia.
+  if (process.env.NODE_ENV === 'test' && !destinoTests) throw new Error('VERI*FACTU: en los tests solo se envía a un servidor local (fijarDestinoParaTests).');
   const url = destinoTests?.url ?? o.url;
   const ca = destinoTests?.ca ?? o.ca;
   const agente = new https.Agent({ pfx: o.pfx, passphrase: o.passphrase, keepAlive: false, minVersion: 'TLSv1.2', ...(ca ? { ca } : {}) });
