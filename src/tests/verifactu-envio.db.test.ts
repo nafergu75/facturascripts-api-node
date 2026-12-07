@@ -165,7 +165,7 @@ const factura = (id: string) => prisma.incomeInvoice.findUniqueOrThrow({ where: 
 const enviar = (companyId: string, ahora?: Date) => enviarPendientes({ companyId, presupuestoMs: PRESUPUESTO, ...(ahora ? { ahora } : {}) });
 const bitacora = (companyId: string, tipo: string) => prisma.verifactuBitacora.findMany({ where: { companyId, tipo }, orderBy: { createdAt: 'asc' } });
 const enMs = (ms: number) => new Date(Date.now() + ms);
-const UNA_CONEXION = /connection_limit=1/.test(process.env.DATABASE_URL ?? '');
+const UNA_CONEXION = /connection_limit=1(\D|$)/.test(process.env.DATABASE_URL ?? '');
 
 beforeAll(async () => {
   ca = crearCa();
