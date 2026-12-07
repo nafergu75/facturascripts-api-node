@@ -61,9 +61,17 @@ export const verifactuController = {
    * GET /companies/:companyId/verifactu/envios (ventas:read): como van los
    * envios a la AEAT, por entorno, y si quien pregunta puede «Reintentar»
    * (config:write). Sin XML ni datos de clientes.
+   *
+   * Si hay registros esperando y nada los para, de paso lanza el envio de la
+   * empresa en segundo plano: las pantallas de ventas leen esta ruta, asi que
+   * mientras alguien usa la app los reintentos no dependen solo del cron. No
+   * sustituye al planificador externo de /cron/verifactu-envio (art. 16.4:
+   * un reintento por hora como minimo durante una incidencia).
    */
   envios: asyncHandler(async (req, res) => {
-    sendOk(res, await estadoEnvios(req.companyId!, autorizado(req.user!, req.companyId, ['config:write'])));
+    const estado = await estadoEnvios(req.companyId!, autorizado(req.user!, req.companyId, ['config:write']));
+    if (estado.entornos.some((e) => e.pendientes > 0 && e.motivoParado === null)) dispararEnvio(req.companyId!);
+    sendOk(res, estado);
   }),
 
   /**
