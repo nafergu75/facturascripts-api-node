@@ -42,7 +42,7 @@ export interface EnviosEntorno {
   /** Aceptados con errores que nadie ha subsanado todavia. */
   conErrores: number;
   motivoParado: MotivoParado | null;
-  /** Codigo de la AEAT del primer registro bloqueado, o null. */
+  /** Codigo de la AEAT (numerico) del primer registro bloqueado, o null. */
   codigoBloqueo: string | null;
   ultimoEnvioEn: string | null;
 }
@@ -105,7 +105,8 @@ export async function estadoEnvios(companyId: string, puedeReintentar: boolean, 
         orderBy: { numeroEnCadena: 'asc' },
         select: { codigoError: true },
       });
-      codigoBloqueo = primero?.codigoError ?? null;
+      // Solo un codigo de la AEAT (4102...): un faultcode sin codigo ('Client') no le dice nada a la persona.
+      codigoBloqueo = primero?.codigoError && /^\d+$/.test(primero.codigoError) ? primero.codigoError : null;
     }
 
     entornos.push({
