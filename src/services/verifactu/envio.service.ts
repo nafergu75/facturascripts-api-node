@@ -212,6 +212,37 @@ function agrupar(grupos: Map<string, Grupo>, clave: string, id: string, data: Pr
   else grupos.set(clave, { ids: [id], data });
 }
 
+/**
+ * Con la incidencia abierta y una respuesta valida: ¿queda sin enviar algun
+ * registro generado antes de que la AEAT volviera? Mientras quede, la
+ * incidencia sigue abierta y los lotes salen con Incidencia=S: se remiten
+ * tarde por ella, aunque no fueran en el primer lote que respondio (un alta y
+ * su anulacion van en lotes distintos, mas de 1000, un registro sin linea).
+ *
+ * La AEAT volvio con la primera respuesta valida despues del ultimo lote sin
+ * respuesta de la incidencia (el lote de este envio ya esta guardado con la
+ * suya). Sin columnas nuevas: sale de VerifactuLote. Dentro de la transaccion
+ * de la respuesta, con `tx` y solo lecturas.
+ */
+async function quedanAtrasados(tx: TransaccionBD, cadena: Cadena, desde: Date, ahora: Date): Promise<boolean> {
+  const base = { companyId: cadena.companyId, entorno: cadena.entorno };
+  // Los lotes de la incidencia empiezan con ella (el que la abrio, como mucho un reclamo antes).
+  const lotes = { ...base, iniciadoEn: { gte: new Date(desde.getTime() - BLOQUEO_ENVIO_MS) } };
+  const ultimoFallo = await tx.verifactuLote.findFirst({
+    where: { ...lotes, estadoEnvio: null, terminadoEn: { gte: desde } },
+    orderBy: { terminadoEn: 'desc' },
+    select: { terminadoEn: true },
+  });
+  const vuelta = await tx.verifactuLote.findFirst({
+    where: { ...lotes, estadoEnvio: { not: null }, terminadoEn: { gte: ultimoFallo?.terminadoEn ?? desde } },
+    orderBy: { terminadoEn: 'asc' },
+    select: { terminadoEn: true },
+  });
+  const fin = vuelta?.terminadoEn ?? ahora;
+  const atrasados = await tx.verifactuRegistro.count({ where: { ...base, estadoEnvio: { in: ESTADOS_SIN_ENVIAR }, createdAt: { lte: fin } } });
+  return atrasados > 0;
+}
+
 /** Alta respondida de forma definitiva: su factura tiene que reflejar el estado. */
 interface AltaRespondida {
   registroId: string;
@@ -379,7 +410,7 @@ async function guardarResultado(
     datosCadena.incidenciaDesde = ahora;
     bitacora.push({ tipo: 'INCIDENCIA_INICIO', detalle: { entorno: cadena.entorno, loteId, motivo: resultado.motivo, httpStatus: resultado.httpStatus ?? null } });
   }
-  if (resultado.tipo === 'RESPUESTA' && fc.incidenciaDesde) {
+  if (resultado.tipo === 'RESPUESTA' && fc.incidenciaDesde && !(await quedanAtrasados(tx, cadena, new Date(fc.incidenciaDesde), ahora))) {
     datosCadena.incidenciaDesde = null;
     bitacora.push({ tipo: 'INCIDENCIA_FIN', detalle: { entorno: cadena.entorno, loteId, desde: formatearHusoMadrid(new Date(fc.incidenciaDesde)) } });
   }
