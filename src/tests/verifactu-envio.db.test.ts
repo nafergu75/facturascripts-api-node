@@ -480,6 +480,22 @@ describe('enviarPendientes (BD real, servidor local)', () => {
     expect((await factura(f.id)).verifactuEstado).toBe('ACEPTADO');
   });
 
+  it('la AEAT no acepta el certificado (HTML 403): BLOQUEADO sin codigo y sin incidencia, hasta «Reintentar»', async () => {
+    const E = await empresa();
+    await emitir(E);
+    reiniciar(() => ({ status: 403, cuerpo: '<html><body>Forbidden</body></html>' }));
+    expect(await enviar(E)).toMatchObject({ lotes: 1, bloqueados: 1, temporales: 0 });
+    const [r] = await registros(E);
+    expect(r).toMatchObject({ estadoEnvio: 'BLOQUEADO', codigoError: null, intentos: 0 });
+    expect(r.descripcionError).toContain('certificado');
+    expect((await cadenaDe(E)).incidenciaDesde).toBeNull();
+    expect(await bitacora(E, 'INCIDENCIA_INICIO')).toHaveLength(0);
+    const b = await bitacora(E, 'LOTE_BLOQUEADO');
+    expect(b).toHaveLength(1);
+    expect(b[0].detalle).toMatchObject({ codigo: null, faultCode: null, falloApp: false, motivo: 'CERTIFICADO_RECHAZADO', registros: 1 });
+    expect(await prisma.verifactuLote.findUniqueOrThrow({ where: { id: r.loteId! } })).toMatchObject({ httpStatus: 403, faultCode: null, incidencia: false });
+  });
+
   it('duplicados 3000, rechazo y registro sin linea, en un mismo envio', async () => {
     const E = await empresa();
     const fs = [];
