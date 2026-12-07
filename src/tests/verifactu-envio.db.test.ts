@@ -224,6 +224,11 @@ describe('lote y casado de lineas (puras)', () => {
     expect(elegirLote([r('A1', { estadoEnvio: 'ERROR_TEMPORAL', proximoIntento: despues }), r('A2')], ahora)).toEqual([]);
   });
 
+  it('un BLOQUEADO corta el lote: no sale nada detras (orden estricto)', () => {
+    expect(elegirLote([r('A1', { estadoEnvio: 'BLOQUEADO' }), r('A2'), r('A3')], ahora)).toEqual([]);
+    expect(elegirLote([r('A1'), r('A2', { estadoEnvio: 'BLOQUEADO' }), r('A3')], ahora).map((x) => x.numSerie)).toEqual(['A1']);
+  });
+
   it('un PENDIENTE sale aunque su proximoIntento vaya por delante (reloj de la base de datos)', () => {
     expect(elegirLote([r('A1', { proximoIntento: despues }), r('A2', { proximoIntento: despues })], ahora)).toHaveLength(2);
   });
@@ -495,6 +500,34 @@ describe('enviarPendientes (BD real, servidor local)', () => {
     expect(await enviar(E)).toMatchObject({ lotes: 1, temporales: 1, aceptados: 0 });
     expect((await registros(E))[0].estadoEnvio).toBe('ERROR_TEMPORAL');
     expect((await factura(f.id)).verifactuEstado).toBe('PENDIENTE');
+  });
+
+  it('orden estricto: un BLOQUEADO que aparece entre la cuenta y el reclamo tambien para la cadena', async () => {
+    const E = await empresa();
+    for (let i = 0; i < 2; i++) await emitir(E);
+    const [r1] = await registros(E);
+    // Como si otro trabajador guardara un Fault entre la cuenta de BLOQUEADO y el reclamo.
+    const contar = prisma.verifactuRegistro.count.bind(prisma.verifactuRegistro);
+    let primeraCuenta = true;
+    const espia = jest.spyOn(prisma.verifactuRegistro, 'count').mockImplementation(((args: Parameters<typeof contar>[0]) => {
+      if (primeraCuenta && (args?.where as { estadoEnvio?: string } | undefined)?.estadoEnvio === 'BLOQUEADO') {
+        primeraCuenta = false;
+        return contar(args).then(async (n: number) => {
+          await prisma.verifactuRegistro.update({ where: { id: r1.id }, data: { estadoEnvio: 'BLOQUEADO', codigoError: '4102' } });
+          return n;
+        });
+      }
+      return contar(args);
+    }) as typeof contar);
+    try {
+      reiniciar();
+      expect(await enviar(E)).toMatchObject({ lotes: 0 });
+    } finally {
+      espia.mockRestore();
+    }
+    expect(peticiones).toHaveLength(0);
+    expect((await registros(E)).map((x) => x.estadoEnvio)).toEqual(['BLOQUEADO', 'PENDIENTE']);
+    expect((await cadenaDe(E)).enviandoHasta).toBeNull();
   });
 
   it('orden estricto: si el primero tiene que esperar, no sale ninguno de los siguientes', async () => {
