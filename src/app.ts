@@ -12,6 +12,7 @@ import { requestLoggerMiddleware } from './middleware/request-logger.middleware'
 import { badRequest, HttpError } from './utils/http-errors';
 import { topeMensualAgotadoEnCache } from './services/carmen/presupuesto.service';
 import { chatAssistantController } from './controllers/chatAssistant.controller';
+import { verifactuController } from './controllers/verifactu.controller';
 import { estadoOcr } from './config/azure';
 
 /** Rutas de Carmen (POST /companies/:companyId/chat-assistant...). */
@@ -100,6 +101,11 @@ export function createApp(): Express {
 
   // Tareas programadas (Vercel Cron, ver vercel.json). Se protegen con CRON_SECRET.
   app.get('/cron/carmen-purga', chatAssistantController.cronPurga);
+  // Envio de VERI*FACTU a la AEAT. No va en vercel.json (en el plan Hobby un cron
+  // de mas de una vez al dia hace fallar el despliegue): lo llama un planificador
+  // externo, que suele usar POST; la purga diaria de arriba hace de red de seguridad.
+  app.get('/cron/verifactu-envio', verifactuController.cronEnvio);
+  app.post('/cron/verifactu-envio', verifactuController.cronEnvio);
 
   // Rutas de la API
   app.use('/', routes);
