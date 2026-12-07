@@ -1,4 +1,3 @@
-import { timingSafeEqual } from 'crypto';
 import { z } from 'zod';
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
@@ -8,12 +7,14 @@ import { construirContexto } from '../services/carmen/contexto';
 import { perfilEmpresa } from '../services/perfilEmpresa.service';
 import { atender, catalogoParaPagina } from '../services/carmen/enrutador';
 import { borrarSesion, listarSesiones, mensajesDeSesion, purgarSiToca, purgarTodas, valorarMensaje } from '../services/carmen/sesiones';
-import { HttpError } from '../utils/http-errors';
+import { exigirSecretoCron } from '../utils/cronSecreto';
 import { logger } from '../config/logger';
 import { purgarLecturas } from '../services/lectura/lectura.service';
 import { guardarAjustes, leerAjustes, topeEmpresaDia } from '../services/carmen/ajustes.service';
 import { leerUso, motivoConfiguracion, motivoSinIA, TEXTO_MOTIVO } from '../services/carmen/presupuesto.service';
 import type { Request } from 'express';
+import { enviarPendientes } from '../services/verifactu/envio.service';
+import { PRESUPUESTO_CRON_DIARIO_MS, resumenSinDatos } from '../services/verifactu/disparoEnvio';
 
 /** Longitud máxima de una pregunta a Carmen. */
 export const MAX_MENSAJE = 500;
@@ -177,11 +178,7 @@ export const chatAssistantController = {
 
   // GET /cron/carmen-purga (Vercel Cron, una vez al día): borra lo caducado de todas las empresas.
   cronPurga: asyncHandler(async (req, res) => {
-    const secreto = config.cronSecret;
-    if (!secreto) throw new HttpError(503, 'La tarea programada no está configurada (CRON_SECRET).');
-    const recibido = Buffer.from(req.get('authorization') ?? '');
-    const esperado = Buffer.from(`Bearer ${secreto}`);
-    if (recibido.length !== esperado.length || !timingSafeEqual(recibido, esperado)) throw new HttpError(401, 'No autorizado.');
+    exigirSecretoCron(req);
     const borrados = await purgarTodas();
     logger.info(`carmen: purga diaria, ${borrados} mensajes caducados borrados`);
     // La misma tarea purga las lecturas del lector de facturas de todas las empresas (sin otro cron).
@@ -192,6 +189,13 @@ export const chatAssistantController = {
     } catch (err) {
       logger.warn('[lectura] La purga diaria de lecturas ha fallado', { error: (err as { name?: string })?.name ?? 'Error' });
     }
-    sendOk(res, { borrados, lecturas });
+    // Red de seguridad de VERI*FACTU: lo que haya quedado sin enviar (el cron de envio puede no estar programado).
+    let verifactu: ReturnType<typeof resumenSinDatos> | null = null;
+    try {
+      verifactu = resumenSinDatos(await enviarPendientes({ presupuestoMs: PRESUPUESTO_CRON_DIARIO_MS }));
+    } catch (err) {
+      logger.warn('[verifactu] El envío del cron diario ha fallado', { error: (err as { name?: string })?.name ?? 'Error' });
+    }
+    sendOk(res, { borrados, lecturas, verifactu });
   }),
 };
