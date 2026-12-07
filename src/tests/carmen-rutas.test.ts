@@ -23,6 +23,12 @@ const mockPrisma = {
   $transaction: jest.fn(),
 };
 jest.mock('../config/database', () => ({ prisma: mockPrisma }));
+// La purga diaria tambien envia lo pendiente de VERI*FACTU (red de seguridad): aqui, simulado.
+const mockEnviarPendientes = jest.fn();
+jest.mock('../services/verifactu/envio.service', () => ({
+  ...jest.requireActual('../services/verifactu/envio.service'),
+  enviarPendientes: (...a: unknown[]) => mockEnviarPendientes(...a),
+}));
 
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
@@ -353,6 +359,8 @@ describe('ajustes y estado de la IA', () => {
       expect((await request(app).get('/cron/carmen-purga')).status).toBe(401);
       expect((await request(app).get('/cron/carmen-purga').set('Authorization', 'Bearer otro-secreto-cualquiera')).status).toBe(401);
       expect(mockPrisma.chatMessage.findMany).not.toHaveBeenCalled();
+      expect(mockEnviarPendientes).not.toHaveBeenCalled();
+      mockEnviarPendientes.mockResolvedValue({ cadenas: 0, lotes: 0, registros: 0, aceptados: 0, conErrores: 0, rechazados: 0, temporales: 0, bloqueados: 0, omitidas: [] });
       mockPrisma.carmenAjustes.findMany.mockResolvedValue([{ companyId: 'E9', conservarDias: 30 }]);
       const ok = await request(app).get('/cron/carmen-purga').set('Authorization', 'Bearer secreto-de-prueba-largo');
       expect(ok.status).toBe(200);
@@ -361,6 +369,12 @@ describe('ajustes y estado de la IA', () => {
         dias: Math.round((Date.now() - a.where.createdAt.lt.getTime()) / 86_400_000),
       }));
       expect(limites).toEqual([{ empresa: 'todas', dias: 90 }, { empresa: 'E9', dias: 30 }]);
+      // Y el envio de VERI*FACTU de todas las empresas, con su presupuesto; si falla, la purga responde igual.
+      expect(mockEnviarPendientes).toHaveBeenCalledWith({ presupuestoMs: 20_000 });
+      mockEnviarPendientes.mockRejectedValueOnce(new Error('se cayó'));
+      const otra = await request(app).get('/cron/carmen-purga').set('Authorization', 'Bearer secreto-de-prueba-largo');
+      expect(otra.status).toBe(200);
+      expect(otra.body.data.verifactu).toBeNull();
     } finally {
       cfgCron.cronSecret = antes;
     }
