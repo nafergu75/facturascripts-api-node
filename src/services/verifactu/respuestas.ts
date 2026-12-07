@@ -461,14 +461,13 @@ export function clasificar(entrada: { respuesta: RespuestaHttp } | { error: unkn
 /** Por que un envio se reintenta solo (el vocabulario de «Probar conexión»). */
 export type MotivoTemporal = Extract<
   TipoResultadoConexion,
-  'RED' | 'TIEMPO_AGOTADO' | 'TLS_CORTADO' | 'CERTIFICADO_RECHAZADO' | 'SERVIDOR_NO_FIABLE' | 'ERROR_AEAT' | 'RESPUESTA_INESPERADA'
+  'RED' | 'TIEMPO_AGOTADO' | 'TLS_CORTADO' | 'SERVIDOR_NO_FIABLE' | 'ERROR_AEAT' | 'RESPUESTA_INESPERADA'
 >;
 
 const MOTIVOS_TEMPORALES: ReadonlySet<string> = new Set<MotivoTemporal>([
   'RED',
   'TIEMPO_AGOTADO',
   'TLS_CORTADO',
-  'CERTIFICADO_RECHAZADO',
   'SERVIDOR_NO_FIABLE',
   'ERROR_AEAT',
   'RESPUESTA_INESPERADA',
@@ -480,8 +479,12 @@ const CODIGOS_FALLO_APP: ReadonlySet<number> = new Set(GRUPOS_FAULT.find((g) => 
 export type ResultadoEnvio =
   /** Sin respuesta valida: los registros del lote pasan a ERROR_TEMPORAL y se reenvian. */
   | { tipo: 'TEMPORAL'; motivo: MotivoTemporal; httpStatus?: number; faultCode?: string; codigo?: number | null; texto?: string }
-  /** Fault que no es de servidor: el lote se para hasta «Reintentar». */
-  | { tipo: 'BLOQUEADO'; codigo: number | null; texto: string; faultCode: string; falloApp: boolean; httpStatus: number }
+  /**
+   * Fault que no es de servidor, o la AEAT no acepta el certificado (motivo
+   * CERTIFICADO_RECHAZADO, sin Fault: aviso de TLS o HTML 401/403): el lote se
+   * para hasta «Reintentar», despues de corregir la configuracion o el certificado.
+   */
+  | { tipo: 'BLOQUEADO'; codigo: number | null; texto: string; faultCode: string; falloApp: boolean; httpStatus?: number; motivo?: 'CERTIFICADO_RECHAZADO' }
   /** La AEAT ha contestado al envio: cada linea dice que pasa con su registro. */
   | { tipo: 'RESPUESTA'; respuesta: RespuestaRegFactu; httpStatus: number };
 
@@ -491,27 +494,42 @@ const temporal = (motivo: MotivoTemporal, extra: { httpStatus?: number; faultCod
   ...extra,
 });
 
+/** La AEAT no acepta el certificado de cliente: se para hasta «Reintentar», sin codigo de la AEAT. */
+const certificadoRechazado = (httpStatus?: number): ResultadoEnvio => ({
+  tipo: 'BLOQUEADO',
+  codigo: null,
+  texto: MENSAJES_CONEXION.certificadoRechazado,
+  faultCode: '',
+  falloApp: false,
+  ...(httpStatus !== undefined ? { httpStatus } : {}),
+  motivo: 'CERTIFICADO_RECHAZADO',
+});
+
 /**
  * Resultado de un envio de registros (RegFactuSistemaFacturacion) a partir de
  * la respuesta HTTP o del error de la llamada (plan F3, B1; spec 6.5):
  *
- *  - TEMPORAL: error de red o de TLS, tiempo agotado, HTML, DTD, cuerpo que no
+ *  - TEMPORAL: error de red o de TLS (salvo el certificado rechazado), tiempo
+ *    agotado, HTML (salvo 401 y 403), DTD, cuerpo que no
  *    se entiende, Fault de servidor (Server o Server.*), HTTP 5xx sin una
  *    respuesta valida, y tambien una respuesta valida con un HTTP que no es 2xx.
  *  - BLOQUEADO: cualquier otro Fault (Client y los demas), con su codigo.
  *    `falloApp` si el codigo es de formato (4102 esquema...): hay que arreglar
- *    el XML de la app.
+ *    el XML de la app. Tambien el certificado rechazado (aviso de TLS o HTML
+ *    401/403): reintentarlo solo no lo arregla y no es una incidencia tecnica
+ *    (spec 6.5: problemas del certificado, hasta «Reintentar»).
  *  - RESPUESTA: RespuestaRegFactuSistemaFacturacion con HTTP 2xx.
  */
 export function clasificarEnvio(entrada: { respuesta: RespuestaHttp } | { error: unknown }): ResultadoEnvio {
   if (!('respuesta' in entrada)) {
     const tipo = clasificarError(entrada.error).tipo;
+    if (tipo === 'CERTIFICADO_RECHAZADO') return certificadoRechazado();
     return temporal(MOTIVOS_TEMPORALES.has(tipo) ? (tipo as MotivoTemporal) : 'RESPUESTA_INESPERADA');
   }
   const resp = entrada.respuesta;
   const httpStatus = resp.status;
   if (pareceHtml(resp)) {
-    if (httpStatus === 401 || httpStatus === 403) return temporal('CERTIFICADO_RECHAZADO', { httpStatus });
+    if (httpStatus === 401 || httpStatus === 403) return certificadoRechazado(httpStatus);
     return temporal(httpStatus >= 500 ? 'ERROR_AEAT' : 'RESPUESTA_INESPERADA', { httpStatus });
   }
   const cuerpoTxt = resp.cuerpo ?? '';
