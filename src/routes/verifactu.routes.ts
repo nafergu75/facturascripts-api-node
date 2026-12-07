@@ -13,6 +13,12 @@ const router = Router({ mergeParams: true });
 
 router.get('/red-seguridad', authorize('ventas:read'), verifactuController.estadoRedEmpresa);
 
+// Envios a la AEAT (plan F3, B3): el aviso de las pantallas de ventas lo lee
+// quien ve las ventas; «Reintentar» lo pulsa quien tiene config:write (el
+// limite de una vez por minuto va en la base, dentro del servicio).
+router.get('/envios', authorize('ventas:read'), verifactuController.envios);
+router.post('/envios/reintentar', authorize('config:write'), verifactuController.reintentarEnvios);
+
 // Exclusion SII o FORAL (spec 9.2): solo un administrador de la empresa, con
 // rastro en AuditLog. Marcar el SII en los ajustes fiscales no basta para abrir la red.
 router.get('/exclusion', authorize('admin:empresa'), verifactuController.leerExclusion);
