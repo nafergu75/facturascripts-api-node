@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import type { ChartOfAccounts } from '@prisma/client';
 import {
   CuentaContableBase,
   GrupoCuenta,
@@ -6,6 +6,8 @@ import {
   SubgrupoCuenta,
 } from '../domain/plan-contable.model';
 import { badRequest } from '../utils/http-errors';
+import { prisma } from '../config/database';
+import { actualizarCuenta, asegurarPlanContableEmpresa, crearSubcuentaPersonalizada } from './chart-of-accounts.service';
 import { PGC_BASE } from '../domain/pgc-model';
 
 // --- Plan base PGC-PYME (grupos 1-7) ---
@@ -36,44 +38,76 @@ export function listarCuentasBase(): CuentaContableBase[] {
   return CUENTAS_BASE;
 }
 
-// --- Subcuentas por empresa: almacenamiento en memoria. ---
+// --- Subcuentas por empresa: en la base de datos (ChartOfAccounts). ---
 //
-// PENDIENTE BLOQUEADO (no resuelto en esta ronda): existe un sistema PARALELO ya
-// persistido en Prisma para el mismo concepto — modelo ChartOfAccounts +
-// chart-of-accounts.service.ts (montado en /accounting/chart-of-accounts), con
-// jerarquia, version PGC y distincion base/personalizada de empresa. Esta
-// implementacion en memoria (montada en /plan-contable) es la que usa hoy el
-// frontend vanilla (frontend/), por lo que NO se ha podido retirar sin antes
-// decidir cual de los dos sistemas es el canonico y migrar datos/consumidores.
-// Mientras se decide, se bloquea en produccion para evitar perdida silenciosa de
-// subcuentas personalizadas en cada reinicio.
-// NOTA (deploy Vercel): el guard que LANZABA en produccion se ha rebajado a
-// AVISO para permitir el despliegue. El almacenamiento sigue siendo en memoria
-// (no persiste en serverless): pendiente consolidar /plan-contable con el modelo
-// ChartOfAccounts (ya en Prisma) o darle persistencia propia (TODO produccion).
-if (process.env.NODE_ENV !== 'test') {
-  console.warn(
-    '\x1b[33m[planContable.service] ADVERTENCIA: subcuentas de empresa en memoria. Se perderan al reiniciar.\x1b[0m',
-  );
+// Antes se guardaban en un Map en memoria: en Vercel cada funcion arranca de
+// cero, asi que una subcuenta creada podia desaparecer en la siguiente peticion.
+// Ahora son filas del plan de cuentas de la empresa (esPersonalizadaEmpresa),
+// las mismas que crea /accounting/chart-of-accounts: una sola fuente.
+// - cuentaBaseCodigo es la cuenta madre (parentCodigo).
+// - analitica se guarda en notas.
+// - Las subcuentas de clientes y proveedores (430, 400, 410) siguen saliendo de
+//   su ficha: crearSubcuentaPersonalizada las rechaza.
+
+/** Longitud de las subcuentas de gasto que se generan solas (PGC PYME: 7). */
+const LONG_SUBCUENTA_GASTO = 7;
+
+function aSubcuenta(f: ChartOfAccounts): SubcuentaEmpresa {
+  return {
+    id: f.id,
+    companyId: f.companyId ?? '',
+    codigo: f.codigo,
+    nombre: f.nombre,
+    cuentaBaseCodigo: f.parentCodigo ?? '',
+    activa: f.activo,
+    ...(f.notas ? { analitica: f.notas } : {}),
+    creadoEn: f.createdAt.toISOString(),
+    actualizadoEn: f.updatedAt.toISOString(),
+  };
 }
 
-const subcuentasStore = new Map<string, SubcuentaEmpresa>(); // id -> subcuenta
-const ahora = (): string => new Date().toISOString();
+function comprobarCuentaBase(codigo: string): CuentaContableBase {
+  const base = CUENTAS_BASE.find((c) => c.codigo === codigo);
+  if (!base) throw badRequest(`cuentaBaseCodigo '${codigo}' no existe en el plan base.`);
+  return base;
+}
+
+/** La cuenta madre tiene que estar en el plan de la empresa; si falta, se completa el plan. */
+async function asegurarCuentaMadre(companyId: string, codigo: string): Promise<void> {
+  const madre = await prisma.chartOfAccounts.findFirst({ where: { companyId, codigo }, select: { id: true } });
+  if (!madre) await asegurarPlanContableEmpresa(companyId);
+}
+
+/** Subcuenta propia de la empresa por id (nunca una cuenta del PGC ni de otra empresa). */
+async function buscarPropia(companyId: string, id: string): Promise<ChartOfAccounts | null> {
+  return prisma.chartOfAccounts.findFirst({ where: { id, companyId, esPersonalizadaEmpresa: true } });
+}
 
 export async function listarSubcuentasEmpresa(companyId: string): Promise<SubcuentaEmpresa[]> {
-  return [...subcuentasStore.values()].filter((s) => s.companyId === companyId);
+  const filas = await prisma.chartOfAccounts.findMany({
+    where: { companyId, esPersonalizadaEmpresa: true },
+    orderBy: { codigo: 'asc' },
+  });
+  return filas.map(aSubcuenta);
 }
 
 export async function crearSubcuentaEmpresa(
   companyId: string,
   data: Omit<SubcuentaEmpresa, 'id' | 'companyId' | 'creadoEn' | 'actualizadoEn'>,
 ): Promise<SubcuentaEmpresa> {
-  if (!CUENTAS_BASE.some((c) => c.codigo === data.cuentaBaseCodigo)) {
-    throw badRequest(`cuentaBaseCodigo '${data.cuentaBaseCodigo}' no existe en el plan base.`);
-  }
-  const subcuenta: SubcuentaEmpresa = { ...data, id: randomUUID(), companyId, creadoEn: ahora(), actualizadoEn: ahora() };
-  subcuentasStore.set(subcuenta.id, subcuenta);
-  return subcuenta;
+  comprobarCuentaBase(data.cuentaBaseCodigo);
+  await asegurarCuentaMadre(companyId, data.cuentaBaseCodigo);
+  let fila = await crearSubcuentaPersonalizada({
+    companyId,
+    codigo: data.codigo,
+    nombre: data.nombre,
+    parentCodigo: data.cuentaBaseCodigo,
+    naturaleza: '',
+    tipoUso: '',
+    notas: data.analitica,
+  });
+  if (data.activa === false) fila = await actualizarCuenta(fila.id, companyId, { activo: false });
+  return aSubcuenta(fila);
 }
 
 export async function actualizarSubcuentaEmpresa(
@@ -81,23 +115,34 @@ export async function actualizarSubcuentaEmpresa(
   subcuentaId: string,
   data: Partial<Omit<SubcuentaEmpresa, 'id' | 'companyId' | 'creadoEn'>>,
 ): Promise<SubcuentaEmpresa | null> {
-  const actual = subcuentasStore.get(subcuentaId);
-  if (!actual || actual.companyId !== companyId) return null;
-  if (data.cuentaBaseCodigo && !CUENTAS_BASE.some((c) => c.codigo === data.cuentaBaseCodigo)) {
-    throw badRequest(`cuentaBaseCodigo '${data.cuentaBaseCodigo}' no existe en el plan base.`);
+  const actual = await buscarPropia(companyId, subcuentaId);
+  if (!actual) return null;
+  // El codigo ya puede estar en asientos: no se cambia, se desactiva y se crea otra.
+  const cambiaCodigo = data.codigo !== undefined && data.codigo !== actual.codigo;
+  const cambiaMadre = data.cuentaBaseCodigo !== undefined && data.cuentaBaseCodigo !== actual.parentCodigo;
+  if (cambiaCodigo || cambiaMadre) {
+    throw badRequest('El código de una subcuenta no se puede cambiar: desactívala y crea otra.');
   }
-  const actualizada: SubcuentaEmpresa = { ...actual, ...data, id: actual.id, companyId, creadoEn: actual.creadoEn, actualizadoEn: ahora() };
-  subcuentasStore.set(subcuentaId, actualizada);
-  return actualizada;
+  const datos: { nombre?: string; activo?: boolean; notas?: string } = {};
+  if (data.nombre !== undefined) datos.nombre = data.nombre;
+  if (data.activa !== undefined) datos.activo = data.activa;
+  if (data.analitica !== undefined) datos.notas = data.analitica;
+  if (Object.keys(datos).length === 0) return aSubcuenta(actual);
+  return aSubcuenta(await actualizarCuenta(subcuentaId, companyId, datos));
 }
 
 export async function desactivarSubcuentaEmpresa(companyId: string, subcuentaId: string): Promise<boolean> {
-  const actual = subcuentasStore.get(subcuentaId);
-  if (!actual || actual.companyId !== companyId) return false;
-  actual.activa = false;
-  actual.actualizadoEn = ahora();
+  const actual = await buscarPropia(companyId, subcuentaId);
+  if (!actual) return false;
+  await actualizarCuenta(subcuentaId, companyId, { activo: false });
   return true;
 }
+
+/** Otra alta se ha quedado el mismo codigo: clave unica de Prisma o el aviso de crearSubcuentaPersonalizada. */
+const esCodigoRepetido = (err: unknown): boolean => {
+  const e = err as { code?: string; statusCode?: number; message?: string };
+  return e?.code === 'P2002' || (e?.statusCode === 400 && /ya existe/.test(e.message ?? ''));
+};
 
 /**
  * Alta rapida de una subcuenta de GASTO para concretar mejor el gasto (ej.
@@ -107,7 +152,7 @@ export async function desactivarSubcuentaEmpresa(companyId: string, subcuentaId:
  * @param cuentaBaseCodigo cuenta base PGC de gasto (ej. '627', '628', '629').
  * @param nombre           descripcion de la subcuenta.
  * @param sufijoOpcional   si se aporta y es numerico, fija el correlativo; si no,
- *                         se autogenera el siguiente disponible.
+ *                         se usa el siguiente libre.
  */
 export async function crearSubcuentaGastoEmpresa(
   companyId: string,
@@ -115,36 +160,42 @@ export async function crearSubcuentaGastoEmpresa(
   nombre: string,
   sufijoOpcional?: string,
 ): Promise<SubcuentaEmpresa> {
-  const base = CUENTAS_BASE.find((c) => c.codigo === cuentaBaseCodigo);
-  if (!base) throw badRequest(`cuentaBaseCodigo '${cuentaBaseCodigo}' no existe en el plan base.`);
+  const base = comprobarCuentaBase(cuentaBaseCodigo);
   if (base.tipo !== 'gasto') throw badRequest(`La cuenta '${cuentaBaseCodigo}' no es de tipo gasto (es '${base.tipo}').`);
+  await asegurarCuentaMadre(companyId, cuentaBaseCodigo);
 
-  // Longitud objetivo de subcuenta (PGC PYME suele usar 7). El codigo se forma
-  // como cuentaBase + correlativo, rellenando a la derecha hasta LONG_SUBCUENTA.
-  const LONG_SUBCUENTA = 7;
-  const existentes = [...subcuentasStore.values()].filter(
-    (s) => s.companyId === companyId && s.cuentaBaseCodigo === cuentaBaseCodigo,
-  );
+  const digitos = Math.max(1, LONG_SUBCUENTA_GASTO - cuentaBaseCodigo.length);
+  const formar = (n: number | string): string =>
+    (cuentaBaseCodigo + String(n).padStart(digitos, '0')).slice(0, LONG_SUBCUENTA_GASTO);
 
-  let correlativo: string;
-  if (sufijoOpcional && /^\d+$/.test(sufijoOpcional)) {
-    correlativo = sufijoOpcional;
-  } else {
-    correlativo = String(existentes.length + 1);
+  // Dos altas a la vez pueden elegir el mismo codigo: la segunda choca con la
+  // clave unica (companyId, codigo) y prueba con el siguiente.
+  for (let intento = 0; intento < 5; intento++) {
+    const filas = await prisma.chartOfAccounts.findMany({
+      where: { companyId, codigo: { startsWith: cuentaBaseCodigo } },
+      select: { codigo: true },
+    });
+    const ocupados = new Set(filas.map((f) => f.codigo));
+    const correlativos = filas
+      .filter((f) => f.codigo.length === LONG_SUBCUENTA_GASTO)
+      .map((f) => Number(f.codigo.slice(cuentaBaseCodigo.length)))
+      .filter((n) => Number.isFinite(n));
+    let siguiente = (correlativos.length ? Math.max(...correlativos) : 0) + 1;
+    let codigo = sufijoOpcional && /^\d+$/.test(sufijoOpcional) ? formar(sufijoOpcional) : formar(siguiente);
+    // Ocupado: el siguiente libre desde el correlativo mas alto.
+    while (ocupados.has(codigo)) {
+      if (siguiente >= 10 ** digitos) throw badRequest(`No quedan códigos libres bajo la ${cuentaBaseCodigo}.`);
+      codigo = formar(siguiente++);
+    }
+    try {
+      return await crearSubcuentaEmpresa(companyId, { codigo, nombre, cuentaBaseCodigo, activa: true });
+    } catch (err) {
+      if (!esCodigoRepetido(err)) throw err;
+    }
   }
-  const digitosCorrelativo = LONG_SUBCUENTA - cuentaBaseCodigo.length;
-  let codigo = (cuentaBaseCodigo + correlativo.padStart(Math.max(1, digitosCorrelativo), '0')).slice(0, LONG_SUBCUENTA);
-
-  // Evita colisiones de codigo subiendo el correlativo.
-  let intento = existentes.length + 1;
-  while (existentes.some((s) => s.codigo === codigo) || [...subcuentasStore.values()].some((s) => s.companyId === companyId && s.codigo === codigo)) {
-    codigo = (cuentaBaseCodigo + String(++intento).padStart(Math.max(1, digitosCorrelativo), '0')).slice(0, LONG_SUBCUENTA);
-  }
-
-  return crearSubcuentaEmpresa(companyId, { codigo, nombre, cuentaBaseCodigo, activa: true });
+  throw badRequest('No se ha podido reservar un código libre para la subcuenta. Vuelve a intentarlo.');
 }
 
 // INTEGRACION FUTURA con contabilidadReglas.service:
-// - Al crear ficha de cliente/proveedor -> crearSubcuentaEmpresa('430xxxxx'|'400xxxxx').
-// - El motor de asientos resolvera cliente/proveedor/ventas/compras/IVA/tesoreria
-//   contra SubcuentaEmpresa (validando que existe y esta activa) en vez de codigos fijos.
+// - El motor de asientos resolvera ventas/compras/IVA/tesoreria contra estas
+//   subcuentas (validando que existe y esta activa) en vez de codigos fijos.
