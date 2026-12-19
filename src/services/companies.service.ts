@@ -7,10 +7,10 @@ export interface EmpresaUsuario {
   role: string;
 }
 
-/** Empresas a las que el usuario tiene acceso (via memberships). */
+/** Empresas activas a las que el usuario tiene acceso (via memberships). */
 export async function listarEmpresasUsuario(userId: string): Promise<EmpresaUsuario[]> {
   const memberships = await prisma.membership.findMany({
-    where: { userId },
+    where: { userId, company: { isActive: true } },
     include: { company: true },
   });
   return memberships.map((m) => ({

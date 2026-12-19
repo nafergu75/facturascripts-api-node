@@ -51,6 +51,16 @@ export interface SesionBd {
 }
 
 /**
+ * Accesos a empresas activas. Una empresa desactivada en Administracion deja de
+ * aparecer en el login, en /auth/me y en la lista de cada peticion, asi que sus
+ * miembros no pueden seguir trabajando en ella. Si la consulta no trae la
+ * empresa (mocks antiguos de tests), se da por activa.
+ */
+export function soloEmpresasActivas<T extends { company?: { isActive?: boolean | null } | null }>(memberships: T[]): T[] {
+  return memberships.filter((m) => m.company?.isActive !== false);
+}
+
+/**
  * Lee de la BD lo que el token solo "recuerda" del momento del login: si el
  * usuario sigue activo, si es administrador global, sus empresas con su rol y
  * sus permisos (tambien los personalizados), si tiene una contrasena
@@ -65,18 +75,25 @@ export async function sesionDeBd(userId: string): Promise<SesionBd | null> {
       passwordHash: true,
       debeCambiarContrasena: true,
       contrasenaProvisionalHasta: true,
-      memberships: { select: { companyId: true, role: true, permisosPersonalizados: true } },
+      // Solo empresas activas: una desactivada deja de contar en la siguiente
+      // peticion, aunque el token la siga nombrando (companyScope da 403). El
+      // filtro va en la propia consulta de accesos: ninguna consulta mas.
+      memberships: {
+        where: { company: { isActive: true } },
+        select: { companyId: true, role: true, permisosPersonalizados: true },
+      },
     },
   });
   if (!u) return null;
+  const memberships = u.memberships;
   return {
     activo: u.isActive,
     esAdminGlobal: u.isGlobalAdmin,
     huellaContrasena: huellaContrasena(u.passwordHash),
-    companies: u.memberships.map((m) => m.companyId),
-    roles: Array.from(new Set(u.memberships.map((m) => String(m.role)))),
-    rolesPorEmpresa: rolesPorEmpresaDe(u.memberships),
-    permisosPorEmpresa: permisosPorEmpresaDe(u.memberships, u.isGlobalAdmin),
+    companies: memberships.map((m) => m.companyId),
+    roles: Array.from(new Set(memberships.map((m) => String(m.role)))),
+    rolesPorEmpresa: rolesPorEmpresaDe(memberships),
+    permisosPorEmpresa: permisosPorEmpresaDe(memberships, u.isGlobalAdmin),
     // `=== true`: un prisma simulado (tests) que no traiga el campo no bloquea.
     debeCambiarContrasena: u.debeCambiarContrasena === true,
     provisionalCaducada: contrasenaProvisionalCaducada(u),
@@ -149,7 +166,7 @@ interface UsuarioConAccesos {
   passwordHash: string;
   isGlobalAdmin: boolean;
   debeCambiarContrasena?: boolean | null;
-  memberships: Array<{ companyId: string; role: unknown; permisosPersonalizados?: unknown; company: { codigo: string | null; name: string } }>;
+  memberships: Array<{ companyId: string; role: unknown; permisosPersonalizados?: unknown; company: { codigo: string | null; name: string; isActive?: boolean | null } }>;
 }
 
 /**
@@ -157,7 +174,8 @@ interface UsuarioConAccesos {
  * en un solo sitio (antes habia cuatro copias). Los permisos salen de la BD con
  * permisosDeAcceso; los claims del token no cambian.
  */
-function resultadoDeSesion(user: UsuarioConAccesos, empresaSeleccionada?: string) {
+function resultadoDeSesion(usuario: UsuarioConAccesos, empresaSeleccionada?: string) {
+  const user = { ...usuario, memberships: soloEmpresasActivas(usuario.memberships) };
   const esAdminGlobal = user.isGlobalAdmin;
   const companies = user.memberships.map((m) => m.companyId);
   const roles = Array.from(new Set(user.memberships.map((m) => String(m.role))));
@@ -212,7 +230,11 @@ export const authService = {
     // Seccion 5 — empresaCodigo opcional: valida acceso a esa empresa concreta.
     let empresaSeleccionada: string | undefined;
     if (input.empresaCodigo) {
-      const elegida = user.memberships.find((m) => m.company.codigo === input.empresaCodigo);
+      const elegida = soloEmpresasActivas(user.memberships).find((m) => m.company.codigo === input.empresaCodigo);
+      const desactivada = user.memberships.some((m) => m.company.codigo === input.empresaCodigo && m.company.isActive === false);
+      if (desactivada && !user.isGlobalAdmin) {
+        throw unauthorized(`La empresa '${input.empresaCodigo}' está desactivada. Habla con el administrador de la plataforma.`);
+      }
       if (!elegida && !user.isGlobalAdmin) {
         throw unauthorized(`El usuario no tiene acceso a la empresa '${input.empresaCodigo}'.`);
       }
@@ -351,7 +373,7 @@ export const authService = {
     });
     if (!user) throw unauthorized('Usuario demo no encontrado. Ejecuta: npx prisma db seed');
 
-    const empresaSeleccionada = user.memberships[0]?.companyId;
+    const empresaSeleccionada = soloEmpresasActivas(user.memberships)[0]?.companyId;
     const r = resultadoDeSesion(user, empresaSeleccionada);
     return {
       token: this.generateToken(r.claims),

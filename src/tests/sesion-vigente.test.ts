@@ -28,16 +28,21 @@ import { app } from '../app';
 import { prisma } from '../config/database';
 import { authMiddleware } from '../middleware/auth.middleware';
 import { authService, huellaContrasena } from '../services/auth.service';
+import { hashPassword } from '../utils/password';
 
 const findUnique = prisma.user.findUnique as unknown as jest.Mock;
 const HASH = 'sal:hash-actual';
 
-type Membresia = { companyId: string; role: string };
+/** activa: false = la empresa esta desactivada en Administracion. */
+type Membresia = { companyId: string; role: string; activa?: boolean };
 
 /** Como esta el usuario u1 en la BD; null = no existe. */
 function enBd(u: { isActive?: boolean; isGlobalAdmin?: boolean; passwordHash?: string; memberships?: Membresia[] } | null) {
-  findUnique.mockImplementation(async () =>
-    u === null
+  findUnique.mockImplementation(async (args?: { select?: { memberships?: { where?: unknown } } }) => {
+    // sesionDeBd filtra las empresas desactivadas en la propia consulta (where):
+    // el simulacro hace lo mismo que haria la BD.
+    const soloActivas = !!args?.select?.memberships?.where;
+    return u === null
       ? null
       : {
           id: 'u1',
@@ -48,9 +53,14 @@ function enBd(u: { isActive?: boolean; isGlobalAdmin?: boolean; passwordHash?: s
           passwordHash: HASH,
           ...u,
           // refresh() lee tambien la empresa de cada acceso.
-          memberships: (u.memberships ?? []).map((m) => ({ ...m, company: { id: m.companyId, codigo: null, name: m.companyId } })),
-        },
-  );
+          memberships: (u.memberships ?? [])
+            .filter((m) => !soloActivas || m.activa !== false)
+            .map(({ activa, ...m }) => ({
+              ...m,
+              company: { id: m.companyId, codigo: m.companyId, name: m.companyId, isActive: activa !== false },
+            })),
+        };
+  });
 }
 
 const token = (claims: Partial<Parameters<typeof authService.generateToken>[0]> = {}) =>
@@ -76,6 +86,55 @@ describe('accesos a empresas', () => {
     const res = await como(token()).get('/companies/A');
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ id: 'A' });
+  });
+});
+
+describe('empresas desactivadas o que no existen', () => {
+  it('desactivar la empresa corta el acceso de sus miembros en la siguiente peticion', async () => {
+    enBd({ memberships: [{ companyId: 'A', role: 'admin', activa: false }, { companyId: 'B', role: 'admin' }] });
+    const t = token({ roles: ['admin'], companies: ['A', 'B'], rolesPorEmpresa: { A: ['admin'], B: ['admin'] } });
+    expect((await como(t).get('/companies/A/clientes')).status).toBe(403);
+    // La otra empresa, activa, sigue igual (no 403; el resto depende de la ruta).
+    expect((await como(t).get('/companies/B')).status).toBe(200);
+  });
+
+  it('/auth/me no ofrece las empresas desactivadas', async () => {
+    enBd({ memberships: [{ companyId: 'A', role: 'admin', activa: false }, { companyId: 'B', role: 'contable' }] });
+    const res = await como(token({ companies: ['A', 'B'] })).get('/auth/me');
+    expect(res.status).toBe(200);
+    const cuerpo = JSON.stringify(res.body);
+    expect(cuerpo).toContain('"B"');
+    expect(cuerpo).not.toContain('"A"');
+  });
+
+  it('refresh no devuelve la empresa desactivada', async () => {
+    enBd({ memberships: [{ companyId: 'A', role: 'admin', activa: false }, { companyId: 'B', role: 'contable' }] });
+    const r = await authService.refresh(authService.signRefreshToken('u1', HASH));
+    const cuerpo = JSON.stringify(r);
+    expect(cuerpo).toContain('"B"');
+    expect(cuerpo).not.toContain('"A"');
+  });
+
+  it('entrar con el codigo de una empresa desactivada lo explica', async () => {
+    enBd({ passwordHash: hashPassword('clave-de-prueba-1'), memberships: [{ companyId: 'A', role: 'admin', activa: false }] });
+    await expect(authService.login({ email: 'u1@test.local', password: 'clave-de-prueba-1', empresaCodigo: 'A' })).rejects.toMatchObject({
+      statusCode: 401,
+      message: expect.stringMatching(/desactivada/),
+    });
+  });
+
+  it('el administrador global sigue entrando en una empresa desactivada (para revisarla o reactivarla)', async () => {
+    enBd({ isGlobalAdmin: true, memberships: [{ companyId: 'A', role: 'admin', activa: false }] });
+    const res = await como(token({ esAdminGlobal: true })).get('/companies/A/series');
+    expect([403, 404]).not.toContain(res.status);
+  });
+
+  it('el administrador global recibe 404 en una empresa que no existe', async () => {
+    enBd({ isGlobalAdmin: true, memberships: [] });
+    (prisma.company.findUnique as unknown as jest.Mock).mockResolvedValueOnce(null);
+    const res = await como(token({ esAdminGlobal: true })).get('/companies/NO-EXISTE/clientes');
+    expect(res.status).toBe(404);
+    expect(res.body.message).toMatch(/no existe/);
   });
 });
 
