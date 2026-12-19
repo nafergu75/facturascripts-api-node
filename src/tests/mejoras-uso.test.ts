@@ -55,7 +55,6 @@ jest.mock('../config/database', () => ({
 }));
 
 import { crearSerie, obtenerSeriePorDefecto, listarSeries, resolverCodSerieFactura } from '../services/series.service';
-import { crearSubcuentaGastoEmpresa } from '../services/planContable.service';
 import { calcularEstadoCobroConCobros, registrarCobro } from '../services/cobros.service';
 import { buscarClientes } from '../services/clientes.service';
 
@@ -81,22 +80,7 @@ describe('Feature 1 - Series de factura', () => {
   });
 });
 
-describe('Feature 2 - Subcuentas de gasto', () => {
-  it('crea 6270001 a partir de la cuenta base 627', async () => {
-    const sub = await crearSubcuentaGastoEmpresa('gasto-co', '627', 'Luz oficina');
-    expect(sub.codigo).toBe('6270001');
-    expect(sub.cuentaBaseCodigo).toBe('627');
-  });
-
-  it('autoincrementa el correlativo en la segunda subcuenta', async () => {
-    const sub = await crearSubcuentaGastoEmpresa('gasto-co', '627', 'Luz almacen');
-    expect(sub.codigo).toBe('6270002');
-  });
-
-  it('rechaza cuentas que no son de gasto', async () => {
-    await expect(crearSubcuentaGastoEmpresa('gasto-co', '430', 'X')).rejects.toThrow();
-  });
-});
+// Feature 2 (subcuentas de gasto) va contra la BD real: subcuentas-empresa.db.test.ts.
 
 describe('Feature 3 - Estado de cobro', () => {
   it('pendiente sin cobros', () => {
