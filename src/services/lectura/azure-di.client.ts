@@ -196,7 +196,12 @@ function falloDeExcepcion(err: unknown, fase: 'POST' | 'GET' | 'DELETE'): FalloA
     return { tipo: 'fallo', codigo: 'AZURE_TIEMPO', reintentable: true };
   }
   // Fallo de red: igual que un 503. No se registra el mensaje (puede llevar la URL).
-  logger.warn('[ocr-azure] No se ha podido conectar con Azure', { fase, error: (err as { name?: string })?.name ?? 'Error' });
+  logger.warn('[ocr-azure] No se ha podido conectar con Azure', {
+    fase,
+    error: (err as { name?: string })?.name ?? 'Error',
+    // ENOTFOUND (el recurso no existe), ECONNREFUSED, ETIMEDOUT...: sin la URL.
+    red: (err as { cause?: { code?: string } })?.cause?.code ?? null,
+  });
   return { tipo: 'fallo', codigo: 'AZURE_SERVICIO', reintentable: true };
 }
 
