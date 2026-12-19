@@ -25,6 +25,7 @@
  * ============================================================================
  */
 import Anthropic from '@anthropic-ai/sdk';
+import { registrarFalloAnthropic } from '../utils/falloAnthropic';
 import { randomUUID as uuid } from 'crypto';
 import { prisma } from '../config/database';
 import { config } from '../config/env';
@@ -366,6 +367,7 @@ export async function leerDocumentoConClaude(buffer: Buffer, mimeType: string, p
       tool_choice: { type: 'tool', name: 'registrar_extraccion_factura' },
     }, peticion);
   } catch (err) {
+    registrarFalloAnthropic('venta', err);
     const e = err as { status?: number; error?: { error?: { message?: string } } };
     const detalle = e.error?.error?.message ?? (err instanceof Error ? err.message : String(err));
     if (/credit balance/i.test(detalle)) {
