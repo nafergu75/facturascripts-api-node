@@ -17,6 +17,7 @@ jest.mock('../config/database', () => {
     user: { findUnique: jest.fn(async () => ({ id: 'u1' })) },
     membership: { create: jest.fn(async () => ({})) },
     legalConfig: { create: jest.fn(async () => ({})) },
+    fiscalYear: { create: jest.fn(async () => ({})) },
   };
   return {
     prisma: {
@@ -34,7 +35,8 @@ import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
 import { authService } from '../services/auth.service';
-import { validarDatosAltaEmpresa } from '../services/admin.service';
+import { validarDatosAltaEmpresa, validarPrimerEjercicio } from '../services/admin.service';
+import { anioEspana } from '../utils/fechas';
 import { camposPendientesEmpresa } from '../services/legalConfig.service';
 
 type Mock = jest.Mock;
@@ -48,6 +50,7 @@ const bd = prisma as unknown as {
     user: { findUnique: Mock };
     membership: { create: Mock };
     legalConfig: { create: Mock };
+    fiscalYear: { create: Mock };
   };
 };
 const tx = bd.__tx;
@@ -320,5 +323,55 @@ describe('POST /admin/empresas con datos', () => {
     expect(tx.$queryRaw).not.toHaveBeenCalled();
     expect(tx.legalConfig.create).not.toHaveBeenCalled();
     expect((await alta({})).status).toBe(400);
+  });
+});
+
+describe('primer ejercicio de una empresa nueva', () => {
+  const token = authService.generateToken({ userId: 'u1', email: 'u1@test.local', roles: [], companies: [], esAdminGlobal: true });
+  const alta = (body: object) => request(app).post('/admin/empresas').set('Authorization', `Bearer ${token}`).send(body);
+
+  beforeEach(() => {
+    bd.user.findUnique.mockResolvedValue({ id: 'u1', isActive: true, isGlobalAdmin: true, passwordHash: 'sal:hash', memberships: [] });
+    tx.$queryRaw.mockResolvedValue([]);
+    tx.company.findFirst.mockResolvedValue(null);
+    tx.fiscalYear.create.mockClear();
+  });
+
+  it('por defecto el año en curso (hora de España); admite el anterior y el siguiente', () => {
+    const nochevieja = new Date('2026-12-31T23:30:00Z'); // ya es 2027 en España
+    expect(validarPrimerEjercicio(undefined, nochevieja)).toBe(2027);
+    const hoy = new Date('2026-12-19T10:00:00Z');
+    expect(validarPrimerEjercicio(undefined, hoy)).toBe(2026);
+    expect(validarPrimerEjercicio('', hoy)).toBe(2026);
+    expect(validarPrimerEjercicio(2025, hoy)).toBe(2025);
+    expect(validarPrimerEjercicio('2027', hoy)).toBe(2027);
+    expect(() => validarPrimerEjercicio(2024, hoy)).toThrow(/2025, 2026 o 2027/);
+    expect(() => validarPrimerEjercicio(2028, hoy)).toThrow(/2025, 2026 o 2027/);
+    expect(() => validarPrimerEjercicio('dos mil', hoy)).toThrow();
+    for (const raro of ['0x7EA', '2.026e3', '2026.0', [2026], true]) expect(() => validarPrimerEjercicio(raro, hoy)).toThrow();
+    expect(() => validarPrimerEjercicio(2026.5, hoy)).toThrow();
+  });
+
+  it('el alta abre el ejercicio del año en curso dentro de la transaccion', async () => {
+    const anio = anioEspana();
+    const res = await alta({ datos: IFBIO });
+    expect(res.status).toBe(201);
+    expect(res.body.data.primerEjercicio).toBe(anio);
+    expect(tx.fiscalYear.create).toHaveBeenCalledWith({
+      data: { companyId: 'E-NUEVA', label: String(anio), fechaInicio: `${anio}-01-01`, fechaFin: `${anio}-12-31`, estado: 'OPEN' },
+    });
+  });
+
+  it('se puede elegir el año siguiente, y un año fuera de rango da 400 sin abrir la transaccion', async () => {
+    const siguiente = anioEspana() + 1;
+    const res = await alta({ datos: IFBIO, primerEjercicio: siguiente });
+    expect(res.status).toBe(201);
+    expect(tx.fiscalYear.create.mock.calls[0][0].data).toMatchObject({ label: String(siguiente), fechaInicio: `${siguiente}-01-01` });
+
+    bd.$transaction.mockClear();
+    const mal = await alta({ datos: IFBIO, primerEjercicio: siguiente + 5 });
+    expect(mal.status).toBe(400);
+    expect(mal.body.details).toMatchObject({ campo: 'primerEjercicio' });
+    expect(bd.$transaction).not.toHaveBeenCalled();
   });
 });

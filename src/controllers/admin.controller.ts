@@ -119,8 +119,9 @@ export const adminController = {
   crearEmpresa: asyncHandler(async (req, res) => {
     // `datos`: los de la empresa (LegalConfig). Opcional para no romper a quien
     // solo envie nombre y codigo; el panel los manda siempre.
-    const { nombre, codigo, datos } = req.body ?? {};
-    const empresa = await crearEmpresa({ nombre, codigo, datos }, req.user!.userId);
+    // `primerEjercicio`: año del ejercicio que se abre con la empresa (por defecto, el actual).
+    const { nombre, codigo, datos, primerEjercicio } = req.body ?? {};
+    const empresa = await crearEmpresa({ nombre, codigo, datos, primerEjercicio }, req.user!.userId);
     await registrarAuditoria({
       userId: req.user!.userId,
       companyId: empresa.id,
@@ -133,6 +134,7 @@ export const adminController = {
         denominacion: empresa.denominacion,
         nif: empresa.nif,
         pais: empresa.pais,
+        primerEjercicio: empresa.primerEjercicio,
         pendientes: empresa.pendientes,
       },
     });

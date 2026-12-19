@@ -20,6 +20,7 @@ import {
   type Areas,
 } from './rbac.service';
 import { HttpError, badRequest, conflict, notFound } from '../utils/http-errors';
+import { anioEspana } from '../utils/fechas';
 import { validarNifEspanol } from '../utils/nif';
 import { problemaCodigoPostal } from '../utils/geografia';
 import {
@@ -321,9 +322,11 @@ export async function listarEmpresas(): Promise<EmpresaAdmin[]> {
  * para esta empresa fallaria al descifrar en vez de usar credenciales ajenas.
  */
 export async function crearEmpresa(
-  entrada: { nombre?: unknown; codigo?: unknown; datos?: unknown },
+  entrada: { nombre?: unknown; codigo?: unknown; datos?: unknown; primerEjercicio?: unknown },
   creadorId: string,
+  ahora: Date = new Date(),
 ): Promise<EmpresaAdmin> {
+  const primerEjercicio = conCampo('primerEjercicio', () => validarPrimerEjercicio(entrada.primerEjercicio, ahora));
   const datos = entrada.datos === undefined || entrada.datos === null ? null : validarDatosAltaEmpresa(entrada.datos);
   const nombrePedido = typeof entrada.nombre === 'string' && entrada.nombre.trim() ? entrada.nombre : undefined;
   const nombre = conCampo('nombre', () =>
@@ -358,6 +361,18 @@ export async function crearEmpresa(
           },
         });
       }
+      // Su primer ejercicio, abierto. Sin el, Ejercicios, Cierre, Registro
+      // Mercantil e informes salen vacios y la puesta en marcha lo da por
+      // pendiente (asegurarEjercicioEnCurso no se lo da a una empresa vacia).
+      await tx.fiscalYear.create({
+        data: {
+          companyId: empresa.id,
+          label: String(primerEjercicio),
+          fechaInicio: `${primerEjercicio}-01-01`,
+          fechaFin: `${primerEjercicio}-12-31`,
+          estado: 'OPEN',
+        },
+      });
       return { empresa, conCreador: !!creador };
     });
     const pendientes = camposPendientesEmpresa(datos as Record<string, unknown> | null);
@@ -373,6 +388,7 @@ export async function crearEmpresa(
       usuarios: conCreador ? 1 : 0,
       completo: pendientes.length === 0,
       pendientes,
+      primerEjercicio,
     };
   } catch (e) {
     if (esDuplicado(e)) throw conflict(`Ya existe una empresa con el código '${codigo}'.`, { campo: 'codigo' });
@@ -383,6 +399,23 @@ export async function crearEmpresa(
     }
     throw e;
   }
+}
+
+/**
+ * Año del primer ejercicio de una empresa nueva: por defecto el año en curso
+ * (hora de España). Se admite también el anterior (contabilidad que se trae de
+ * otro programa) y el siguiente (alta en diciembre de una empresa que empieza
+ * en enero).
+ */
+export function validarPrimerEjercicio(valor: unknown, ahora: Date = new Date()): number {
+  const actual = anioEspana(ahora);
+  if (valor === undefined || valor === null || valor === '') return actual;
+  const anio =
+    typeof valor === 'number' ? valor : typeof valor === 'string' && /^\d{4}$/.test(valor.trim()) ? Number(valor.trim()) : NaN;
+  if (!Number.isInteger(anio) || anio < actual - 1 || anio > actual + 1) {
+    throw badRequest(`El primer ejercicio tiene que ser ${actual - 1}, ${actual} o ${actual + 1}.`);
+  }
+  return anio;
 }
 
 /** Ejecuta una validacion y, si falla con un 400, le anade el campo al que se refiere. */

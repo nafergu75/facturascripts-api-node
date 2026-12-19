@@ -23,7 +23,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { conflict, notFound } from '../../utils/http-errors';
-import { formatearHusoMadrid, hoyEspana } from '../../utils/fechas';
+import { anioEspana, formatearHusoMadrid, hoyEspana } from '../../utils/fechas';
 import { perfilDesdeConfig } from '../perfilEmpresa.service';
 import { comprobarNifLibre, esConflictoEscritura } from '../legalConfig.service';
 import type { EmpresaAdmin } from '../../domain/admin.model';
@@ -115,6 +115,11 @@ export async function crearEmpresaPruebas(realId: string, creadorId: string, aho
 
       await tx.verifactuConfig.create({
         data: { companyId: nueva.id, estado: 'PRUEBAS', entorno: 'PRUEBAS', activadaPor: creadorId, activadaEn: ahora, updatedBy: creadorId },
+      });
+      // Su ejercicio del año en curso, como el alta normal (crearEmpresa).
+      const anio = anioEspana(ahora);
+      await tx.fiscalYear.create({
+        data: { companyId: nueva.id, label: String(anio), fechaInicio: `${anio}-01-01`, fechaFin: `${anio}-12-31`, estado: 'OPEN' },
       });
 
       const detalle = { empresaReal: realId, empresaPruebas: nueva.id, nombre: nueva.name, nif: legal.nif, series: s, instante: formatearHusoMadrid(ahora) };

@@ -83,6 +83,8 @@ describeBd('modo administrador global (BD real)', () => {
     const empresas = [...(empresaId ? [empresaId] : []), ...empresasCreadas];
     if (empresas.length) {
       await prisma.legalConfig.deleteMany({ where: { companyId: { in: empresas } } });
+      // El alta abre su primer ejercicio (sin relacion con Company: no se borra en cascada).
+      await prisma.fiscalYear.deleteMany({ where: { companyId: { in: empresas } } });
       await prisma.company.deleteMany({ where: { id: { in: empresas } } });
     }
   });
