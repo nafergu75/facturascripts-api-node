@@ -1,3 +1,7 @@
+jest.mock('../config/database', () => ({
+  prisma: { company: { findUnique: jest.fn(async ({ where }: { where: { id: string } }) => (where.id === 'NO-EXISTE' ? null : { id: where.id })) } },
+}));
+
 import { authorize } from '../middleware/authorize.middleware';
 import { companyScope } from '../middleware/companyScope.middleware';
 import type { AuthUser } from '../types/express';
@@ -31,11 +35,23 @@ describe('Multiempresa - authorize(admin:global)', () => {
   });
 });
 
+/** companyScope comprueba en la BD las empresas del admin global: espera a que llame a next. */
+function correrAsync(user: AuthUser, params: Record<string, string>) {
+  const req = { user, params, query: {}, body: {} } as never;
+  return new Promise<{ req: { companyId?: string }; err?: { statusCode?: number } }>((resolve) => {
+    companyScope(req, {} as never, (e?: unknown) => resolve({ req, err: e as { statusCode?: number } | undefined }));
+  });
+}
+
 describe('Multiempresa - companyScope', () => {
-  it('admin global accede a una empresa que NO esta en su token', () => {
-    const { req, err } = correr(companyScope, global, { companyId: '99' });
+  it('admin global accede a una empresa que NO esta en su token, si existe', async () => {
+    const { req, err } = await correrAsync(global, { companyId: '99' });
     expect(err).toBeUndefined();
     expect(req.companyId).toBe('99');
+  });
+  it('admin global recibe 404 en una empresa que no existe', async () => {
+    const { err } = await correrAsync(global, { companyId: 'NO-EXISTE' });
+    expect(err?.statusCode).toBe(404);
   });
   it('usuario normal NO accede a empresa ajena', () => {
     expect(correr(companyScope, contable, { companyId: '99' }).err?.statusCode).toBe(403);
