@@ -363,6 +363,7 @@ model IncomeInvoice {
   @@index([customerId])
   @@index([companyId, moneda])
   @@index([companyId, tipoOperacion])
+  @@index([companyId, fechaEmision])
 }
 
 /// Que rectifica una rectificativa de venta: una o varias facturas (de la app
@@ -649,6 +650,9 @@ model JournalEntry {
   @@index([companyId])
   @@index([fecha])
   @@index([origen])
+  // Informes y listado del diario por empresa, estado y fecha (CAL-03, ARI-14)
+  @@index([companyId, estado, fecha])
+  @@index([companyId, fecha])
 }
 
 /// Línea de asiento contable (debe/haber)
@@ -668,6 +672,8 @@ model JournalEntryLine {
   @@index([entryId])
   @@index([accountCode])
   @@index([companyId])
+  // Mayor por empresa y cuenta (ARI-14)
+  @@index([companyId, accountCode])
 }
 
 /// Libro de IVA (facturas emitidas y recibidas)
@@ -921,6 +927,12 @@ model ExpenseInvoice {
   /// Inversion del sujeto pasivo (art. 84.Uno.2.o LIVA): tipo al que la empresa
   /// autoliquida el IVA (4, 10 o 21). null = sin inversion. Las lineas van al 0 %.
   tipoIvaIsp             Int?
+  /// Adquisicion intracomunitaria (FIS-06): tipo al que se autoliquida el IVA
+  /// (4, 10 o 21). null = 21 %, lo de antes. Las lineas van al 0 %.
+  tipoIvaIntra           Int?
+  /// IVA de importacion liquidado por la Aduana (DUA, VFIS-N1): la factura es el
+  /// DUA, deduce la cuota en [32]/[33] y no lleva gasto (la base va en la linea).
+  importacionDua         Boolean  @default(false)
   /// 180: inmueble de una factura de ALQUILER. null = el unico inmueble activo
   /// del arrendador (si tiene varios, hay que elegirlo).
   inmuebleArrendadoId    String?
@@ -968,6 +980,7 @@ model ExpenseInvoice {
   @@index([supplierId])
   @@index([inmuebleArrendadoId])
   @@index([companyId, esRectificativa])
+  @@index([companyId, fechaEmision])
 }
 
 /// Que rectifica una rectificativa de gasto: una o varias facturas (de la app
@@ -1129,6 +1142,10 @@ model ExpenseInvoiceLine {
   retencionImporte    Decimal        @default(0) @db.Decimal(14, 2)
   /// Código PGC de gasto (ej. "600", "622", "621")
   accountCode         String?
+  /// Parte del IVA de la linea que se deduce, 0-100 (FIS-04). El resto va al gasto.
+  porcentajeDeducible Int            @default(100)
+  /// Base imponible de la importacion en un DUA (VFIS-N1); null fuera de un DUA.
+  baseImportacion     Decimal?       @db.Decimal(14, 2)
   invoice             ExpenseInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
   @@index([invoiceId])
@@ -1345,6 +1362,17 @@ model CompanyCierreConfig {
 /// Permite invalidar un refresh token robado antes de que expire (7 dias).
 /// Las filas con expiresAt en el pasado se limpian de forma oportunista en
 /// cada llamada a /auth/refresh (ver auth.service.ts) — no requiere cron.
+/// Contadores de intentos compartidos entre instancias (login, cambio de
+/// contrasena, comprobar correos; CFG-09, AUT-03). clave = sha256(ambito|sujeto|cubo):
+/// sin correos en claro. Las filas caducadas se purgan.
+model LimiteIntento {
+  clave    String   @id @db.Char(64)
+  intentos Int      @default(0)
+  caducaEn DateTime
+
+  @@index([caducaEn])
+}
+
 model RevokedToken {
   jti       String   @id
   userId    String

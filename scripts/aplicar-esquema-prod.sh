@@ -126,6 +126,13 @@ MARCAS=(
   'pruebaConexionTipo'
   'pruebaConexionMensaje'
   'tipoIvaIsp'
+  'tipoIvaIntra'
+  'importacionDua'
+  'porcentajeDeducible'
+  'baseImportacion'
+  'model LimiteIntento'
+  'Informes y listado del diario por empresa, estado y fecha'
+  'Mayor por empresa y cuenta'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {
