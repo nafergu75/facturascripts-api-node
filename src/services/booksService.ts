@@ -1,12 +1,15 @@
 import { prisma } from '../config/database';
 import { badRequest } from '../utils/http-errors';
-import { generarPdfA } from '../utils/pdf-a';
+import { generarPdfA, type FilaPdf } from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
 import { guardarArtefacto } from './registroMercantil.helpers';
 import { fiscalYearsService } from './fiscalYears.service';
 import { TipoLibro, TIPOS_LIBRO } from '../domain/registroMercantil.model';
 import { generarLibroDiario, generarLibroInventarios, generarCuentasAnuales } from './cuentasAnuales.service';
 import { anioEspana, formatearHusoMadrid } from '../utils/fechas';
+import { filasCuentasAnuales, importe } from './cuentasAnualesPdf';
+import { aCentimos } from '../utils/money';
+import type { PartidaInventario } from '../domain/cuentas-anuales.model';
 
 const TITULO_LIBRO: Record<TipoLibro, string> = {
   DIARIO: 'Libro Diario',
@@ -53,26 +56,54 @@ async function contenidoDiario(companyId: string, ejercicio: number): Promise<st
   return out;
 }
 
-/** INVENTARIOS Y CUENTAS ANUALES: balances de apertura/cierre por subcuenta + resumen de cuentas anuales. */
-async function contenidoInventarios(companyId: string, ejercicio: number): Promise<string[]> {
+/**
+ * INVENTARIOS Y CUENTAS ANUALES: balance inicial y de cierre por subcuenta, en
+ * dos columnas (saldo deudor y saldo acreedor) con sus totales, y las cuentas
+ * anuales.
+ */
+async function contenidoInventarios(companyId: string, ejercicio: number): Promise<Array<string | FilaPdf>> {
   const inv = await generarLibroInventarios(companyId, ejercicio);
-  const out: string[] = [];
+  const out: Array<string | FilaPdf> = [];
 
-  const bloque = (titulo: string, items: Array<{ codigo?: string; descripcion?: string; importe: number }>): void => {
+  const bloque = (titulo: string, items: PartidaInventario[], vacio: string, nota?: string): void => {
     out.push(titulo);
-    if (items.length === 0) out.push('  (sin saldos)');
-    else for (const s of items) out.push(`    ${String(s.codigo).padEnd(12)} ${imp(s.importe).padStart(14)}   ${s.descripcion ?? ''}`.trimEnd());
+    if (nota) out.push(`  ${nota}`);
+    if (items.length === 0) {
+      out.push(`  ${vacio}`, '');
+      return;
+    }
+    out.push({ texto: 'Cuenta', sangria: 1, columnas: ['Saldo deudor', 'Saldo acreedor'] });
+    let d = 0;
+    let h = 0; // en centimos
+    for (const s of items) {
+      const c = aCentimos(s.importe);
+      if (c > 0) d += c;
+      else h -= c;
+      out.push({ texto: `${s.codigo ?? ''}  ${s.descripcion ?? ''}`.trimEnd(), sangria: 1, columnas: [c > 0 ? importe(c / 100) : '', c < 0 ? importe(-c / 100) : ''] });
+    }
+    out.push({ texto: 'TOTALES', sangria: 1, separador: true, columnas: [importe(d / 100), importe(h / 100)] });
+    if (d !== h) out.push(`  AVISO: el inventario no cuadra (diferencia ${importe(Math.abs(d - h) / 100)}). Revisa los asientos antes de legalizar el libro.`);
     out.push('');
   };
-  bloque('BALANCE DE APERTURA (saldos deudores)', inv.balanceApertura);
-  bloque('BALANCE DE CIERRE (saldos deudores)', inv.balanceCierre);
+  bloque(
+    `BALANCE DE APERTURA (balance inicial a 01/01/${ejercicio})`,
+    inv.balanceApertura,
+    inv.origenApertura === 'NINGUNA' ? '(sin saldos: no hay asiento de apertura ni balance del ejercicio anterior; primer ejercicio)' : '(sin saldos)',
+    inv.origenApertura === 'CIERRE_ANTERIOR' ? `Sin asiento de apertura en ${ejercicio}: saldos de cierre de ${ejercicio - 1}.` : undefined,
+  );
+  bloque(`BALANCE DE CIERRE (inventario a 31/12/${ejercicio}, antes del asiento de cierre)`, inv.balanceCierre, '(sin saldos: el ejercicio no tiene asientos contabilizados)');
 
   try {
     const ca = await generarCuentasAnuales(companyId, ejercicio);
-    out.push('CUENTAS ANUALES (resumen)');
+    out.push('CUENTAS ANUALES');
     if (ca.sociedad.denominacion || ca.sociedad.nif) out.push(`    ${ca.sociedad.denominacion} ${ca.sociedad.nif}`.trim());
     out.push(`    Resultado del ejercicio: ${imp(ca.aplicacionResultado.resultadoEjercicio)}`);
     out.push(`    Aplicación: a reservas ${imp(ca.aplicacionResultado.aReservas)} / a dividendos ${imp(ca.aplicacionResultado.aDividendos)}`);
+    try {
+      out.push('', ...filasCuentasAnuales(ca, 'PYME'));
+    } catch {
+      out.push('    Estados completos no disponibles: genera las cuentas anuales desde Registro Mercantil.');
+    }
   } catch {
     out.push('CUENTAS ANUALES: no disponibles (no se pudieron calcular los estados financieros).');
   }
@@ -91,7 +122,7 @@ async function contenidoInventarios(companyId: string, ejercicio: number): Promi
 export async function contenidoLibro(
   type: TipoLibro,
   fy: { companyId: string; label: string; closingDate: string | null; fechaFin?: string | null },
-): Promise<string[]> {
+): Promise<Array<string | FilaPdf>> {
   const head = cabecera(fy);
   try {
     if (type === 'DIARIO') return [...head, ...(await contenidoDiario(fy.companyId, ejercicioDe(fy)))];

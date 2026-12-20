@@ -36,6 +36,8 @@ export interface PartidaInventario {
 }
 export interface LibroInventarios {
   ejercicio: number;
+  /** De donde sale el balance inicial: del asiento de apertura del ejercicio, del cierre del anterior, o de ningun sitio (primer ejercicio). */
+  origenApertura?: 'ASIENTO_APERTURA' | 'CIERRE_ANTERIOR' | 'NINGUNA';
   balanceApertura: PartidaInventario[];
   balanceCierre: PartidaInventario[];
 }

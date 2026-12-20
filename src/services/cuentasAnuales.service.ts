@@ -5,19 +5,18 @@ import {
   LibroDiarioRM,
   LibroInventarios,
   PartidaFlujoEfectivo,
+  PartidaInventario,
   SeccionFlujoEfectivo,
 } from '../domain/cuentas-anuales.model';
 import { calcularEstadosFinancieros } from './impuestoSociedadesCalculo.service';
-import {
-  AsientoSimple,
-  calcularSaldosPorSubcuenta,
-  obtenerAsientosEjercicio,
-  saldoDeudor,
-} from './contabilidadDatos.service';
+import { AsientoSimple, obtenerAsientosEjercicio, obtenerAsientosHastaFinDe, saldosDelEjercicio } from './contabilidadDatos.service';
+import { fuenteEjercicioAnterior } from './fuenteEjercicioAnterior';
+import { nombresDeCuentas } from './cuentasLinea.service';
+import { cuentaResultado } from './puestaEnMarcha/puestaEnMarcha.service';
+import { PGC_BASE } from '../domain/pgc-model';
+import { aCentimos } from '../utils/money';
 import { getFsClientForCompany } from './facturascripts-client';
 import { prisma } from '../config/database';
-import { FILTRO_ASIENTOS_APERTURA } from '../domain/asientosCierre';
-import { llevanzaExterna } from './periodos.service';
 import type { DatosSociedad } from './memoria.service';
 import type { SaldosEjercicio } from './contabilidadDatos.service';
 
@@ -140,49 +139,71 @@ export async function generarLibroDiario(companyId: string, ejercicio: number): 
   };
 }
 
-/** Libro de Inventarios: balance de apertura (cierre del ejercicio anterior) y de cierre por subcuenta. */
+/**
+ * Saldos de inventario de un ejercicio: las cuentas de balance, con el
+ * resultado del año en la 129 y el de años anteriores sin regularizar en la
+ * 120 (beneficio) o la 121 (perdida). Es la posicion que salda el asiento de
+ * cierre y la que reabre la apertura siguiente (mismas reglas que
+ * calcularAsientosCierre). Suma cero.
+ */
+export function saldosInventario(s: SaldosEjercicio): Map<string, number> {
+  const m = new Map(s.balance);
+  const c129 = cuentaResultado([...s.balance.keys(), ...s.pyg.keys()]);
+  const sumar = (k: string, v: number) => m.set(k, round2((m.get(k) ?? 0) + v));
+  const resultado = round2(-[...s.pyg.values()].reduce((a, v) => a + v, 0));
+  if (aCentimos(resultado) !== 0) sumar(c129, -resultado);
+  if (aCentimos(s.resultadoAnteriores) !== 0) {
+    sumar((s.resultadoAnteriores > 0 ? '120' : '121').padEnd(Math.max(3, c129.length), '0'), -s.resultadoAnteriores);
+  }
+  return m;
+}
+
+/** Suma (debe - haber) por cuenta de los asientos de apertura con fecha del ejercicio; null si no hay ninguno. */
+export function aperturaDelEjercicio(asientos: AsientoSimple[], ejercicio: number): Map<string, number> | null {
+  const aperturas = asientos.filter((a) => a.tipo === 'APERTURA' && a.fecha.startsWith(`${ejercicio}-`));
+  if (aperturas.length === 0) return null;
+  const m = new Map<string, number>();
+  for (const a of aperturas) for (const l of a.lineas) m.set(l.subcuenta, round2((m.get(l.subcuenta) ?? 0) + l.debe - l.haber));
+  return m;
+}
+
+function nombrePorPrefijo(codigo: string): string | undefined {
+  for (const largo of [4, 3, 2]) {
+    const n = PGC_BASE.find((x) => x.code === codigo.slice(0, largo));
+    if (n) return n.name;
+  }
+  return undefined;
+}
+
+function partidasInventario(m: Map<string, number>, nombres: Map<string, string>): PartidaInventario[] {
+  return [...m.entries()]
+    .filter(([, v]) => aCentimos(v) !== 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([codigo, v]) => ({ codigo, descripcion: nombres.get(codigo) ?? nombrePorPrefijo(codigo) ?? `Subcuenta ${codigo}`, importe: round2(v) }));
+}
+
+/**
+ * Libro de Inventarios: balance inicial y balance de cierre por subcuenta
+ * (importe = debe - haber). El de cierre es el inventario ANTES del asiento de
+ * cierre: sin regularizacion ni cierre, que dejan todas las cuentas a cero. El
+ * inicial sale del asiento de apertura del ejercicio; si no hay, del
+ * inventario de cierre del año anterior.
+ */
 export async function generarLibroInventarios(companyId: string, ejercicio: number): Promise<LibroInventarios> {
-  const asientos = await obtenerAsientosEjercicio(companyId, ejercicio);
-  const saldos = calcularSaldosPorSubcuenta(asientos);
-
-  const balanceCierre = [...saldos.values()]
-    .filter((s) => s.saldoDeudor !== 0)
-    .map((s) => ({ codigo: s.subcuenta, descripcion: `Subcuenta ${s.subcuenta}`, importe: s.saldoDeudor }));
-
-  // Apertura = cierre del ejercicio anterior, calculado con la misma logica que el
-  // cierre actual. Si el ejercicio anterior no tiene asientos (primer ano de
-  // actividad, o aun no se ha cerrado), devuelve un array vacio correctamente.
-  let balanceApertura: typeof balanceCierre = [];
-  // Si el año anterior lo llevo la gestoria, el balance inicial es la apertura importada
-  // de este ejercicio (los saldos que dio la gestoria), no lo que hubiera en la app.
-  if (await llevanzaExterna(companyId, ejercicio - 1)) {
-    const lineas = await prisma.journalEntryLine.findMany({
-      where: { companyId, entry: { estado: 'POSTED', ...FILTRO_ASIENTOS_APERTURA, fecha: { gte: new Date(Date.UTC(ejercicio, 0, 1)), lt: new Date(Date.UTC(ejercicio + 1, 0, 1)) } } },
-      select: { accountCode: true, debe: true, haber: true },
-    });
-    const m = new Map<string, number>();
-    for (const l of lineas) m.set(l.accountCode, Math.round(((m.get(l.accountCode) ?? 0) + Number(l.debe) - Number(l.haber)) * 100) / 100);
-    balanceApertura = [...m.entries()]
-      .filter(([, v]) => Math.round(v * 100) !== 0)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([codigo, importe]) => ({ codigo, descripcion: `Subcuenta ${codigo}`, importe }));
-    return { ejercicio, balanceApertura, balanceCierre };
+  const todos = await obtenerAsientosHastaFinDe(companyId, ejercicio);
+  const actual = await fuenteEjercicioAnterior(companyId, ejercicio, saldosDelEjercicio(todos, ejercicio));
+  const cierre = saldosInventario(actual.saldos);
+  let apertura = aperturaDelEjercicio(todos, ejercicio);
+  let origenApertura: LibroInventarios['origenApertura'] = 'ASIENTO_APERTURA';
+  if (!apertura) {
+    const ant = await fuenteEjercicioAnterior(companyId, ejercicio - 1, saldosDelEjercicio(todos, ejercicio - 1));
+    // Un comparativo importado solo con la cuenta de resultados no da un balance inicial.
+    const sinBalance = ant.fuente === 'NINGUNA' || ant.saldos.balance.size === 0;
+    apertura = sinBalance ? new Map() : saldosInventario(ant.saldos);
+    origenApertura = sinBalance ? 'NINGUNA' : 'CIERRE_ANTERIOR';
   }
-  try {
-    const asientosAnterior = await obtenerAsientosEjercicio(companyId, ejercicio - 1);
-    const saldosAnterior = calcularSaldosPorSubcuenta(asientosAnterior);
-    balanceApertura = [...saldosAnterior.values()]
-      .filter((s) => s.saldoDeudor !== 0)
-      .map((s) => ({ codigo: s.subcuenta, descripcion: `Subcuenta ${s.subcuenta}`, importe: s.saldoDeudor }));
-  } catch {
-    // Ejercicio anterior no disponible en FS (p.ej. no existe ese ejercicio): apertura vacia.
-  }
-
-  return {
-    ejercicio,
-    balanceApertura,
-    balanceCierre,
-  };
+  const nombres = await nombresDeCuentas(prisma, companyId, [...new Set([...cierre.keys(), ...apertura.keys()])]);
+  return { ejercicio, origenApertura, balanceApertura: partidasInventario(apertura, nombres), balanceCierre: partidasInventario(cierre, nombres) };
 }
 
 /** Punto de entrada publico del EFE (lee asientos y calcula). */

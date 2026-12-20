@@ -18,6 +18,7 @@ import {
 } from '../services/puestaEnMarcha/puestaEnMarcha.service';
 import { deshacerCierreEjercicio, ejecutarCierreEjercicio, previsualizarCierre } from '../services/cierreEjercicio.service';
 import { calcularEstadosFinancieros } from '../services/impuestoSociedadesCalculo.service';
+import { generarLibroInventarios } from '../services/cuentasAnuales.service';
 
 const COMPANY_ID = `apertura-test-${Date.now()}`;
 
@@ -162,6 +163,17 @@ describe('Cierre del ejercicio y traspaso de saldos', () => {
     expect(await prisma.fiscalYear.count({ where: { companyId: COMPANY_ID, label: '2027' } })).toBe(1);
     const abiertos = await prisma.periodo.count({ where: { companyId: COMPANY_ID, ejercicio: 2026, estado: 'abierto' } });
     expect(abiertos).toBe(0);
+  });
+
+  it('el Libro de Inventarios del ejercicio recien cerrado lleva los saldos (MC-02)', async () => {
+    const mapa = (p: Array<{ codigo?: string; importe: number }>) => Object.fromEntries(p.map((x) => [x.codigo, x.importe]));
+    const libro = await generarLibroInventarios(COMPANY_ID, 2026);
+    const cierre = { '1000000000': -3000, '1290000000': -2050, '4000000099': -500, '4300000001': 1452, '4770000000': -42, '5720000001': 4140 };
+    expect(mapa(libro.balanceCierre)).toEqual(cierre);
+    expect(mapa(libro.balanceApertura)).toEqual({ '1000000000': -3000, '1290000000': -2000, '4000000099': -500, '4300000001': 1210, '5720000001': 4290 });
+    expect(libro.origenApertura).toBe('ASIENTO_APERTURA');
+    expect(libro.balanceCierre.find((x) => x.codigo === '4000000099')?.descripcion).toBe('Proveedor nuevo SL');
+    expect(mapa((await generarLibroInventarios(COMPANY_ID, 2027)).balanceApertura)).toEqual(cierre);
   });
 
   it('una segunda ejecucion se rechaza sin crear asientos', async () => {
