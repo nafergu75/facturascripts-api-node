@@ -267,7 +267,7 @@ describe('ventas: rellenar a mano y registrar con las correcciones', () => {
     const archivada = await prisma.incomeReaderDocument.findUniqueOrThrow({ where: { id: documentId } });
     expect(archivada.status).toBe('VERIFIED');
     // El archivo va con el nombre del cliente de la ficha (no se leyó nada).
-    expect(archivada.storagePath).toMatch(/\/2026\/Q2\/income\/2026-04-02_INVOICE_M-2026-1_COMERCIAL-DEMO-SL\.pdf$/);
+    expect(archivada.storagePath).toMatch(/\/2026\/Q2\/income\/[a-z0-9]+_2026-04-02_INVOICE_M-2026-1_COMERCIAL-DEMO-SL\.pdf$/);
     expect(await prisma.lecturaDocumento.findUniqueOrThrow({ where: { id } })).toMatchObject({ estado: 'CONFIRMADA', incomeInvoiceId: f.id, archivoRef: null });
     const audit = await prisma.auditLog.findFirstOrThrow({ where: { companyId: E, action: 'LECTOR_VENTA_CORREGIDA', resourceId: f.id } });
     expect(audit.meta).toMatchObject({ manual: true, lecturaId: id, cambios: expect.arrayContaining([{ campo: 'numero', leido: null, puesto: 'M-2026-1' }]) });

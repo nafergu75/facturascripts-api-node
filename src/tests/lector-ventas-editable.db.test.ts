@@ -162,7 +162,7 @@ describe('corregir el número, la fecha y el concepto', () => {
     // El documento del lector lleva lo corregido: el archivo va al 2.º trimestre, con el número bueno.
     const doc = await prisma.incomeReaderDocument.findUniqueOrThrow({ where: { id: data.ingreso.documentId } });
     expect(doc.status).toBe('VERIFIED');
-    expect(doc.storagePath).toMatch(/\/2026\/Q2\/income\/2026-05-05_INVOICE_F2026-0099_/);
+    expect(doc.storagePath).toMatch(/\/2026\/Q2\/income\/[a-z0-9]+_2026-05-05_INVOICE_F2026-0099_/);
     const archivado = await prisma.documentoArchivo.findFirst({ where: { companyId: E, incomeInvoiceId: f.id } });
     expect(archivado).toMatchObject({ trimestre: 2, fecha: '2026-05-05' });
     const audit = await prisma.auditLog.findFirstOrThrow({ where: { companyId: E, action: 'LECTOR_VENTA_CORREGIDA', resourceId: f.id } });
