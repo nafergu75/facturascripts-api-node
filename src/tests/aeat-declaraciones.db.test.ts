@@ -422,7 +422,8 @@ describe('B4: 390 sustitutiva y 200 rectificativa', () => {
     expect((await request(app()).post(ruta('/tax-models/390/declaraciones/rectificacion')).send({ ejercicio: 2026, tipo: 'S' })).status).toBe(201);
     const b = (await request(app()).get(ruta('/impuestos/borradores/390?ejercicio=2026'))).body.data;
     const p1 = b.paginas.find((x: { codigo: string }) => x.codigo === '01000').linea as string;
-    expect(p1.slice(132, 147)).toBe('1' + '0' + '3902026000001');
+    // Diseño de 2026: carburantes «No» (133), sustitutiva (134), por rectificación (135), justificante (136-148).
+    expect(p1.slice(132, 148)).toBe('2' + '1' + '0' + '3902026000001');
 
     // Sin la anterior en la app hay que decir lo que se ingresó: si no, se pediría otra vez entero.
     const sin = await request(app()).post(ruta('/tax-models/200/declaraciones/rectificacion')).send({ ejercicio: 2026, tipo: 'C', justificanteAnterior: '2002026000001' });

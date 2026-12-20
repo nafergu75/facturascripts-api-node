@@ -3,7 +3,7 @@
  "version": "1.02",
  "ejercicio": 2025,
  "fuente": "dr390e2025.xlsx (diseño de registro de la AEAT, vers. 1.02)",
- "revisar": "Es el diseño del ejercicio 2025. Revisar cuando la AEAT publique el del ejercicio 2026 (Orden HAC/27/2026, carburantes) y el de 2027.",
+ "revisar": "Diseño del ejercicio 2025.",
  "orden": ["01000", "02000", "02B00", "03000", "04000", "05000", "06000", "07000", "08000"],
  "cabecera": {"hoja": "Pág. 0", "campos": [
    {"n": 1, "pos": 1, "len": 2, "tipo": "An", "desc": "Inicio del identificador de modelo y página.", "contenido": "Constante \"<T\"", "constante": "<T"},

@@ -1,6 +1,8 @@
 /**
  * Modelo 390 (declaración-resumen anual del IVA) con el diseño de registro
- * OFICIAL vers. 1.02 (dr390e2025.xlsx): src/domain/aeat/dr390-v102.json.
+ * OFICIAL que toca a cada ejercicio (DISENOS_390): vers. 1.02 para 2025
+ * (dr390e2025.xlsx, src/domain/aeat/dr390-v102.json) y vers. 1.00 para 2026 y
+ * siguientes (dr390e2026.xlsx, src/domain/aeat/dr390-2026.json).
  *
  * Fichero = cabecera <AUX> (328) + páginas seguidas, sin separadores, en el
  * orden del diseño (01000, 02000, 02B00, 03000, 04000, 06000 y 07000 si hace
@@ -9,11 +11,14 @@
  * normal y no se generan.
  *
  * Las casillas de la pantalla salen de las mismas páginas que el fichero.
- * REVISAR: es el diseño del ejercicio 2025. El de 2026 cambia por la Orden
- * HAC/27/2026 (carburantes) y aún no está en la sede (comprobado el 11-10-2026).
+ * El de 2026 (Orden HAC/27/2026, carburantes) añade la marca de la posición
+ * 133 de la página 1, la casilla [112] de la página 6 y el CNAE de 4 de la 7:
+ * lo que no tiene casilla va por POS_390; lo demás, por casilla.
  */
 import { cabeceraAux, cierreAux, programaAeat, type ProgramaAeat } from '../common/cabeceraAux';
-import dr390 from '../../domain/aeat/dr390-v102.json';
+import dr390v102 from '../../domain/aeat/dr390-v102.json';
+import dr390e2026 from '../../domain/aeat/dr390-2026.json';
+import { elegirDiseno, type TablaDisenos } from '../../domain/aeat/disenosPorEjercicio';
 import type { DesgloseIva, VolumenOperaciones390 } from '../../domain/impuestos.model';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { CampoOficial, exigirDiseno, PaginaOficial, RegistroAeat } from './diseno';
@@ -27,7 +32,38 @@ interface Diseno390 {
   cabecera: { hoja: string; campos: CampoOficial[] };
   paginas: Record<string, PaginaOficial>;
 }
-export const DISENO_390 = dr390 as unknown as Diseno390;
+/** Diseño del ejercicio 2025 (vers. 1.02). Para elegir por ejercicio, diseno390De. */
+export const DISENO_390 = dr390v102 as unknown as Diseno390;
+
+export const DISENOS_390: TablaDisenos<Diseno390> = {
+  modelo: '390',
+  comprobadoEnSede: '20-12-2026',
+  comprobadoHasta: 2026,
+  versiones: [
+    { desde: 2025, version: '1.02', fuente: 'dr390e2025.xlsx', diseno: DISENO_390 },
+    { desde: 2026, version: '1.00', fuente: 'dr390e2026.xlsx', diseno: dr390e2026 as unknown as Diseno390 },
+  ],
+};
+
+export const diseno390De = (ejercicio: number) => elegirDiseno(DISENOS_390, ejercicio);
+
+/**
+ * Posiciones de la página 1 y del segundo [84] de la página 6 (bloque 8), que
+ * no se pueden buscar por casilla, según el diseño (clave: desde).
+ */
+interface Posiciones390 {
+  p1: { carburantes: number | null; sustitutiva: number; justificante: number; actividad: number; clave: number; epigrafe: number; presenta347: number };
+  p6: { c84Territorio: number };
+}
+const POS_390: Record<number, Posiciones390> = {
+  2025: { p1: { carburantes: null, sustitutiva: 133, justificante: 135, actividad: 148, clave: 188, epigrafe: 191, presenta347: 430 }, p6: { c84Territorio: 140 } },
+  2026: { p1: { carburantes: 133, sustitutiva: 134, justificante: 136, actividad: 149, clave: 189, epigrafe: 192, presenta347: 431 }, p6: { c84Territorio: 157 } },
+};
+const posiciones390 = (desde: number): Posiciones390 => {
+  const p = POS_390[desde];
+  if (!p) throw new Error(`Faltan las posiciones del 390 para el diseño de ${desde}.`);
+  return p;
+};
 
 export const TITULOS_390: Record<string, string> = {
   '01000': 'Página 1. Sujeto pasivo, devengo, datos estadísticos y representantes',
@@ -147,7 +183,6 @@ export interface Declaracion390 {
   fichero: string;
 }
 
-const pag = (c: string) => new RegistroAeat(DISENO_390.paginas[c], `390 ${c}`);
 const cent = aCentimos;
 const eur = (c: number) => c / 100;
 
@@ -230,18 +265,21 @@ export function liquidaciones390(resultados: number[], compensarAnterior = 0, ul
  * que lleva el fichero) con su significado según el diseño: "1" sí, "2" no y
  * "0" no o en blanco según el campo.
  */
-const MARCAS_PAGINA1_390: Array<{ pos: number; descripcion: string; cero: string }> = [
-  { pos: 109, descripcion: 'Inscrito en el registro de devolución mensual (REDEME)', cero: 'No' },
-  { pos: 110, descripcion: 'Régimen especial del grupo de entidades', cero: 'No' },
-  { pos: 130, descripcion: 'Declarado en concurso de acreedores en el ejercicio', cero: 'En blanco' },
-  { pos: 131, descripcion: 'Régimen especial del criterio de caja', cero: 'En blanco' },
-  { pos: 132, descripcion: 'Destinatario de operaciones del régimen especial del criterio de caja', cero: 'En blanco' },
-  { pos: 133, descripcion: 'Declaración sustitutiva', cero: 'No' },
-  { pos: 430, descripcion: 'Ha presentado la declaración anual de operaciones con terceras personas (347)', cero: 'No' },
-];
+function marcasDe(P: Posiciones390['p1']): Array<{ pos: number; descripcion: string; cero: string }> {
+  return [
+    { pos: 109, descripcion: 'Inscrito en el registro de devolución mensual (REDEME)', cero: 'No' },
+    { pos: 110, descripcion: 'Régimen especial del grupo de entidades', cero: 'No' },
+    { pos: 130, descripcion: 'Declarado en concurso de acreedores en el ejercicio', cero: 'En blanco' },
+    { pos: 131, descripcion: 'Régimen especial del criterio de caja', cero: 'En blanco' },
+    { pos: 132, descripcion: 'Destinatario de operaciones del régimen especial del criterio de caja', cero: 'En blanco' },
+    ...(P.carburantes !== null ? [{ pos: P.carburantes, descripcion: 'Con derecho a deducir el pago a cuenta de carburantes', cero: 'No' }] : []),
+    { pos: P.sustitutiva, descripcion: 'Declaración sustitutiva', cero: 'No' },
+    { pos: P.presenta347, descripcion: 'Ha presentado la declaración anual de operaciones con terceras personas (347)', cero: 'No' },
+  ];
+}
 
-export function marcasPagina1_390(linea: string): MarcaPagina1_390[] {
-  return MARCAS_PAGINA1_390.map(({ pos, descripcion, cero }) => {
+export function marcasPagina1_390(linea: string, ejercicio: number): MarcaPagina1_390[] {
+  return marcasDe(posiciones390(diseno390De(ejercicio).desde).p1).map(({ pos, descripcion, cero }) => {
     const valor = linea.charAt(pos - 1);
     return { pos, descripcion, valor, texto: valor === '1' ? 'Sí' : valor === '2' ? 'No' : cero };
   });
@@ -250,15 +288,18 @@ export function marcasPagina1_390(linea: string): MarcaPagina1_390[] {
 export function construirModelo390(e: Entrada390): Declaracion390 {
   const errores: string[] = [];
   const advertencias: string[] = [];
+  const el = diseno390De(e.ejercicio);
+  const D = el.diseno;
+  const P = posiciones390(el.desde);
+  const pag = (c: string) => new RegistroAeat(D.paginas[c], `390 ${c}`);
   const id = e.identificacion;
   const nif = nifAeat(id.nif);
   const errorNif = errorNifDeclarante(id.nif);
   if (errorNif) errores.push(errorNif);
   if (!textoAeat(id.razonSocial)) errores.push('Falta la razón social de la empresa. Rellénala en Registro Mercantil > Datos para la memoria.');
   if (e.sustitutiva && !/^[0-9A-Z]{13}$/.test(e.sustitutiva.justificanteAnterior)) errores.push('La sustitutiva necesita el número de justificante de la declaración anterior (13 caracteres).');
-  if (e.ejercicio !== DISENO_390.ejercicio) {
-    advertencias.push(`Se usa el diseño ${DISENO_390.version} del ejercicio ${DISENO_390.ejercicio}: la AEAT aún no ha publicado el del ${e.ejercicio}. Revísalo cuando salga.`);
-  }
+  if (el.bloqueo) errores.push(el.bloqueo);
+  else if (el.aviso) advertencias.push(el.aviso);
 
   // --- Página 01000: identificación ---
   const p1 = pag('01000');
@@ -273,12 +314,14 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
     .crudo(130, '2') // concurso de acreedores: No
     .crudo(131, id.criterioCaja ? '1' : '2')
     .crudo(132, '2') // destinatario del criterio de caja: No (no se registra)
-    .crudo(133, e.sustitutiva ? '1' : '0') // sustitutiva
-    .texto(135, e.sustitutiva?.justificanteAnterior ?? '', false)
-    .texto(148, id.actividad ?? '')
-    .texto(188, id.claveActividad ?? '')
-    .texto(191, id.epigrafeIae ?? '')
-    .crudo(430, id.presenta347 ? '1' : '0');
+    .crudo(P.p1.sustitutiva, e.sustitutiva ? '1' : '0') // sustitutiva
+    .texto(P.p1.justificante, e.sustitutiva?.justificanteAnterior ?? '', false)
+    .texto(P.p1.actividad, id.actividad ?? '')
+    .texto(P.p1.clave, id.claveActividad ?? '')
+    .texto(P.p1.epigrafe, id.epigrafeIae ?? '')
+    .crudo(P.p1.presenta347, id.presenta347 ? '1' : '0');
+  // Desde 2026: derecho a deducir el pago a cuenta de carburantes ([112] a cero): "2" No.
+  if (P.p1.carburantes !== null) p1.crudo(P.p1.carburantes, '2');
   if (!id.actividad) advertencias.push('Falta la actividad principal (página 1, apartado 3): complétala en la sede.');
   if (!id.claveActividad || !id.epigrafeIae) {
     advertencias.push(
@@ -334,18 +377,20 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
   const c85 = cent(liq.casilla85);
   const c86 = c65 - c85; // [84] - [659] - [85]
   const p6 = pag('06000');
-  p6.importe(30, eur(c65)) // [84] = [65] (sin regularización del art. 80.Cinco.5ª)
-    .importe(64, eur(c85))
-    .importe(81, eur(c86))
-    .entero(98, 10000) // [87] territorio común: 100,00 %
-    .importe(140, eur(c65)) // [84] atribuible
-    .importe(157, eur(c65)) // [92] = [84] x 100 %
-    .importe(191, eur(c85)) // [93]
-    .importe(208, eur(c86)) // [94] = [92] - [659] - [93]
-    .importe(225, liq.casilla95)
-    .importe(276, liq.casilla97)
-    .importe(293, liq.casilla98)
-    .importe(310, liq.casilla662);
+  // Por casilla: el buscador da la primera, la del bloque 7. El [84] del bloque 8
+  // repite casilla y va por posición. [112] (desde 2026) queda a cero.
+  p6.importe('84', eur(c65)) // [84] = [65] (sin regularización del art. 80.Cinco.5ª)
+    .importe('85', eur(c85))
+    .importe('86', eur(c86))
+    .entero('87', 10000) // [87] territorio común: 100,00 %
+    .importe(P.p6.c84Territorio, eur(c65)) // [84] atribuible
+    .importe('92', eur(c65)) // [92] = [84] x 100 %
+    .importe('93', eur(c85))
+    .importe('94', eur(c86)) // [94] = [92] - [659] - [93]
+    .importe('95', liq.casilla95)
+    .importe('97', liq.casilla97)
+    .importe('98', liq.casilla98)
+    .importe('662', liq.casilla662);
   const v = e.volumen;
   const c108 = cent(v.regimenGeneral) + cent(v.intracomunitarias) + cent(v.exportacionesYExentasConDeduccion) + cent(v.exentasSinDeduccion) + cent(v.noSujetas) + cent(v.isp);
   p6.importe('99', v.regimenGeneral)
@@ -382,12 +427,13 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
     if (c105 !== 0) {
       const total = c108;
       const conDerecho = c108 - c105;
+      const cnae = p7.campo('114'); // 3 en 2025, 4 desde 2026
       p7.texto(200, id.actividad ?? '')
-        .texto(240, String(id.cnae ?? '').replace(/\D/g, '').slice(0, 3))
-        .importe(243, eur(total))
-        .importe(260, eur(conDerecho))
-        .texto(277, 'G') // [117] tipo de prorrata (así sale también en la pantalla)
-        .entero(278, total > 0 ? Math.min(100, Math.ceil((conDerecho / total) * 100)) * 100 : 0);
+        .texto('114', String(id.cnae ?? '').replace(/\D/g, '').slice(0, cnae.len))
+        .importe('115', eur(total))
+        .importe('116', eur(conDerecho))
+        .texto('117', 'G') // [117] tipo de prorrata (así sale también en la pantalla)
+        .entero('118', total > 0 ? Math.min(100, Math.ceil((conDerecho / total) * 100)) * 100 : 0);
       // La página 3 deduce el IVA al 100 %, como los 303 (la app no aplica la
       // prorrata en los 303 ni en los asientos): con prorrata no casaría con la
       // página 7, así que no se da el fichero.
@@ -400,7 +446,7 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
 
   const generadas: PaginaGenerada[] = paginas.map(([codigo, r]) => {
     const linea = r.toString();
-    exigirDiseno(DISENO_390.paginas[codigo], linea);
+    exigirDiseno(D.paginas[codigo], linea);
     return { codigo, titulo: TITULOS_390[codigo], casillas: r.casillas(), linea };
   });
   const casillas = Object.assign({}, ...generadas.map((p) => p.casillas)) as Record<string, number | string>;
@@ -411,8 +457,8 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
 
   return {
     ejercicio: e.ejercicio,
-    diseno: DISENO_390.version,
-    revisar: DISENO_390.revisar,
+    diseno: el.version,
+    revisar: D.revisar,
     paginas: generadas,
     casillas,
     liquidaciones: { ...liq, periodos: e.periodosResultados ?? e.resultadosTrimestrales.map((_, i) => `${i + 1}T`) },
@@ -421,7 +467,7 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
       { codigo: '08000', motivo: 'Regímenes de deducción diferenciados (art. 101 LIVA): no se aplican.' },
       ...(paginas.some(([c]) => c === '07000') ? [] : [{ codigo: '07000', motivo: 'Sin IVA no deducible ni operaciones exentas sin derecho a deducción.' }]),
     ],
-    marcasPagina1: marcasPagina1_390(p1.toString()),
+    marcasPagina1: marcasPagina1_390(p1.toString(), e.ejercicio),
     advertencias,
     errores,
     fichero: cabecera + generadas.map((p) => p.linea).join('') + cierre,

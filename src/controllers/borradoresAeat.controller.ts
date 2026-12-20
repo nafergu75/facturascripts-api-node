@@ -14,7 +14,7 @@ import {
   type Opciones200,
   type Opciones390,
 } from '../services/borradoresAeat.service';
-import { DISENO_390 } from '../aeat/oficial/modelo390';
+import { diseno390De } from '../aeat/oficial/modelo390';
 import { DISENO_200 } from '../aeat/oficial/modelo200';
 import type { PaginaOficial } from '../aeat/oficial/diseno';
 import { validarEjercicio } from '../utils/anios';
@@ -79,7 +79,7 @@ export const borradoresAeatController = {
     // El fichero se descarga aparte: no hace falta repetirlo en la respuesta.
     const { fichero: _fichero, ...resto } = b;
     if ('paginas' in resto) {
-      const disenos = modelo === '390' ? DISENO_390.paginas : DISENO_200.paginas;
+      const disenos = modelo === '390' ? diseno390De(ejercicio).diseno.paginas : DISENO_200.paginas;
       sendOk(res, { modelo, ...resto, paginas: conDetalle(resto.paginas, disenos) });
       return;
     }
