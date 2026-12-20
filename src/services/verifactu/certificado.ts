@@ -387,6 +387,9 @@ export function leerCertificado(pfx: Buffer, contrasena: string, ahora: Date = n
     if (msg.includes('mac could not be verified') || msg.includes('wrong password') || msg.includes('failed to decrypt')) {
       throw new ErrorCertificado('VERIFACTU_CERT_CONTRASENA', MENSAJES_CERTIFICADO.contrasena);
     }
+    // Desde node-forge 1.4.1 el propio forge rechaza las iteraciones fuera de rango
+    // (su tope, pbe.maxIterations, es mayor que el nuestro) antes de llegar a nuestra cuenta.
+    if (msg.includes('iteration count')) throw errorIteraciones();
     // RC4, RC2 de 128 bits, 3DES de dos claves...: PBE antiguos de PKCS#12.
     if (msg.includes('pkcs #12 pbe data block. unsupported oid')) throw new ErrorCertificado('VERIFACTU_CERT_CIFRADO_ANTIGUO', MENSAJES_CERTIFICADO.cifradoAntiguo);
     throw new ErrorCertificado('VERIFACTU_CERT_FICHERO', MENSAJES_CERTIFICADO.fichero);
