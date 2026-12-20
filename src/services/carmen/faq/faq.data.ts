@@ -485,11 +485,12 @@ export const FICHAS: FichaFAQ[] = [
     pregunta: '¿Qué es Verifactu y cuándo es obligatorio?',
     variantes: ['cuando entra en vigor verifactu', 'verifactu es obligatorio para autonomos', 'como funciona verifactu en las facturas', 'sistema de facturacion verificable', 'reglamento antifraude del software de facturacion', 'que es veri factu'],
     respuesta:
-      'Verifactu es el nombre que se da a los requisitos que deben cumplir los programas de facturación (Real Decreto 1007/2023): cada factura genera un registro encadenado que no se puede alterar y lleva un código QR. Tras el último aplazamiento (Real Decreto-ley 15/2025), las sociedades tienen que tener el programa adaptado antes del 1 de enero de 2027, y el resto de obligados, como los autónomos, antes del 1 de julio de 2027. No se aplica a quien lleva los libros del IVA por el SII.',
-    fuente: BOE('BOE-A-2023-24840', 'df-4', 'Real Decreto 1007/2023, disposición final cuarta (redacción del RDL 15/2025)'),
+      'Verifactu es el nombre que se da a los requisitos que deben cumplir los programas de facturación (Real Decreto 1007/2023): cada factura genera un registro encadenado que no se puede alterar y lleva un código QR. Tras el último aplazamiento (Real Decreto-ley 43/2026), tanto las sociedades como los autónomos tienen que tener el programa adaptado antes del 6 de octubre de 2028. No se aplica a quien lleva los libros del IVA por el SII.',
+    fuente: BOE('BOE-A-2023-24840', 'df-4', 'Real Decreto 1007/2023, disposición final cuarta (redacción del RDL 43/2026)'),
     ...VERIFICADA,
-    // Habla en futuro del 1-1-2027 y puede haber aplazamiento: hay que reescribirla antes de esa fecha.
-    revisarAntes: '2027-01-01',
+    verificadaEl: '2026-12-20',
+    // El RDL 43/2026 está pendiente de convalidación: revisar cuando se sepa (pendiente del visto bueno de Ignacio o su asesor).
+    revisarAntes: '2027-03-01',
     etiquetas: ['verifactu', 'antifraude', 'software', 'qr', 'registro', 'facturacion', 'sif'],
   },
   {

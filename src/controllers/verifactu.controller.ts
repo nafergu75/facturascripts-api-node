@@ -5,6 +5,8 @@ import {
   cambiarInterruptorRed,
   estadoRedEmpresa,
   fijarExclusion,
+  INICIO_RESTO,
+  INICIO_SOCIEDADES,
   leerExclusion,
   leerInterruptorRed,
   type EstadoInterruptor,
@@ -23,7 +25,8 @@ async function conQuien(estado: EstadoInterruptor) {
   const quien = estado.cambiadoPor
     ? await prisma.user.findUnique({ where: { id: estado.cambiadoPor }, select: { email: true } })
     : null;
-  return { ...estado, cambiadoPor: quien?.email ?? null };
+  // Fechas legales (plazos.ts): la pantalla de Administración no las escribe a mano.
+  return { ...estado, cambiadoPor: quien?.email ?? null, inicioSociedades: INICIO_SOCIEDADES, inicioResto: INICIO_RESTO };
 }
 
 export const verifactuController = {

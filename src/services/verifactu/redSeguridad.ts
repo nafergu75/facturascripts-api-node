@@ -4,17 +4,21 @@ import { perfilDesdeConfig } from '../perfilEmpresa.service';
 import { badRequest, conflict, HttpError } from '../../utils/http-errors';
 import { formatearHusoMadrid, hoyEspana } from '../../utils/fechas';
 import { textoAvisoCaducidad } from './certificado.service';
+import { INICIO_AVISOS, inicioRedSeguridad, fechaLarga } from './plazos';
+
+export { INICIO_SOCIEDADES, INICIO_RESTO, INICIO_AVISOS, inicioRedSeguridad, fechaLarga } from './plazos';
 
 /**
  * Red de seguridad de VERI*FACTU (spec verifactu, apartado 9).
  *
- * Desde el 1-1-2027 (hora de Madrid) la app no deja EMITIR facturas de una
- * empresa española que no tenga VERI*FACTU activo. Borradores, proformas,
+ * Desde el día en que VERI*FACTU es obligatorio (plazos.ts: hoy el 6-10-2028,
+ * hora de Madrid) la app no deja EMITIR facturas de una empresa española que
+ * no tenga VERI*FACTU activo. Borradores, proformas,
  * duplicar, «pasar a factura» (crea un borrador) y las facturas que llegan de
  * los lectores (las expidio otro programa) nunca se bloquean.
  *
  * Se mira el instante en que se emite, no la fecha de la factura: una factura
- * con fecha de 2026 emitida el 2-1-2027 tambien se bloquea.
+ * con fecha anterior emitida después de ese día también se bloquea.
  *
  * Solo el administrador global puede desactivarla (AjustePlataforma), y solo
  * con la referencia del BOE que publique el aplazamiento. Desactivarla no
@@ -25,12 +29,6 @@ import { textoAvisoCaducidad } from './certificado.service';
 export const CODIGO_VERIFACTU_INACTIVO = 'VERIFACTU_INACTIVO';
 /** Clave de la red en AjustePlataforma. */
 export const CLAVE_RED_SEGURIDAD = 'verifactu.redSeguridad';
-/** Sociedades (contribuyentes del Impuesto sobre Sociedades): RD 1007/2023, disp. final 4.ª. */
-export const INICIO_SOCIEDADES = '2027-01-01';
-/** Resto de obligados (autónomos). */
-export const INICIO_RESTO = '2027-07-01';
-/** Desde este dia se avisa en Ventas de lo que va a pasar. */
-export const INICIO_AVISOS = '2026-12-01';
 /** Exclusiones que admite la configuracion: SII (RD 1007/2023, art. 3.3) y regimen foral (art. 1.3). */
 export const EXCLUSIONES = ['SII', 'FORAL'] as const;
 export type Exclusion = (typeof EXCLUSIONES)[number];
@@ -59,19 +57,6 @@ export interface DatosRedSeguridad {
 }
 
 export type ResultadoRed = { ok: true } | { ok: false; motivo: string };
-
-/** Fecha (AAAA-MM-DD, hora de Madrid) desde la que se bloquea: sociedades el 1-1-2027, autónomos el 1-7-2027. */
-export function inicioRedSeguridad(tipoSociedad: string | null | undefined): string {
-  return String(tipoSociedad ?? '').trim().toUpperCase() === 'AUTONOMO' ? INICIO_RESTO : INICIO_SOCIEDADES;
-}
-
-const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-
-/** «2027-01-01» -> «1 de enero de 2027», como se escribe en los avisos (no se parte en dos lineas). */
-export function fechaLarga(iso: string): string {
-  const [a, m, d] = iso.split('-');
-  return `${Number(d)} de ${MESES[Number(m) - 1]} de ${a}`;
-}
 
 /** Regla unica de «activo en este instante» (spec 2.1). */
 export function verifactuActivo(config: { estado: string; activaDesde: Date | null } | null, ahora: Date): boolean {
@@ -114,7 +99,7 @@ export function evaluarRedSeguridad(d: DatosRedSeguridad, ahora: Date): Resultad
 /**
  * Instante con el que se evalua la red: la hora real. Solo con NODE_ENV=test se
  * puede fijar con VERIFACTU_RED_RELOJ_PRUEBAS (lo hace jest.setup.ts), para que
- * los tests de facturas no empiecen a fallar el 1-1-2027 y los de la red puedan
+ * los tests de facturas no empiecen a fallar el día del plazo y los de la red puedan
  * situarse a un lado y otro de la fecha.
  */
 export function ahoraRedSeguridad(real: Date = new Date()): Date {
@@ -298,7 +283,7 @@ export async function estadoRedEmpresa(companyId: string, ahora: Date = ahoraRed
   const activo = verifactuActivo(d.config, ahora) && d.config?.entorno === 'PRODUCCION' && d.certificadoVigente;
   const aplica = d.espanola && !exclusion;
   const hoy = hoyEspana(ahora);
-  // La empresa de pruebas en PRUEBAS sigue emitiendo despues del 1-1-2027 (evaluarRedSeguridad): no se le avisa de lo contrario.
+  // La empresa de pruebas en PRUEBAS sigue emitiendo despues del plazo (evaluarRedSeguridad): no se le avisa de lo contrario.
   const pruebasQueEmite = d.empresaPruebas === true && d.config?.estado === 'PRUEBAS';
   const avisar = aplica && d.redActiva && !activo && !pruebasQueEmite && r.ok && hoy >= INICIO_AVISOS && hoy < inicio;
   return {

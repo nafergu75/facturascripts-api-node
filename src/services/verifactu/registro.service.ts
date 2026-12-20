@@ -129,7 +129,7 @@ export const MARGEN_ACTIVACION_MS = 2 * 60_000;
  * Si la activacion programada (activaDesde) cae dentro de MARGEN_ACTIVACION_MS,
  * deja creada tambien la fila de ese entorno y responde como si ya estuviera
  * activa: asi la emision que coincide con la activacion (la primera factura del
- * 1-1-2027) encuentra su cadena y no da 409 VERIFACTU_CONFIG_CAMBIADA.
+ * primer dia del plazo) encuentra su cadena y no da 409 VERIFACTU_CONFIG_CAMBIADA.
  */
 export async function planRegistro(companyId: string, ahora: Date = new Date()): Promise<{ entorno: EntornoVerifactu } | null> {
   const legal = await prisma.legalConfig.findUnique({ where: { companyId }, select: { pais: true, monedaCuenta: true } });

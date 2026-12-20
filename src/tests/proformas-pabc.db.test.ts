@@ -574,8 +574,8 @@ describe('sin efectos fiscales', () => {
     const asientos = await prisma.journalEntry.count({ where: { companyId: RED } });
     const registros = await prisma.verifactuRegistro.count({ where: { companyId: RED } });
     const reloj = process.env.VERIFACTU_RED_RELOJ_PRUEBAS;
-    // 1-1-2027 a las 00:00 de Madrid: la red ya bloquea la emisión de una empresa sin VERI*FACTU.
-    process.env.VERIFACTU_RED_RELOJ_PRUEBAS = '2026-12-31T23:00:00Z';
+    // 6-10-2028 a las 00:00 de Madrid: la red ya bloquea la emisión de una empresa sin VERI*FACTU.
+    process.env.VERIFACTU_RED_RELOJ_PRUEBAS = '2028-10-05T22:00:00Z';
     try {
       await expect(incomeInvoicesService.crearIngreso({ companyId: RED, customer: { id: clientes[RED] }, fechaEmision: HOY, lineas: [servicio()] })).rejects.toMatchObject({
         statusCode: 409,

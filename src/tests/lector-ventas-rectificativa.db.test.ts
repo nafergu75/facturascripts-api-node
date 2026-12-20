@@ -380,13 +380,13 @@ describe('lecturas de antes (V19 guardada en error)', () => {
   });
 });
 
-describe('VERI*FACTU: con la red de seguridad activa (enero de 2027, reloj simulado)', () => {
+describe('VERI*FACTU: con la red de seguridad activa (octubre de 2028, reloj simulado)', () => {
   const RELOJ = process.env.VERIFACTU_RED_RELOJ_PRUEBAS;
   let espia: jest.SpyInstance;
   beforeEach(async () => {
-    // Sin fila en AjustePlataforma la red está activa; la empresa es una sociedad (1-1-2027).
+    // Sin fila en AjustePlataforma la red está activa; la empresa es una sociedad (6-10-2028).
     await prisma.ajustePlataforma.deleteMany({ where: { clave: redSeguridad.CLAVE_RED_SEGURIDAD } });
-    process.env.VERIFACTU_RED_RELOJ_PRUEBAS = '2027-01-15T10:00:00Z';
+    process.env.VERIFACTU_RED_RELOJ_PRUEBAS = '2028-10-15T10:00:00Z';
     espia = jest.spyOn(redSeguridad, 'exigirPuedeEmitirFinal');
   });
   afterEach(() => {

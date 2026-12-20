@@ -516,8 +516,10 @@ describe('capa 2: fichas y plazos', () => {
   it.each(FAQ)('«%s» → ficha %s con su fuente', async (frase, id) => {
     const r = await preguntar(frase);
     expect(r.cuerpo.origen).toBe('faq');
-    expect(r.cuerpo.fuente?.verificadaEl).toBe('2026-10-07');
-    expect(r.cuerpo.texto).toBe(require('../services/carmen/faq/faq.data').FICHAS.find((f: { id: string }) => f.id === id).respuesta);
+    const ficha = require('../services/carmen/faq/faq.data').FICHAS.find((f: { id: string }) => f.id === id);
+    // La fecha de verificación es la de cada ficha (fact-verifactu se revisó el 20-12-2026, F5-01).
+    expect(r.cuerpo.fuente?.verificadaEl).toBe(ficha.verificadaEl);
+    expect(r.cuerpo.texto).toBe(ficha.respuesta);
     expect(crearMensaje).not.toHaveBeenCalled();
   });
 

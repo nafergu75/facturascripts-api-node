@@ -307,7 +307,7 @@ describe('P10: el NIF del emisor no cambia con VERI*FACTU activado', () => {
     expect(rastro?.meta).toMatchObject({ nif: { antes, despues: nuevo } });
   });
 
-  it('con facturas emitidas, pasar a autónomo (que retrasa la red al 1-7-2027) tampoco lo hace quien no es administrador', async () => {
+  it('con facturas emitidas, pasar a autónomo (antes retrasaba la red; hoy la fecha es la misma) tampoco lo hace quien no es administrador', async () => {
     await expect(legalConfigService.actualizar(EMPRESA, { tipoSociedad: 'AUTONOMO', nif: '12345678Z' }, { userId: USUARIO })).rejects.toMatchObject({
       statusCode: 409,
       details: { codigo: 'NIF_CON_FACTURAS' },

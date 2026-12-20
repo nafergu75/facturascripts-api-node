@@ -591,7 +591,7 @@ export async function listarUsuarios(): Promise<UsuarioAdmin[]> {
 
 /**
  * Las empresas de pruebas de VERI*FACTU llevan el NIF, la denominacion y el
- * domicilio de la real, y siguen emitiendo despues del 1-1-2027 (sus facturas
+ * domicilio de la real, y siguen emitiendo despues del plazo de VERI*FACTU (sus facturas
  * van al entorno de pruebas de la AEAT). Para que nadie las use como si fueran
  * la real, solo pueden tener acceso los administradores globales.
  */

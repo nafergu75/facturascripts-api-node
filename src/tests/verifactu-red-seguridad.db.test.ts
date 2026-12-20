@@ -1,7 +1,7 @@
 /**
  * Red de seguridad de VERI*FACTU sobre BD real (spec verifactu, 9.5).
  *
- * Desde el 1-1-2027 a las 00:00 de Madrid la emision FINAL de una empresa
+ * Desde el 6-10-2028 (RDL 43/2026) a las 00:00 de Madrid la emision FINAL de una empresa
  * espanola sin VERI*FACTU activo da 409 VERIFACTU_INACTIVO en los tres caminos
  * (finalizar, emision directa de crear y rectificativa emitida). Borradores,
  * proformas, duplicar, pasar a factura y el lector nunca se bloquean. El
@@ -37,9 +37,9 @@ let idAdminGlobal = '';
 let idAdminEmpresa = '';
 let tokenContable = '';
 
-// 31-12-2026 a las 23:59:59 y 1-1-2027 a las 00:00:00, hora de Madrid.
-const ANTES = '2026-12-31T22:59:59Z';
-const DESDE = '2026-12-31T23:00:00Z';
+// 5-10-2028 a las 23:59:59 y 6-10-2028 a las 00:00:00, hora de Madrid (verano, +02:00).
+const ANTES = '2028-10-05T21:59:59Z';
+const DESDE = '2028-10-05T22:00:00Z';
 const relojRed = (instante: string) => {
   process.env.VERIFACTU_RED_RELOJ_PRUEBAS = instante;
 };
@@ -111,13 +111,19 @@ afterAll(async () => {
 });
 
 describe('fecha por hora de Madrid', () => {
-  it('31-12-2026 a las 23:59:59 en Madrid: se emite', async () => {
+  it('regresión F5-01: el 1-1-2027 a las 00:00 en Madrid (plazo ya aplazado) se emite', async () => {
+    relojRed('2026-12-31T23:00:00Z');
+    const f = await emitir(ES);
+    expect(f.estadoDocumento).toBe('FINAL');
+  });
+
+  it('5-10-2028 a las 23:59:59 en Madrid: se emite', async () => {
     relojRed(ANTES);
     const f = await emitir(ES);
     expect(f.estadoDocumento).toBe('FINAL');
   });
 
-  it('1-1-2027 a las 00:00 en Madrid: la emisión directa da 409 sin gastar número ni crear el cliente nuevo', async () => {
+  it('6-10-2028 a las 00:00 en Madrid: la emisión directa da 409 sin gastar número ni crear el cliente nuevo', async () => {
     relojRed(DESDE);
     const antes = await ultimoNumero(ES);
     await esperarBloqueo(
@@ -250,26 +256,32 @@ describe('aviso previo para Ventas (GET /verifactu/red-seguridad)', () => {
   const estado = (companyId: string) =>
     request(app).get(`/companies/${companyId}/verifactu/red-seguridad`).set('Authorization', `Bearer ${tokenAdminEmpresa}`);
 
-  it('antes del 1-12-2026: sin aviso ni bloqueo', async () => {
-    relojRed('2026-11-30T22:59:59Z'); // 30-11 a las 23:59:59 en Madrid
+  it('regresión F5-01: el 1-1-2027 ni avisa ni bloquea', async () => {
+    relojRed('2026-12-31T23:00:00Z');
+    const res = await estado(ES);
+    expect(res.body.data).toMatchObject({ aplica: true, bloquea: false, aviso: null, inicio: '2028-10-06' });
+  });
+
+  it('antes del 6-9-2028: sin aviso ni bloqueo', async () => {
+    relojRed('2028-09-05T21:59:59Z'); // 5-9 a las 23:59:59 en Madrid
     const res = await estado(ES);
     expect(res.status).toBe(200);
-    expect(res.body.data).toMatchObject({ aplica: true, bloquea: false, aviso: null, inicio: '2027-01-01' });
+    expect(res.body.data).toMatchObject({ aplica: true, bloquea: false, aviso: null, inicio: '2028-10-06' });
   });
 
-  it('desde el 1-12-2026: aviso, pero todavía se puede emitir', async () => {
-    relojRed('2026-11-30T23:00:00Z'); // 1-12 a las 00:00 en Madrid
+  it('desde el 6-9-2028: aviso, pero todavía se puede emitir', async () => {
+    relojRed('2028-09-05T22:00:00Z'); // 6-9 a las 00:00 en Madrid
     const res = await estado(ES);
     expect(res.body.data).toMatchObject({ bloquea: false, motivo: null });
-    expect(res.body.data.aviso).toMatch(/Desde el 1 de enero de 2027 no podrás emitir facturas desde aquí sin VERI\*FACTU/);
+    expect(res.body.data.aviso).toMatch(/Desde el 6 de octubre de 2028 no podrás emitir facturas desde aquí sin VERI\*FACTU/);
   });
 
-  it('desde el 1-1-2027: bloquea, con el motivo para el botón «Emitir»', async () => {
+  it('desde el 6-10-2028: bloquea, con el motivo para el botón «Emitir»', async () => {
     relojRed(DESDE);
     const res = await estado(ES);
     expect(res.body.data).toMatchObject({ bloquea: true, aviso: null });
     // Solo el motivo: cada pantalla pone la salida que tiene sentido alli.
-    expect(res.body.data.motivo).toMatch(/desde el 1 de enero de 2027 no se pueden emitir facturas/);
+    expect(res.body.data.motivo).toMatch(/desde el 6 de octubre de 2028 no se pueden emitir facturas/);
     expect(res.body.data.motivo).not.toMatch(/proforma/);
   });
 
@@ -297,7 +309,7 @@ describe('interruptor del administrador global', () => {
     await prisma.ajustePlataforma.deleteMany({ where: { clave: CLAVE_RED_SEGURIDAD } });
     const res = await request(app).get(ruta).set(comoGlobal());
     expect(res.status).toBe(200);
-    expect(res.body.data).toMatchObject({ activa: true, referenciaBoe: null });
+    expect(res.body.data).toMatchObject({ activa: true, referenciaBoe: null, inicioSociedades: '2028-10-06', inicioResto: '2028-10-06' });
   });
 
   it('desactivar exige la referencia del BOE (BOE-A-AAAA-NNNNN) y un motivo', async () => {
@@ -312,7 +324,7 @@ describe('interruptor del administrador global', () => {
     expect((await request(app).get(ruta).set(comoGlobal())).body.data.activa).toBe(true);
   });
 
-  it('desactivada: se emite aunque sea 2027, y queda en la auditoría; al reactivarla vuelve a bloquear', async () => {
+  it('desactivada: se emite aunque ya sea obligatorio, y queda en la auditoría; al reactivarla vuelve a bloquear', async () => {
     const res = await request(app)
       .put(ruta)
       .set(comoGlobal())

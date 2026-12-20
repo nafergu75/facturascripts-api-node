@@ -11,6 +11,7 @@ import { plazosDelEjercicio, proximosPlazos, frasePlazo } from '../services/carm
 import { hrefValido, PANTALLAS } from '../services/carmen/menus';
 import { fechaVencimientoModelo } from '../services/impuestosModulo.service';
 import { hoyEspana } from '../utils/fechas';
+import { fechaLarga, INICIO_SOCIEDADES } from '../services/verifactu/plazos';
 import { INTENCIONES } from '../services/carmen/intenciones/catalogo';
 
 const HOY = '2026-10-07';
@@ -86,12 +87,19 @@ describe('fichas publicadas', () => {
     // Aviso, no fallo: el fallo llega el día que caduca (test de abajo).
     if (pronto.length) console.warn(`Fichas de Carmen que caducan en menos de 60 días: ${pronto.join(', ')}. Revísalas y vuelve a fecharlas.`);
     expect(new Set(publicadas.map((f) => f.revisarAntes)).size).toBeGreaterThan(1);
-    expect(FICHAS.find((f) => f.id === 'fact-verifactu')!.revisarAntes).toBe('2027-01-01');
+    expect(FICHAS.find((f) => f.id === 'fact-verifactu')!.revisarAntes).toBe('2027-03-01');
   });
 
-  it('la de Verifactu deja de servirse el 1-1-2027 (habla en futuro de esa fecha)', () => {
-    expect(fichaPorId('fact-verifactu', '2026-12-31')).not.toBeNull();
-    expect(fichaPorId('fact-verifactu', '2027-01-01')).toBeNull();
+  it('la de Verifactu se revisa el 1-3-2027 (RDL 43/2026 pendiente de convalidación)', () => {
+    expect(fichaPorId('fact-verifactu', '2027-02-28')).not.toBeNull();
+    expect(fichaPorId('fact-verifactu', '2027-03-01')).toBeNull();
+  });
+
+  it('la de Verifactu da la fecha de plazos.ts y la norma vigente (F5-01)', () => {
+    const r = FICHAS.find((f) => f.id === 'fact-verifactu')!.respuesta;
+    expect(r).toContain(fechaLarga(INICIO_SOCIEDADES));
+    expect(r).toContain('43/2026');
+    expect(r).not.toMatch(/15\/2025|de 2027/);
   });
 
   it('ids únicos', () => {
