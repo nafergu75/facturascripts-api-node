@@ -187,7 +187,10 @@ const importeEjercicioAnterior = z
   .max(999_999_999_999.99)
   .transform((v) => Math.round(v * 100) / 100);
 /** PriorYearData.datosJSON y observaciones son TEXT (64 KB). */
-const textoEjercicioAnterior = z.string().max(60_000).nullable();
+const textoEjercicioAnterior = z
+  .string()
+  .refine((s) => Buffer.byteLength(s, 'utf8') <= 65_000, 'Demasiado largo')
+  .nullable();
 
 /**
  * Lista blanca de lo que se puede guardar de un ejercicio anterior. `.strict()`:
@@ -230,9 +233,12 @@ export function camposEjercicioAnterior(datos: unknown): CamposEjercicioAnterior
  */
 export async function guardarDatosEjercicioAnterior(companyId: string, ejercicio: number, datos: unknown) {
   const campos = camposEjercicioAnterior(datos);
-  const previo = await prisma.priorYearData.findFirst({ where: { companyId, ejercicio }, select: { id: true } });
-  if (previo) return prisma.priorYearData.update({ where: { id: previo.id }, data: campos });
-  return prisma.priorYearData.create({ data: { ...campos, estado: campos.estado ?? 'BORRADOR', companyId, ejercicio } });
+  // upsert por la clave unica (empresa, ejercicio): dos peticiones a la vez no chocan.
+  return prisma.priorYearData.upsert({
+    where: { companyId_ejercicio: { companyId, ejercicio } },
+    update: campos,
+    create: { ...campos, estado: campos.estado ?? 'BORRADOR', companyId, ejercicio },
+  });
 }
 
 /**
