@@ -201,3 +201,36 @@ describe('Cierre del ejercicio y traspaso de saldos', () => {
     await expect(deshacerCierreEjercicio(COMPANY_ID, 2026)).rejects.toThrow(/además de la apertura/);
   });
 });
+
+/** MC-05: cuentas oficiales del PGC que el plan base no trae (217, 281). Antes: «no encaja en el PGC». */
+describe('Apertura con cuentas del PGC que no están en el plan base', () => {
+  const E2 = `apertura-pgc-${Date.now()}`;
+  const csv = (lineas: string[]) => ({ lectura: leerBalance(Buffer.from(['Cuenta;Descripción;Saldo deudor;Saldo acreedor', ...lineas].join('\n'), 'utf8'), 'balance.csv') });
+  const conInmovilizado = () => csv(['217;;1.000,00;', '2817;;;250,00', '5720000001;Banco;250,00;', '100;;;1.000,00']);
+
+  beforeAll(async () => {
+    await prisma.company.create({ data: { id: E2, name: 'Apertura PGC SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'test-key' } });
+  });
+
+  it('la 217 y la 2817 se aceptan y se crean con su cuenta oficial', async () => {
+    const v = await previsualizarApertura(E2, conInmovilizado(), { ejercicio: 2026 });
+    expect(v.puedeConfirmar).toBe(true);
+    expect(v.cuentasNuevas.map((c) => c.codigo)).toEqual(expect.arrayContaining(['217', '281', '2817']));
+
+    const r = await confirmarApertura(E2, conInmovilizado(), { ejercicio: 2026 });
+    const asiento = await prisma.journalEntry.findUniqueOrThrow({ where: { id: r.asiento.id }, include: { lineas: true } });
+    expect(asiento.estado).toBe('POSTED');
+    expect(asiento.lineas.reduce((a, l) => a + Number(l.debe), 0)).toBe(1250);
+    expect(asiento.lineas.reduce((a, l) => a + Number(l.haber), 0)).toBe(1250);
+    const plan = async (codigo: string) => prisma.chartOfAccounts.findFirst({ where: { companyId: E2, codigo } });
+    expect(await plan('217')).toMatchObject({ esBasePGC: true, parentCodigo: '21' });
+    expect(await plan('281')).toMatchObject({ esBasePGC: true, parentCodigo: '28' });
+    expect(await plan('2817')).toMatchObject({ parentCodigo: '281', esPersonalizadaEmpresa: true, nombre: 'Amortización acumulada del inmovilizado material (2817)' });
+  });
+
+  it('una cuenta que no es del PGC (139) se sigue rechazando', async () => {
+    const v = await previsualizarApertura(E2, csv(['1390000001;;100,00;', '100;;;100,00']), { ejercicio: 2027 });
+    expect(v.puedeConfirmar).toBe(false);
+    expect(v.errores.join(' ')).toMatch(/la 139 no es una cuenta del PGC/);
+  });
+});

@@ -18,6 +18,7 @@ import { aCentimos, importeTexto } from '../../utils/money';
 import { registrarAuditoria } from '../auditoria.service';
 import { comprobarFechaAbierta } from '../periodos.service';
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
+import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { cuentasDeAmortizacion } from './analisis.service';
 import { cuotaDelMes, esPeriodo, mesesEntre, primerMes, valorNeto, type ActivoParaAmortizar } from './amortizacion';
 
@@ -221,9 +222,42 @@ async function activoDeEmpresa(companyId: string, id: string): Promise<FilaActiv
   return a;
 }
 
+const CUENTAS_DEL_BIEN = [
+  ['subcuentaBien', 'La cuenta del bien'],
+  ['subcuentaAmortAcum', 'La cuenta de amortización acumulada'],
+  ['subcuentaDotacion', 'La cuenta del gasto de amortización'],
+] as const;
+
+/**
+ * Deja en el plan de la empresa las tres cuentas del bien (el plan base es
+ * corto: no trae la 217 ni la 281). Sin ellas la dotacion no se podria aprobar.
+ * 400 con el campo si alguna no encaja en el PGC o esta desactivada.
+ */
+async function asegurarCuentasDelBien(
+  tx: TransaccionBD,
+  companyId: string,
+  d: { subcuentaBien?: string | null; subcuentaAmortAcum?: string | null; subcuentaDotacion?: string | null },
+): Promise<void> {
+  const usadas = CUENTAS_DEL_BIEN.map(([campo, etiqueta]) => ({ campo, etiqueta, codigo: d[campo] ?? '' })).filter((c) => c.codigo);
+  const { imposibles } = await asegurarCuentasDelPgc(tx, companyId, usadas.map((c) => ({ codigo: c.codigo })));
+  const mala = usadas.find((c) => imposibles.includes(c.codigo));
+  if (mala) {
+    throw badRequest(`${mala.etiqueta} (${mala.codigo}) no encaja en el Plan General Contable: no existe la cuenta ${mala.codigo.slice(0, 3)}.`, { campo: mala.campo });
+  }
+  const inactivas = new Set(
+    (await tx.chartOfAccounts.findMany({ where: { companyId, codigo: { in: usadas.map((c) => c.codigo) }, activo: false }, select: { codigo: true } })).map((c) => c.codigo),
+  );
+  const apagada = usadas.find((c) => inactivas.has(c.codigo));
+  if (apagada) throw badRequest(`${apagada.etiqueta} (${apagada.codigo}) está desactivada en tu plan contable.`, { campo: apagada.campo });
+}
+
 export async function crearActivo(companyId: string, raw: unknown, userId: string) {
   const d = validarActivo(raw);
-  const a = await prisma.activoFijo.create({ data: { companyId, ...d } });
+  await prepararPlanEmpresa(companyId);
+  const a = await prisma.$transaction(async (tx) => {
+    await asegurarCuentasDelBien(tx, companyId, d);
+    return tx.activoFijo.create({ data: { companyId, ...d } });
+  }, OPCIONES_TX);
   await registrarAuditoria({ userId, companyId, action: 'INMOVILIZADO_ALTA', resourceType: 'ActivoFijo', resourceId: a.id, meta: { descripcion: d.descripcion, coste: d.coste } });
   return a;
 }
@@ -242,7 +276,11 @@ export async function actualizarActivo(companyId: string, id: string, raw: unkno
     fechaAmortAcumulada: previo.fechaAmortAcumulada,
     ...paraCalculo(previo),
   });
-  const a = await prisma.activoFijo.update({ where: { id }, data: d });
+  await prepararPlanEmpresa(companyId);
+  const a = await prisma.$transaction(async (tx) => {
+    await asegurarCuentasDelBien(tx, companyId, d);
+    return tx.activoFijo.update({ where: { id }, data: d });
+  }, OPCIONES_TX);
   await registrarAuditoria({ userId, companyId, action: 'INMOVILIZADO_CAMBIO', resourceType: 'ActivoFijo', resourceId: id, meta: { descripcion: d.descripcion } });
   return a;
 }
@@ -353,7 +391,16 @@ export async function calcularDotaciones(companyId: string, hastaRaw: unknown, u
   // Cada mes tiene que poder apuntarse (ni bloqueado, ni cerrado, ni de la gestoria).
   for (const m of plan) await comprobarFechaAbierta(companyId, ultimoDiaDe(m.periodo), 'apuntar la amortización');
 
+  await prepararPlanEmpresa(companyId);
   const hechos = await prisma.$transaction(async (tx) => {
+    // Bienes dados de alta antes de que el alta dejara sus cuentas en el plan.
+    const delAsiento = plan.flatMap((m) => m.lineas.flatMap(({ activo }) => [activo.subcuentaDotacion, activo.subcuentaAmortAcum]));
+    const { imposibles } = await asegurarCuentasDelPgc(tx, companyId, [...new Set(delAsiento)].filter(Boolean).map((codigo) => ({ codigo })));
+    if (imposibles.length) {
+      const bien = plan.flatMap((m) => m.lineas).find(({ activo }) => imposibles.includes(activo.subcuentaDotacion) || imposibles.includes(activo.subcuentaAmortAcum))!.activo;
+      const codigo = imposibles.includes(bien.subcuentaDotacion) ? bien.subcuentaDotacion : bien.subcuentaAmortAcum;
+      throw badRequest(`El bien «${bien.descripcion}» usa la cuenta ${codigo}, que no encaja en el Plan General Contable. Cámbiala en su ficha.`);
+    }
     const out: MesDotacion[] = [];
     for (const m of plan) {
       const lineas = m.lineas.flatMap(({ activo, importe }) => [

@@ -487,3 +487,31 @@ export const PGC_OFICIAL: ReadonlyMap<string, CuentaOficial> = new Map(CUADRO.ma
 
 /** Naturaleza en el formato de ChartOfAccounts ('PATRIMONIO_NETO', 'ACTIVO'...). */
 export const naturalezaDe = (tipo: PgcType): string => tipo.toUpperCase();
+
+export interface EslabonOficial {
+  codigo: string;
+  nombre: string;
+  padre: string;
+  naturaleza: string;
+}
+
+/**
+ * Subgrupo y cuenta del PGC oficial que faltan en un plan para colgar `codigo`,
+ * de menor a mayor. [] si su cuenta de 3 digitos ya esta; null si esa cuenta
+ * (o su subgrupo) no es del PGC.
+ */
+export function cadenaOficial(codigo: string, enPlan: (c: string) => boolean): EslabonOficial[] | null {
+  if (!/^[1-7]\d\d/.test(codigo)) return null;
+  const c3 = codigo.slice(0, 3);
+  const cuenta = PGC_OFICIAL.get(c3);
+  if (!cuenta) return null;
+  const c2 = c3.slice(0, 2);
+  const cadena: EslabonOficial[] = [];
+  if (!enPlan(c2)) {
+    const subgrupo = PGC_OFICIAL.get(c2);
+    if (!subgrupo) return null;
+    cadena.push({ codigo: c2, nombre: subgrupo.nombre, padre: c2[0], naturaleza: naturalezaDe(subgrupo.tipo) });
+  }
+  if (!enPlan(c3)) cadena.push({ codigo: c3, nombre: cuenta.nombre, padre: c2, naturaleza: naturalezaDe(cuenta.tipo) });
+  return cadena;
+}

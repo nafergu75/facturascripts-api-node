@@ -18,6 +18,7 @@ import { nombresDeCuentas } from '../services/cuentasLinea.service';
 import { repartoIngresos } from '../domain/ieepnr';
 import { aCentimos, cuadraEnCentimos } from '../utils/money';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
+import { asegurarCuentasDelPgc } from '../services/puestaEnMarcha/planCuentas';
 import { comprobarFechaAbierta, exigirFechaContabilizable, periodoNoAbierto } from '../services/periodos.service';
 import { esEmpresaEspanola, perfilEmpresa } from '../services/perfilEmpresa.service';
 import { motivoSinTipoFijado, notaDivisa } from '../domain/divisas';
@@ -604,6 +605,15 @@ export class AccountingEngineController {
         throw badRequest(
           `Asiento desequilibrado: debe ${totalDebe} ≠ haber ${totalHaber}. Contacta al equipo de soporte.`
         );
+      }
+
+      // Borradores de amortizacion creados antes de que el alta del bien dejara sus cuentas en el plan (MC-05).
+      if (asiento.origen === 'AMORTIZACION') {
+        const cuentas = asiento.lineas.map((l) => l.accountCode).filter((c) => /^(28|68)\d/.test(c));
+        if (cuentas.length) {
+          await asegurarPlanContableEmpresa(companyId);
+          await prisma.$transaction((tx) => asegurarCuentasDelPgc(tx, companyId, cuentas.map((codigo) => ({ codigo }))));
+        }
       }
 
       // Validar todas las cuentas existen y están activas
