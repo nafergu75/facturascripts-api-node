@@ -49,9 +49,9 @@ const lineas = (precio: number) => [{ descripcion: 'Servicio', cantidad: 1, prec
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Una Conexion SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Una Conexion SL', nif: 'B11000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente NZ SL', nifCif: 'B21000000' } })).id;
-  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor NZ SL', nifCif: 'B31000000' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Una Conexion SL', nif: 'B11000007' } });
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente NZ SL', nifCif: 'B21000005' } })).id;
+  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor NZ SL', nifCif: 'B31000003' } })).id;
   // El banco del fallo: subcuenta 57200001.
   bancoId = (
     await prisma.bankAccount.create({ data: { companyId: COMPANY_ID, iban: 'ES0000000000000000000057', bancoNombre: 'Banco NZ', subcuentaCodigo: '57200001' } })

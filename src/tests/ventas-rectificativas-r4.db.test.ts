@@ -52,9 +52,9 @@ async function error(p: Promise<unknown>): Promise<HttpError> {
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: E, name: 'R4 Ventas SL', fsBaseUrl: 'http://localhost', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: E, denominacion: 'R4 Ventas SL', nif: 'B40000071' } });
+  await prisma.legalConfig.create({ data: { companyId: E, denominacion: 'R4 Ventas SL', nif: 'B40000077' } });
   await prisma.ajustesFiscales.create({ data: { companyId: E, inicioEnApp: `${ANTES}-01-01` } });
-  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente R4 SL', nifCif: 'B50000071' } })).id;
+  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente R4 SL', nifCif: 'B50000074' } })).id;
   await listarSeries(E);
   // Serie V para las del año pasado (la numeración va en orden de fechas).
   await prisma.invoiceSeries.create({ data: { companyId: E, codigo: 'V', descripcion: 'Serie V', tipoDocumento: 'FACTURA', activa: true } });

@@ -36,8 +36,8 @@ const emitir = (serie: string, fechaEmision = '2026-02-02') =>
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Series Inicial SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Series Inicial SL', nif: 'B11000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Inicial SL', nifCif: 'B12000000' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Series Inicial SL', nif: 'B11000007' } });
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Inicial SL', nifCif: 'B12000006' } })).id;
 });
 
 describe('GET /series', () => {

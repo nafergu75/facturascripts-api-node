@@ -16,8 +16,8 @@ let supplierId: string;
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Vencimientos SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
   await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Vencimientos SL', nif: 'B91000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Plazos SL', nifCif: 'B92000000' } })).id;
-  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor Plazos SL', nifCif: 'B93000000' } })).id;
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Plazos SL', nifCif: 'B92000009' } })).id;
+  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor Plazos SL', nifCif: 'B93000008' } })).id;
 });
 
 describe('vencimientoPorDefecto', () => {

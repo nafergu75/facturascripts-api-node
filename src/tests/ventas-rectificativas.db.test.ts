@@ -31,6 +31,19 @@ async function emitir(base: number, extra: Partial<CrearFacturaIngresoDTO> = {},
   return incomeInvoicesService.crearIngreso({ companyId: empresa, customer: { id: clienteId }, fechaEmision: '2026-09-01', lineas: [linea(base)], ...extra } as CrearFacturaIngresoDTO);
 }
 
+/**
+ * Factura completa (F1) a un cliente que hoy no tiene NIF: el alta ya exige un NIF válido (F5-04),
+ * así que se emite con uno y se le quita después, como una ficha que se vacía tras emitir.
+ */
+async function emitirSinNif(base: number) {
+  await prisma.customer.update({ where: { id: sinNif }, data: { nifCif: '12345678Z' } });
+  try {
+    return await emitir(base, {}, E, sinNif);
+  } finally {
+    await prisma.customer.update({ where: { id: sinNif }, data: { nifCif: '' } });
+  }
+}
+
 function rect(rectificativa: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   return incomeInvoicesService.crearIngreso({
     companyId: E,
@@ -59,8 +72,8 @@ beforeAll(async () => {
     // La facturacion en la app desde el 1-1-2026: lo de antes es «de fuera».
     await prisma.ajustesFiscales.create({ data: { companyId: id, inicioEnApp: '2026-01-01' } });
   }
-  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente Uno SL', nifCif: 'B50000011' } })).id;
-  otroCliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente Dos SL', nifCif: 'B50000012' } })).id;
+  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente Uno SL', nifCif: 'B50000017' } })).id;
+  otroCliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente Dos SL', nifCif: 'B50000025' } })).id;
   sinNif = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Particular', nifCif: '' } })).id;
   // Serie B para las facturas con fechas antiguas (la A va en orden de fechas), despues de las de siempre (A, R y P).
   await listarSeries(E);
@@ -150,7 +163,7 @@ describe('una original', () => {
   });
 
   it('una original de otra empresa: 404; una rectificativa: 400 ORIGINAL_NO_RECTIFICABLE', async () => {
-    const ajena = await emitir(100, {}, OTRA, (await prisma.customer.create({ data: { companyId: OTRA, nombreFiscal: 'Ajeno', nifCif: 'B50000099' } })).id);
+    const ajena = await emitir(100, {}, OTRA, (await prisma.customer.create({ data: { companyId: OTRA, nombreFiscal: 'Ajeno', nifCif: 'B50000090' } })).id);
     const e = await error(rect({ originales: [{ id: ajena.id }] }));
     expect(e.statusCode).toBe(404);
     expect(e.message).toBe('La factura que rectificas no existe.');
@@ -248,7 +261,7 @@ describe('periodo, factura de fuera y partida de 2026', () => {
     expect(e.details).toMatchObject({ codigo: 'ORIGINAL_DE_OTRO_CLIENTE' });
     // Con un cliente nuevo tampoco: rebajaría la partida de uno e iría a la 430 de otro.
     const antes = await prisma.customer.count({ where: { companyId: E } });
-    const nuevo = await error(rect({ originales: [{ partidaId: p.id }] }, { customer: { nuevo: true, nombreFiscal: 'Cliente Nuevo SL', nifCif: 'B50000013' } }));
+    const nuevo = await error(rect({ originales: [{ partidaId: p.id }] }, { customer: { nuevo: true, nombreFiscal: 'Cliente Nuevo SL', nifCif: 'B50000033' } }));
     expect(nuevo.details).toMatchObject({ codigo: 'ORIGINAL_DE_OTRO_CLIENTE', campo: 'customer' });
     expect(await prisma.customer.count({ where: { companyId: E } })).toBe(antes);
     // El buscador las ofrece con el cliente.
@@ -321,7 +334,7 @@ describe('tickets (R5)', () => {
 
 describe('límites de la ley', () => {
   it('art. 89.Tres: subir el IVA a un cliente sin NIF por un error, no; por un cambio de precio, sí', async () => {
-    const a = await emitir(100, {}, E, sinNif);
+    const a = await emitirSinNif(100);
     const e = await error(rect({ motivo: 'ERROR', originales: [{ id: a.id }] }, { lineas: [linea(10)] }));
     expect(e.details).toMatchObject({ codigo: 'SUBE_IVA_CONSUMIDOR_FINAL', campo: 'lineas' });
     expect((await rect({ motivo: 'CAMBIO_PRECIO', originales: [{ id: a.id }] }, { lineas: [linea(10)] })).totalFactura).toBe(12.1);
@@ -369,7 +382,7 @@ describe('camino antiguo (campos de antes y /credit-note)', () => {
   });
 
   it('las reglas de la ley también valen: art. 89.Tres, plazo y periodo de la original en la R4 que sube el IVA', async () => {
-    const particular = await emitir(100, {}, E, sinNif);
+    const particular = await emitirSinNif(100);
     const sube = await error(incomeInvoicesService.crearRectificativa(E, particular.id, { motivo: 'Error de precio', tipoFactura: 'R4', lineas: [linea(10)] }));
     expect(sube.details).toMatchObject({ codigo: 'SUBE_IVA_CONSUMIDOR_FINAL' });
     // Serie propia: la B ya lleva fechas posteriores y la numeración va en orden de fechas.
@@ -461,7 +474,7 @@ describe('opciones y buscador', () => {
   it('la exacta antigua no se pierde entre muchas parecidas más recientes', async () => {
     const B = `${E}-busca`;
     await prisma.company.create({ data: { id: B, name: 'Buscador SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-    const c = await prisma.customer.create({ data: { companyId: B, nombreFiscal: 'Cliente Buscador SL', nifCif: 'B50000031' } });
+    const c = await prisma.customer.create({ data: { companyId: B, nombreFiscal: 'Cliente Buscador SL', nifCif: 'B50000041' } });
     const fila = (numero: number, fecha: string) => ({
       companyId: B,
       customerId: c.id,

@@ -44,11 +44,11 @@ const ANA = usuario(`ana-${SUF}`, { [EMPRESA]: ['admin'], [OTRA]: ['admin'] });
 const BEA = usuario(`bea-${SUF}`, { [EMPRESA]: ['admin'] });
 
 beforeAll(async () => {
-  for (const [id, nif] of [[EMPRESA, 'B61000000'], [OTRA, 'B62000000']]) {
+  for (const [id, nif] of [[EMPRESA, 'B61000006'], [OTRA, 'B62000005']]) {
     await prisma.company.create({ data: { id, name: `Carmen ${id}`, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
     await prisma.legalConfig.create({ data: { companyId: id, denominacion: `Carmen ${id}`, nif } });
   }
-  const cliente = await prisma.customer.create({ data: { companyId: EMPRESA, nombreFiscal: 'Talleres Carmencita SL', nifCif: 'B63000000' } });
+  const cliente = await prisma.customer.create({ data: { companyId: EMPRESA, nombreFiscal: 'Talleres Carmencita SL', nifCif: 'B63000004' } });
   const linea = { descripcion: 'Servicio', cantidad: 1, precioUnitario: 1000, tipoIva: 21 };
   await incomeInvoicesService.crearIngreso({ companyId: EMPRESA, customer: { id: cliente.id }, fechaEmision: '2026-06-01', fechaVencimiento: '2026-07-01', lineas: [linea] });
   await incomeInvoicesService.crearIngreso({ companyId: EMPRESA, customer: { id: cliente.id }, fechaEmision: '2026-09-01', fechaVencimiento: '2099-12-31', lineas: [{ ...linea, precioUnitario: 500 }] });

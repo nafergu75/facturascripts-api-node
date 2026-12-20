@@ -45,9 +45,9 @@ const cuadra = (a: { lineas: Array<{ debe: number; haber: number }> }) =>
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: E, name: 'Asiento Rectificativas SL', fsBaseUrl: 'http://localhost', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: E, denominacion: 'Asiento Rectificativas SL', nif: 'B40000004' } });
+  await prisma.legalConfig.create({ data: { companyId: E, denominacion: 'Asiento Rectificativas SL', nif: 'B40000002' } });
   await asegurarPlanContableEmpresa(E);
-  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente Asiento SL', nifCif: 'B50000031' } })).id;
+  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente Asiento SL', nifCif: 'B50000033' } })).id;
 });
 
 describe('asiento de las rectificativas de venta', () => {

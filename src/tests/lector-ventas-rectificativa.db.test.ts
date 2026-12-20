@@ -135,7 +135,7 @@ async function empresa(id: string, opciones: { original?: 'del-cliente' | 'de-ot
   await prisma.ajustesFiscales.create({ data: { companyId: id, inicioEnApp: '2026-01-01' } });
   clientes[id] = String((await clientesService.create(id, { nombreFiscal: 'COMERCIAL DEMO SL', nifCif: NIF_EMPRESA })).id);
   if (!opciones.original) return;
-  const otro = opciones.original === 'de-otro' ? String((await clientesService.create(id, { nombreFiscal: 'OTRA EMPRESA SL', nifCif: 'B46123456' })).id) : clientes[id];
+  const otro = opciones.original === 'de-otro' ? String((await clientesService.create(id, { nombreFiscal: 'OTRA EMPRESA SL', nifCif: 'B46123451' })).id) : clientes[id];
   await listarSeries(id);
   await prisma.invoiceSeries.update({ where: { companyId_codigo: { companyId: id, codigo: 'A' } }, data: { ultimoNumero: 11 } });
   const a12 = await incomeInvoicesService.crearIngreso({
@@ -353,7 +353,7 @@ describe('lector de ventas: el cliente de la original es de otro país', () => {
 
   it('con el cliente leído sin dar de alta, el origen sale de lo leído y no del cliente de la original', async () => {
     // Que el NIF leído ya no sea el de ningún cliente de la app.
-    await prisma.customer.update({ where: { id: clientes[EXT] }, data: { nifCif: 'B99999999' } });
+    await prisma.customer.update({ where: { id: clientes[EXT] }, data: { nifCif: 'B99999997' } });
     const data = await leer('resultado-rectificativa-venta', EXT);
     expect(data.ingreso.clienteExistente).toBeNull();
     expect(data.ingreso.rectificativa).toMatchObject({ clienteDeLaOriginal: { pais: 'PT' }, clienteDistinto: true });

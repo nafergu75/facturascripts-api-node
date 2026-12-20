@@ -64,7 +64,7 @@ beforeAll(async () => {
   cuentaOtra = await alta(OTRA, 'ES6000491500051234567892');
   cuentaUsd = await alta(US, 'US00000000000000000001', { moneda: 'USD' });
   cuentaEurEnUs = await alta(US, 'DE89370400440532013000', { moneda: 'EUR' });
-  clienteEs = (await prisma.customer.create({ data: { companyId: ES, nombreFiscal: 'Cliente Ajustes SL', nifCif: 'B87654321' } })).id;
+  clienteEs = (await prisma.customer.create({ data: { companyId: ES, nombreFiscal: 'Cliente Ajustes SL', nifCif: 'B87654323' } })).id;
 });
 
 describe('GET /ajustes-facturacion', () => {

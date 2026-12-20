@@ -32,9 +32,9 @@ beforeAll(async () => {
   await prisma.company.create({
     data: { id: COMPANY_ID, name: 'Proformas Test SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'test-key' },
   });
-  const c = await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Proforma SL', nifCif: 'B87654321' } });
+  const c = await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Proforma SL', nifCif: 'B87654323' } });
   customerId = c.id;
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Proformas Test SL', nif: 'B00000001' } });
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Proformas Test SL', nif: 'B00000000' } });
 });
 
 describe('Numeración de las proformas', () => {

@@ -38,9 +38,9 @@ let sustituta = '';
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: E, name: '303 Rectificativas Venta SL', fsBaseUrl: 'http://localhost', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: E, denominacion: '303 Rectificativas Venta SL', nif: 'B40000006' } });
+  await prisma.legalConfig.create({ data: { companyId: E, denominacion: '303 Rectificativas Venta SL', nif: 'B40000002' } });
   await prisma.ajustesFiscales.create({ data: { companyId: E, inicioEnApp: `${HOY.slice(0, 4)}-01-01` } });
-  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente 303 SL', nifCif: 'B50000051' } })).id;
+  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente 303 SL', nifCif: 'B50000058' } })).id;
   // Originales del 1T (la de hoy, en otro trimestre); rectificativas de hoy.
   const anio = HOY.slice(0, 4);
   const a = await emitir(`${anio}-01-15`, 100);

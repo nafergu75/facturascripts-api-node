@@ -40,8 +40,8 @@ const put = (codigo: string, body: object) => serie(codigo).then((s) => request(
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Series Test SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Series Test SL', nif: 'B11000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Series SL', nifCif: 'B12000000' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Series Test SL', nif: 'B11000007' } });
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Series SL', nifCif: 'B12000006' } })).id;
   await listarSeries(COMPANY_ID); // semilla: A y C (facturas), R (rectificativas), PC (proformas)
 });
 
@@ -233,7 +233,7 @@ describe('rectificativas de tickets (RECTIFICATIVA_SIMPLIFICADA)', () => {
   it('una serie histórica del lector de ese tipo no cuenta: la primera R5 crea la RT (y una histórica RT se salta)', async () => {
     const empresa = `${COMPANY_ID}-rthist`;
     await prisma.company.create({ data: { id: empresa, name: 'Series RT hist SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-    const cliente = await prisma.customer.create({ data: { companyId: empresa, nombreFiscal: 'Cliente', nifCif: 'B50000091' } });
+    const cliente = await prisma.customer.create({ data: { companyId: empresa, nombreFiscal: 'Cliente', nifCif: 'B50000090' } });
     // Dos series históricas de rectificativas de tickets, con una factura leída cada una (numeración del otro programa).
     for (const codigo of ['TKH', 'RT']) {
       await prisma.invoiceSeries.create({ data: { companyId: empresa, codigo, descripcion: `Serie ${codigo} (facturas de otro programa)`, tipoDocumento: 'RECTIFICATIVA_SIMPLIFICADA', activa: false } });

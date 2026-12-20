@@ -67,8 +67,8 @@ beforeAll(async () => {
     data: { id: COMPANY_ID, name: 'Archivo Test SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'test-key' },
   });
   await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Archivo Test SL', nif: 'B00000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Archivo SL', nifCif: 'B12345678' } })).id;
-  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor Archivo SL', nifCif: 'B87654321' } })).id;
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Archivo SL', nifCif: 'B12345674' } })).id;
+  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor Archivo SL', nifCif: 'B87654323' } })).id;
 });
 
 afterAll(async () => {
@@ -104,7 +104,7 @@ describe('Archivo por trimestres', () => {
 
     const t1 = await listarTrimestre(COMPANY_ID, 2025, 1);
     expect(t1.ventas).toHaveLength(1);
-    expect(t1.ventas[0]).toMatchObject({ facturaId: venta1T, tercero: 'Cliente Archivo SL', nif: 'B12345678', base: 100, iva: 21, total: 121, descargable: true });
+    expect(t1.ventas[0]).toMatchObject({ facturaId: venta1T, tercero: 'Cliente Archivo SL', nif: 'B12345674', base: 100, iva: 21, total: 121, descargable: true });
     expect(t1.gastos).toHaveLength(1);
     expect(t1.gastos[0]).toMatchObject({ facturaId: gasto1T, tercero: 'Proveedor Archivo SL', total: 60.5, tieneArchivo: false });
   });

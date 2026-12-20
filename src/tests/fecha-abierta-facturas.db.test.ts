@@ -28,9 +28,9 @@ const ultimoNumeroSerieA = async () =>
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Fecha Abierta SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Fecha Abierta SL', nif: 'B60000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Fechas SL', nifCif: 'B70000000' } })).id;
-  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor Fechas SL', nifCif: 'B80000000' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Fecha Abierta SL', nif: 'B60000007' } });
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Fechas SL', nifCif: 'B70000005' } })).id;
+  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor Fechas SL', nifCif: 'B80000003' } })).id;
   // 2024 cerrado (como lo dejaba el boton de Registro Mercantil, sin asientos).
   await prisma.fiscalYear.create({ data: { companyId: COMPANY_ID, label: '2024', fechaInicio: '2024-01-01', fechaFin: '2024-12-31', estado: 'CLOSED' } });
 });

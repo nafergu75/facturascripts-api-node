@@ -30,8 +30,8 @@ const ids: Record<string, string> = {};
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Cobros Panel SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Cobros Panel SL', nif: 'B40000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Panel SL', nifCif: 'B50000000' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Cobros Panel SL', nif: 'B40000002' } });
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Panel SL', nifCif: 'B50000009' } })).id;
 
   // Serie A en orden de fechas (la numeracion no admite fechas anteriores).
   ids.vieja = (await emitir(100, '2025-11-20', '2025-12-20')).id; // 121, vencida, de 2025

@@ -140,7 +140,7 @@ describe('marcar «Vendo cerámica» crea la serie B', () => {
     await prisma.invoiceSeries.create({
       data: { companyId: HISTORICA, codigo: 'B', descripcion: 'Serie B (facturas de otro programa)', tipoDocumento: 'FACTURA', activa: false, ultimoNumero: 500 },
     });
-    const cliente = await prisma.customer.create({ data: { companyId: HISTORICA, nombreFiscal: 'Cliente historico', nifCif: 'B13000000' } });
+    const cliente = await prisma.customer.create({ data: { companyId: HISTORICA, nombreFiscal: 'Cliente historico', nifCif: 'B13000005' } });
     await prisma.incomeInvoice.create({
       data: { companyId: HISTORICA, customerId: cliente.id, serie: 'B', numero: 500, numeroCompleto: 'B-500', fechaEmision: '2026-09-01', fechaVencimiento: '2026-09-01', origen: 'lector', estadoDocumento: 'FINAL', tipoFactura: 'F1' },
     });
@@ -205,9 +205,9 @@ describe('motivo de la plantilla y facturas de la A y de la C', () => {
   const linea = { descripcion: 'Servicio', cantidad: 1, precioUnitario: 100, tipoIva: 21 };
 
   beforeAll(async () => {
-    await prisma.legalConfig.create({ data: { companyId: FACTURAS, denominacion: 'Serie Ceramica Facturas SL', nif: 'B11000000' } });
+    await prisma.legalConfig.create({ data: { companyId: FACTURAS, denominacion: 'Serie Ceramica Facturas SL', nif: 'B11000007' } });
     await asegurarPlanContableEmpresa(FACTURAS);
-    cliente = (await prisma.customer.create({ data: { companyId: FACTURAS, nombreFiscal: 'Cliente Series SL', nifCif: 'B12000000' } })).id;
+    cliente = (await prisma.customer.create({ data: { companyId: FACTURAS, nombreFiscal: 'Cliente Series SL', nifCif: 'B12000006' } })).id;
   });
 
   it('sin casillas: la A y la B (si existe) en la estándar por la casilla; la C y la PC, la C por su código; R, la estándar', async () => {

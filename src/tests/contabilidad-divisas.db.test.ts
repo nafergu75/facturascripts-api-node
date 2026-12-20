@@ -251,7 +251,7 @@ describe('cobro de una factura en USD', () => {
       registrarCobroFactura(companyId, 'INGRESO', otra.id, { fecha: '2026-03-27', importeDoc: 150, tipoCambio: 1.1, cuentaBancariaId: bancoId }),
     ).rejects.toThrow(/supera lo pendiente de la factura \(100\.00 USD\)/);
 
-    const es = await cliente(companyId, 'B55555555');
+    const es = await cliente(companyId, 'B55555551');
     const eur = await incomeInvoicesService.crearIngreso({ companyId, customer: { id: es }, fechaEmision: '2026-03-27', lineas: [linea(100, 21)] });
     await expect(
       registrarCobroFactura(companyId, 'INGRESO', eur.id, { fecha: '2026-03-28', importe: 10, tipoCambio: 1.1, cuentaBancariaId: bancoId }),
@@ -269,7 +269,7 @@ describe('cobro de una factura en USD', () => {
 describe('factura en divisa sin tipo de cambio fijado', () => {
   it('no se contabiliza: la emision lo dice (contabilizada: false)', async () => {
     const companyId = await empresa();
-    const es = await cliente(companyId, 'B66666666');
+    const es = await cliente(companyId, 'B66666660');
     const f = await prisma.incomeInvoice.create({
       data: {
         companyId,
@@ -325,7 +325,7 @@ describe('empresa de EE. UU. (sin IVA en la app)', () => {
 describe('facturas EUR anteriores (sin tipo de operacion): exactamente lo de antes', () => {
   it('modelos, asiento y libro de IVA como siempre', async () => {
     const companyId = await empresa();
-    const es = await cliente(companyId, 'B77777777');
+    const es = await cliente(companyId, 'B77777779');
     const fra = await cliente(companyId, 'FR99999999999', 'FRA'); // ISO-3: intracomunitaria, como siempre
     const fr2 = await cliente(companyId, 'FR88888888888', 'FR'); // ISO-2: la tabla de siempre la daba como exportacion
     const antigua = (customerId: string, numero: number, base: number, iva: number) =>
@@ -374,7 +374,7 @@ describe('facturas EUR anteriores (sin tipo de operacion): exactamente lo de ant
     const r = await motor.contabilizarFacturaIngreso(companyId, a1.id);
     const { asiento, porCuenta } = await lineasAsiento(r.journalEntryId);
     expect(porCuenta).toEqual({ '43000001': [4840, 0], '700': [0, 4000], '477': [0, 840] });
-    expect(asiento.descripcion).toBe('Factura de ingreso #L-1 - Cliente B77777777');
+    expect(asiento.descripcion).toBe('Factura de ingreso #L-1 - Cliente B77777779');
     const libro = await prisma.vATBook.findMany({ where: { companyId } });
     expect(libro.map((l) => [l.tipoIva, l.baseImponible, l.cuotaIva, l.tipoOperacion, l.causaExencion])).toEqual([[21, 4000, 840, null, null]]);
   });

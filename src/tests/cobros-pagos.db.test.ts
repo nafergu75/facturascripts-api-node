@@ -51,9 +51,9 @@ async function asientoDe(cobroAsientoId: string | null) {
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Cobros Test SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Cobros Test SL', nif: 'B10000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Cobros SL', nifCif: 'B20000000' } })).id;
-  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor Pagos SL', nifCif: 'B30000000' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Cobros Test SL', nif: 'B10000008' } });
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Cobros SL', nifCif: 'B20000006' } })).id;
+  supplierId = (await prisma.supplier.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Proveedor Pagos SL', nifCif: 'B30000004' } })).id;
   bancoId = (
     await prisma.bankAccount.create({ data: { companyId: COMPANY_ID, iban: 'ES0000000000000000000001', bancoNombre: 'Banco Test', subcuentaCodigo: '5720001' } })
   ).id;
@@ -182,7 +182,7 @@ describe('cobros de facturas de venta', () => {
   it('sin cuenta bancaria activa: error claro que sugiere crearla', async () => {
     const otra = `cobros-sin-banco-${Date.now()}`;
     await prisma.company.create({ data: { id: otra, name: 'Sin banco', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-    const cli = await prisma.customer.create({ data: { companyId: otra, nombreFiscal: 'Cliente', nifCif: 'B40000000' } });
+    const cli = await prisma.customer.create({ data: { companyId: otra, nombreFiscal: 'Cliente', nifCif: 'B40000002' } });
     const f = await prisma.incomeInvoice.create({
       data: { companyId: otra, customerId: cli.id, serie: 'A', numero: 1, numeroCompleto: 'A-1', fechaEmision: '2026-02-01', fechaVencimiento: '2026-03-01', totalFactura: 100 },
     });

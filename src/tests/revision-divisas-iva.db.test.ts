@@ -182,7 +182,7 @@ describe('rectificativa de una factura anterior', () => {
 
   it('tambien emitida desde un borrador', async () => {
     const companyId = await empresa();
-    const c = await cliente(companyId, { nifCif: 'B22222222' });
+    const c = await cliente(companyId, { nifCif: 'B22222228' });
     const a = await antigua(companyId, c, 1, '2026-02-04', 300, 63);
     const b = await incomeInvoicesService.crearRectificativa(companyId, a.id, { motivo: 'Error', borrador: true });
     const r = await incomeInvoicesService.finalizar(companyId, b.id);
@@ -196,7 +196,7 @@ describe('devengo: la operacion de un trimestre facturada en el siguiente', () =
   it('nacional en USD: tipo, 303 y libro de IVA en el periodo de la operacion', async () => {
     bce({ 'USD|2024-03-27': 1.1, 'USD|2024-04-02': 1.2 });
     const companyId = await empresa();
-    const es = await cliente(companyId, { nifCif: 'B12312312' });
+    const es = await cliente(companyId, { nifCif: 'B12312310' });
     const b = await incomeInvoicesService.crearIngreso({
       companyId,
       customer: { id: es },
@@ -272,7 +272,7 @@ describe('rectificativa total en divisa guardada como borrador', () => {
 describe('nacional con suplidos (alguna linea al 0 %)', () => {
   it('se emite como siempre, con aviso; tambien un borrador sin tipo', async () => {
     const companyId = await empresa();
-    const es = await cliente(companyId, { nifCif: 'B78978978' });
+    const es = await cliente(companyId, { nifCif: 'B78978970' });
     const f = await incomeInvoicesService.crearIngreso({
       companyId,
       customer: { id: es },
@@ -302,7 +302,7 @@ describe('nacional con suplidos (alguna linea al 0 %)', () => {
 describe('modificar y emitir a la vez', () => {
   it('emitir no pisa un cambio hecho mientras se resolvia el tipo de cambio', async () => {
     const companyId = await empresa();
-    const es = await cliente(companyId, { nifCif: 'B31231231' });
+    const es = await cliente(companyId, { nifCif: 'B31231236' });
     const b = await incomeInvoicesService.crearIngreso({ companyId, customer: { id: es }, fechaEmision: '2026-06-01', lineas: [linea(100)], borrador: true });
     const espia = jest.spyOn(tiposCambio, 'resolverTipoCambio').mockImplementationOnce(async () => {
       // Otra peticion guarda el borrador mientras tanto.
@@ -318,7 +318,7 @@ describe('modificar y emitir a la vez', () => {
 
   it('guardar el borrador no toca la factura si otra pestaña la ha emitido mientras se consultaba el BCE', async () => {
     const companyId = await empresa();
-    const es = await cliente(companyId, { nifCif: 'B32132132' });
+    const es = await cliente(companyId, { nifCif: 'B32132136' });
     const b = await incomeInvoicesService.crearIngreso({ companyId, customer: { id: es }, fechaEmision: '2026-06-02', lineas: [linea(200)], borrador: true });
     const espia = jest.spyOn(tiposCambio, 'resolverTipoCambio').mockImplementationOnce(async () => {
       await incomeInvoicesService.finalizar(companyId, b.id, { fechaEmision: '2026-06-02' });
@@ -335,7 +335,7 @@ describe('modificar y emitir a la vez', () => {
 describe('rectificativa por POST /income-invoices', () => {
   it('solo de una factura emitida: ni de un borrador ni de una proforma', async () => {
     const companyId = await empresa();
-    const es = await cliente(companyId, { nifCif: 'B65465465' });
+    const es = await cliente(companyId, { nifCif: 'B65465460' });
     const borrador = await incomeInvoicesService.crearIngreso({ companyId, customer: { id: es }, lineas: [linea(100)], borrador: true });
     const proforma = await incomeInvoicesService.crearIngreso({ companyId, customer: { id: es }, lineas: [linea(100)], proforma: true });
     for (const [original, motivo] of [
@@ -360,7 +360,7 @@ describe('tipo de cambio al emitir y avisos', () => {
   it('con tipoCambio null al emitir se deja el manual del borrador y se aplica el del BCE', async () => {
     bce({ 'USD|2024-06-05': 1.15 });
     const companyId = await empresa();
-    const es = await cliente(companyId, { nifCif: 'B98798798' });
+    const es = await cliente(companyId, { nifCif: 'B98798796' });
     const b = await incomeInvoicesService.crearIngreso({
       companyId,
       customer: { id: es },
@@ -382,7 +382,7 @@ describe('tipo de cambio al emitir y avisos', () => {
   it('lo recibido en el banco se compara con el tipo de referencia del dia del cobro', async () => {
     bce({ 'USD|2024-06-06': 1.1, 'USD|2024-06-12': 1.1 });
     const companyId = await empresa();
-    const es = await cliente(companyId, { nifCif: 'B15915915' });
+    const es = await cliente(companyId, { nifCif: 'B15915911' });
     const cuenta = await banco(companyId);
     const f = await incomeInvoicesService.crearIngreso({
       companyId,

@@ -13,6 +13,7 @@ import { incomeInvoicesService, type CrearFacturaIngresoDTO } from '../services/
 import { listarSeries } from '../services/series.service';
 import * as cadenaMod from '../services/verifactu/cadena';
 import * as registroMod from '../services/verifactu/registro.service';
+import * as altaMod from '../services/verifactu/alta';
 import { hoyEspana } from '../utils/fechas';
 
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
@@ -73,6 +74,8 @@ describe('validarAlta falla dentro de la transacción', () => {
     const b = await emitir(E, clientes[E].sinNif, { borrador: true });
     const antes = await estado(E);
     jest.spyOn(registroMod, 'planRegistro').mockResolvedValue(null);
+    // Tambien la comprobacion del NIF sin VERI*FACTU (F5-04): el 422 tiene que salir de dentro.
+    jest.spyOn(altaMod, 'problemaDestinatario').mockReturnValue(null);
     await expect(incomeInvoicesService.finalizar(E, b.id, { fechaEmision: HOY })).rejects.toMatchObject({
       statusCode: 422,
       details: { codigo: 'VERIFACTU_CLIENTE_SIN_NIF' },
@@ -85,6 +88,8 @@ describe('validarAlta falla dentro de la transacción', () => {
     const antes = await estado(E);
     const facturas = await prisma.incomeInvoice.count({ where: { companyId: E } });
     jest.spyOn(registroMod, 'planRegistro').mockResolvedValue(null);
+    // Tambien la comprobacion del NIF sin VERI*FACTU (F5-04): el 422 tiene que salir de dentro.
+    jest.spyOn(altaMod, 'problemaDestinatario').mockReturnValue(null);
     await expect(emitir(E, clientes[E].sinNif)).rejects.toMatchObject({ statusCode: 422, details: { codigo: 'VERIFACTU_CLIENTE_SIN_NIF' } });
     expect(await prisma.incomeInvoice.count({ where: { companyId: E } })).toBe(facturas);
     expect(await estado(E)).toEqual(antes);

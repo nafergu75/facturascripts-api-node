@@ -32,8 +32,8 @@ async function error(p: Promise<unknown>): Promise<HttpError> {
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Rectificativas Venta SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Rectificativas Venta SL', nif: 'B40000001' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Rect SL', nifCif: 'B50000001' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Rectificativas Venta SL', nif: 'B40000002' } });
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Rect SL', nifCif: 'B50000009' } })).id;
 });
 
 afterAll(async () => {

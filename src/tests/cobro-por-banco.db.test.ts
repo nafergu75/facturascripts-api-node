@@ -48,7 +48,7 @@ const IBAN_D = 'ES5021007777440200099911';
 
 async function empresa(id: string) {
   await prisma.company.create({ data: { id, name: `Empresa ${id}`, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: id, denominacion: `Empresa ${id}`, nif: 'B10000000' } });
+  await prisma.legalConfig.create({ data: { companyId: id, denominacion: `Empresa ${id}`, nif: 'B10000008' } });
 }
 
 let customerId: string;
@@ -74,8 +74,8 @@ beforeAll(async () => {
   await empresa(A_LA_VEZ_IBAN);
   await empresa(COBROS);
   await empresa(RUTAS);
-  customerId = (await prisma.customer.create({ data: { companyId: FACTURAS, nombreFiscal: 'Cliente Banco SL', nifCif: 'B20000000' } })).id;
-  clienteCobros = (await prisma.customer.create({ data: { companyId: COBROS, nombreFiscal: 'Cliente Cobros SL', nifCif: 'B30000000' } })).id;
+  customerId = (await prisma.customer.create({ data: { companyId: FACTURAS, nombreFiscal: 'Cliente Banco SL', nifCif: 'B20000006' } })).id;
+  clienteCobros = (await prisma.customer.create({ data: { companyId: COBROS, nombreFiscal: 'Cliente Cobros SL', nifCif: 'B30000004' } })).id;
 });
 
 const errorDe = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e);
@@ -325,7 +325,7 @@ describe('cobrar con una cuenta cuya subcuenta no es de bancos, y cambiarla', ()
     // Sin ninguna cuenta bancaria.
     const SIN_BANCO = `${COBROS}-sin-banco`;
     await empresa(SIN_BANCO);
-    const cliente = (await prisma.customer.create({ data: { companyId: SIN_BANCO, nombreFiscal: 'Cliente Sin Banco SL', nifCif: 'B40000000' } })).id;
+    const cliente = (await prisma.customer.create({ data: { companyId: SIN_BANCO, nombreFiscal: 'Cliente Sin Banco SL', nifCif: 'B40000002' } })).id;
     const sinBanco = await errorDe(registrarCobroFactura(SIN_BANCO, 'INGRESO', (await abonoDe(SIN_BANCO, cliente)).id, {}));
     expect((sinBanco as Error).message).toMatch(/^No hay ninguna cuenta bancaria activa para apuntar la devolución\./);
   });

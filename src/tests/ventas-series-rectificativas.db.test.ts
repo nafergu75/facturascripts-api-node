@@ -36,8 +36,8 @@ const leida = (serie: string, numero: number, extra: Record<string, unknown> = {
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: E, name: 'Series Rectificativas SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: E, denominacion: 'Series Rectificativas SL', nif: 'B40000003' } });
-  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente Series SL', nifCif: 'B50000021' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: E, denominacion: 'Series Rectificativas SL', nif: 'B40000002' } });
+  cliente = (await prisma.customer.create({ data: { companyId: E, nombreFiscal: 'Cliente Series SL', nifCif: 'B50000025' } })).id;
   await listarSeries(E);
 });
 

@@ -40,8 +40,10 @@ import {
   esTipoOperacion,
   fechaDevengoVenta,
   inferirTipoOperacion,
+  limpiarNif,
   mencionFiscal,
   operacionEfectiva,
+  paisDelCliente,
   type AvisoFiscal,
   type ClienteFiscal,
   type Mencion,
@@ -1825,6 +1827,20 @@ function exigirDestinatarioVerifactu(tipoFactura: string, cliente: ClienteFiscal
 }
 
 /**
+ * Art. 6.1.d RD 1619/2012: una factura completa de una empresa española a un
+ * cliente de España lleva su NIF, y tiene que ser valido (letra o digito de
+ * control). Vale con VERI*FACTU desactivado o excluido; con el activo, la misma
+ * regla ya la aplica exigirDestinatarioVerifactu. F2 y R5 no llevan destinatario.
+ * Una rectificativa a quien no dio NIF se deja pasar (art. 89.Tres LIVA).
+ */
+function exigirNifDestinatario(tipoFactura: string, perfil: PerfilEmpresa, cliente: ClienteFiscal | null): void {
+  if (!cliente || !perfil.espanola) return;
+  if (paisDelCliente(cliente) !== 'ES') return;
+  if (tipoFactura !== 'F1' && !limpiarNif(cliente.nifCif)) return;
+  exigirDestinatarioVerifactu(tipoFactura, cliente);
+}
+
+/**
  * Comprueba y calcula un alta (borrador, proforma, emitida o rectificativa)
  * sin guardar nada, salvo el cliente nuevo. `opciones` lo fija el servidor;
  * `interno` solo lo usa este servicio.
@@ -2026,8 +2042,11 @@ async function prepararAlta(
   // VERI*FACTU en pruebas o activo: el destinatario se comprueba antes de crear
   // nada (tambien el cliente nuevo). Dentro de la transaccion se vuelve a
   // comprobar (validarAlta), y esa es la que manda.
-  if (emiteLaApp && (await planRegistro(dto.companyId, ahora))) {
-    exigirDestinatarioVerifactu(tipoFactura, await fiscalPedido(dto.companyId, clientePedido));
+  if (emiteLaApp) {
+    const fiscalDelPedido = await fiscalPedido(dto.companyId, clientePedido);
+    if (await planRegistro(dto.companyId, ahora)) exigirDestinatarioVerifactu(tipoFactura, fiscalDelPedido);
+    // Sin VERI*FACTU (desactivado o excluido), el NIF de un cliente de España tambien se comprueba.
+    exigirNifDestinatario(tipoFactura, perfil, fiscalDelPedido);
   }
   const cliente = await resolverCliente(dto.companyId, clientePedido);
   // La serie de rectificativas de tickets (RT) se crea con la primera R5: esa se
@@ -2916,6 +2935,7 @@ export const incomeInvoicesService = {
     // VERI*FACTU en pruebas o activo: el destinatario se comprueba antes de
     // numerar (y deja creada la fila de la cadena). Dentro, validarAlta manda.
     if (await planRegistro(companyId, ahora)) exigirDestinatarioVerifactu(actual.tipoFactura, clienteFiscal(actual.customer));
+    exigirNifDestinatario(actual.tipoFactura, perfil, clienteFiscal(actual.customer));
     // Orden de bloqueo: originales -> serie -> cadena de VERI*FACTU. Todo con tx.
     const factura = await transaccion(async (tx) => {
       if (rect) await exigirRectificablesEnTx(tx, companyId, rect, id);

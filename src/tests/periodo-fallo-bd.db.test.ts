@@ -34,8 +34,8 @@ const poolAgotado = () =>
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: COMPANY_ID, name: 'Periodo Fallo BD SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Periodo Fallo BD SL', nif: 'B12000000' } });
-  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Fallo SL', nifCif: 'B22000000' } })).id;
+  await prisma.legalConfig.create({ data: { companyId: COMPANY_ID, denominacion: 'Periodo Fallo BD SL', nif: 'B12000006' } });
+  customerId = (await prisma.customer.create({ data: { companyId: COMPANY_ID, nombreFiscal: 'Cliente Fallo SL', nifCif: 'B22000004' } })).id;
   bancoId = (
     await prisma.bankAccount.create({ data: { companyId: COMPANY_ID, iban: 'ES0000000000000000000058', bancoNombre: 'Banco Fallo', subcuentaCodigo: '57200002' } })
   ).id;

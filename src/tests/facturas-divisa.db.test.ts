@@ -62,7 +62,7 @@ describe('factura en USD de una empresa espanola', () => {
   it('emitir fija el tipo del BCE del devengo: base y cuota en euros, documento en dolares', async () => {
     bce({ 'USD|2026-09-21': 1.149 });
     const companyId = await empresa();
-    const esp = await cliente(companyId, { nifCif: 'B11111111' });
+    const esp = await cliente(companyId, { nifCif: 'B11111119' });
     const b = await incomeInvoicesService.crearIngreso({
       companyId,
       customer: { id: esp },
@@ -127,7 +127,7 @@ describe('factura en USD de una empresa espanola', () => {
   it('emitir en otra fecha vuelve a pedir el tipo y recalcula lineas y cabecera', async () => {
     bce({ 'USD|2026-09-21': 1.149, 'USD|2026-09-22': 1.1 });
     const companyId = await empresa();
-    const esp = await cliente(companyId, { nifCif: 'B22222222' });
+    const esp = await cliente(companyId, { nifCif: 'B22222228' });
     const b = await incomeInvoicesService.crearIngreso({
       companyId,
       customer: { id: esp },
@@ -144,7 +144,7 @@ describe('factura en USD de una empresa espanola', () => {
   it('sin BCE: borrador PENDIENTE, emitir da 400 y con tipo manual se emite; el invertido se rechaza', async () => {
     bce('caido');
     const companyId = await empresa();
-    const esp = await cliente(companyId, { nifCif: 'B33333333' });
+    const esp = await cliente(companyId, { nifCif: 'B33333337' });
     const b = await incomeInvoicesService.crearIngreso({
       companyId,
       customer: { id: esp },
@@ -178,7 +178,7 @@ describe('factura en USD de una empresa espanola', () => {
   it('los precios no se convierten solos: cambiar la moneda exige lineas, y en divisa cada linea dice su moneda', async () => {
     bce({ 'USD|2026-09-21': 1.149, 'USD|2026-09-22': 1.1 });
     const companyId = await empresa();
-    const esp = await cliente(companyId, { nifCif: 'B44444444' });
+    const esp = await cliente(companyId, { nifCif: 'B44444446' });
     const eur = await incomeInvoicesService.crearIngreso({ companyId, customer: { id: esp }, lineas: [linea(100)], borrador: true });
     await expect(incomeInvoicesService.actualizarBorrador(companyId, eur.id, { moneda: 'USD' })).rejects.toThrow(/no se convierten/);
     const enUsd = await incomeInvoicesService.actualizarBorrador(companyId, eur.id, { moneda: 'USD', lineas: [usd(50)], fechaEmision: '2026-09-21' });
@@ -194,7 +194,7 @@ describe('factura en USD de una empresa espanola', () => {
   it('proforma en USD: pasa a factura con la moneda y los precios en dolares', async () => {
     bce({ 'USD|2026-09-21': 1.149 });
     const companyId = await empresa();
-    const esp = await cliente(companyId, { nifCif: 'B55555555' });
+    const esp = await cliente(companyId, { nifCif: 'B55555551' });
     const p = await incomeInvoicesService.crearIngreso({ companyId, customer: { id: esp }, moneda: 'USD', lineas: [usd(250)], proforma: true });
     expect(p).toMatchObject({ estadoDocumento: 'PROFORMA', moneda: 'USD' });
     const f = await incomeInvoicesService.pasarProformaAFactura(companyId, p.id);
@@ -206,7 +206,7 @@ describe('factura en USD de una empresa espanola', () => {
 describe('tipo de operacion', () => {
   it('factura exenta: sin supuesto no se emite; con causa y precepto, si', async () => {
     const companyId = await empresa();
-    const esp = await cliente(companyId, { nifCif: 'B66666666' });
+    const esp = await cliente(companyId, { nifCif: 'B66666660' });
     const b = await incomeInvoicesService.crearIngreso({
       companyId,
       customer: { id: esp },
@@ -235,7 +235,7 @@ describe('tipo de operacion', () => {
 
   it('sin tipo: con IVA es NACIONAL (tambien con suplidos al 0 %); mezclada a un extranjero no se emite; `origen` del cuerpo se ignora', async () => {
     const companyId = await empresa();
-    const esp = await cliente(companyId, { nifCif: 'B77777777' });
+    const esp = await cliente(companyId, { nifCif: 'B77777779' });
     const f = await incomeInvoicesService.crearIngreso({ companyId, customer: { id: esp }, fechaEmision: '2026-09-01', lineas: [linea(100)] });
     expect(f.tipoOperacion).toBe('NACIONAL');
     // Con una linea al 0 % (suplido) y cliente espanol: nacional, como siempre, con aviso.
@@ -303,7 +303,7 @@ describe('facturas en euros: igual que siempre', () => {
 
   it('una factura anterior (sin *Doc ni moneda) responde igual que hoy', async () => {
     const companyId = await empresa();
-    const esp = await cliente(companyId, { nifCif: 'B99999999' });
+    const esp = await cliente(companyId, { nifCif: 'B99999997' });
     const antigua = await prisma.incomeInvoice.create({
       data: {
         companyId,
