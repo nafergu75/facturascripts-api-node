@@ -298,7 +298,7 @@ export const authService = {
   async refresh(refreshToken: string): Promise<LoginResult> {
     let payload: jwt.JwtPayload;
     try {
-      payload = jwt.verify(refreshToken ?? '', config.jwtSecret) as jwt.JwtPayload;
+      payload = jwt.verify(refreshToken ?? '', config.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
     } catch {
       throw unauthorized('Refresh token invalido o expirado.');
     }

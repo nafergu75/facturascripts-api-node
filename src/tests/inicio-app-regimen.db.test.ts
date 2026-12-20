@@ -13,9 +13,12 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { relojEn, relojReal } from './reloj-falso';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const NUEVA = `iap-a-${SUFIJO}`; // arranca en la app el 1-1-2027
@@ -26,7 +29,7 @@ const TODAS = [NUEVA, FUERA, REGIMEN, ANTIGUA];
 const EMAIL = `iap-${SUFIJO}@test.local`;
 let userId = '';
 
-const token = () => authService.generateToken({ userId, email: EMAIL, roles: [], companies: [] });
+const token = () => authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId, email: EMAIL, roles: [], companies: [] });
 const get = (empresa: string, ruta: string) => request(app).get(`/companies/${empresa}${ruta}`).set('Authorization', `Bearer ${token()}`);
 const post = (empresa: string, ruta: string, body: object = {}) =>
   request(app).post(`/companies/${empresa}${ruta}`).set('Authorization', `Bearer ${token()}`).send(body);
@@ -42,7 +45,7 @@ beforeAll(async () => {
   for (const id of TODAS) {
     await prisma.company.create({ data: { id, name: `Empresa ${id}`, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k', createdAt: new Date('2020-01-01T00:00:00Z') } });
   }
-  const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+  const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: HASH_PRUEBA } });
   userId = u.id;
   for (const companyId of TODAS) await prisma.membership.create({ data: { userId, companyId, role: 'admin' } });
 });

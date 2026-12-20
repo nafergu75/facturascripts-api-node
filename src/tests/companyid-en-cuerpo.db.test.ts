@@ -52,11 +52,14 @@ import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
 import { exigirPlanAnteriorAntesDeAlta } from '../services/terceros/planAnteriorAlta';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { incomeInvoicesService } from '../services/income-invoices.service';
 import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { chartOfAccountsService } from '../services/chart-of-accounts.service';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 function hostDeLaBd(): string {
   try {
@@ -82,10 +85,10 @@ describeBd('companyId en el cuerpo (permisos reales)', () => {
     }
     // Puede todo en A; en B solo lee.
     const email = `cic-${SUFIJO}@test.local`;
-    const u = await prisma.user.create({ data: { email, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+    const u = await prisma.user.create({ data: { email, passwordHash: HASH_PRUEBA } });
     await prisma.membership.create({ data: { userId: u.id, companyId: EMPRESA_A, role: 'admin' } });
     await prisma.membership.create({ data: { userId: u.id, companyId: EMPRESA_B, role: 'solo_lectura' } });
-    token = authService.generateToken({ userId: u.id, email, roles: [], companies: [] });
+    token = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: u.id, email, roles: [], companies: [] });
   });
 
   afterAll(async () => {

@@ -12,8 +12,11 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 function hostDeLaBd(): string {
   try {
@@ -42,9 +45,9 @@ describeBd('movimientos manuales de otra empresa (permisos reales)', () => {
       await prisma.company.create({ data: { id, name: `Empresa ${id}`, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
     }
     // Puede todo en A; en B no es miembro.
-    const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+    const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: HASH_PRUEBA } });
     await prisma.membership.create({ data: { userId: u.id, companyId: EMPRESA_A, role: 'admin' } });
-    token = authService.generateToken({ userId: u.id, email: EMAIL, roles: [], companies: [] });
+    token = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: u.id, email: EMAIL, roles: [], companies: [] });
   });
 
   afterAll(async () => {

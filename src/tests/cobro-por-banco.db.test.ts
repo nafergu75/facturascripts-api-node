@@ -14,7 +14,7 @@ import { describe, it, expect, beforeAll } from '@jest/globals';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { anularCobroFactura, registrarCobroFactura } from '../services/cobrosPagos.service';
 import { importarMovimientosDesdeCSV } from '../services/bancos.service';
 import { conciliarMovimientoConCuenta } from '../services/conciliacionConfirmar.service';
@@ -25,6 +25,10 @@ import { treasuryService } from '../services/treasury.service';
 import { CODIGO_SUBCUENTA_POR_ELEGIR, esSubcuentaDeBanco, nombreSubcuentaBanco, siguienteSubcuenta572 } from '../services/subcuentaBanco.service';
 import { HttpError } from '../utils/http-errors';
 import { hashPassword } from '../utils/password';
+import { randomBytes } from 'crypto';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 const SUFIJO = Date.now();
 const FACTURAS = `cobro-banco-fac-${SUFIJO}`;
@@ -378,9 +382,9 @@ describe('rutas: POST /bancos/cuentas y PUT .../subcuenta', () => {
   const EMAIL = `cobro-banco-${SUFIJO}@test.local`;
   let token = '';
   beforeAll(async () => {
-    const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: hashPassword(`x-${SUFIJO}-clave-larga`) } });
+    const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: HASH_PRUEBA } });
     await prisma.membership.create({ data: { userId: u.id, companyId: RUTAS, role: 'admin' } });
-    token = authService.generateToken({ userId: u.id, email: EMAIL, roles: [], companies: [] });
+    token = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: u.id, email: EMAIL, roles: [], companies: [] });
   });
 
   it('POST /bancos/cuentas comprueba el IBAN y pone la 572 como Tesoreria', async () => {

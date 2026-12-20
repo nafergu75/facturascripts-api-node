@@ -196,10 +196,16 @@ describe('cambiar la contrasena cierra las sesiones abiertas', () => {
     expect(res.body.message).toMatch(/contraseña/);
   });
 
-  it('un token sin huella (de antes de este cambio) vale hasta que caduca', async () => {
+  it('un token sin huella no vale: con solo el JWT_SECRET no se fabrica el token de otro (AUT-12)', async () => {
     enBd({ memberships: [{ companyId: 'A', role: 'contable' }] });
-    const sinHuella = authService.generateToken({ userId: 'u1', email: 'u1@test.local', roles: [], companies: ['A'] });
-    expect((await como(sinHuella).get('/companies/A')).status).toBe(200);
+    // Firmado con el secreto bueno y con los datos del usuario, pero sin `pwd`,
+    // que sale del hash de su contraseña en la BD.
+    const sinHuella = authService.generateToken({ userId: 'u1', email: 'u1@test.local', roles: ['admin'], companies: ['A'], esAdminGlobal: true });
+    const res = await como(sinHuella).get('/companies/A');
+    expect(res.status).toBe(401);
+    expect(res.body.message).toMatch(/sesión es antigua/);
+    // Con la huella de su contraseña actual, sí.
+    expect((await como(token()).get('/companies/A')).status).toBe(200);
   });
 
   it('refresh rechaza un refresh token emitido con la contrasena anterior', async () => {

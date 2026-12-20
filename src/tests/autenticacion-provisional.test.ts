@@ -104,10 +104,11 @@ describe('bloqueo de la contrasena provisional en authMiddleware', () => {
     expect((await pasar(authMiddleware, token())).error).toMatchObject({ statusCode: 401 });
   });
 
-  it('el bloqueo no depende de la huella: un token sin claim pwd tambien se para', async () => {
+  it('un token sin claim pwd no vale en ningun caso (AUT-12): 401, ni siquiera llega al bloqueo', async () => {
     enBd({ debeCambiarContrasena: true, memberships: ACCESO });
     const sinHuella = authService.generateToken({ userId: 'u1', email: 'u1@test.local', roles: [], companies: ['A'] });
-    expect((await pasar(authMiddleware, sinHuella)).error).toMatchObject({ statusCode: 403, details: { codigo: CODIGO_CAMBIO_CONTRASENA } });
+    expect((await pasar(authMiddleware, sinHuella)).error).toMatchObject({ statusCode: 401 });
+    expect((await pasar(authMiddlewarePermitiendoProvisional, sinHuella)).error).toMatchObject({ statusCode: 401 });
   });
 
   it('sin el campo en la BD (prisma simulado de siempre) no bloquea', async () => {

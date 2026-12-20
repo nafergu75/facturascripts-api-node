@@ -13,11 +13,14 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { controlCif } from '../utils/nif';
 import { descifrarV1 } from '../utils/crypto';
 import { crearCa, crearCertificado, pkcs12, sujetoRepresentante, type CertificadoPrueba } from './ayuda-certificados';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 jest.setTimeout(120_000);
 
@@ -38,7 +41,7 @@ let tAdmin = '';
 let tVentas = '';
 let tOtra = '';
 
-const token = (userId: string, email: string) => authService.generateToken({ userId, email, roles: [], companies: [] });
+const token = (userId: string, email: string) => authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId, email, roles: [], companies: [] });
 const subir = (t: string, pfx: Buffer, campos: Record<string, string> = { contrasena: CLAVE }, empresa = E) => {
   let r = request(app).put(`/companies/${empresa}/verifactu/certificado`).set('Authorization', `Bearer ${t}`).attach('certificado', pfx, 'certificado.p12');
   for (const [k, v] of Object.entries(campos)) r = r.field(k, v);
@@ -63,7 +66,7 @@ beforeAll(async () => {
   }
   const crear = async (nombre: string, accesos: Array<[string, 'admin' | 'ventas']>) => {
     const u = await prisma.user.create({
-      data: { email: `${nombre}-${SUFIJO}@test.local`, passwordHash: hashPassword(randomBytes(18).toString('base64url')), memberships: { create: accesos.map(([companyId, role]) => ({ companyId, role })) } },
+      data: { email: `${nombre}-${SUFIJO}@test.local`, passwordHash: HASH_PRUEBA, memberships: { create: accesos.map(([companyId, role]) => ({ companyId, role })) } },
       select: { id: true, email: true },
     });
     return token(u.id, u.email);

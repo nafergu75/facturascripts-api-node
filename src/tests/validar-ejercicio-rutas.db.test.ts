@@ -9,9 +9,12 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { anioEspana } from '../utils/fechas';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const EMPRESA = `vej-${SUFIJO}`;
@@ -20,9 +23,9 @@ let token = '';
 
 beforeAll(async () => {
   await prisma.company.create({ data: { id: EMPRESA, name: 'Validar Ejercicio SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
-  const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+  const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: HASH_PRUEBA } });
   await prisma.membership.create({ data: { userId: u.id, companyId: EMPRESA, role: 'admin' } });
-  token = authService.generateToken({ userId: u.id, email: EMAIL, roles: [], companies: [] });
+  token = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: u.id, email: EMAIL, roles: [], companies: [] });
 });
 
 afterAll(async () => {

@@ -28,7 +28,7 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config/env';
 import { authMiddleware } from '../middleware/auth.middleware';
 import { authorize } from '../middleware/authorize.middleware';
-import { rolesPorEmpresaDe } from '../services/auth.service';
+import { huellaContrasena, rolesPorEmpresaDe } from '../services/auth.service';
 
 type Siguiente = jest.Mock<void, [unknown?]>;
 
@@ -47,7 +47,8 @@ function autenticar(token: string): Promise<{ req: Record<string, unknown>; erro
   });
 }
 
-const firmar = (payload: Record<string, unknown>) => jwt.sign(payload, config.jwtSecret, { expiresIn: '1h' });
+// Con la huella de la contraseña del usuario simulado (`pwd`), como los tokens del login.
+const firmar = (payload: Record<string, unknown>) => jwt.sign({ pwd: huellaContrasena('sal:hash'), ...payload }, config.jwtSecret, { expiresIn: '1h' });
 
 describe('roles por empresa', () => {
   const token = firmar({

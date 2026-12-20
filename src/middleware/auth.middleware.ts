@@ -105,8 +105,13 @@ function crearAuthMiddleware(permitirProvisional: boolean): RequestHandler {
         }
         if (bd.cerrada) return next(unauthorized('Has cerrado esta sesión. Inicia sesión de nuevo.'));
         if (!bd.activo) return next(unauthorized('Tu usuario está desactivado. Habla con el administrador de la plataforma.'));
-        // Tokens emitidos antes de llevar huella: valen hasta que caducan (24 h).
-        if (delToken.huellaContrasena !== undefined && !mismaHuella(delToken.huellaContrasena, bd.huellaContrasena)) {
+        // Todo token de acceso lleva la huella de la contrasena (`pwd`), que sale del
+        // hash guardado en la BD. Sin ella no vale (AUT-12): quien solo tenga el
+        // JWT_SECRET no puede fabricar un token de otro usuario, le falta su hash.
+        if (delToken.huellaContrasena === undefined) {
+          return next(unauthorized('La sesión es antigua. Inicia sesión de nuevo.'));
+        }
+        if (!mismaHuella(delToken.huellaContrasena, bd.huellaContrasena)) {
           return next(unauthorized('Tu contraseña ha cambiado. Inicia sesión de nuevo con la nueva.'));
         }
         if (bd.provisionalCaducada) return next(unauthorized(MENSAJE_PROVISIONAL_CADUCADA));

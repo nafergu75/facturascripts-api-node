@@ -34,7 +34,7 @@ jest.mock('../config/database', () => {
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { validarDatosAltaEmpresa, validarPrimerEjercicio } from '../services/admin.service';
 import { anioEspana } from '../utils/fechas';
 import { camposPendientesEmpresa } from '../services/legalConfig.service';
@@ -222,7 +222,7 @@ describe('validarDatosAltaEmpresa', () => {
 });
 
 describe('POST /admin/empresas con datos', () => {
-  const token = authService.generateToken({ userId: 'u1', email: 'u1@test.local', roles: [], companies: [], esAdminGlobal: true });
+  const token = authService.generateToken({ huellaContrasena: huellaContrasena('sal:hash'), userId: 'u1', email: 'u1@test.local', roles: [], companies: [], esAdminGlobal: true });
   const alta = (body: object) => request(app).post('/admin/empresas').set('Authorization', `Bearer ${token}`).send(body);
 
   beforeEach(() => {
@@ -327,7 +327,7 @@ describe('POST /admin/empresas con datos', () => {
 });
 
 describe('primer ejercicio de una empresa nueva', () => {
-  const token = authService.generateToken({ userId: 'u1', email: 'u1@test.local', roles: [], companies: [], esAdminGlobal: true });
+  const token = authService.generateToken({ huellaContrasena: huellaContrasena('sal:hash'), userId: 'u1', email: 'u1@test.local', roles: [], companies: [], esAdminGlobal: true });
   const alta = (body: object) => request(app).post('/admin/empresas').set('Authorization', `Bearer ${token}`).send(body);
 
   beforeEach(() => {

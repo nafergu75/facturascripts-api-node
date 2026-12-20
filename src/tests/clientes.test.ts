@@ -34,9 +34,9 @@ jest.mock('../config/database', () => ({
 
 import request from 'supertest';
 import { app } from '../app';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 
-const tokenEmpresa1 = authService.generateToken({
+const tokenEmpresa1 = authService.generateToken({ huellaContrasena: huellaContrasena('sal:hash'),
   userId: 'u1',
   email: 'u1@test.com',
   roles: ['admin'],

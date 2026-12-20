@@ -19,9 +19,12 @@ import { app as appReal } from '../app';
 import { prisma } from '../config/database';
 import { errorMiddleware } from '../middleware/error.middleware';
 import movementsRoutes from '../routes/movements.routes';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { anioEspana } from '../utils/fechas';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 const SUF = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const E1 = `panel-a-${SUF}`;
@@ -497,9 +500,9 @@ describe('dos empresas', () => {
   });
 
   it('un usuario de una empresa no lee el panel de la otra', async () => {
-    const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+    const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: HASH_PRUEBA } });
     await prisma.membership.create({ data: { userId: u.id, companyId: E1, role: 'contable' } });
-    const token = authService.generateToken({ userId: u.id, email: EMAIL, roles: [], companies: [] });
+    const token = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: u.id, email: EMAIL, roles: [], companies: [] });
     const propia = await request(appReal).get(`/companies/${E1}/movements/stats/summary?anio=2026`).set('Authorization', `Bearer ${token}`);
     expect(propia.status).toBe(200);
     expect(propia.body.data.totalIncome).toBe(3300);

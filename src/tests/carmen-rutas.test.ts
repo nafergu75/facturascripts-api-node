@@ -37,10 +37,11 @@ import { createApp } from '../app';
 import { guardarTurno, olvidarPurgas } from '../services/carmen/sesiones';
 import { esquemaChat } from '../controllers/chatAssistant.controller';
 import type { HuecosEntrada } from '../services/carmen/tipos';
+import { huellaContrasena } from '../services/auth.service';
 
 const app = createApp();
 const token = (roles: Record<string, string[]>, userId = 'U1') =>
-  `Bearer ${jwt.sign({ sub: userId, roles: Object.values(roles).flat(), companies: Object.keys(roles), rolesPorEmpresa: roles }, config.jwtSecret, { expiresIn: '1h' })}`;
+  `Bearer ${jwt.sign({ sub: userId, pwd: huellaContrasena('sal:hash'), roles: Object.values(roles).flat(), companies: Object.keys(roles), rolesPorEmpresa: roles }, config.jwtSecret, { expiresIn: '1h' })}`;
 // U1 es de ventas en E1 y administrador en E2.
 const U1 = token({ E1: ['ventas'], E2: ['admin'] });
 const ruta = (empresa = 'E1') => `/companies/${empresa}/chat-assistant`;

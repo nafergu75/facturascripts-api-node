@@ -13,7 +13,7 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { controlCif } from '../utils/nif';
 import { hoyEspana } from '../utils/fechas';
@@ -25,6 +25,9 @@ import { archivarFacturaVenta } from '../services/archivoFacturas.service';
 import { datosPdfFactura, pdfParaDescargar } from '../services/facturaPdf.service';
 import { MARCA_PRUEBAS, TITULO_QR } from '../services/verifactu/qrPdf';
 import { textosDePdf } from './texto-pdf';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 function hostDeLaBd(): string {
   try {
@@ -46,7 +49,7 @@ const REAL = `vfpru-real-${SUFIJO}`;
 const EXTRANJERA = `vfpru-us-${SUFIJO}`;
 const SIN_NIF = `vfpru-sin-${SUFIJO}`;
 
-const token = (userId: string, email: string, esAdminGlobal = false) => authService.generateToken({ userId, email, roles: [], companies: [], esAdminGlobal });
+const token = (userId: string, email: string, esAdminGlobal = false) => authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId, email, roles: [], companies: [], esAdminGlobal });
 const como = (t: string) => ({
   get: (ruta: string) => request(app).get(ruta).set('Authorization', `Bearer ${t}`),
   post: (ruta: string, body: object = {}) => request(app).post(ruta).set('Authorization', `Bearer ${t}`).send(body),
@@ -60,12 +63,12 @@ let pruebasId = '';
 describeBd('empresas de pruebas de VERI*FACTU (BD real)', () => {
   beforeAll(async () => {
     admin = await prisma.user.create({
-      data: { email: `vfpru-admin-${SUFIJO}@test.local`, passwordHash: hashPassword(randomBytes(18).toString('base64url')), isGlobalAdmin: true },
+      data: { email: `vfpru-admin-${SUFIJO}@test.local`, passwordHash: HASH_PRUEBA, isGlobalAdmin: true },
       select: { id: true, email: true },
     });
     tAdmin = token(admin.id, admin.email, true);
     const ventas = await prisma.user.create({
-      data: { email: `vfpru-ventas-${SUFIJO}@test.local`, passwordHash: hashPassword(randomBytes(18).toString('base64url')) },
+      data: { email: `vfpru-ventas-${SUFIJO}@test.local`, passwordHash: HASH_PRUEBA },
       select: { id: true, email: true },
     });
     tVentas = token(ventas.id, ventas.email);
@@ -249,7 +252,7 @@ describeBd('empresas de pruebas de VERI*FACTU (BD real)', () => {
 
   it('solo los administradores globales tienen acceso a la empresa de pruebas (lleva el NIF y los datos de la real)', async () => {
     const normal = await prisma.user.create({
-      data: { email: `vfpru-normal-${SUFIJO}@test.local`, passwordHash: hashPassword(randomBytes(18).toString('base64url')) },
+      data: { email: `vfpru-normal-${SUFIJO}@test.local`, passwordHash: HASH_PRUEBA },
       select: { id: true },
     });
     await expect(asignarRol(normal.id, pruebasId, 'ventas')).rejects.toMatchObject({ statusCode: 409, details: { codigo: CODIGO_EMPRESA_PRUEBAS_SOLO_ADMIN } });
@@ -266,7 +269,7 @@ describeBd('empresas de pruebas de VERI*FACTU (BD real)', () => {
 
     // Un administrador global si; y no se le puede quitar el modo administrador mientras tenga ese acceso.
     const otro = await prisma.user.create({
-      data: { email: `vfpru-admin2-${SUFIJO}@test.local`, passwordHash: hashPassword(randomBytes(18).toString('base64url')), isGlobalAdmin: true },
+      data: { email: `vfpru-admin2-${SUFIJO}@test.local`, passwordHash: HASH_PRUEBA, isGlobalAdmin: true },
       select: { id: true },
     });
     await asignarRol(otro.id, pruebasId, 'admin');

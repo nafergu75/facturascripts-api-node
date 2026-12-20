@@ -50,6 +50,16 @@ if (!parsed.success) {
 
 const env = parsed.data;
 
+/** Longitud minima recomendada de JWT_SECRET (32 bytes de azar: 64 caracteres hexadecimales o 43 en base64). */
+export const JWT_SECRET_MINIMO = 32;
+// Un secreto corto se puede adivinar por fuerza bruta con un solo token. No se
+// rechaza al arrancar (tumbaria la API si el de produccion fuera corto): se
+// avisa en el log, sin escribir el valor, y se cambia en el panel de Vercel.
+if (env.NODE_ENV === 'production' && env.JWT_SECRET.length < JWT_SECRET_MINIMO) {
+  // eslint-disable-next-line no-console
+  console.error(`AVISO DE SEGURIDAD: JWT_SECRET tiene menos de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
+}
+
 // ---------------- Carmen y tareas programadas ----------------
 //
 // Van fuera de envSchema a proposito: si fallaran ahi, una errata en una opcion

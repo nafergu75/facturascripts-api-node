@@ -8,10 +8,13 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { aniosEmpresa, aniosSeleccionables, rangoAnios, validarEjercicio } from '../utils/anios';
 import { relojEn, relojReal } from './reloj-falso';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const CON_DATOS = `anios-a-${SUFIJO}`;
@@ -21,7 +24,7 @@ const GESTORIA = `anios-d-${SUFIJO}`;
 const EMAIL = `anios-${SUFIJO}@test.local`;
 let userId = '';
 /** Token firmado con el reloj del momento (con el reloj falso, caduca respecto a él). */
-const token = () => authService.generateToken({ userId, email: EMAIL, roles: [], companies: [] });
+const token = () => authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId, email: EMAIL, roles: [], companies: [] });
 
 beforeAll(async () => {
   for (const id of [CON_DATOS, VACIA, AJENA, GESTORIA]) {
@@ -41,7 +44,7 @@ beforeAll(async () => {
     data: { companyId: GESTORIA, label: '2026', fechaInicio: '2026-01-01', fechaFin: '2026-12-31', estado: 'OPEN', llevanza: 'EXTERNA' },
   });
   // Solo ve Nóminas en las dos primeras; en la tercera no es miembro.
-  const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+  const u = await prisma.user.create({ data: { email: EMAIL, passwordHash: HASH_PRUEBA } });
   for (const companyId of [CON_DATOS, VACIA, GESTORIA]) {
     await prisma.membership.create({ data: { userId: u.id, companyId, role: 'solo_lectura', permisosPersonalizados: ['nominas:read'] } });
   }

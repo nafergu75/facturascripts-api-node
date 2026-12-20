@@ -15,7 +15,7 @@ jest.mock('../config/database', () => ({
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { authorize } from '../middleware/authorize.middleware';
 import {
   CONTRASENA_MIN,
@@ -140,7 +140,7 @@ describe("authorize('admin:global')", () => {
 
 describe('rutas /admin por HTTP', () => {
   const token = (claims: Partial<Parameters<typeof authService.generateToken>[0]>) =>
-    authService.generateToken({ userId: 'u1', email: 'u1@test.local', roles: [], companies: [], ...claims });
+    authService.generateToken({ huellaContrasena: huellaContrasena('sal:hash'), userId: 'u1', email: 'u1@test.local', roles: [], companies: [], ...claims });
 
   /** Como esta el usuario u1 en la BD (authMiddleware lo lee en cada peticion). */
   const enBd = (u: { isActive?: boolean; isGlobalAdmin?: boolean; memberships?: Array<{ companyId: string; role: string }> }) =>

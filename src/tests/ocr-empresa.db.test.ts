@@ -22,13 +22,16 @@ import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
 import { exigirPlanAnteriorAntesDeAlta } from '../services/terceros/planAnteriorAlta';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import OCRPersistenceService from '../services/ocr-persistence.service';
 import ILovePDFService from '../services/ilovepdf.service';
 import ILovePDFConfig from '../config/ilovepdf.config';
 import * as pdfTextExtractor from '../utils/pdfTextExtractor';
 import { incomeReaderService } from '../services/income-reader.service';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 function hostDeLaBd(): string {
   try {
@@ -54,9 +57,9 @@ const ses: Record<'aOk' | 'aFallo' | 'bOk' | 'bFallo', string> = {} as never;
 
 async function crearUsuario(nombre: string, companyId: string, role: 'contable' | 'admin') {
   const email = `${nombre}-${SUFIJO}@test.local`;
-  const u = await prisma.user.create({ data: { email, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+  const u = await prisma.user.create({ data: { email, passwordHash: HASH_PRUEBA } });
   await prisma.membership.create({ data: { userId: u.id, companyId, role } });
-  return { id: u.id, token: authService.generateToken({ userId: u.id, email, roles: [], companies: [] }) };
+  return { id: u.id, token: authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: u.id, email, roles: [], companies: [] }) };
 }
 
 const crearSesion = (companyId: string, status: string, texto?: string) =>
@@ -93,9 +96,9 @@ describeBd('OCR por empresa (app entera, BD real)', () => {
     usuarios.adminA = await crearUsuario('ocr-admin-a', EMPRESA_A, 'admin');
     const emailGlobal = `ocr-global-${SUFIJO}@test.local`;
     const global = await prisma.user.create({
-      data: { email: emailGlobal, isGlobalAdmin: true, passwordHash: hashPassword(randomBytes(18).toString('base64url')) },
+      data: { email: emailGlobal, isGlobalAdmin: true, passwordHash: HASH_PRUEBA },
     });
-    usuarios.global = { id: global.id, token: authService.generateToken({ userId: global.id, email: emailGlobal, roles: [], companies: [] }) };
+    usuarios.global = { id: global.id, token: authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: global.id, email: emailGlobal, roles: [], companies: [] }) };
 
     ses.aOk = (await crearSesion(EMPRESA_A, 'COMPLETED', 'texto de A')).id;
     ses.aFallo = (await crearSesion(EMPRESA_A, 'FAILED')).id;

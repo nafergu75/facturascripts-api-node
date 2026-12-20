@@ -15,11 +15,14 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { incomeInvoicesService } from '../services/income-invoices.service';
 import { CLAVE_RED_SEGURIDAD, CODIGO_VERIFACTU_INACTIVO } from '../services/verifactu/redSeguridad';
 import { hoyEspana } from '../utils/fechas';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const ES = `vfred-es-${SUFIJO}`;
@@ -76,21 +79,21 @@ beforeAll(async () => {
   await prisma.verifactuConfig.create({ data: { companyId: FORAL, motivoExclusion: 'FORAL' } });
 
   // Administrador de la empresa ES y administrador global de la plataforma.
-  const u = await prisma.user.create({ data: { email: `vfred-${SUFIJO}@test.local`, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+  const u = await prisma.user.create({ data: { email: `vfred-${SUFIJO}@test.local`, passwordHash: HASH_PRUEBA } });
   await prisma.membership.create({ data: { userId: u.id, companyId: ES, role: 'admin' } });
   await prisma.membership.create({ data: { userId: u.id, companyId: US, role: 'admin' } });
   await prisma.membership.create({ data: { userId: u.id, companyId: SII, role: 'admin' } });
   idAdminEmpresa = u.id;
-  tokenAdminEmpresa = authService.generateToken({ userId: u.id, email: u.email, roles: [], companies: [] });
+  tokenAdminEmpresa = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: u.id, email: u.email, roles: [], companies: [] });
   // Contable de la empresa SII: lleva los impuestos (impuestos:write), pero no es administrador.
-  const c = await prisma.user.create({ data: { email: `vfred-c-${SUFIJO}@test.local`, passwordHash: hashPassword(randomBytes(18).toString('base64url')) } });
+  const c = await prisma.user.create({ data: { email: `vfred-c-${SUFIJO}@test.local`, passwordHash: HASH_PRUEBA } });
   await prisma.membership.create({ data: { userId: c.id, companyId: SII, role: 'contable' } });
-  tokenContable = authService.generateToken({ userId: c.id, email: c.email, roles: [], companies: [] });
+  tokenContable = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: c.id, email: c.email, roles: [], companies: [] });
   const g = await prisma.user.create({
-    data: { email: `vfred-g-${SUFIJO}@test.local`, isGlobalAdmin: true, passwordHash: hashPassword(randomBytes(18).toString('base64url')) },
+    data: { email: `vfred-g-${SUFIJO}@test.local`, isGlobalAdmin: true, passwordHash: HASH_PRUEBA },
   });
   idAdminGlobal = g.id;
-  tokenAdminGlobal = authService.generateToken({ userId: g.id, email: g.email, roles: [], companies: [] });
+  tokenAdminGlobal = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: g.id, email: g.email, roles: [], companies: [] });
 });
 
 afterEach(() => {

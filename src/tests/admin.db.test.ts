@@ -15,7 +15,7 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { actualizarUsuario } from '../services/admin.service';
 import { hashPassword } from '../utils/password';
 import { controlCif } from '../utils/nif';
@@ -52,8 +52,11 @@ function cifDePrueba(letra: 'A' | 'B'): string {
   return `${letra}${siete}${controlCif(siete).cifra}`;
 }
 
-const tokenDe = (userId: string, email: string, extra: Partial<Parameters<typeof authService.generateToken>[0]> = {}) =>
-  authService.generateToken({ userId, email, roles: [], companies: [], ...extra });
+/** Token con la huella de la contraseña actual del usuario (`pwd`), como los del login. */
+const tokenDe = async (userId: string, email: string, extra: Partial<Parameters<typeof authService.generateToken>[0]> = {}) => {
+  const { passwordHash } = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { passwordHash: true } });
+  return authService.generateToken({ userId, email, roles: [], companies: [], huellaContrasena: huellaContrasena(passwordHash), ...extra });
+};
 
 const como = (token: string) => ({
   get: (ruta: string) => request(app).get(ruta).set('Authorization', `Bearer ${token}`),
@@ -70,7 +73,7 @@ describeBd('modo administrador global (BD real)', () => {
       select: { id: true, email: true },
     });
     usuariosCreados.push(adminA.id);
-    tokenA = tokenDe(adminA.id, adminA.email, { esAdminGlobal: true });
+    tokenA = await tokenDe(adminA.id, adminA.email, { esAdminGlobal: true });
   });
 
   // Nada de lo creado se queda en la BD, y menos un administrador global activo.
@@ -406,7 +409,7 @@ describeBd('modo administrador global (BD real)', () => {
     });
 
     it('desactivarlo le echa al momento', async () => {
-      const t = tokenDe(usuarioId, emailUsuario, { companies: [empresaId] });
+      const t = await tokenDe(usuarioId, emailUsuario, { companies: [empresaId] });
       expect((await como(t).get(`/companies/${empresaId}`)).status).toBe(200);
       expect((await como(tokenA).patch(`/admin/usuarios/${usuarioId}`, { activo: false })).status).toBe(200);
       expect((await como(t).get(`/companies/${empresaId}`)).status).toBe(401);
@@ -472,7 +475,7 @@ describeBd('modo administrador global (BD real)', () => {
     });
 
     it('un usuario que no es administrador global recibe 403 aunque sea admin de una empresa', async () => {
-      const t = tokenDe(usuarioId, emailUsuario, { roles: ['admin'], rolesPorEmpresa: { [empresaId]: ['admin'] }, companies: [empresaId] });
+      const t = await tokenDe(usuarioId, emailUsuario, { roles: ['admin'], rolesPorEmpresa: { [empresaId]: ['admin'] }, companies: [empresaId] });
       expect((await como(t).get('/admin/empresas')).status).toBe(403);
       expect((await como(t).get('/admin/usuarios')).status).toBe(403);
       expect((await como(t).post('/admin/empresas', { nombre: 'Intrusa' })).status).toBe(403);

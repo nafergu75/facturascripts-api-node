@@ -18,13 +18,16 @@ import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { controlCif } from '../utils/nif';
 import { fijarDestinoParaTests } from '../services/verifactu/cliente-aeat';
 import { borrarCertificado, metadatosCertificado, subirCertificado } from '../services/verifactu/certificado.service';
 import { conNotaDelCertificado, NOTAS_CONEXION, probarConexion } from '../services/verifactu/conexion.service';
 import { crearCa, crearCertificado, pkcs12, sujetoRepresentante, type CertificadoPrueba } from './ayuda-certificados';
+
+/** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
+const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
 
 jest.setTimeout(120_000);
 
@@ -66,9 +69,9 @@ beforeAll(async () => {
   await new Promise<void>((ok) => servidor.listen(0, '127.0.0.1', () => ok()));
   fijarDestinoParaTests({ url: `https://localhost:${(servidor.address() as AddressInfo).port}/`, ca: ca.certPem });
 
-  const admin = await prisma.user.create({ data: { email: `vfcon-admin-${SUFIJO}@test.local`, passwordHash: hashPassword(randomBytes(18).toString('base64url')) }, select: { id: true, email: true } });
+  const admin = await prisma.user.create({ data: { email: `vfcon-admin-${SUFIJO}@test.local`, passwordHash: HASH_PRUEBA }, select: { id: true, email: true } });
   adminId = admin.id;
-  tAdmin = authService.generateToken({ userId: admin.id, email: admin.email, roles: [], companies: [] });
+  tAdmin = authService.generateToken({ huellaContrasena: huellaContrasena(HASH_PRUEBA), userId: admin.id, email: admin.email, roles: [], companies: [] });
   for (const id of [E, E2, E3, SIN, US]) {
     const nif = cif();
     await prisma.company.create({ data: { id, name: `Empresa ${id}`, fsBaseUrl: '', fsApiKeyEnc: '' } });

@@ -69,11 +69,11 @@ jest.mock('../config/database', () => ({
 
 import request from 'supertest';
 import { app } from '../app';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 import { generarCuentasAnuales, generarEstadoFlujosEfectivo } from '../services/cuentasAnuales.service';
 import { calcularModelo200 } from '../services/impuestoSociedadesCalculo.service';
 
-const token = authService.generateToken({ userId: 'u1', email: 'u1@test.com', roles: ['admin'], companies: ['1'] });
+const token = authService.generateToken({ huellaContrasena: huellaContrasena('sal:hash'), userId: 'u1', email: 'u1@test.com', roles: ['admin'], companies: ['1'] });
 const auth = { Authorization: `Bearer ${token}` };
 
 describe('Modelo 200', () => {
