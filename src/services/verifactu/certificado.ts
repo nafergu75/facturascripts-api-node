@@ -367,7 +367,7 @@ export function leerCertificado(pfx: Buffer, contrasena: string, ahora: Date = n
   // 2. Que sea DER.
   let asn1: Nodo;
   try {
-    asn1 = fromDer(binario(pfx), { strict: true, parseAllBytes: true });
+    asn1 = fromDer(binario(pfx), { strict: true, parseAllBytes: true, decodeBitStrings: false });
   } catch {
     throw new ErrorCertificado('VERIFACTU_CERT_FICHERO', MENSAJES_CERTIFICADO.fichero);
   }
