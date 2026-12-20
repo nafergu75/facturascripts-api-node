@@ -11,7 +11,8 @@
  *    proveedor de otro pais de la UE (pais ISO-2 de la ficha o prefijo del
  *    NIF-IVA). Clave A (bienes) o I (servicios): la de la factura
  *    (ExpenseInvoice.clave349) o, si no la tiene, COMPRA = A y el resto = I.
- *    Antes de 2027 se mantiene la clasificacion de siempre (solo A).
+ *    Antes de 2027, la clasificacion de siempre (solo A) salvo la ficha con pais
+ *    de la UE en ISO-2, que desde FIS-05 entra con A/I como desde 2027 y con aviso.
  *  - Rectificaciones: una rectificativa de venta cuya factura original se
  *    devengo en un periodo anterior, o una compra anulada con contraasiento en
  *    este periodo cuya fecha contable es anterior, va en un registro de
@@ -26,7 +27,7 @@ import { importeTexto } from '../../utils/money';
 import { badRequest } from '../../utils/http-errors';
 import { aparicionesEntre, fechaContableGasto, whereGastosFiscales } from '../../domain/factura-gasto.model';
 import { fechaDevengoVenta, paisDelCliente, PAISES_UE } from '../../domain/tipo-operacion.model';
-import { clasificarOperacion, clave349De, exigirModelosAeat, INICIO_COMPRAS_ISO2, obtenerFacturasFiscales } from '../impuestosCalculo.service';
+import { AVISO_349_RECUPERADAS_ISO2, clasificarCompra, clave349De, exigirModelosAeat, INICIO_COMPRAS_ISO2, obtenerFacturasFiscales, recuperadaIso2 } from '../impuestosCalculo.service';
 import { periodoFiscal } from '../nominas/fiscal';
 import type { PeriodoFiscal } from '../../domain/impuestos.model';
 import {
@@ -59,7 +60,8 @@ import {
 } from './comun';
 
 // Desde INICIO_COMPRAS_ISO2 las compras se clasifican por el pais ISO-2 y llevan A o I
-// (el mismo dia y el mismo criterio que en el 303 y el 390: clasificarCompra).
+// (el mismo dia y el mismo criterio que en el 303 y el 390: clasificarCompra). Antes,
+// la tabla antigua con clave A, y las fichas de la UE en ISO-2 (FIS-05) con A o I.
 
 /** Una factura (o su anulacion) en el 349 del periodo. */
 export interface Movimiento349 {
@@ -79,6 +81,8 @@ export interface Movimiento349 {
   fuera?: boolean;
   /** Aviso del movimiento (un rappel que abarca varios periodos del 349). */
   aviso?: string;
+  /** Compra anterior a 2027 a una ficha con pais de la UE en ISO-2: antes no salia en el 349 (FIS-05). */
+  recuperadaIso2?: boolean;
 }
 
 export interface Borrador349 {
@@ -275,13 +279,21 @@ export async function movimientos349(companyId: string, p: PeriodoFiscal): Promi
     for (const ap of aparicionesEntre(f, p.fechaInicio, p.fechaFin)) {
       let clave: Clave349 | null = null;
       let pais: string | null = null;
+      let recuperada = false;
       if (ap.fecha >= INICIO_COMPRAS_ISO2) {
         pais = paisDelCliente({ pais: f.supplier.pais, nifCif: f.supplier.nifCif });
         if (pais !== 'ES' && PAISES_UE.has(pais)) {
           clave = f.clave349 === 'A' || f.clave349 === 'I' ? f.clave349 : f.tipoGasto === 'COMPRA' ? 'A' : 'I';
         }
-      } else if (clasificarOperacion(f.supplier.pais, f.supplier.nifCif) === 'intracomunitaria') {
-        clave = 'A';
+      } else if (clasificarCompra(ap.fecha, f.supplier.pais, f.supplier.nifCif) === 'intracomunitaria') {
+        if (!recuperadaIso2(ap.fecha, f.supplier.pais, f.supplier.nifCif)) {
+          clave = 'A'; // lo de siempre (ficha ISO-3 o sin pais): no se mueve lo ya presentado
+        } else {
+          // FIS-05: ficha con pais de la UE en ISO-2, antes fuera del 349. Con la regla de 2027.
+          pais = paisDelCliente({ pais: f.supplier.pais, nifCif: f.supplier.nifCif });
+          clave = f.clave349 === 'A' || f.clave349 === 'I' ? f.clave349 : f.tipoGasto === 'COMPRA' ? 'A' : 'I';
+          recuperada = true;
+        }
       }
       if (!clave) continue;
       const base = f.lineas.length ? f.lineas.reduce((a, l) => a + cent(Number(l.baseLine)), 0) : cent(Number(f.baseTotal));
@@ -303,6 +315,7 @@ export async function movimientos349(companyId: string, p: PeriodoFiscal): Promi
             pais,
             nombre: f.supplier.nombreFiscal,
             clave,
+            ...(recuperada ? { recuperadaIso2: true } : {}),
             base: parte / 100,
             // Original de fuera de la app (no un periodo de rappel): su base declarada se pide a mano.
             ...(origen && origen < p.fechaInicio ? { rectifica: periodoDeFecha(origen, p.tipo), ...(e.originalId || e.periodoDesde ? {} : { fuera: true }) } : {}),
@@ -324,6 +337,7 @@ export async function movimientos349(companyId: string, p: PeriodoFiscal): Promi
         pais,
         nombre: f.supplier.nombreFiscal,
         clave,
+        ...(recuperada ? { recuperadaIso2: true } : {}),
         base: (ap.signo * base) / 100,
         ...(ap.signo < 0 && contable < p.fechaInicio ? { rectifica: periodoDeFecha(contable, p.tipo) } : {}),
       });
@@ -415,6 +429,7 @@ export async function calcularBorrador349(companyId: string, ejercicio: number, 
   const avisos: string[] = [];
   if (conCambio) avisos.push(`Cambio de periodicidad: la declaración de ${p.periodo} recoge también las operaciones del mes anterior.`);
   for (const m of movimientos) if (m.aviso && !avisos.includes(m.aviso)) avisos.push(m.aviso);
+  if (movimientos.some((m) => m.recuperadaIso2)) avisos.push(AVISO_349_RECUPERADAS_ISO2);
 
   // Rectificaciones: por operador, clave y periodo corregido.
   const grupos = new Map<string, { m: Movimiento349; c: number; ejercicio: number; periodo: string; fuera: boolean }>();

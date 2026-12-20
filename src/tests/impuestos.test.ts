@@ -1,4 +1,4 @@
-import { agregar303, agregar347, agregar349, agregar390, clasificarCompra } from '../services/impuestosCalculo.service';
+import { agregar303, agregar347, agregar349, agregar390, clasificarCompra, recuperadaIso2 } from '../services/impuestosCalculo.service';
 import { FacturaFiscal, PeriodoFiscal } from '../domain/impuestos.model';
 
 const segundoTrimestre: PeriodoFiscal = {
@@ -98,8 +98,25 @@ describe('clasificación de las compras por el país del proveedor', () => {
     expect(clasificarCompra('2027-03-01', 'US', '12-3456789')).toBe('exportacion');
   });
 
-  it('antes de 2027, la de siempre (los periodos ya presentados no cambian)', () => {
-    expect(clasificarCompra('2026-12-31', 'IT', 'IT12345678901')).toBe('exportacion');
+  it('antes de 2027, la de siempre salvo el país UE en dos letras (FIS-05)', () => {
+    expect(clasificarCompra('2026-12-31', 'IT', 'IT12345678901')).toBe('intracomunitaria');
+    expect(clasificarCompra('2026-11-15', 'DE', 'DE123456789')).toBe('intracomunitaria');
+    expect(clasificarCompra('2026-11-15', 'EL', 'EL123456789')).toBe('intracomunitaria');
+    expect(clasificarCompra('2026-11-15', 'de', null)).toBe('intracomunitaria');
+    // El resto de la tabla antigua no cambia.
     expect(clasificarCompra('2026-12-31', 'ITA', '12345678901')).toBe('intracomunitaria');
+    expect(clasificarCompra('2026-11-15', 'ES', 'DE123456789')).toBe('interior');
+    expect(clasificarCompra('2026-11-15', null, 'XI123456789')).toBe('intracomunitaria');
+    expect(clasificarCompra('2026-11-15', 'XI', 'XI123456789')).toBe('exportacion');
+    expect(clasificarCompra('2026-11-15', 'GB', 'GB123456789')).toBe('exportacion');
+    expect(clasificarCompra('2026-11-15', 'US', '12-3456789')).toBe('exportacion');
+  });
+
+  it('recuperadaIso2: solo la compra que la tabla antigua dejaba fuera (FIS-05)', () => {
+    expect(recuperadaIso2('2026-11-15', 'DE', 'DE123456789')).toBe(true);
+    expect(recuperadaIso2('2026-11-15', 'DEU', 'DE123456789')).toBe(false);
+    expect(recuperadaIso2('2026-11-15', null, 'DE123456789')).toBe(false);
+    expect(recuperadaIso2('2026-11-15', 'US', '1')).toBe(false);
+    expect(recuperadaIso2('2027-02-10', 'DE', 'DE123456789')).toBe(false);
   });
 });

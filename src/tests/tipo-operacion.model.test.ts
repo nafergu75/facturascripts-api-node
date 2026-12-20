@@ -222,8 +222,9 @@ describe('facturas anteriores (tipoOperacion null): la clasificacion de siempre'
     }
   });
 
-  it('clasificarOperacion (compras) da EXACTAMENTE lo de siempre, tambien con ISO-2 (no mueve el 349 ya presentado)', () => {
-    // Un proveedor con pais ISO-2 de la UE seguia fuera del 349: no entra ahora con clave A.
+  it('clasificarOperacion (tabla antigua) da EXACTAMENTE lo de siempre, tambien con ISO-2', () => {
+    // La tabla antigua no cambia (ventas sin tipo). Las compras pasan por clasificarCompra,
+    // que desde FIS-05 da intracomunitaria al pais de la UE en ISO-2 (tests de impuestos).
     expect(clasificarOperacion('DE', 'DE123456789')).toBe('exportacion');
     expect(clasificarOperacion('FR', 'FR12345678901')).toBe('exportacion');
     expect(clasificarOperacion('US', '1')).toBe('exportacion');

@@ -21,6 +21,7 @@ import {
   agruparPorTipoIva,
   avisoIntraSinCuota,
   avisoFueraUeSinCuota,
+  AVISO_390_RECUPERADAS_ISO2,
   cuotaAutoliquidadaCentimos,
   devengaIva,
   exigirModelosAeat,
@@ -252,6 +253,8 @@ export function entrada390Desde(
     .filter((l) => aCentimos(l.cuota) === 0)
     .reduce((a, l) => a + aCentimos(l.base), 0);
   if (fueraUeSinCuota > 0) advertencias.push(avisoFueraUeSinCuota(fueraUeSinCuota));
+  // FIS-05: compras a fichas de la UE en ISO-2 que los 303 presentados de este año no llevan.
+  if (todasCompras.some((f) => f.recuperadaIso2)) advertencias.push(AVISO_390_RECUPERADAS_ISO2);
   return {
     entrada: {
       ejercicio,

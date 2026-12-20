@@ -30,6 +30,7 @@ import {
   fechaDevengoVenta,
   importeEnEuros,
   limpiarNif,
+  normalizarPais,
   paisDelCliente,
   PAISES_UE,
   paisLegacy,
@@ -122,6 +123,14 @@ export function autoliquidacionPorTipo(lineas: Array<{ tipoIva: number; baseLine
 export function avisoIntraSinCuota(baseCentimos: number): string {
   return `Hay compras a proveedores de otros países de la UE sin IVA en la factura (base ${eur(baseCentimos / 100)}): la app calcula su IVA al tipo de la línea o, si no lo tiene, al 21 %, lo autoliquida en las casillas [10]/[11] y, si es deducible, lo deduce en [36]/[37]. Si el tipo que corresponde es otro, ponlo en la factura.`;
 }
+
+/** FIS-05: avisos de los periodos anteriores a 2027 con compras a fichas de la UE con el pais en ISO-2. */
+export const AVISO_303_RECUPERADAS_ISO2 =
+  'Este periodo incluye compras a proveedores de la UE con el país en dos letras que antes no salían como adquisiciones intracomunitarias ([10]/[11] y [36]/[37]). Si ya presentaste este 303, revisa con tu asesor si hay que rectificarlo.';
+export const AVISO_390_RECUPERADAS_ISO2 =
+  'El ejercicio incluye compras a proveedores de la UE con el país en dos letras que antes no salían como adquisiciones intracomunitarias: los 303 ya presentados de esos trimestres no las llevan. Revisa con tu asesor si hay que rectificar esos 303.';
+export const AVISO_349_RECUPERADAS_ISO2 =
+  'Este periodo incluye compras a proveedores de la UE con el país en dos letras que antes no salían en el 349. Si ya lo presentaste, revisa con tu asesor si corresponde una declaración complementaria o sustitutiva.';
 
 /** Aviso del 303 y del 390 cuando hay compras de fuera de la UE sin IVA en la factura ni inversión del sujeto pasivo (base en centimos). */
 export function avisoFueraUeSinCuota(baseCentimos: number): string {
@@ -415,6 +424,7 @@ export function agregar303(
   }
   if (intraSinCuota !== 0) advertencias.push(avisoIntraSinCuota(intraSinCuota));
   if (fueraUeSinCuota > 0) advertencias.push(avisoFueraUeSinCuota(fueraUeSinCuota));
+  if (delPeriodo.some((f) => f.tipo === 'compra' && f.recuperadaIso2)) advertencias.push(AVISO_303_RECUPERADAS_ISO2);
 
   // Mapa de casillas de siempre (pantalla de Impuestos, Carmen), con los
   // importes oficiales. Las casillas nuevas solo si tienen importe.
@@ -670,14 +680,12 @@ function dbFacturasListo(): boolean {
 }
 
 /**
- * Clasifica una COMPRA por el pais del proveedor (codpais de su ficha) y, si no
- * hay pais, por el prefijo del NIF-IVA (DE..., FR...). Es EXACTAMENTE la
- * clasificacion de siempre, con la tabla en ISO-3 (la de FacturaScripts): un
- * pais guardado en ISO-2 distinto de ES ('DE') sale como exportacion y no va al
- * 349. Se mantiene a proposito: las compras (gastos) en divisa y su tipo de
- * operacion estan fuera de alcance, y entender ISO-2 aqui metia en el 349 de
- * periodos ya presentados compras que antes no salian (y siempre con clave A,
- * tambien las de servicios, que van con clave I).
+ * Clasificacion de siempre por el pais del proveedor (codpais de su ficha) y, si
+ * no hay pais, por el prefijo del NIF-IVA (DE..., FR...), con la tabla en ISO-3
+ * (la de FacturaScripts): un pais en ISO-2 distinto de ES ('DE') sale como
+ * exportacion. La usan tal cual las ventas sin tipo de operacion. Las COMPRAS
+ * pasan por clasificarCompra, que desde FIS-05 corrige ese caso (ISO-2 de la UE
+ * = intracomunitaria tambien antes de 2027): las fichas de la app guardan ISO-2.
  */
 export function clasificarOperacion(codpais?: string, cifnif?: string): 'interior' | 'intracomunitaria' | 'exportacion' {
   const pais = (codpais ?? '').trim().toUpperCase();
@@ -691,18 +699,43 @@ export function clasificarOperacion(codpais?: string, cifnif?: string): 'interio
 /**
  * Desde este dia las compras se clasifican como en el 349: por el pais ISO-2 de
  * la ficha del proveedor (las fichas nuevas lo guardan asi) o, sin pais, por el
- * prefijo de su NIF-IVA. Antes, la clasificacion de siempre (clasificarOperacion),
- * para no cambiar periodos ya presentados.
+ * prefijo de su NIF-IVA. Antes, la tabla antigua (clasificarOperacion) salvo el
+ * pais de la UE en ISO-2, que desde FIS-05 es intracomunitaria (no exportacion).
+ * El resto de diferencias de la tabla antigua se mantiene para no mover lo presentado.
  */
 export const INICIO_COMPRAS_ISO2 = '2027-01-01';
 
 /** Operacion de una compra en su fecha contable: la misma para el 303, el 390, el 347 y el 349. */
 export function clasificarCompra(fecha: string, codpais?: string | null, cifnif?: string | null): 'interior' | 'intracomunitaria' | 'exportacion' {
-  if (fecha < INICIO_COMPRAS_ISO2) return clasificarOperacion(codpais ?? undefined, cifnif ?? undefined);
+  if (fecha < INICIO_COMPRAS_ISO2) {
+    const antigua = clasificarOperacion(codpais ?? undefined, cifnif ?? undefined);
+    // FIS-05: un pais de la UE guardado en ISO-2 (las fichas de la app) no es una exportacion.
+    if (antigua === 'exportacion' && esPaisUeExtranjero(codpais)) return 'intracomunitaria';
+    return antigua;
+  }
   const pais = paisDelCliente({ pais: codpais, nifCif: cifnif ?? '' });
   if (pais === 'ES') return 'interior';
   return PAISES_UE.has(pais) ? 'intracomunitaria' : 'exportacion';
 }
+
+/**
+ * Compra que antes de INICIO_COMPRAS_ISO2 entra como intracomunitaria solo desde FIS-05:
+ * ficha con el pais de la UE en ISO-2, que la tabla antigua daba como exportacion.
+ * Sirve para avisar en el 303, el 390 y el 349 de esos periodos (los presentados no la llevan).
+ */
+export function recuperadaIso2(fecha: string, codpais?: string | null, cifnif?: string | null): boolean {
+  return (
+    fecha < INICIO_COMPRAS_ISO2 &&
+    clasificarCompra(fecha, codpais, cifnif) === 'intracomunitaria' &&
+    clasificarOperacion(codpais ?? undefined, cifnif ?? undefined) !== 'intracomunitaria'
+  );
+}
+
+/** Estado de la UE distinto de Espana, en ISO-2, ISO-3 o 'EL'. */
+const esPaisUeExtranjero = (p?: string | null): boolean => {
+  const n = normalizarPais(p);
+  return n !== 'ES' && PAISES_UE.has(n);
+};
 
 // Las tablas de siempre de clasificarOperacion (copiadas tal cual): paises UE en
 // ISO-3 sin ESP y prefijos de NIF-IVA ('EL' = Grecia, 'XI' = Irlanda del Norte).
@@ -883,6 +916,7 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
         fecha,
         ...(fechaIva !== fecha && { fechaIva }),
         operacion,
+        ...(recuperadaIso2(contable, f.supplier?.pais, f.supplier?.nifCif) && { recuperadaIso2: true }),
         ...(tipoIsp && { isp: true }),
         // La anulacion (en negativo) y los abonos y rectificativas de proveedor
         // van en la rectificacion de deducciones ([40]/[41]); una ERROR_IVA que

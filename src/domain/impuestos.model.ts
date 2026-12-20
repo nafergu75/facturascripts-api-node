@@ -76,6 +76,12 @@ export interface FacturaFiscal {
    */
   isp?: boolean;
   /**
+   * Compra anterior a 2027 a un proveedor con el pais de la UE en ISO-2: antes
+   * salia como exportacion y desde FIS-05 es intracomunitaria. Solo para avisar
+   * (los 303 y 349 ya presentados de esos periodos no la llevan).
+   */
+  recuperadaIso2?: boolean;
+  /**
    * Desglose por tipo de IVA. `conRetencion`: linea de una compra con
    * retencion de IRPF; cuenta en el 303 pero no en el 347 (va en el 190/180).
    * `inversion`: linea de una compra de bien de inversion (cuenta 2xx del PGC),
