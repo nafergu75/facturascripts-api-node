@@ -127,6 +127,8 @@ export interface VistaCierre {
   resultadoAnteriores: number;
   periodosAbiertos: number;
   bancos: { exigido: boolean; cuadra: boolean; descuadradas: number };
+  /** Asientos en borrador con fecha del ejercicio: impiden cerrar. efectoResultado = lo que cambiaria el resultado si se aprobaran todos. */
+  borradores: { total: number; efectoResultado: number; enlace: string };
   asientos: AsientoCierrePrevisto[];
   cierreExistente: Array<{ id: string; numero: string; tipo: string; fecha: string }>;
   siguiente: { ejercicio: number; existe: boolean; apertura: { id: string; numero: string } | null; otrosAsientos: number; cerrado: boolean };
@@ -167,6 +169,23 @@ async function asientosDeCierre(companyId: string, ejercicio: number) {
     select: { id: true, numeroAsiento: true, origen: true, fecha: true },
     orderBy: { numeroAsiento: 'asc' },
   });
+}
+
+const ESTADOS_BORRADOR = ['DRAFT', 'PENDING_REVIEW'];
+const ENLACE_MOTOR_CONTABLE = '/dashboard/motor-contable';
+
+/** Asientos en borrador (DRAFT o PENDING_REVIEW) con fecha del ejercicio: no entran en el cierre y despues ya no se pueden aprobar. */
+async function borradoresDelEjercicio(companyId: string, ejercicio: number): Promise<{ numeros: string[]; efectoResultado: number }> {
+  const borradores = await prisma.journalEntry.findMany({
+    where: { companyId, estado: { in: ESTADOS_BORRADOR }, fecha: rangoEjercicio(ejercicio) },
+    select: { numeroAsiento: true, lineas: { select: { accountCode: true, debe: true, haber: true } } },
+    orderBy: [{ fecha: 'asc' }, { numeroAsiento: 'asc' }],
+  });
+  let centimos = 0;
+  for (const b of borradores)
+    for (const l of b.lineas)
+      if (/^[67]/.test(l.accountCode)) centimos += aCentimos(Number(l.haber)) - aCentimos(Number(l.debe));
+  return { numeros: borradores.map((b) => b.numeroAsiento), efectoResultado: centimos / 100 };
 }
 
 async function estadoSiguiente(companyId: string, ejercicio: number) {
@@ -223,6 +242,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
   }
 
   let calculo: CalculoCierre | null = null;
+  let borradores = { numeros: [] as string[], efectoResultado: 0 };
   const asientos: AsientoCierrePrevisto[] = [];
   if (cerrado) {
     motivos.push(`El ejercicio ${ejercicio} ya está cerrado.`);
@@ -240,6 +260,18 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
       asientos.push({ tipo: 'APERTURA', fecha: siguiente.fechaInicio, concepto: `Apertura ejercicio ${ejercicio + 1}`, lineas: nombrar(calculo.apertura), ...totales(calculo.apertura) });
     }
     if (asientos.length === 0) motivos.push(`El ejercicio ${ejercicio} no tiene saldos que cerrar.`);
+    borradores = await borradoresDelEjercicio(companyId, ejercicio);
+    if (borradores.numeros.length) {
+      const n = borradores.numeros.length;
+      const lista = n > 10 ? `${borradores.numeros.slice(0, 10).join(', ')} y ${n - 10} más` : borradores.numeros.join(', ');
+      const efecto =
+        aCentimos(borradores.efectoResultado) !== 0
+          ? ` Con ellos el resultado sería ${((aCentimos(calculo.resultado) + aCentimos(borradores.efectoResultado)) / 100).toFixed(2)} € en lugar de ${calculo.resultado.toFixed(2)} €.`
+          : '';
+      motivos.push(
+        `Hay ${n} asiento(s) en borrador con fecha de ${ejercicio} (${lista}): no entran en el cierre y después ya no se podrán aprobar.${efecto} Apruébalos en el Motor contable antes de cerrar; si alguno no debe contar, anula la factura o la amortización de la que sale.`,
+      );
+    }
     if (aCentimos(calculo.resultadoAnteriores) !== 0) {
       avisos.push(
         `Hay ${calculo.resultadoAnteriores.toFixed(2)} € de resultados de años anteriores que nunca se regularizaron: se traspasan a la cuenta ${calculo.resultadoAnteriores > 0 ? '120 (Remanente)' : '121 (Resultados negativos de ejercicios anteriores)'}.`,
@@ -289,6 +321,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
     resultadoAnteriores: calculo?.resultadoAnteriores ?? 0,
     periodosAbiertos,
     bancos,
+    borradores: { total: borradores.numeros.length, efectoResultado: borradores.efectoResultado, enlace: ENLACE_MOTOR_CONTABLE },
     asientos,
     cierreExistente: existentes.map((e) => ({ id: e.id, numero: e.numeroAsiento, tipo: e.origen, fecha: e.fecha.toISOString().slice(0, 10) })),
     siguiente: { ejercicio: siguiente.ejercicio, existe: siguiente.existe, apertura: siguiente.apertura, otrosAsientos: siguiente.otrosAsientos, cerrado: siguiente.cerrado },
@@ -343,6 +376,9 @@ export async function ejecutarCierreEjercicio(
       select: { id: true },
     });
     if (otra) throw conflict(`El ejercicio ${ejercicio} ya está cerrado.`);
+    // Pudo entrar un borrador (lector, amortizacion) entre la vista y el cierre.
+    const pendientes = await tx.journalEntry.count({ where: { companyId, estado: { in: ESTADOS_BORRADOR }, fecha: rangoEjercicio(ejercicio) } });
+    if (pendientes) throw conflict(`Hay ${pendientes} asiento(s) en borrador con fecha de ${ejercicio}: apruébalos en el Motor contable antes de cerrar.`);
 
     if (opciones.reemplazarApertura) {
       const aperturas = await tx.journalEntry.findMany({
