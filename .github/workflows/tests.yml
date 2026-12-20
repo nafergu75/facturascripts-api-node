@@ -11,6 +11,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# CFG-10: en los PR se cancela la ejecucion anterior (tarda unos 30 min); en main no,
+# para que cada commit de main tenga su resultado.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # La suite se ejecuta dos veces, en paralelo y cada una con su MySQL:
   #  - con el pool normal (varias conexiones). Solo asi dos transacciones de un
