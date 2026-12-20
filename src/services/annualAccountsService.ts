@@ -1,16 +1,19 @@
 import { prisma } from '../config/database';
 import { Prisma } from '@prisma/client';
-import { badRequest, notFound } from '../utils/http-errors';
+import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { generarPdfA } from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
 import { guardarArtefacto } from './registroMercantil.helpers';
-import { fiscalYearsService } from './fiscalYears.service';
+import { estadoEfectivoEjercicio, fiscalYearsService } from './fiscalYears.service';
 import { generarCuentasAnualesDetalle } from './cuentasAnuales.service';
 import { filasCuentasAnuales, filasMemoria } from './cuentasAnualesPdf';
 import { generarMemoria, limpiarNotasMemoria, NotasMemoria } from './memoria.service';
 import { generarXbrl } from './xbrl.service';
 import { EstadoCuentas, ModeloCuentas, puedeTransicionarCuentas, RESOLUCIONES_CUENTAS } from '../domain/registroMercantil.model';
 import { anioEspana } from '../utils/fechas';
+import { validarCuentasAnuales } from '../domain/validacionCuentasAnuales';
+import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
+import { rangoEjercicio } from './puestaEnMarcha/asientosEnBloque';
 
 function ejercicioDe(fy: { label: string; fechaFin: string }): number {
   const n = Number(fy.label);
@@ -34,26 +37,64 @@ export const annualAccountsService = {
     // un PDF sin cifras, que se podia presentar por error.
     const detalle = await generarCuentasAnualesDetalle(fy.companyId, ejercicio);
     const estados = detalle.cuentas;
+    const notas = (fy.memoriaNotas ?? {}) as NotasMemoria;
     const memoria = generarMemoria({
       ejercicio,
       cuentas: estados,
       sociedad: detalle.sociedad,
-      notas: (fy.memoriaNotas ?? {}) as NotasMemoria,
+      notas,
       saldos: detalle.saldos,
       saldosAnterior: detalle.saldosAnterior,
       asientos: detalle.asientos,
     });
 
+    // Antes de darlas por «Lista para presentar» (ARI-05). El ejercicio se mira
+    // como en la pantalla de ejercicios: con asientos de cierre esta CERRADO
+    // aunque fy.estado no diga CLOSED (mismos filtros que cierreEjercicio).
+    const asientosCierre = await prisma.journalEntry.count({
+      where: { companyId: fy.companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: rangoEjercicio(ejercicio) },
+    });
+    const v = validarCuentasAnuales({
+      modelo,
+      ejercicio,
+      estadoEjercicio: estadoEfectivoEjercicio(fy.estado, asientosCierre > 0),
+      descuadre: estados.balance.descuadre ?? 0,
+      descuadreAnterior: estados.anterior?.balance.descuadre ?? 0,
+      nif: estados.sociedad.nif,
+      pendientesMemoria: memoria.pendientes,
+      totalActivo: estados.balance.totalActivo,
+      cifraNegocios: estados.pyg.importeNetoCifraNegocios,
+      plantillaMedia: notas.plantillaMedia ?? null,
+    });
+
     // XBRL para importar en D2 (taxonomia PGC2007 v1.6.0). El modelo normal pide
-    // mas desglose del que hay aqui: para ese no se genera.
+    // mas desglose del que hay aqui: para ese no se genera. Tampoco si D2 lo iba
+    // a rechazar (balance descuadrado o NIF no valido).
     const xbrl =
-      modelo === 'NORMAL'
-        ? null
-        : generarXbrl({ modelo, ejercicio, nif: estados.sociedad.nif, saldos: detalle.saldos, saldosAnterior: detalle.saldosAnterior });
+      modelo !== 'NORMAL' && v.xbrlPermitido
+        ? generarXbrl({ modelo, ejercicio, nif: estados.sociedad.nif, saldos: detalle.saldos, saldosAnterior: detalle.saldosAnterior })
+        : null;
+    // Con descuadre (B2/B3) no hay XBRL, asi que su aviso «no cuadra» no se repite aqui.
+    const avisos = [...v.avisos, ...(xbrl?.avisos ?? [])];
+    const xbrlNoGenerado = modelo !== 'NORMAL' && !v.xbrlPermitido ? v.motivoSinXbrl : null;
 
-    const dataJson = { modelo, ejercicio, estados, memoria, xbrl: xbrl?.xml ?? null, avisosXbrl: xbrl?.avisos ?? [] };
+    const dataJson = {
+      modelo,
+      ejercicio,
+      estados,
+      memoria,
+      xbrl: xbrl?.xml ?? null,
+      avisosXbrl: xbrl?.avisos ?? [],
+      bloqueos: v.bloqueos,
+      avisos,
+      xbrlNoGenerado,
+    };
 
+    const borrador = v.bloqueos.length
+      ? [{ texto: 'BORRADOR: NO PRESENTAR' }, ...v.bloqueos.map((b) => ({ texto: `- ${b}` })), { texto: '' }]
+      : [];
     const pdf = await generarPdfA(`Cuentas anuales ${ejercicio} - ${estados.sociedad.denominacion || 'Empresa'}`, [
+      ...borrador,
       ...filasCuentasAnuales(estados, modelo),
       ...filasMemoria(memoria, ejercicio),
     ]);
@@ -77,17 +118,29 @@ export const annualAccountsService = {
         filePath,
         dataJson: dataJson as unknown as Prisma.InputJsonValue,
         hash,
-        status: 'READY',
+        // Con algun bloqueo se queda en borrador: no se puede anotar como presentada.
+        status: v.bloqueos.length ? 'DRAFT' : 'READY',
       },
     });
 
-    return { accountId: cuenta.id, version: cuenta.version, avisosXbrl: xbrl?.avisos ?? [], format: cuenta.format, filePath: cuenta.filePath, hash: cuenta.hash, status: cuenta.status };
+    return {
+      accountId: cuenta.id,
+      version: cuenta.version,
+      bloqueos: v.bloqueos,
+      avisos,
+      avisosXbrl: xbrl?.avisos ?? [],
+      format: cuenta.format,
+      filePath: cuenta.filePath,
+      hash: cuenta.hash,
+      status: cuenta.status,
+    };
   },
 
   /** Fichero XBRL guardado al generar esa version de las cuentas. */
   async obtenerXbrl(id: string): Promise<{ companyId: string; xml: string; nombre: string }> {
     const c = await this.obtener(id);
-    const datos = (c.dataJson ?? {}) as { xbrl?: string | null; ejercicio?: number };
+    const datos = (c.dataJson ?? {}) as { xbrl?: string | null; ejercicio?: number; xbrlNoGenerado?: string | null };
+    if (datos.xbrlNoGenerado) throw conflict(`No se generó el XBRL de esta versión: ${datos.xbrlNoGenerado}`);
     if (!datos.xbrl) {
       throw notFound(
         c.modelo === 'NORMAL'

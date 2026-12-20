@@ -13,7 +13,7 @@ export const annualAccountsController = {
     assertAccesoEmpresa(req.user, fy.companyId);
     const modelo = (((req.body ?? {}) as { modelo?: ModeloCuentas }).modelo ?? 'PYME') as ModeloCuentas;
     const cuenta = await annualAccountsService.generar(fy.id, modelo);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: fy.companyId, action: 'GENERATE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: cuenta.accountId, meta: { modelo } });
+    await registrarAuditoria({ userId: req.user!.userId, companyId: fy.companyId, action: 'GENERATE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: cuenta.accountId, meta: { modelo, status: cuenta.status, bloqueos: cuenta.bloqueos.length } });
     sendOk(res, cuenta, undefined, 201);
   }),
 

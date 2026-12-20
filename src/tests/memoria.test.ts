@@ -69,32 +69,69 @@ describe('memoria', () => {
     expect(notaN(m, '12').parrafos[0]).toContain(PENDIENTE);
   });
 
-  it('con los datos completos ya no queda nada pendiente de esos apartados', () => {
-    const m = generarMemoria(
-      entrada(
-        {
-          plantillaMedia: 2,
-          periodoMedioPago: 35,
-          remuneracionAdministradores: 'no han percibido remuneración.',
-          partesVinculadas: 'No hay operaciones con partes vinculadas.',
-          hechosPosteriores: 'no se han producido.',
-        },
-        {
-          domicilioSocial: 'Calle Mayor 1',
-          codigoPostal: '46001',
-          municipio: 'Valencia',
-          provincia: 'Valencia',
-          actividad: 'la fabricación de muebles',
-          cnae: '3109',
-          registroMercantilProvincia: 'Valencia',
-          datosRegistrales: 'tomo 1, folio 2, hoja V-3',
-          fechaConstitucion: '2025-01-10',
-        },
-      ),
-    );
-    expect(m.pendientes).toEqual(['número y valor nominal de las acciones o participaciones']);
+  const NOTAS_COMPLETAS: NotasMemoria = {
+    plantillaMedia: 2,
+    periodoMedioPago: 35,
+    remuneracionAdministradores: 'no han percibido remuneración.',
+    partesVinculadas: 'No hay operaciones con partes vinculadas.',
+    hechosPosteriores: 'no se han producido.',
+    capitalTitulos: '3.000 participaciones de 1 € de valor nominal, numeradas del 1 al 3.000.',
+  };
+  const SOCIEDAD_COMPLETA = {
+    domicilioSocial: 'Calle Mayor 1',
+    codigoPostal: '46001',
+    municipio: 'Valencia',
+    provincia: 'Valencia',
+    actividad: 'la fabricación de muebles',
+    cnae: '3109',
+    registroMercantilProvincia: 'Valencia',
+    datosRegistrales: 'tomo 1, folio 2, hoja V-3',
+    fechaConstitucion: '2025-01-10',
+  };
+
+  it('con los datos completos ya no queda nada pendiente', () => {
+    const m = generarMemoria(entrada(NOTAS_COMPLETAS, SOCIEDAD_COMPLETA));
+    expect(m.pendientes).toEqual([]);
     expect(notaN(m, '1').parrafos[0]).toContain('Calle Mayor 1, 46001 Valencia, (Valencia)');
     expect(notaN(m, '12').parrafos[0]).toBe('La plantilla media del ejercicio ha sido de 2 personas.');
+    // Sin punto doble aunque el texto ya termine en punto.
+    expect(notaN(m, '7').parrafos[0]).toContain('euros. 3.000 participaciones de 1 € de valor nominal, numeradas del 1 al 3.000.');
+    expect(notaN(m, '7').parrafos[0]).not.toContain('..');
+  });
+
+  it('sin el numero y valor nominal de las participaciones sigue pendiente (ARI-05)', () => {
+    const { capitalTitulos: _sin, ...notas } = NOTAS_COMPLETAS;
+    const m = generarMemoria(entrada(notas, SOCIEDAD_COMPLETA));
+    expect(m.pendientes).toEqual(['número y valor nominal de las acciones o participaciones']);
+    const conPunto = generarMemoria(entrada({ ...NOTAS_COMPLETAS, capitalTitulos: '3.000 participaciones de 1 €' }, SOCIEDAD_COMPLETA));
+    expect(notaN(conPunto, '7').parrafos[0]).toContain('3.000 participaciones de 1 €.');
+  });
+
+  it('un texto propio quita de pendientes los datos de esa nota, y solo de esa (ARI-05)', () => {
+    const m = generarMemoria(entrada({ textos: { '12': 'Sin hechos posteriores.' } }));
+    expect(m.pendientes).not.toContain('hechos posteriores al cierre, o indicar que no los hay');
+    expect(m.pendientes).not.toContain('número medio de personas empleadas en el ejercicio');
+    expect(m.pendientes).toContain('domicilio social');
+    expect(m.pendientes).toContain('periodo medio de pago a proveedores');
+    // Nota 1 sustituida: se van sus pendientes (domicilio incluido), no los de las demas.
+    const m1 = generarMemoria(entrada({ textos: { '1': 'Texto propio de la nota 1.' } }));
+    expect(m1.pendientes).not.toContain('domicilio social');
+    expect(m1.pendientes).not.toContain('actividad principal');
+    expect(m1.pendientes).toContain('número medio de personas empleadas en el ejercicio');
+  });
+
+  it('cada dato pendiente aparece en una sola nota (lo necesita el texto propio de nota())', () => {
+    // falta() no repite un dato ya pendiente. Si dos notas pidieran el mismo dato y la
+    // primera tuviera texto propio, se perderia el de la segunda: no debe pasar.
+    const m = generarMemoria(entrada({}, { denominacion: '', nif: '', formaJuridica: '' }));
+    expect(new Set(m.pendientes).size).toBe(m.pendientes.length);
+    const conteo = new Map<string, number>();
+    for (const nota of m.notas) {
+      for (const p of nota.parrafos) {
+        for (const dato of m.pendientes) if (p.includes(`${PENDIENTE} ${dato}`)) conteo.set(dato, (conteo.get(dato) ?? 0) + 1);
+      }
+    }
+    for (const dato of m.pendientes) expect([dato, conteo.get(dato)]).toEqual([dato, 1]);
   });
 
   it('nota 4: movimiento del inmovilizado material con su amortizacion', () => {
@@ -156,6 +193,11 @@ describe('limpieza de entradas', () => {
     expect(r.periodoMedioPago).toBeNull();
     expect(r).not.toHaveProperty('hackeo');
     expect(r.textos).toEqual({ '3': 'ok' });
+  });
+
+  it('numero y valor nominal de las participaciones: texto recortado o null (ARI-05)', () => {
+    expect(limpiarNotasMemoria({ capitalTitulos: '  3.000 part.  ' }).capitalTitulos).toBe('3.000 part.');
+    expect(limpiarNotasMemoria({}).capitalTitulos).toBeNull();
   });
 
   it('configuracion legal: no deja tocar companyId ni id y valida formatos', () => {

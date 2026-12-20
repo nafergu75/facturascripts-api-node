@@ -38,6 +38,8 @@ export interface NotasMemoria {
   remuneracionAdministradores?: string | null;
   hechosPosteriores?: string | null;
   otraInformacion?: string | null;
+  /** Numero y valor nominal de las acciones o participaciones (texto libre). */
+  capitalTitulos?: string | null;
   /** Texto propio para una nota entera, por numero ('2', '3'...): sustituye al automatico. */
   textos?: Record<string, string>;
 }
@@ -131,6 +133,9 @@ const fmtFecha = (iso: string) => {
 
 export function generarMemoria(e: EntradaMemoria): Memoria {
   const pendientes: string[] = [];
+  // Cada dato pendiente tiene que pedirse en UNA sola nota (lo comprueba
+  // memoria.test.ts): nota() quita los pendientes de una nota con texto propio, y
+  // si dos notas compartieran un dato, quitarlo de una lo quitaria de la otra.
   const falta = (dato: string) => {
     if (!pendientes.includes(dato)) pendientes.push(dato);
     return `${PENDIENTE} ${dato}`;
@@ -139,9 +144,15 @@ export function generarMemoria(e: EntradaMemoria): Memoria {
   const n = e.ejercicio;
   const cab = [String(n), String(n - 1)];
   const notas: NotaMemoria[] = [];
+  // Los parrafos de cada nota se evaluan justo antes de su llamada a nota(): los
+  // pendientes desde inicioNota son los de esa nota. Si el contable la sustituye
+  // con un texto propio, esos parrafos no salen y sus pendientes tampoco cuentan.
+  let inicioNota = 0;
   const nota = (numero: string, titulo: string, parrafos: string[], tablas: TablaMemoria[] = []) => {
     const propio = e.notas.textos?.[numero]?.trim();
+    if (propio) pendientes.splice(inicioNota);
     notas.push({ numero, titulo, parrafos: propio ? propio.split(/\n{2,}/) : parrafos, tablas: propio ? [] : tablas });
+    inicioNota = pendientes.length;
   };
 
   // 1. Actividad
@@ -298,7 +309,11 @@ export function generarMemoria(e: EntradaMemoria): Memoria {
   const capital = -deudor(e.saldos.balance, ['100', '101', '102']);
   const reservaLegal = -deudor(e.saldos.balance, ['112']);
   nota('7', 'Fondos propios', [
-    `El capital social a cierre del ejercicio asciende a ${fmt(capital)} euros. ${falta('número y valor nominal de las acciones o participaciones')}.`,
+    `El capital social a cierre del ejercicio asciende a ${fmt(capital)} euros. ${
+      e.notas.capitalTitulos?.trim()
+        ? e.notas.capitalTitulos.trim().replace(/\.*$/, '.')
+        : `${falta('número y valor nominal de las acciones o participaciones')}.`
+    }`,
     `La reserva legal asciende a ${fmt(reservaLegal)} euros. Según el artículo 274 de la Ley de Sociedades de Capital, se destina a ella el 10 % del beneficio hasta que alcance el 20 % del capital social; mientras no supere ese límite solo puede usarse para compensar pérdidas.`,
     'El movimiento de los fondos propios figura en el estado de cambios en el patrimonio neto.',
   ]);
@@ -403,7 +418,8 @@ export function generarMemoria(e: EntradaMemoria): Memoria {
   return { notas, pendientes };
 }
 
-const formato = (v: number) => {
+/** 1234.5 -> '1.234,50' (punto de miles tambien con 4 cifras). */
+export const formato = (v: number) => {
   const [entera, dec] = Math.abs(v).toFixed(2).split('.');
   return `${v < 0 ? '-' : ''}${entera.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${dec}`;
 };
@@ -430,6 +446,7 @@ export function limpiarNotasMemoria(datos: Record<string, unknown>): NotasMemori
     remuneracionAdministradores: txt(datos.remuneracionAdministradores),
     hechosPosteriores: txt(datos.hechosPosteriores),
     otraInformacion: txt(datos.otraInformacion),
+    capitalTitulos: txt(datos.capitalTitulos),
     textos,
   };
 }
