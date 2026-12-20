@@ -1,0 +1,61 @@
+# Vigilancia minima sin servicios de pago (CFG-06).
+#
+# Cada 30 minutos comprueba que el backend responde y que llega a la base
+# (GET /health/bd). Si los tres intentos fallan, el paso falla y GitHub manda
+# un correo a quien modifico este cron por ultima vez.
+#
+# Acciones del propietario (no son codigo):
+#  - Definir la variable de repositorio URL_BACKEND (Settings > Secrets and
+#    variables > Actions > Variables), sin barra final, y comprobar que el
+#    aviso por correo de Actions esta activo.
+#  - En repos PUBLICOS GitHub desactiva los workflows programados tras 60 dias
+#    sin actividad: si llega el aviso, volver a activarlo en la pestana Actions.
+#
+# Los logs de Actions son publicos si el repo lo es: no se imprime la URL ni
+# la respuesta, solo el codigo HTTP.
+#
+# Reintentos: TiDB, al despertar, puede tardar mas de 5 s y la comprobacion
+# encontrara a menudo la funcion fria. /health/bd espera hasta 10 s y curl
+# reintenta dos veces con 20 s de pausa; solo avisa si fallan los tres.
+#
+# Consulta para revisar a mano los accesos fallidos y bloqueos (AuditLog):
+#   SELECT timestamp, userId, action, JSON_EXTRACT(meta,'$.motivo') AS motivo, JSON_EXTRACT(meta,'$.ip') AS ip
+#   FROM AuditLog
+#   WHERE action IN ('LOGIN_FALLIDO','LOGIN_BLOQUEADO')
+#     AND timestamp > NOW() - INTERVAL 7 DAY
+#   ORDER BY timestamp DESC;
+# Cuentas bloqueadas en los ultimos 7 dias (dejar fuera a un titular a proposito, AUT-06):
+#   SELECT userId, JSON_EXTRACT(meta,'$.email') AS email, JSON_EXTRACT(meta,'$.dominio') AS dominio,
+#          COUNT(*) AS bloqueos, MAX(timestamp) AS ultimo
+#   FROM AuditLog
+#   WHERE action = 'LOGIN_BLOQUEADO' AND timestamp > NOW() - INTERVAL 7 DAY
+#   GROUP BY userId, email, dominio
+#   ORDER BY bloqueos DESC;
+name: Vigilancia
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  salud-bd:
+    name: Backend y base responden
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: GET /health/bd
+        env:
+          URL_BACKEND: ${{ vars.URL_BACKEND }}
+        run: |
+          if [ -z "$URL_BACKEND" ]; then
+            echo "Falta la variable de repositorio URL_BACKEND."
+            exit 1
+          fi
+          # Sin -S y con stderr a /dev/null: los mensajes de curl pueden llevar el host.
+          codigo=$(curl -s -o /dev/null -w '%{http_code}' --fail --max-time 20 \
+            --retry 2 --retry-delay 20 --retry-all-errors \
+            "$URL_BACKEND/health/bd" 2>/dev/null) || { echo "Fallo tras 3 intentos (HTTP ${codigo:-sin respuesta})."; exit 1; }
+          echo "HTTP $codigo"

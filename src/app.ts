@@ -14,6 +14,7 @@ import { topeMensualAgotadoEnCache } from './services/carmen/presupuesto.service
 import { chatAssistantController } from './controllers/chatAssistant.controller';
 import { verifactuController } from './controllers/verifactu.controller';
 import { estadoOcr } from './config/azure';
+import { prisma } from './config/database';
 
 /** Rutas de Carmen (POST /companies/:companyId/chat-assistant...). */
 const RUTA_CARMEN = /^\/companies\/[^/]+\/chat-assistant(?:\/|$)/;
@@ -27,8 +28,20 @@ const jsonCarmen: RequestHandler = (req, res, next) =>
     return next(badRequest('El cuerpo de la peticion no es un JSON valido.'));
   });
 
+/**
+ * Tiempo maximo de GET /health/bd. TiDB, al despertar, puede tardar mas de 5 s
+ * (config/reintentoConexion.ts) y una consulta en crudo no se reintenta: con
+ * menos margen la vigilancia avisaria de caidas que no existen.
+ */
+export const TIMEOUT_BD_MS = 10_000;
+
+export interface OpcionesApp {
+  /** Solo para tests: tiempo maximo de /health/bd. */
+  timeoutBdMs?: number;
+}
+
 /** Crea y configura la instancia de Express. */
-export function createApp(): Express {
+export function createApp(opciones: OpcionesApp = {}): Express {
   const app = express();
 
   app.disable('x-powered-by'); // no revelar el motor (Express)
@@ -87,6 +100,30 @@ export function createApp(): Express {
       // VERI*FACTU: si el candado deja enviar a la AEAT de verdad y el entorno de Vercel que ve (production, preview o null).
       verifactu: { produccion: config.verifactu.produccion, vercelEnv: process.env.VERCEL_ENV ?? null },
     });
+  });
+
+  // Vigilancia (CFG-06): la base responde. La llama la comprobacion programada
+  // de GitHub Actions (.github/workflows/vigilancia.yml). Publica y sin detalle:
+  // el mensaje de error puede llevar el host, asi que solo va al log su nombre.
+  // El limite global de 300/min ya la protege. /health no se toca.
+  app.get('/health/bd', async (_req, res) => {
+    const inicio = Date.now();
+    const timeoutMs = opciones.timeoutBdMs ?? TIMEOUT_BD_MS;
+    let temporizador: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        prisma.$queryRaw`SELECT 1`,
+        new Promise((_resolve, reject) => {
+          temporizador = setTimeout(() => reject(Object.assign(new Error('timeout'), { name: 'TimeoutBD' })), timeoutMs);
+        }),
+      ]);
+      res.status(200).json({ ok: true, bd: 'ok', ms: Date.now() - inicio });
+    } catch (err) {
+      logger.error('[health/bd] la base no responde', { error: (err as { name?: string })?.name ?? 'Error' });
+      res.status(503).json({ ok: false, bd: 'caida' });
+    } finally {
+      if (temporizador) clearTimeout(temporizador);
+    }
   });
 
   // Documentacion (Swagger UI)
