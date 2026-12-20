@@ -70,16 +70,26 @@ async function saldo(E: string, prefijo: string): Promise<number> {
 }
 
 const apunte = (subcuenta: string, debe: number, haber: number) => ({ subcuenta, concepto: subcuenta, debe, haber });
-async function asiento(E: string, fecha: string, apuntes: ReturnType<typeof apunte>[], concepto = 'Movimiento de prueba') {
-  await crearAsientoConApuntes(E, { fecha, concepto, apuntes, origen: 'TESORERIA', exigirCuadre: true });
+async function asiento(
+  E: string,
+  fecha: string,
+  apuntes: ReturnType<typeof apunte>[],
+  concepto = 'Movimiento de prueba',
+  factura?: { origen: string; invoiceId: string },
+) {
+  await crearAsientoConApuntes(E, { fecha, concepto, apuntes, origen: factura?.origen ?? 'TESORERIA', invoiceId: factura?.invoiceId, invoiceType: factura ? 'INGRESO' : undefined, exigirCuadre: true });
 }
 
 let numero = 0;
-/** Venta al 21 % en el registro (para el 303) y su asiento (430 / 700 y 477). */
+/**
+ * Venta al 21 % en el registro (para el 303) y su asiento (430 / 700 y 477),
+ * enlazado a la factura: sin el enlace seria una venta sin asiento y el cierre
+ * no dejaria cerrar (CAL-02).
+ */
 async function venta(E: string, cliente: string, fecha: string, base: number) {
   numero += 1;
   const iva = Math.round(base * 21) / 100;
-  await prisma.incomeInvoice.create({
+  const f = await prisma.incomeInvoice.create({
     data: {
       companyId: E,
       customerId: cliente,
@@ -95,7 +105,10 @@ async function venta(E: string, cliente: string, fecha: string, base: number) {
       lineas: { create: [{ descripcion: 'Venta', cantidad: 1, precioUnitario: base, baseLine: base, ivaImporte: iva, tipoIva: 21 }] },
     },
   });
-  await asiento(E, fecha, [apunte('430', base + iva, 0), apunte('700', 0, base), apunte('477', 0, iva)], `Venta L-${numero}`);
+  await asiento(E, fecha, [apunte('430', base + iva, 0), apunte('700', 0, base), apunte('477', 0, iva)], `Venta L-${numero}`, {
+    origen: 'FACTURA_INGRESO',
+    invoiceId: f.id,
+  });
 }
 
 /** Compra al 21 % contabilizada (asiento 6xx y 472, y entra en el 303). */

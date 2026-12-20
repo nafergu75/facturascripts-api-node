@@ -26,6 +26,7 @@ import { ENLACE_CONFIG_EJERCICIOS, mensajeCerradoSinAsientos, reaperturaDelAnio 
 import { opcionesCalendarioEmpresa } from './impuestosModulo.service';
 import { periodos303SinLiquidar } from './liquidaciones/liquidacionIva';
 import { hayAsientoImpuestoSociedades } from './liquidaciones/impuestoSociedades';
+import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.service';
 
 /**
  * Avisos del cierre por asientos fiscales que faltan (MC-01). No bloquean: el
@@ -155,6 +156,8 @@ export interface VistaCierre {
   bancos: { exigido: boolean; cuadra: boolean; descuadradas: number };
   /** Asientos en borrador con fecha del ejercicio: impiden cerrar. efectoResultado = lo que cambiaria el resultado si se aprobaran todos. */
   borradores: { total: number; efectoResultado: number; enlace: string };
+  /** Ventas emitidas en el ejercicio sin asiento (CAL-02): impiden cerrar. importe = suma de sus totales. */
+  ventasSinAsiento: { total: number; importe: number; enlace: string };
   asientos: AsientoCierrePrevisto[];
   cierreExistente: Array<{ id: string; numero: string; tipo: string; fecha: string }>;
   siguiente: { ejercicio: number; existe: boolean; apertura: { id: string; numero: string } | null; otrosAsientos: number; cerrado: boolean };
@@ -199,6 +202,9 @@ async function asientosDeCierre(companyId: string, ejercicio: number) {
 
 const ESTADOS_BORRADOR = ['DRAFT', 'PENDING_REVIEW'];
 const ENLACE_MOTOR_CONTABLE = '/dashboard/motor-contable';
+const ENLACE_VENTAS = '/dashboard/facturas';
+/** Año natural, como rangoEjercicio y el resto del cierre (los ejercicios no naturales quedan fuera). */
+const fechasEjercicio = (ejercicio: number) => ({ desde: `${ejercicio}-01-01`, hasta: `${ejercicio}-12-31` });
 
 /** Asientos en borrador (DRAFT o PENDING_REVIEW) con fecha del ejercicio: no entran en el cierre y despues ya no se pueden aprobar. */
 async function borradoresDelEjercicio(companyId: string, ejercicio: number): Promise<{ numeros: string[]; efectoResultado: number }> {
@@ -272,6 +278,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
 
   let calculo: CalculoCierre | null = null;
   let borradores = { numeros: [] as string[], efectoResultado: 0 };
+  let sinAsiento = { total: 0, importe: 0 };
   const asientos: AsientoCierrePrevisto[] = [];
   if (cerrado) {
     motivos.push(`El ejercicio ${ejercicio} ya está cerrado.`);
@@ -301,6 +308,14 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
           : '';
       motivos.push(
         `Hay ${n} asiento(s) en borrador con fecha de ${ejercicio} (${lista}): no entran en el cierre y después ya no se podrán aprobar.${efecto} Apruébalos en el Motor contable antes de cerrar; si alguno no debe contar, anula la factura o la amortización de la que sale.`,
+      );
+    }
+    // Ventas emitidas sin asiento (CAL-02): cuentan en el IVA, no en el diario, y después del cierre ya no se pueden contabilizar.
+    const ventas = await ventasEmitidasSinAsiento(companyId, fechasEjercicio(ejercicio));
+    sinAsiento = { total: ventas.total, importe: ventas.importe };
+    if (ventas.total) {
+      motivos.push(
+        `Hay ${ventas.total} factura(s) de venta emitidas en ${ejercicio} sin asiento (${listaNumeros(ventas)}): cuentan en el IVA pero no en la contabilidad, y después del cierre ya no se podrán contabilizar. Contabilízalas desde la ficha de cada factura (apartado «Contabilidad») antes de cerrar.`,
       );
     }
     if (aCentimos(calculo.resultadoAnteriores) !== 0) {
@@ -353,6 +368,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
     periodosAbiertos,
     bancos,
     borradores: { total: borradores.numeros.length, efectoResultado: borradores.efectoResultado, enlace: ENLACE_MOTOR_CONTABLE },
+    ventasSinAsiento: { ...sinAsiento, enlace: ENLACE_VENTAS },
     asientos,
     cierreExistente: existentes.map((e) => ({ id: e.id, numero: e.numeroAsiento, tipo: e.origen, fecha: e.fecha.toISOString().slice(0, 10) })),
     siguiente: { ejercicio: siguiente.ejercicio, existe: siguiente.existe, apertura: siguiente.apertura, otrosAsientos: siguiente.otrosAsientos, cerrado: siguiente.cerrado },
@@ -410,6 +426,15 @@ export async function ejecutarCierreEjercicio(
     // Pudo entrar un borrador (lector, amortizacion) entre la vista y el cierre.
     const pendientes = await tx.journalEntry.count({ where: { companyId, estado: { in: ESTADOS_BORRADOR }, fecha: rangoEjercicio(ejercicio) } });
     if (pendientes) throw conflict(`Hay ${pendientes} asiento(s) en borrador con fecha de ${ejercicio}: apruébalos en el Motor contable antes de cerrar.`);
+    // Pudo emitirse una venta que no se contabilizo. Solo se cuenta (limite 0): una consulta de
+    // las ventas del año y una por cada 500 de ellas. Los meses ya se han bloqueado arriba.
+    const sinAsientoTx = await ventasEmitidasSinAsiento(companyId, fechasEjercicio(ejercicio), tx, 0);
+    if (sinAsientoTx.total) {
+      throw conflict(
+        `Hay ${sinAsientoTx.total} factura(s) de venta de ${ejercicio} sin asiento: no se ha cerrado. Los meses de ${ejercicio} ya han quedado bloqueados; desbloquea el mes de cada factura en Configuración > Ejercicios y periodos, contabilízalas desde su ficha y vuelve a cerrar.`,
+        { ventasSinAsiento: sinAsientoTx.total, enlace: ENLACE_VENTAS },
+      );
+    }
 
     if (opciones.reemplazarApertura) {
       const aperturas = await tx.journalEntry.findMany({

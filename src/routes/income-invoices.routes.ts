@@ -45,6 +45,13 @@ router.post('/sugerir-operacion', authorize('ventas:read'), incomeInvoicesContro
 router.get('/stats/cobros', authorize('ventas:read', 'contabilidad:read'), incomeInvoicesController.estadisticasCobros);
 
 /**
+ * Ventas emitidas sin asiento (CAL-02): cuentan en el IVA pero no en la
+ * contabilidad. Para el aviso del panel. Va antes de '/:id'.
+ * GET /control/sin-asiento?anio=2026  (o ?desde=AAAA-MM-DD&hasta=AAAA-MM-DD)
+ */
+router.get('/control/sin-asiento', authorize('ventas:read', 'contabilidad:read'), incomeInvoicesController.sinAsiento);
+
+/**
  * Rectificativas y abonos (van ANTES de '/:id'):
  * GET /rectificativas/opciones  -> motivos (con su tipo R1-R4) y series R y RT.
  * GET /originales?q=&numero=&customerId=&desde=&hasta=&ticket=0|1&take=

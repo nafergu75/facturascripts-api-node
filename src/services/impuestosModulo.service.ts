@@ -74,6 +74,7 @@ import { inicioDeducido, inicioLlevanzaApp } from '../utils/anios';
 import { plazoAeat, ultimoDiaFebrero } from '../domain/plazosAeat';
 import { llevanzaExterna } from './periodos.service';
 import { datosFiscalesArrastrados } from './arranque/seguimiento.service';
+import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.service';
 
 
 /**
@@ -1244,11 +1245,23 @@ async function presentado303(companyId: string, periodo: PeriodoFiscal): Promise
  * presentado, sale de las casillas guardadas (las que se presentaron) con el
  * tipo de declaración que se presentó, aunque después cambien las facturas;
  * si no, se calcula al momento. Lleva el aviso de los abonos registrados
- * después de presentarlo (avisosAbonosTrasPresentar).
+ * después de presentarlo (avisosAbonosTrasPresentar). Sin presentar, avisa de
+ * las ventas del periodo emitidas sin asiento (CAL-02): solo un aviso, las
+ * casillas salen de las facturas y no cambian (ni va al fichero).
  */
 export async function calcularBorrador303(companyId: string, periodo: PeriodoFiscal, opciones: OpcionesBorrador303 = {}): Promise<ResultadoBorrador303> {
-  const [r, avisos] = await Promise.all([borrador303DelPeriodo(companyId, periodo, opciones), avisosAbonosTrasPresentar(companyId, periodo)]);
+  const [r, avisos, sinAsiento] = await Promise.all([
+    borrador303DelPeriodo(companyId, periodo, opciones),
+    avisosAbonosTrasPresentar(companyId, periodo),
+    ventasEmitidasSinAsiento(companyId, { desde: periodo.fechaInicio, hasta: periodo.fechaFin }),
+  ]);
   if (avisos.length) r.borrador.advertencias.unshift(...avisos);
+  // El presentado es una foto congelada: sin el aviso.
+  if (!r.presentado && sinAsiento.total) {
+    r.borrador.advertencias.push(
+      `${sinAsiento.total} factura(s) de venta del periodo (${listaNumeros(sinAsiento)}) están en este 303 pero no tienen asiento: la cuenta 477 de la contabilidad no cuadrará con el IVA devengado hasta que las contabilices desde la ficha de cada factura.`,
+    );
+  }
   return r;
 }
 

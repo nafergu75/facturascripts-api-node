@@ -10,6 +10,7 @@ import { contextoFiscalEmpresa, sugerirOperacion } from '../services/fiscalidad-
 import { buscarOriginalesVenta, datosParaRectificarVenta, opcionesRectificativa } from '../services/rectificativasVenta.service';
 import type { IncomeInvoiceResp } from '../services/income-invoices.service';
 import { resumenCobrosClientes } from '../services/cobrosClientes.service';
+import { ventasEmitidasSinAsiento } from '../services/ventasSinAsiento.service';
 import { ejercicioOActual } from '../utils/anios';
 import { detalleFalloBD, motivoSinAsiento } from '../utils/errores-bd';
 import { dispararEnvioTrasEmitir } from '../services/verifactu/disparoEnvio';
@@ -41,6 +42,15 @@ const fechaQuery = (v: unknown, campo: string): string | undefined => {
   const t = textoQuery(v);
   if (t === undefined) return undefined;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) throw badRequest(`La fecha «${campo}» no es válida (AAAA-MM-DD).`, { campo });
+  return t;
+};
+/** Como fechaQuery, y ademas que exista (2026-13-01 o 2026-02-30 no). */
+const fechaRealQuery = (v: unknown, campo: string): string | undefined => {
+  const t = fechaQuery(v, campo);
+  const d = t === undefined ? null : new Date(`${t}T00:00:00Z`);
+  if (d && (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== t)) {
+    throw badRequest(`La fecha «${campo}» no es válida (AAAA-MM-DD).`, { campo });
+  }
   return t;
 };
 
@@ -392,5 +402,18 @@ export const incomeInvoicesController = {
   estadisticasCobros: asyncHandler(async (req, res) => {
     const anio = ejercicioOActual(req.query.anio, { campo: 'anio' });
     sendOk(res, await resumenCobrosClientes(req.companyId!, anio));
+  }),
+
+  /**
+   * GET /control/sin-asiento?anio=AAAA | ?desde=AAAA-MM-DD&hasta=AAAA-MM-DD
+   * Ventas emitidas sin asiento (CAL-02): cuentan en el IVA pero no en la
+   * contabilidad. Por defecto, el año (el actual si no se da).
+   */
+  sinAsiento: asyncHandler(async (req, res) => {
+    const anio = ejercicioOActual(req.query.anio, { campo: 'anio' });
+    const desde = fechaRealQuery(req.query.desde, 'desde') ?? `${anio}-01-01`;
+    const hasta = fechaRealQuery(req.query.hasta, 'hasta') ?? `${anio}-12-31`;
+    if (desde > hasta) throw badRequest('La fecha «desde» es posterior a «hasta».', { campo: 'desde' });
+    sendOk(res, await ventasEmitidasSinAsiento(req.companyId!, { desde, hasta }));
   }),
 };

@@ -39,6 +39,11 @@ jest.mock('../services/tax-documents.service', () => ({
   },
 }));
 jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn(async () => undefined) }));
+// Sin incomeInvoice en el prisma simulado: el aviso de ventas sin asiento (CAL-02) no tiene nada que contar.
+jest.mock('../services/ventasSinAsiento.service', () => ({
+  ...jest.requireActual('../services/ventasSinAsiento.service'),
+  ventasEmitidasSinAsiento: jest.fn(async () => ({ total: 0, importe: 0, facturas: [] })),
+}));
 jest.mock('../services/impuestosCalculo.service', () => {
   const real = jest.requireActual('../services/impuestosCalculo.service');
   return {
