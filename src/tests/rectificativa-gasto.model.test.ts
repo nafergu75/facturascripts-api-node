@@ -12,6 +12,8 @@ import {
   fechaIvaGasto,
   imputacionIva,
   limiteIncremento,
+  porcentajeDeducibleHeredado,
+  porcentajeDeducibleSustitucion,
   r2Gasto,
   r2GastoConSigno,
   repartir,
@@ -182,5 +184,28 @@ describe('textoRectifica', () => {
   });
   it('hay siete causas', () => {
     expect(CAUSAS_RECTIFICACION).toHaveLength(7);
+  });
+});
+
+describe('IVA deducible de las líneas de una rectificativa (FIS-04, T13)', () => {
+  const ls = (...pcts: Array<number | undefined>) => pcts.map((p) => (p === undefined ? {} : { porcentajeDeducible: p }));
+  const aviso = 'Comprueba el IVA deducible de las líneas: la factura que rectificas tiene líneas con distinto porcentaje.';
+
+  it('por diferencias: hereda el % si la original lo tiene igual en todas sus líneas', () => {
+    expect(porcentajeDeducibleHeredado(ls(50, 50))).toEqual({ pct: 50 });
+    expect(porcentajeDeducibleHeredado(ls(50, 100))).toEqual({ pct: 100, aviso });
+    expect(porcentajeDeducibleHeredado(ls(50, 100), 0)).toEqual({ pct: 0 });
+    expect(porcentajeDeducibleHeredado(ls(50), 100)).toEqual({ pct: 100 });
+    // Sin originales de la app (de fuera o rappel por periodo): 100, sin aviso. Filas antiguas sin el campo: 100.
+    expect(porcentajeDeducibleHeredado([])).toEqual({ pct: 100 });
+    expect(porcentajeDeducibleHeredado(ls(undefined, undefined))).toEqual({ pct: 100 });
+  });
+
+  it('por sustitución: el % común o null si hay % distintos', () => {
+    expect(porcentajeDeducibleSustitucion(ls(50, 50), ls(50))).toBe(50);
+    expect(porcentajeDeducibleSustitucion(ls(50), ls(undefined))).toBe(50);
+    expect(porcentajeDeducibleSustitucion(ls(undefined), ls(undefined))).toBe(100);
+    expect(porcentajeDeducibleSustitucion(ls(50, 100), ls(50))).toBeNull();
+    expect(porcentajeDeducibleSustitucion(ls(50), ls(100))).toBeNull();
   });
 });

@@ -192,6 +192,46 @@ export interface LineaRect {
   ivaFijado?: number;
 }
 
+// ---------------------------------------------------------------------------
+// IVA deducible de las lineas de una rectificativa (FIS-04)
+// ---------------------------------------------------------------------------
+
+/** Aviso cuando la factura rectificada tiene lineas con distinto IVA deducible. */
+export const AVISO_DEDUCIBLE_MIXTO = 'Comprueba el IVA deducible de las líneas: la factura que rectificas tiene líneas con distinto porcentaje.';
+
+/**
+ * IVA deducible de una linea de un abono o rectificativa por diferencias. Si la
+ * linea lo trae, ese. Si no y las facturas de la app que rectifica tienen todas
+ * sus lineas al mismo %, ese (un 100 % en el abono de una linea al 50 %
+ * restaria de mas IVA deducido). Si no hay originales de la app, 100; si sus
+ * lineas tienen % distintos, 100 con un aviso para que se revise.
+ */
+export function porcentajeDeducibleHeredado(
+  lineasOriginales: Array<{ porcentajeDeducible?: number | null }>,
+  pctLinea?: number,
+): { pct: number; aviso?: string } {
+  if (pctLinea !== undefined) return { pct: pctLinea };
+  const distintos = new Set(lineasOriginales.map((l) => l.porcentajeDeducible ?? 100));
+  if (distintos.size === 1) return { pct: [...distintos][0] };
+  return distintos.size > 1 ? { pct: 100, aviso: AVISO_DEDUCIBLE_MIXTO } : { pct: 100 };
+}
+
+/**
+ * IVA deducible comun de una rectificativa por sustitucion: el de todas las
+ * lineas de la original (sin el, 100) y de la corregida (sin el, el de la
+ * original). null si hay % distintos: la diferencia mezclaria porcentajes sin
+ * forma de repartirla (400).
+ */
+export function porcentajeDeducibleSustitucion(
+  original: Array<{ porcentajeDeducible?: number | null }>,
+  corregida: Array<{ porcentajeDeducible?: number | null }>,
+): number | null {
+  const deLaOriginal = new Set(original.map((l) => l.porcentajeDeducible ?? 100));
+  if (deLaOriginal.size > 1) return null;
+  const pct = [...deLaOriginal][0] ?? 100;
+  return corregida.every((l) => (l.porcentajeDeducible ?? pct) === pct) ? pct : null;
+}
+
 /** Base y cuota de una linea con el redondeo del alta. */
 function importesLinea(l: LineaRect): { base: number; cuota: number } {
   const pvp = r2GastoConSigno(l.cantidad * l.precioUnitario);

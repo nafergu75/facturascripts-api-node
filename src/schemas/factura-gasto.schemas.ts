@@ -17,6 +17,7 @@ import {
   TIPOS_RECTIFICATIVA,
   esCausa,
   lineasDiferencia,
+  porcentajeDeducibleSustitucion,
   r2GastoConSigno,
   sentido,
   type Causa,
@@ -55,7 +56,23 @@ const LineaSchema = z.object({
   tipoRetencion: numero('la retención').int('La retención tiene que ser un porcentaje entero.').min(0, 'La retención no puede ser negativa.').max(50, 'La retención no puede pasar del 50 %.').default(0),
   /** Cuenta de gasto de la linea (avanzado). */
   cuenta: z.string().regex(/^6\d{2,9}$/, 'La cuenta de gasto tiene que ser del grupo 6.').optional(),
+  /**
+   * % del IVA de la linea que se deduce (FIS-04: 100 por defecto; 50 turismos, 0 no
+   * deducible). Sin default a proposito: sin el, una rectificativa hereda el de la
+   * original (rectificativasGasto.service); el servicio lo resuelve a numero.
+   */
+  porcentajeDeducible: numero('el IVA deducible')
+    .int('El IVA deducible tiene que ser un porcentaje entero.')
+    .min(0, 'El IVA deducible va de 0 a 100 %.')
+    .max(100, 'El IVA deducible va de 0 a 100 %.')
+    .optional(),
 });
+
+/** Aviso cuando una empresa no establecida en Espana manda un IVA deducible distinto del 100 % (FIS-04). */
+export const AVISO_DEDUCIBLE_NO_ESTABLECIDA = 'La empresa no está establecida en España: el IVA deducible no se aplica.';
+
+/** Rectificativa por sustitucion con porcentajes de IVA deducible distintos (FIS-04). */
+export const TEXTO_SUSTITUCION_DEDUCIBLE = 'Por sustitución, todas las líneas tienen que tener el mismo IVA deducible que la original.';
 
 const ProveedorSchema = z
   .object(
@@ -276,6 +293,11 @@ export function validarFacturaGasto(
         `lineas.${i}.${d.lineas[i].tipoIva !== 0 ? 'tipoIva' : 'tipoRetencion'}`,
       );
     }
+    // FIS-04: sin IVA español no hay IVA que deducir; se guarda el 100 % y se avisa.
+    if (d.lineas.some((l) => l.porcentajeDeducible !== undefined && l.porcentajeDeducible !== 100)) {
+      d.lineas = d.lineas.map((l) => ({ ...l, porcentajeDeducible: 100 }));
+      d.avisos = [...(d.avisos ?? []), AVISO_DEDUCIBLE_NO_ESTABLECIDA];
+    }
   }
   // Inversion del sujeto pasivo: la autoliquida una empresa española y el proveedor no cobra IVA.
   if (typeof d.tipoIvaIsp === 'number') {
@@ -374,8 +396,11 @@ function validarBloqueRectificativa(d: FacturaGastoBody): void {
       throw error('En una rectificativa por sustitución, las dos facturas van con sus importes en positivo.', 'rectificativa.corregida');
     }
     if (!o.id) {
+      // FIS-04: la diferencia hereda el IVA deducible comun de las dos facturas (sin el, 100).
+      const pct = porcentajeDeducibleSustitucion(r.importesOriginales!.lineas, r.corregida!.lineas);
+      if (pct === null) throw error(TEXTO_SUSTITUCION_DEDUCIBLE, 'lineas');
       const dif = lineasDiferencia(r.importesOriginales!.lineas, r.corregida!.lineas);
-      d.lineas = dif.lineas.map((l) => ({ ...l, descuentoPorcentaje: 0, tipoRetencion: l.tipoRetencion ?? 0 }));
+      d.lineas = dif.lineas.map((l) => ({ ...l, descuentoPorcentaje: 0, tipoRetencion: l.tipoRetencion ?? 0, porcentajeDeducible: pct }));
       if (dif.avisos.length) d.avisos = [...(d.avisos ?? []), ...dif.avisos];
     }
   }

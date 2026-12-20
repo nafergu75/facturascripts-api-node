@@ -300,3 +300,55 @@ describe('abonos y rectificativas de proveedor (bloque rectificativa)', () => {
     expect(d.lineas).toEqual([expect.objectContaining({ cantidad: 1, precioUnitario: 0, tipoIva: 21, ivaFijado: 0.01 })]);
   });
 });
+
+describe('IVA deducible por línea (FIS-04, T12)', () => {
+  const conPct = (pct: unknown) => {
+    const c = valida() as ReturnType<typeof valida> & { lineas: Array<Record<string, unknown>> };
+    c.lineas[0].porcentajeDeducible = pct;
+    return c;
+  };
+
+  it('50 se acepta; sin el campo, válido y sin valor (undefined)', () => {
+    expect(validarFacturaGasto(conPct(50)).lineas[0].porcentajeDeducible).toBe(50);
+    expect(validarFacturaGasto(valida()).lineas[0].porcentajeDeducible).toBeUndefined();
+  });
+
+  it('101 y 12,5: 400 en lineas.0.porcentajeDeducible', () => {
+    expect(error(conPct(101))).toEqual({ status: 400, message: 'El IVA deducible va de 0 a 100 %.', campo: 'lineas.0.porcentajeDeducible' });
+    expect(error(conPct(-1))).toMatchObject({ message: 'El IVA deducible va de 0 a 100 %.' });
+    expect(error(conPct(12.5))).toEqual({ status: 400, message: 'El IVA deducible tiene que ser un porcentaje entero.', campo: 'lineas.0.porcentajeDeducible' });
+  });
+
+  it('empresa no establecida en España: se guarda el 100 % y se avisa (C7)', () => {
+    const c = conPct(50);
+    c.tipoGasto = 'COMPRA';
+    c.lineas[0].tipoIva = 0;
+    c.lineas[0].tipoRetencion = 0;
+    const d = validarFacturaGasto(c, { empresaEspanola: false });
+    expect(d.lineas[0].porcentajeDeducible).toBe(100);
+    expect(d.avisos).toEqual(['La empresa no está establecida en España: el IVA deducible no se aplica.']);
+  });
+
+  it('sustitución con la original de fuera: la diferencia hereda el % común; con % distintos, 400', () => {
+    const sust = (orig: Record<string, unknown>[], corr: Record<string, unknown>[]) => ({
+      proveedor: { id: 'sup_1' },
+      numeroFacturaProveedor: 'R-2027/004',
+      fechaEmision: '2027-02-10',
+      tipoGasto: 'COMPRA',
+      rectificativa: {
+        tipo: 'S',
+        causa: 'ANULACION_PRECIO',
+        originales: [{ numero: 'F-1', fecha: '2027-01-10' }],
+        importesOriginales: { lineas: orig },
+        corregida: { lineas: corr },
+      },
+    });
+    const l = (precio: number, pct?: number) => ({ descripcion: 'x', cantidad: 1, precioUnitario: precio, tipoIva: 21, ...(pct !== undefined ? { porcentajeDeducible: pct } : {}) });
+    expect(validarFacturaGasto(sust([l(100, 50)], [l(80, 50)])).lineas.map((x) => x.porcentajeDeducible)).toEqual([50]);
+    expect(validarFacturaGasto(sust([l(100, 50)], [l(80)])).lineas.map((x) => x.porcentajeDeducible)).toEqual([50]);
+    expect(validarFacturaGasto(sust([l(100)], [l(80)])).lineas.map((x) => x.porcentajeDeducible)).toEqual([100]);
+    const mezcla = { status: 400, message: 'Por sustitución, todas las líneas tienen que tener el mismo IVA deducible que la original.', campo: 'lineas' };
+    expect(error(sust([l(100, 50), l(10, 100)], [l(80, 50)]))).toEqual(mezcla);
+    expect(error(sust([l(100, 50)], [l(80, 100)]))).toEqual(mezcla);
+  });
+});

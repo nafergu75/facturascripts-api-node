@@ -11,6 +11,7 @@
 import { badRequest } from '../utils/http-errors';
 import { prisma } from '../config/database';
 import { esTipoOperacion, REGLA_OPERACION } from '../domain/tipo-operacion.model';
+import { notaLibroRecibidas, parteNoDeducibleCentimos } from '../domain/iva-deducible.model';
 
 /** Casillas de informacion adicional del 303 que salen del libro de emitidas. */
 export interface InformativasLibro303 {
@@ -137,6 +138,8 @@ export class TaxDocumentsService {
     totalCuotas: number;
     /** IVA autoliquidado de las compras del trimestre (adquisiciones intracomunitarias e inversion del sujeto pasivo): no va en las filas. */
     autoliquidado: number;
+    /** IVA no deducible que llevan las cuotas de las filas (FIS-04): no esta en la 472 ni en el 303. */
+    noDeducible: number;
     nota: string | null;
   }> {
     const match = period.match(/^Q(\d)-(\d{4})$/);
@@ -160,10 +163,13 @@ export class TaxDocumentsService {
 
     // Solo los apuntes de asientos en firme (POSTED): un borrador del lector
     // o un asiento anulado no cuentan. Sin ninguno, el libro esta vacio. Asi
-    // el libro cuadra con la 472 y con el 303, salvo el IVA autoliquidado de
-    // las adquisiciones intracomunitarias: el asiento lo lleva a la 472 y a la
-    // 477 y el 303 a [10]/[11] y [36]/[37], pero las filas del libro van con su
-    // tipo (0 %). Ese total se da aparte (autoliquidado y nota).
+    // el libro cuadra con la 472 y con el 303, salvo:
+    // - el IVA autoliquidado de las adquisiciones intracomunitarias: el asiento
+    //   lo lleva a la 472 y a la 477 y el 303 a [10]/[11] y [36]/[37], pero las
+    //   filas del libro van con su tipo (0 %). Ese total se da aparte (autoliquidado);
+    // - el IVA no deducible (FIS-04): las filas llevan la cuota entera de la
+    //   factura (art. 64 RIVA) y la 472 y el 303, solo la parte deducible. Se da
+    //   aparte (noDeducible) y, del autoliquidado, la parte no deducible va en la nota.
     const posted = await prisma.journalEntry.findMany({ where: { companyId, estado: 'POSTED' }, select: { id: true } });
     const facturas = posted.length
       ? await prisma.vATBook.findMany({
@@ -185,15 +191,29 @@ export class TaxDocumentsService {
           select: { debe: true, haber: true },
         })
       : [];
-    const autoliquidado = lineas477.reduce((a, l) => a + Math.round(Number(l.haber) * 100) - Math.round(Number(l.debe) * 100), 0) / 100;
-    const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+    const autoliquidadoC = lineas477.reduce((a, l) => a + Math.round(Number(l.haber) * 100) - Math.round(Number(l.debe) * 100), 0);
+    const autoliquidado = autoliquidadoC / 100;
+    // FIS-04: lo autoliquidado que llego a la 472 (la parte deducible) y el IVA no deducible de las filas.
+    const lineas472Auto = autoliquidadoC
+      ? await prisma.journalEntryLine.findMany({
+          where: {
+            companyId,
+            accountCode: { startsWith: '472' },
+            accountName: { startsWith: 'IVA soportado autoliquidado' },
+            entry: { estado: 'POSTED', origen: 'FACTURA_GASTO', fecha: { gte: startDate, lt: finExclusivo } },
+          },
+          select: { debe: true, haber: true },
+        })
+      : [];
+    const noDeducibleAutoliquidadoC = autoliquidadoC - lineas472Auto.reduce((a, l) => a + Math.round(Number(l.debe) * 100) - Math.round(Number(l.haber) * 100), 0);
+    const noDeducibleC = await this.ivaNoDeducibleDeAsientos(companyId, [...new Set(facturas.map((f) => f.asientoId).filter((x): x is string => !!x))]);
+    const noDeducible = noDeducibleC / 100;
 
     return {
       periodo: period,
       autoliquidado,
-      nota: autoliquidado
-        ? `Las cuotas no incluyen ${eur(autoliquidado)} de IVA autoliquidado (adquisiciones intracomunitarias e inversión del sujeto pasivo): está en la 472 (y en la 477) y en el 303.`
-        : null,
+      noDeducible,
+      nota: notaLibroRecibidas({ autoliquidado, noDeducible, noDeducibleAutoliquidado: noDeducibleAutoliquidadoC / 100 }),
       facturas: facturas.map((f) => ({
         fecha: f.fechaFactura,
         // El numero que puso el proveedor; el de registro (G-12) aparte.
@@ -209,6 +229,23 @@ export class TaxDocumentsService {
       totalBases,
       totalCuotas,
     };
+  }
+
+  /**
+   * IVA no deducible (en centimos) de la cuota de las facturas de gasto de unos
+   * asientos (FIS-04): de cada linea con un % deducible menor de 100, la cuota
+   * menos su parte deducible (el mismo calculo que el asiento).
+   */
+  private async ivaNoDeducibleDeAsientos(companyId: string, asientoIds: string[]): Promise<number> {
+    if (!asientoIds.length) return 0;
+    const asientos = await prisma.journalEntry.findMany({ where: { companyId, id: { in: asientoIds }, invoiceType: 'GASTO' }, select: { invoiceId: true } });
+    const ids = [...new Set(asientos.map((a) => a.invoiceId).filter((x): x is string => !!x))];
+    if (!ids.length) return 0;
+    const lineas = await prisma.expenseInvoiceLine.findMany({
+      where: { invoiceId: { in: ids }, porcentajeDeducible: { lt: 100 } },
+      select: { ivaImporte: true, porcentajeDeducible: true },
+    });
+    return lineas.reduce((a, l) => a + parteNoDeducibleCentimos(Math.round(Number(l.ivaImporte) * 100), l.porcentajeDeducible), 0);
   }
 
   /**

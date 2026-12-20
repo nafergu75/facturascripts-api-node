@@ -20,13 +20,15 @@ import {
   imputacionIva,
   limiteIncremento,
   lineasDiferencia,
+  porcentajeDeducibleHeredado,
+  porcentajeDeducibleSustitucion,
   repartir,
   textoRectifica,
   type Causa,
   type LineaRect,
   type TipoRectificativa,
 } from '../domain/rectificativa-gasto.model';
-import { comprobarImportesRectificativa, totalesLineas, totalesRectificativa, type FacturaGastoBody } from '../schemas/factura-gasto.schemas';
+import { comprobarImportesRectificativa, TEXTO_SUSTITUCION_DEDUCIBLE, totalesLineas, totalesRectificativa, type FacturaGastoBody } from '../schemas/factura-gasto.schemas';
 import { aplicadoPorFactura } from './cobrosPagos.service';
 import { numeroComparable, pendientePorPartida } from './arranque/partidas.service';
 
@@ -189,9 +191,12 @@ export async function prepararRectificativa(
         tipoRetencion: l.tipoRetencion,
         cuenta: cuenta(l.accountCode),
       }));
+      // FIS-04: la diferencia hereda el IVA deducible comun de la original y la corregida.
+      const pct = porcentajeDeducibleSustitucion(primera.lineas, r.corregida.lineas);
+      if (pct === null) throw badRequest(TEXTO_SUSTITUCION_DEDUCIBLE, { campo: 'lineas' });
       const corregidas = r.corregida.lineas.map((l) => ({ ...l, cuenta: cuenta(l.cuenta ?? null) }));
       const dif = lineasDiferencia(originalLineas, corregidas);
-      v.lineas = dif.lineas.map((l) => ({ ...l, descuentoPorcentaje: 0, tipoRetencion: l.tipoRetencion ?? 0 }));
+      v.lineas = dif.lineas.map((l) => ({ ...l, descuentoPorcentaje: 0, tipoRetencion: l.tipoRetencion ?? 0, porcentajeDeducible: pct }));
       avisos.push(...dif.avisos);
       comprobarImportesRectificativa(v);
     } else {
@@ -201,6 +206,19 @@ export async function prepararRectificativa(
       original: { lineas: originalLineas, totales: totalesLineas(originalLineas) },
       corregida: { lineas: r.corregida.lineas, totales: totalesLineas(r.corregida.lineas) },
     } as unknown as Prisma.InputJsonValue;
+  }
+
+  // FIS-04: por diferencias, las lineas sin IVA deducible heredan el de las originales
+  // de la app si es el mismo en todas sus lineas; si no, 100 (con aviso si son distintos).
+  if (r.tipo !== 'S') {
+    const lineasOriginales = originalesApp.flatMap((f) => f.lineas);
+    let avisoDeducible: string | undefined;
+    v.lineas = v.lineas.map((l) => {
+      const h = porcentajeDeducibleHeredado(lineasOriginales, l.porcentajeDeducible);
+      avisoDeducible ??= h.aviso;
+      return { ...l, porcentajeDeducible: h.pct };
+    });
+    if (avisoDeducible) avisos.push(avisoDeducible);
   }
 
   // Retenciones admitidas por el tipo de gasto heredado.
@@ -695,6 +713,7 @@ export async function datosParaRectificar(companyId: string, id: string) {
         tipoRetencion: l.tipoRetencion,
         baseLine: l.baseLine,
         ivaImporte: l.ivaImporte,
+        porcentajeDeducible: l.porcentajeDeducible,
         cuenta,
         cuentaPropuesta: Object.fromEntries(causas.map((c) => [c, cuentaPropuesta(c, cuenta, false)])),
         cuentaPropuestaConPeriodo: cuentaPropuesta('DESCUENTO', cuenta, true),

@@ -41,10 +41,9 @@ export interface FacturaFiscal {
   /** Pais del tercero (ISO-2). */
   paisTercero?: string;
   /**
-   * Deducibilidad del gasto (solo compras). Por defecto true; si es false, su
-   * IVA NO entra en el bloque deducible del 303 (estilo Quipu "IVA no
-   * deducible"). TODO: alimentar desde una categoria de gasto por factura
-   * (hoy no hay fuente en FS; se respeta si viene informado).
+   * Marca antigua de deducibilidad POR FACTURA (solo compras). Por defecto
+   * true; false equivale a un 0 % deducible en todas sus lineas (ver
+   * `porcentajeDeducible` de la linea y domain/iva-deducible.model.ts).
    */
   deducible?: boolean;
   /** Categoria del ingreso/gasto (informativa, para deducibilidad futura). */
@@ -88,8 +87,10 @@ export interface FacturaFiscal {
    * que en el 303 va en las casillas de bienes de inversion.
    * `tipoAutoliquidacion`: adquisicion intracomunitaria, tipo de
    * ExpenseInvoice.tipoIvaIntra (FIS-06); la linea sigue al 0 % y sin cuota.
+   * `porcentajeDeducible`: % del IVA de la linea que se deduce (FIS-04; sin el,
+   * 100). El 303 y el 390 solo deducen esa parte (parteDeducibleCentimos).
    */
-  lineas: Array<{ tipoIva: number; base: number; cuota: number; conRetencion?: boolean; inversion?: boolean; tipoAutoliquidacion?: number }>;
+  lineas: Array<{ tipoIva: number; base: number; cuota: number; conRetencion?: boolean; inversion?: boolean; tipoAutoliquidacion?: number; porcentajeDeducible?: number }>;
 }
 
 /** Desglose de base y cuota para un tipo de IVA. */

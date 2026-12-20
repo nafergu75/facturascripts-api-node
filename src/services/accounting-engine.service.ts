@@ -444,7 +444,16 @@ export async function contabilizarFacturaGasto(
      * 472 al debe y la 477 al haber por la cuota (PGC): asi el mayor de las dos
      * cuadra con los modelos. No cambia lo que se debe al proveedor.
      */
-    autoliquidacion?: DesgloseIva[];
+    autoliquidacion?: Array<DesgloseIva & { cuotaDeducible?: number }>;
+    /**
+     * Parte NO deducible de la cuota soportada de la factura, por tipo (FIS-04:
+     * lineas con un % deducible menor de 100). Va como mas gasto (en
+     * `gastoPorCuenta`, NRV 12.ª PGC) y no a la 472. En la autoliquidacion, la
+     * parte no deducible es `cuota - cuotaDeducible` de cada tipo: a la 477 va
+     * entera y a la 472 solo `cuotaDeducible`. Sin estos campos, el asiento de
+     * siempre. El libro de IVA no cambia (cuota entera).
+     */
+    ivaNoDeducible?: Array<{ tipoIva: number; cuota: number }>;
     /**
      * Abono o rectificativa: lo que rectifica («F-2026/118», «las compras del
      * 01/01/2027 al 31/03/2027»). Cambia la descripcion del asiento.
@@ -526,13 +535,23 @@ export async function contabilizarFacturaGasto(
   // negativo (abonos y rectificativas que bajan): asi vale para una factura, un
   // abono, un cargo o una rectificativa mixta, y el asiento siempre cuadra.
 
-  // Gasto (DEBE): una linea por cuenta. Si el reparto no cuadra con la base, todo a la del tipo.
+  // IVA no deducible (FIS-04), en centimos: el de la cuota de la factura por tipo y el
+  // de la autoliquidacion (una empresa sin IVA español no autoliquida nada).
+  const autoliquidacion = sinLibroIva ? [] : (invoiceData.autoliquidacion ?? []);
+  const noDedPorTipo = new Map<number, number>();
+  for (const n of invoiceData.ivaNoDeducible ?? []) noDedPorTipo.set(n.tipoIva, (noDedPorTipo.get(n.tipoIva) ?? 0) + aCentimos(n.cuota));
+  const noDedCuota = [...noDedPorTipo.values()].reduce((a, x) => a + x, 0);
+  const noDedAuto = autoliquidacion.reduce((a, x) => a + aCentimos(x.cuota) - aCentimos(x.cuotaDeducible ?? x.cuota), 0);
+  const gastoTotal = (aCentimos(invoiceData.baseTotal) + noDedCuota + noDedAuto) / 100;
+
+  // Gasto (DEBE): una linea por cuenta, con la parte no deducible del IVA de sus lineas.
+  // Si el reparto no cuadra con la base (y ese IVA), todo a la del tipo.
   const porCuenta = invoiceData.gastoPorCuenta?.filter((g) => aCentimos(g.base) !== 0) ?? [];
-  const repartoCuadra = porCuenta.reduce((a, g) => a + aCentimos(g.base), 0) === aCentimos(invoiceData.baseTotal);
+  const repartoCuadra = porCuenta.reduce((a, g) => a + aCentimos(g.base), 0) === aCentimos(gastoTotal);
   if (repartoCuadra) {
     for (const g of porCuenta) apunteConSigno(g.cuenta, g.nombre ?? 'Gastos', 'DEBE', g.base);
   } else {
-    apunteConSigno(regla.gasto, 'Gastos', 'DEBE', invoiceData.baseTotal);
+    apunteConSigno(regla.gasto, 'Gastos', 'DEBE', gastoTotal);
   }
 
   // IVA soportado (DEBE): una linea por tipo con cuota. Si el desglose no cuadra
@@ -540,16 +559,19 @@ export async function contabilizarFacturaGasto(
   const apuntesIva = apuntesLibroIva(invoiceData);
   const conCuota = apuntesIva.filter((a) => aCentimos(a.cuota) !== 0);
   const ivaCuadra = conCuota.reduce((a, x) => a + aCentimos(x.cuota), 0) === aCentimos(invoiceData.ivaTotal);
+  // FIS-04: a la 472 solo la parte deducible (la no deducible ya va al gasto).
   if (ivaCuadra) {
-    for (const a of conCuota) apunteConSigno(regla.ivaSoportado!, `IVA soportado ${a.tipoIva} %`, 'DEBE', a.cuota);
+    for (const a of conCuota) {
+      apunteConSigno(regla.ivaSoportado!, `IVA soportado ${a.tipoIva} %`, 'DEBE', (aCentimos(a.cuota) - (noDedPorTipo.get(a.tipoIva) ?? 0)) / 100);
+    }
   } else {
-    apunteConSigno(regla.ivaSoportado!, 'IVA soportado', 'DEBE', invoiceData.ivaTotal);
+    apunteConSigno(regla.ivaSoportado!, 'IVA soportado', 'DEBE', (aCentimos(invoiceData.ivaTotal) - noDedCuota) / 100);
   }
 
-  // IVA autoliquidado (adquisicion intracomunitaria o inversion del sujeto pasivo): soportado y repercutido
-  // por la misma cuota. Una empresa sin IVA español no autoliquida nada.
-  for (const a of sinLibroIva ? [] : (invoiceData.autoliquidacion ?? [])) {
-    apunteConSigno(regla.ivaSoportado!, `IVA soportado autoliquidado ${a.tipoIva} %`, 'DEBE', a.cuota);
+  // IVA autoliquidado (adquisicion intracomunitaria o inversion del sujeto pasivo): repercutido
+  // por toda la cuota (el devengo es total) y soportado por la parte deducible (FIS-04).
+  for (const a of autoliquidacion) {
+    apunteConSigno(regla.ivaSoportado!, `IVA soportado autoliquidado ${a.tipoIva} %`, 'DEBE', a.cuotaDeducible ?? a.cuota);
     apunteConSigno('477', `IVA repercutido autoliquidado ${a.tipoIva} %`, 'HABER', a.cuota);
   }
 

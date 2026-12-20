@@ -28,8 +28,10 @@ import {
   esEmpresaEspanolaFiscal,
   MENSAJE_SIN_MODELOS,
   obtenerFacturasFiscales,
+  soloParteDeducibleAutoliquidada,
   tipoAutoliquidado,
 } from './impuestosCalculo.service';
+import { parteDeducibleCentimos, porcentajeDeducibleDe } from '../domain/iva-deducible.model';
 import { calcularEstadosFinancieros } from './impuestoSociedadesCalculo.service';
 import { listarCuentasBancarias } from './bancos.service';
 import { periodoFiscal } from './nominas/fiscal';
@@ -219,21 +221,26 @@ export function entrada390Desde(
   const todasCompras = delAno.filter((f) => f.tipo === 'compra');
   const comprasRectificativas = todasCompras.filter((f) => f.rectificativa);
   const compras = todasCompras.filter((f) => !f.rectificativa);
-  const deducibles = compras.filter((f) => f.deducible !== false);
+  // FIS-04: solo la parte deducible de cada linea (las intracomunitarias, con la cuota autoliquidada ya escalada).
+  const deducibles = soloParteDeducibleAutoliquidada(compras);
   const cuotaCompra = (f: FacturaFiscal, l: FacturaFiscal['lineas'][number]) => (f.operacion === 'intracomunitaria' ? cuotaAutoliquidadaCentimos(l) : aCentimos(l.cuota));
   const modVentas = totalLineas(ventasRectificativas, (_f, l) => aCentimos(l.cuota));
   // Con las de inversion del sujeto pasivo (su cuota ya es la autoliquidada), como [14]/[15] del 303.
   const modIntra = totalLineas(comprasRectificativas.filter((f) => f.operacion === 'intracomunitaria' || f.isp), cuotaCompra);
   const modificaciones = { base: (aCentimos(modVentas.base) + aCentimos(modIntra.base)) / 100, cuota: (aCentimos(modVentas.cuota) + aCentimos(modIntra.cuota)) / 100 };
   const modificacionesConcurso = totalLineas(ventasConcurso, (_f, l) => aCentimos(l.cuota));
-  const rectificacionDeducciones = totalLineas(comprasRectificativas.filter((f) => f.deducible !== false), cuotaCompra);
+  const rectificacionDeducciones = totalLineas(soloParteDeducibleAutoliquidada(comprasRectificativas), cuotaCompra);
   // Autoliquidadas: todas al devengado (también las de IVA no deducible, como en
   // el 303 [10]/[11]); al deducible, solo las deducibles.
   const intraTodas = compras.filter((f) => f.operacion === 'intracomunitaria');
   const ispTodas = compras.filter((f) => f.isp);
   const intra = deducibles.filter((f) => f.operacion === 'intracomunitaria');
   const esServicio = (f: FacturaFiscal) => !!f.tipoGasto && f.tipoGasto !== 'COMPRA';
-  const noDeducible = compras.filter((f) => f.deducible === false).reduce((a, f) => a + f.lineas.reduce((x, l) => x + aCentimos(l.base), 0), 0);
+  // [232]: la base que no se deduce (la de las lineas menos su parte deducible; con deducible:false, toda).
+  const noDeducible = compras.reduce(
+    (a, f) => a + f.lineas.reduce((x, l) => x + aCentimos(l.base) - parteDeducibleCentimos(aCentimos(l.base), porcentajeDeducibleDe(f, l)), 0),
+    0,
+  );
   const periodos = resultados303?.periodos ?? ['1T', '2T', '3T', '4T'];
   const resultados = resultados303?.resultados ?? periodos.map((p) => agregar303(facturas, periodoFiscal(ejercicio, p)).resultado);
   const advertencias = [...(datos.advertencias ?? []), ...(resultados303?.avisos ?? [])];

@@ -22,7 +22,8 @@ import {
 import { esFechaReal, TEXTO_ISP_LINEAS_AL_0, validarFacturaGasto, type FacturaGastoBody } from '../schemas/factura-gasto.schemas';
 import { fechaIvaGasto, r2GastoConSigno } from '../domain/rectificativa-gasto.model';
 import { contabilizarFacturaGasto, desgloseIvaPorTipo } from './accounting-engine.service';
-import { autoliquidacionPorTipo, clasificarCompra, INICIO_COMPRAS_ISO2 } from './impuestosCalculo.service';
+import { autoliquidacionPorTipo, clasificarCompra, cuotaAutoliquidadaCentimos, INICIO_COMPRAS_ISO2, tipoAutoliquidado } from './impuestosCalculo.service';
+import { parteDeducibleCentimos, parteNoDeducibleCentimos, PORCENTAJE_DEDUCIBLE_DEFECTO } from '../domain/iva-deducible.model';
 import {
   bloquearFacturasGasto,
   columnasRectificativa,
@@ -82,6 +83,8 @@ export interface CrearLineaGastoDTO {
   tipoIva?: number; // 0, 4, 10, 21
   descuentoPorcentaje?: number;
   tipoRetencion?: number; // IRPF: 0, 7, 15, 19
+  /** % del IVA de la linea que se deduce (FIS-04, 0-100). Sin el, 100. */
+  porcentajeDeducible?: number;
   /**
    * Cuota fijada (interno, nunca llega del cliente): las lineas de diferencia
    * de una rectificativa por sustitucion llevan la cuota calculada por tipo con
@@ -145,6 +148,8 @@ export interface ExpenseInvoiceResp {
     ivaImporte: number;
     tipoRetencion: number;
     retencionImporte: number;
+    /** % del IVA de la linea que se deduce (FIS-04); 100 = todo. */
+    porcentajeDeducible: number;
   }>;
 }
 
@@ -431,6 +436,8 @@ interface LineaGuardada {
   tipoRetencion: number;
   retencionImporte: number;
   accountCode: string | null;
+  /** % del IVA de la linea que se deduce (FIS-04). Sin el (filas anteriores), 100. */
+  porcentajeDeducible?: number;
 }
 /** Lo que el asiento necesita de una factura guardada. */
 interface FacturaConLineas {
@@ -876,6 +883,7 @@ function lineasParaGuardar(v: FacturaGastoBody) {
     tipoRetencion: l.tipoRetencion ?? 0,
     retencionImporte: l.retencionImporte,
     accountCode: v.lineas[i].cuenta ?? v.cuentaGasto ?? null,
+    porcentajeDeducible: v.lineas[i].porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
   }));
   return { ...calculo, lineas, cabecera: cabeceraTipos(lineas) };
 }
@@ -940,19 +948,40 @@ async function comprobarRectificar303(
  * fecha contable), al tipo de la linea, al de la factura (tipoIvaIntra) o al 21 %;
  * inversion del sujeto pasivo, al tipo marcado. Nada en las demas.
  */
-function autoliquidacionGasto(f: FacturaConLineas, s: { nifCif: string; pais?: string | null }): { autoliquidacion?: ReturnType<typeof autoliquidacionPorTipo> } {
+function autoliquidacionGasto(
+  f: FacturaConLineas,
+  s: { nifCif: string; pais?: string | null },
+  cuentaDe: (l: LineaGuardada) => string,
+): { autoliquidacion?: Array<ReturnType<typeof autoliquidacionPorTipo>[number] & { cuotaDeducible?: number }>; noDeduciblePorCuenta: Map<string, number> } {
+  const noDeduciblePorCuenta = new Map<string, number>();
   const intra = clasificarCompra(fechaContableGasto(f), s.pais, s.nifCif) === 'intracomunitaria';
   const tipoIsp = !intra && f.tipoIvaIsp ? f.tipoIvaIsp : null;
-  if (!intra && !tipoIsp) return {};
+  if (!intra && !tipoIsp) return { noDeduciblePorCuenta };
+  const lineas = f.lineas.map((l) => ({
+    tipoIva: tipoIsp ?? l.tipoIva,
+    baseLine: Number(l.baseLine),
+    ivaImporte: Number(l.ivaImporte),
+    tipoAutoliquidacion: intra ? (f.tipoIvaIntra ?? null) : null,
+  }));
+  // FIS-04: la parte deducible de la cuota autoliquidada de cada linea (las mismas
+  // lineas y la misma cuota que autoliquidacionPorTipo) y la no deducible, a su cuenta.
+  const deduciblePorTipo = new Map<number, number>();
+  f.lineas.forEach((g, i) => {
+    const l = lineas[i];
+    if (aCentimos(l.ivaImporte) !== 0 || aCentimos(l.baseLine) === 0) return;
+    const autoC = cuotaAutoliquidadaCentimos({ tipoIva: l.tipoIva, base: l.baseLine, cuota: 0, tipoAutoliquidacion: l.tipoAutoliquidacion });
+    const pct = g.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO;
+    const tipo = tipoAutoliquidado(l);
+    deduciblePorTipo.set(tipo, (deduciblePorTipo.get(tipo) ?? 0) + parteDeducibleCentimos(autoC, pct));
+    const nd = parteNoDeducibleCentimos(autoC, pct);
+    if (nd !== 0) noDeduciblePorCuenta.set(cuentaDe(g), (noDeduciblePorCuenta.get(cuentaDe(g)) ?? 0) + nd);
+  });
   return {
-    autoliquidacion: autoliquidacionPorTipo(
-      f.lineas.map((l) => ({
-        tipoIva: tipoIsp ?? l.tipoIva,
-        baseLine: Number(l.baseLine),
-        ivaImporte: Number(l.ivaImporte),
-        tipoAutoliquidacion: intra ? (f.tipoIvaIntra ?? null) : null,
-      })),
-    ),
+    autoliquidacion: autoliquidacionPorTipo(lineas).map((a) => {
+      const ded = deduciblePorTipo.get(a.tipoIva) ?? aCentimos(a.cuota);
+      return ded !== aCentimos(a.cuota) ? { ...a, cuotaDeducible: ded / 100 } : a;
+    }),
+    noDeduciblePorCuenta,
   };
 }
 
@@ -974,11 +1003,20 @@ export function datosContablesGasto(
   } & DatosRectificativaAsiento,
 ): Parameters<typeof contabilizarFacturaGasto>[2] {
   const tipo: TipoGasto = esTipoGasto(f.tipoGasto) ? f.tipoGasto : 'COMPRA';
+  const cuentaDe = (l: LineaGuardada) => l.accountCode ?? TIPO_GASTO_INFO[tipo].cuenta;
   const porCuenta = new Map<string, number>();
+  // FIS-04: la parte no deducible de la cuota de cada linea es mas gasto en su cuenta (NRV 12.ª PGC) y no va a la 472.
+  const noDeduciblePorTipo = new Map<number, number>();
   for (const l of f.lineas) {
-    const c = l.accountCode ?? TIPO_GASTO_INFO[tipo].cuenta;
-    porCuenta.set(c, (porCuenta.get(c) ?? 0) + aCentimos(Number(l.baseLine)));
+    const c = cuentaDe(l);
+    const nd = parteNoDeducibleCentimos(aCentimos(Number(l.ivaImporte)), l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO);
+    porCuenta.set(c, (porCuenta.get(c) ?? 0) + aCentimos(Number(l.baseLine)) + nd);
+    if (nd !== 0) noDeduciblePorTipo.set(l.tipoIva, (noDeduciblePorTipo.get(l.tipoIva) ?? 0) + nd);
   }
+  // Autoliquidacion (misma clasificacion que el 303 en su fecha contable): el IVA
+  // que autoliquida la empresa va a la 472 (la parte deducible) y a la 477 (entero).
+  const { autoliquidacion, noDeduciblePorCuenta } = autoliquidacionGasto(f, s, cuentaDe);
+  for (const [c, nd] of noDeduciblePorCuenta) porCuenta.set(c, (porCuenta.get(c) ?? 0) + nd);
   return {
     baseTotal: Number(f.baseTotal),
     ivaTotal: Number(f.ivaTotal),
@@ -1004,10 +1042,10 @@ export function datosContablesGasto(
       tipoRetencion: f.tipoRetencion,
       lineas: f.lineas.map((l) => ({ tipoRetencion: l.tipoRetencion, baseLine: Number(l.baseLine), retencionImporte: Number(l.retencionImporte) })),
     }),
-    // Autoliquidacion (misma clasificacion que el 303 en su fecha contable): el IVA
-    // que autoliquida la empresa va a la 472 y a la 477. Adquisicion intracomunitaria,
-    // al tipo de la factura (tipoIvaIntra) o al 21 %; inversion del sujeto pasivo, al tipo marcado.
-    ...autoliquidacionGasto(f, s),
+    // Adquisicion intracomunitaria, al tipo de la factura (tipoIvaIntra) o al 21 %;
+    // inversion del sujeto pasivo, al tipo marcado.
+    ...(autoliquidacion ? { autoliquidacion } : {}),
+    ...(noDeduciblePorTipo.size ? { ivaNoDeducible: [...noDeduciblePorTipo].map(([tipoIva, c]) => ({ tipoIva, cuota: c / 100 })) } : {}),
     estadoAsiento: extra.estadoAsiento,
     ...(extra.rectifica !== undefined ? { rectifica: extra.rectifica } : {}),
     ...(extra.fechaLibroIva ? { fechaLibroIva: extra.fechaLibroIva } : {}),
@@ -1416,6 +1454,7 @@ async function crearGastoSinAsiento(dto: CrearFacturaGastoDTO): Promise<ExpenseI
             ivaImporte: l.ivaImporte,
             tipoRetencion: l.tipoRetencion ?? 0,
             retencionImporte: l.retencionImporte,
+            porcentajeDeducible: l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
           })),
         },
       },
@@ -1454,6 +1493,7 @@ async function crearGastoSinAsiento(dto: CrearFacturaGastoDTO): Promise<ExpenseI
         ivaImporte: l.ivaImporte,
         tipoRetencion: l.tipoRetencion,
         retencionImporte: l.retencionImporte,
+        porcentajeDeducible: l.porcentajeDeducible,
       })),
     };
 }
@@ -1858,6 +1898,7 @@ const lineaResp = (l: LineaGuardada) => ({
   tipoRetencion: l.tipoRetencion,
   retencionImporte: l.retencionImporte,
   accountCode: l.accountCode ?? null,
+  porcentajeDeducible: l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
 });
 
 /** Ficha completa (GastoDetalle) con lo pagado, el asiento y lo que se puede hacer con ella. */
