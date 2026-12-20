@@ -59,6 +59,8 @@ export interface PlanRectificativa {
   /** Subcuenta del proveedor del asiento vigente de la primera original (40x/41x). */
   cuentaAcreedor: string | null;
   clave349: string | null;
+  /** Inversion del sujeto pasivo: la de la primera original de la app; con original de fuera o rappel por periodo, la del cuerpo. */
+  tipoIvaIsp: number | null;
   inmuebleArrendadoId: string | null;
   fechaImputacionIva: string | null;
   rectificaDesde: string | null;
@@ -308,6 +310,7 @@ export async function prepararRectificativa(
     tipoGasto,
     cuentaAcreedor,
     clave349: primera?.clave349 ?? null,
+    tipoIvaIsp: primera ? (primera.tipoIvaIsp ?? null) : (v.tipoIvaIsp ?? null),
     inmuebleArrendadoId: primera?.inmuebleArrendadoId ?? null,
     fechaImputacionIva: imp.fecha !== fechaContable ? imp.fecha : null,
     rectificaDesde: r.periodo?.desde ?? null,

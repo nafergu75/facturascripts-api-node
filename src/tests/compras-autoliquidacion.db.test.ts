@@ -12,7 +12,7 @@ import { prisma } from '../config/database';
 import { proveedoresService } from '../services/proveedores.service';
 import { anularGasto, editarGasto, registrarGasto } from '../services/expense-invoices.service';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
-import { calcularModelo303 } from '../services/impuestosCalculo.service';
+import { calcularModelo303, calcularModelo347 } from '../services/impuestosCalculo.service';
 import { taxDocumentsService } from '../services/tax-documents.service';
 import { periodoFiscal } from '../services/nominas/fiscal';
 import { aCentimos } from '../utils/money';
@@ -97,7 +97,7 @@ describe('asiento de una adquisición intracomunitaria', () => {
     // El libro de recibidas lleva la fila al 0 % y da aparte el IVA autoliquidado (el que falta para cuadrar con la 472).
     const libro = await taxDocumentsService.obtenerLibroIVARecibidas(E, 'Q1-2027');
     expect(libro).toMatchObject({ totalCuotas: 0, autoliquidado: 231.01 });
-    expect(libro.nota).toBe('Las cuotas no incluyen 231,01 € de IVA autoliquidado de adquisiciones intracomunitarias: está en la 472 (y en la 477) y en el 303.');
+    expect(libro.nota).toBe('Las cuotas no incluyen 231,01 € de IVA autoliquidado (adquisiciones intracomunitarias e inversión del sujeto pasivo): está en la 472 (y en la 477) y en el 303.');
   });
 
   it('una compra nacional no lleva autoliquidación', async () => {
@@ -135,5 +135,158 @@ describe('asiento de una adquisición intracomunitaria', () => {
     expect(m.casillasOficiales?.['41']).toBe(-63);
     expect(await saldo(E, '477', '2027-10-01', '2027-12-31')).toBe(63);
     expect(await saldo(E, '472', '2027-10-01', '2027-12-31')).toBe(-63);
+  });
+});
+
+/**
+ * FIS-02 / MC-04: compra con inversion del sujeto pasivo (art. 84.Uno.2.o LIVA).
+ * El proveedor no cobra IVA (lineas al 0 %) y la empresa lo autoliquida al tipo
+ * marcado: 472 al debe y 477 al haber, [12]/[13] y [28]/[29] del 303.
+ */
+describe('asiento de una compra con inversión del sujeto pasivo', () => {
+  let E: string;
+  let usa: string;
+  let nacional: string;
+  let italiano: string;
+  let alemanAntiguo: string;
+  const servicio = (supplierId: string, numero: string, fecha: string, lineas: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => ({
+    ...compra(supplierId, numero, fecha, lineas),
+    tipoGasto: 'SERVICIO_PROFESIONAL',
+    ...extra,
+  });
+  const linea = (precio: number, tipoIva = 0) => ({ descripcion: 'Licencia de software', cantidad: 1, precioUnitario: precio, tipoIva });
+
+  beforeAll(async () => {
+    E = await empresa('isp');
+    usa = (await proveedoresService.create(E, { nombreFiscal: 'Acme Inc', nifCif: '123456789', pais: 'US' })).id;
+    nacional = (await proveedoresService.create(E, { nombreFiscal: 'Reformas Turia SL', nifCif: cif() })).id;
+    italiano = (await proveedoresService.create(E, { nombreFiscal: 'Rossi SpA', nifCif: 'IT12345678901', pais: 'IT' })).id;
+    alemanAntiguo = (await proveedoresService.create(E, { nombreFiscal: 'Müller GmbH', nifCif: 'DE123456789', pais: 'DE' })).id;
+  });
+
+  it('servicio de fuera de la UE al 21 %: 472 y 477 por la cuota, [12]/[13] y [28]/[29], y la ficha la devuelve', async () => {
+    const r = await registrarGasto(E, servicio(usa, 'US-001', '2027-02-10', [linea(1000)], { tipoIvaIsp: 21 }), { contabilizar: 'POSTED' });
+    expect(r.factura.tipoIvaIsp).toBe(21);
+    expect(await lados(r.asientoId)).toEqual({ '623': [1000, 0], '472': [210, 0], '477': [0, 210], '410': [0, 1000] });
+    const m = await calcularModelo303(E, periodoFiscal(2027, '1T'));
+    expect(m.casillasOficiales).toMatchObject({ '12': 1000, '13': 210, '28': 1000, '29': 210, '27': 210, '45': 210, '46': 0 });
+    expect((m.advertencias ?? []).some((a) => a.includes('fuera de la UE'))).toBe(false);
+    expect(await saldo(E, '472', '2027-01-01', '2027-03-31')).toBe(210);
+    expect(await saldo(E, '477', '2027-01-01', '2027-03-31')).toBe(-210);
+    const libro = await taxDocumentsService.obtenerLibroIVARecibidas(E, 'Q1-2027');
+    expect(libro).toMatchObject({ totalCuotas: 0, autoliquidado: 210 });
+  });
+
+  it('la cuota se redondea por línea, igual en el asiento y en el 303', async () => {
+    const r = await registrarGasto(E, servicio(usa, 'US-002', '2027-04-10', [linea(1000), linea(100.05)], { tipoIvaIsp: 21 }), { contabilizar: 'POSTED' });
+    expect(await lados(r.asientoId)).toMatchObject({ '472': [231.01, 0], '477': [0, 231.01] });
+    const m = await calcularModelo303(E, periodoFiscal(2027, '2T'));
+    expect(m.casillasOficiales).toMatchObject({ '12': 1100.05, '13': 231.01 });
+  });
+
+  it('inversión del sujeto pasivo nacional al 10 %; el 347 la separa y sin cuota', async () => {
+    const r = await registrarGasto(E, { ...compra(nacional, 'N-ISP', '2027-07-10', [linea(2000)]), tipoIvaIsp: 10 }, { contabilizar: 'POSTED' });
+    expect(await lados(r.asientoId)).toEqual({ '600': [2000, 0], '472': [200, 0], '477': [0, 200], '400': [0, 2000] });
+    const m = await calcularModelo303(E, periodoFiscal(2027, '3T'));
+    expect(m.casillasOficiales).toMatchObject({ '12': 2000, '13': 200, '28': 2000, '29': 200 });
+    await registrarGasto(E, { ...compra(nacional, 'N-ISP-2', '2027-08-10', [linea(5000)]), tipoIvaIsp: 21 }, { contabilizar: 'POSTED' });
+    const m347 = await calcularModelo347(E, 2027);
+    const reg = m347.operaciones.filter((o) => o.tipo === 'proveedor' && o.inversionSujetoPasivo);
+    expect(reg).toHaveLength(1);
+    expect(reg[0].baseAnual).toBe(7000);
+  });
+
+  it('rechazos: proveedor de la UE (también con la clasificación de 2026) y líneas con IVA', async () => {
+    const campo = async (p: Promise<unknown>) => {
+      const e = (await p.then(() => null, (x: unknown) => x)) as { statusCode?: number; details?: { campo?: string } } | null;
+      expect(e?.statusCode).toBe(400);
+      return e?.details?.campo;
+    };
+    expect(await campo(registrarGasto(E, servicio(italiano, 'IT-ISP', '2027-03-10', [linea(100)], { tipoIvaIsp: 21 }), { contabilizar: 'POSTED' }))).toBe('tipoIvaIsp');
+    expect(await campo(registrarGasto(E, servicio(alemanAntiguo, 'DE-ISP', '2026-12-10', [linea(100)], { tipoIvaIsp: 21 }), { contabilizar: 'POSTED' }))).toBe('tipoIvaIsp');
+    expect(await campo(registrarGasto(E, { ...compra(nacional, 'N-MAL', '2027-03-10', [linea(100, 21)]), tipoIvaIsp: 21 }, { contabilizar: 'POSTED' }))).toBe('lineas.0.tipoIva');
+  });
+});
+
+describe('compra de fuera de la UE sin inversión del sujeto pasivo', () => {
+  it('nada cambia en el asiento y el 303 avisa', async () => {
+    const E = await empresa('sin-isp');
+    const usa = (await proveedoresService.create(E, { nombreFiscal: 'Acme Inc', nifCif: '123456789', pais: 'US' })).id;
+    const r = await registrarGasto(
+      E,
+      { ...compra(usa, 'US-100', '2027-02-10', [{ descripcion: 'Licencia', cantidad: 1, precioUnitario: 1000, tipoIva: 0 }]), tipoGasto: 'SERVICIO_PROFESIONAL' },
+      { contabilizar: 'POSTED' },
+    );
+    expect(r.factura.tipoIvaIsp).toBeNull();
+    expect(await lados(r.asientoId)).toEqual({ '623': [1000, 0], '410': [0, 1000] });
+    const m = await calcularModelo303(E, periodoFiscal(2027, '1T'));
+    expect(m.casillasOficiales?.['12'] ?? 0).toBe(0);
+    expect(m.casillasOficiales?.['13'] ?? 0).toBe(0);
+    expect(m.advertencias).toEqual(expect.arrayContaining([expect.stringMatching(/fuera de la UE sin IVA en la factura \(base 1\.000,00 €\).*inversión del sujeto pasivo/)]));
+  });
+});
+
+describe('corregir, anular y abonar una compra con inversión del sujeto pasivo', () => {
+  let E: string;
+  let usa: string;
+  const servicio = (numero: string, fecha: string, precio: number, extra: Record<string, unknown> = {}) => ({
+    ...compra(usa, numero, fecha, [{ descripcion: 'Publicidad', cantidad: 1, precioUnitario: precio, tipoIva: 0 }]),
+    tipoGasto: 'SERVICIO_PROFESIONAL',
+    ...extra,
+  });
+  const vigente = async (facturaId: string) => (await prisma.journalEntry.findFirstOrThrow({ where: { companyId: E, invoiceId: facturaId, estado: 'POSTED' } })).id;
+
+  beforeAll(async () => {
+    E = await empresa('isp-cambios');
+    usa = (await proveedoresService.create(E, { nombreFiscal: 'Acme Inc', nifCif: '123456789', pais: 'US' })).id;
+  });
+
+  it('corregir: con la marca, sin el campo (se conserva) y con null (se quita)', async () => {
+    const r = await registrarGasto(E, servicio('US-500', '2027-05-10', 500, { tipoIvaIsp: 21 }), { contabilizar: 'POSTED' });
+    await editarGasto(E, r.factura.id, servicio('US-500', '2027-05-10', 800, { tipoIvaIsp: 21 }));
+    expect(await lados(await vigente(r.factura.id))).toEqual({ '623': [800, 0], '472': [168, 0], '477': [0, 168], '410': [0, 800] });
+    const sinCampo = await editarGasto(E, r.factura.id, servicio('US-500', '2027-05-10', 800, { observaciones: 'Campaña de mayo' }));
+    expect(sinCampo.tipoIvaIsp).toBe(21);
+    expect(await lados(await vigente(r.factura.id))).toMatchObject({ '472': [168, 0], '477': [0, 168] });
+    const quitada = await editarGasto(E, r.factura.id, servicio('US-500', '2027-05-10', 800, { tipoIvaIsp: null }));
+    expect(quitada.tipoIvaIsp).toBeNull();
+    expect(await lados(await vigente(r.factura.id))).toEqual({ '623': [800, 0], '410': [0, 800] });
+  });
+
+  it('anular con el 303 presentado: el contraasiento devuelve la 472 y la 477, en [14]/[15] y [40]/[41]', async () => {
+    const r = await registrarGasto(E, servicio('US-300', '2027-10-05', 300, { tipoIvaIsp: 21 }), { contabilizar: 'POSTED' });
+    await prisma.modeloImpuesto.create({ data: { companyId: E, codigo: '303', ejercicio: 2027, periodo: '4T', estado: 'presentado' } });
+    const a = await anularGasto(E, r.factura.id, { motivo: 'Servicio no prestado', fecha: '2028-01-10' });
+    expect(a.contraasiento).toBe(true);
+    expect(await lados(a.asientoAnulacionId!)).toEqual({ '623': [0, 300], '472': [0, 63], '477': [63, 0], '410': [300, 0] });
+    const m = await calcularModelo303(E, periodoFiscal(2028, '1T'));
+    expect(m.casillasOficiales).toMatchObject({ '14': -300, '15': -63, '40': -300, '41': -63 });
+  });
+
+  it('el abono hereda la marca de la original; sobre una original sin marca no la toma del cuerpo', async () => {
+    const o = await registrarGasto(E, servicio('US-1000', '2027-02-10', 1000, { tipoIvaIsp: 21 }), { contabilizar: 'POSTED' });
+    const ab = await registrarGasto(
+      E,
+      servicio('US-1000-A', '2027-03-15', -200, { rectificativa: { tipo: 'I', causa: 'DEVOLUCION', motivo: 'Licencias devueltas', originales: [{ id: o.factura.id }] } }),
+      { contabilizar: 'POSTED' },
+    );
+    expect(ab.factura.tipoIvaIsp).toBe(21);
+    expect(await lados(ab.asientoId)).toEqual({ '623': [0, 200], '472': [0, 42], '477': [42, 0], '410': [200, 0] });
+    const m = await calcularModelo303(E, periodoFiscal(2027, '1T'));
+    expect(m.casillasOficiales).toMatchObject({ '14': -200, '15': -42, '40': -200, '41': -42 });
+
+    const sinMarca = await registrarGasto(E, servicio('US-2000', '2027-03-01', 400), { contabilizar: 'POSTED' });
+    const ab2 = await registrarGasto(
+      E,
+      servicio('US-2000-A', '2027-03-20', -100, {
+        tipoIvaIsp: 21,
+        rectificativa: { tipo: 'I', causa: 'DEVOLUCION', motivo: 'Licencias devueltas', originales: [{ id: sinMarca.factura.id }] },
+      }),
+      { contabilizar: 'POSTED' },
+    );
+    expect(ab2.factura.tipoIvaIsp).toBeNull();
+    const l2 = await lados(ab2.asientoId);
+    expect(l2['472']).toBeUndefined();
+    expect(l2['477']).toBeUndefined();
   });
 });

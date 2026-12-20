@@ -82,6 +82,11 @@ export interface Entrada390 {
    * con las demas en [14]/[15]; aqui, aparte. Suman en [33]/[34].
    */
   modificacionesConcurso?: { base: number; cuota: number };
+  /**
+   * IVA devengado por inversión del sujeto pasivo [27]/[28]: todas las compras
+   * con la marca, también las no deducibles ([12]/[13] del 303).
+   */
+  inversionSujetoPasivo?: { base: number; cuota: number };
   /** Rectificación de deducciones [639]/[62] (con signo): las compras deducibles anuladas, [40]/[41] del 303. */
   rectificacionDeducciones?: { base: number; cuota: number };
   /** IVA deducible de las compras interiores corrientes, por tipo. */
@@ -286,6 +291,9 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
   const rg = porTipos(p2, e.devengado, DEVENGADO, 'IVA devengado', errores);
   const ib = porTipos(p2, e.adquisicionesIntraBienes, INTRA_BIENES_DEV, 'Adquisiciones intracomunitarias de bienes', errores);
   const is = porTipos(p2, e.adquisicionesIntraServicios, INTRA_SERV_DEV, 'Adquisiciones intracomunitarias de servicios', errores);
+  // [27]/[28]: IVA devengado por inversión del sujeto pasivo.
+  const isp = { base: cent(e.inversionSujetoPasivo?.base ?? 0), cuota: cent(e.inversionSujetoPasivo?.cuota ?? 0) };
+  if (isp.base !== 0 || isp.cuota !== 0) p2.importe('27', eur(isp.base)).importe('28', eur(isp.cuota));
   // [29]/[30]: modificación de bases y cuotas (campos N, con signo).
   const mod = { base: cent(e.modificaciones?.base ?? 0), cuota: cent(e.modificaciones?.cuota ?? 0) };
   if (mod.base !== 0 || mod.cuota !== 0) p2.importe('29', eur(mod.base)).importe('30', eur(mod.cuota));
@@ -293,8 +301,8 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
   const conc = { base: cent(e.modificacionesConcurso?.base ?? 0), cuota: cent(e.modificacionesConcurso?.cuota ?? 0) };
   if (conc.base !== 0 || conc.cuota !== 0) p2.importe('31', eur(conc.base)).importe('32', eur(conc.cuota));
   // El diseño no trae la formula del total: [33]/[34] suman todas las bases y cuotas de la pagina, tambien [31]/[32].
-  const base33 = rg.base + ib.base + is.base + mod.base + conc.base;
-  const cuota34 = rg.cuota + ib.cuota + is.cuota + mod.cuota + conc.cuota;
+  const base33 = rg.base + ib.base + is.base + isp.base + mod.base + conc.base;
+  const cuota34 = rg.cuota + ib.cuota + is.cuota + isp.cuota + mod.cuota + conc.cuota;
   p2.importe('33', eur(base33)).importe('34', eur(cuota34));
 
   // --- Página 02B00: recargo de equivalencia (no aplica) y [47] ---

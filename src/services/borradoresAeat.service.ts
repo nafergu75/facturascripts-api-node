@@ -20,6 +20,7 @@ import {
   agregar390,
   agruparPorTipoIva,
   avisoIntraSinCuota,
+  avisoFueraUeSinCuota,
   cuotaAutoliquidadaCentimos,
   devengaIva,
   exigirModelosAeat,
@@ -220,13 +221,15 @@ export function entrada390Desde(
   const deducibles = compras.filter((f) => f.deducible !== false);
   const cuotaCompra = (f: FacturaFiscal, l: FacturaFiscal['lineas'][number]) => (f.operacion === 'intracomunitaria' ? cuotaAutoliquidadaCentimos(l) : aCentimos(l.cuota));
   const modVentas = totalLineas(ventasRectificativas, (_f, l) => aCentimos(l.cuota));
-  const modIntra = totalLineas(comprasRectificativas.filter((f) => f.operacion === 'intracomunitaria'), cuotaCompra);
+  // Con las de inversion del sujeto pasivo (su cuota ya es la autoliquidada), como [14]/[15] del 303.
+  const modIntra = totalLineas(comprasRectificativas.filter((f) => f.operacion === 'intracomunitaria' || f.isp), cuotaCompra);
   const modificaciones = { base: (aCentimos(modVentas.base) + aCentimos(modIntra.base)) / 100, cuota: (aCentimos(modVentas.cuota) + aCentimos(modIntra.cuota)) / 100 };
   const modificacionesConcurso = totalLineas(ventasConcurso, (_f, l) => aCentimos(l.cuota));
   const rectificacionDeducciones = totalLineas(comprasRectificativas.filter((f) => f.deducible !== false), cuotaCompra);
   // Autoliquidadas: todas al devengado (también las de IVA no deducible, como en
   // el 303 [10]/[11]); al deducible, solo las deducibles.
   const intraTodas = compras.filter((f) => f.operacion === 'intracomunitaria');
+  const ispTodas = compras.filter((f) => f.isp);
   const intra = deducibles.filter((f) => f.operacion === 'intracomunitaria');
   const esServicio = (f: FacturaFiscal) => !!f.tipoGasto && f.tipoGasto !== 'COMPRA';
   const noDeducible = compras.filter((f) => f.deducible === false).reduce((a, f) => a + f.lineas.reduce((x, l) => x + aCentimos(l.base), 0), 0);
@@ -240,11 +243,15 @@ export function entrada390Desde(
     .reduce((a, l) => a + aCentimos(l.base), 0);
   if (intraSinCuota !== 0) advertencias.push(avisoIntraSinCuota(intraSinCuota));
   const importaciones = deducibles
-    .filter((f) => f.operacion === 'exportacion')
+    .filter((f) => f.operacion === 'exportacion' && !f.isp)
     .map((f) => ({ ...f, lineas: f.lineas.filter((l) => aCentimos(l.cuota) !== 0) }));
-  if (compras.some((f) => f.operacion === 'exportacion' && f.lineas.every((l) => aCentimos(l.cuota) === 0))) {
-    advertencias.push('Hay compras a proveedores de fuera de la UE sin IVA en la factura: el IVA de la importación (DUA) solo entra si lo registras como gasto con su cuota.');
-  }
+  // Mismo aviso que el 303: compras de fuera de la UE sin cuota ni inversion del sujeto pasivo.
+  const fueraUeSinCuota = compras
+    .filter((f) => f.operacion === 'exportacion' && !f.isp)
+    .flatMap((f) => f.lineas)
+    .filter((l) => aCentimos(l.cuota) === 0)
+    .reduce((a, l) => a + aCentimos(l.base), 0);
+  if (fueraUeSinCuota > 0) advertencias.push(avisoFueraUeSinCuota(fueraUeSinCuota));
   return {
     entrada: {
       ejercicio,
@@ -253,11 +260,14 @@ export function entrada390Desde(
       ...(aCentimos(modificaciones.base) !== 0 || aCentimos(modificaciones.cuota) !== 0 ? { modificaciones } : {}),
       ...(aCentimos(modificacionesConcurso.base) !== 0 || aCentimos(modificacionesConcurso.cuota) !== 0 ? { modificacionesConcurso } : {}),
       ...(aCentimos(rectificacionDeducciones.base) !== 0 || aCentimos(rectificacionDeducciones.cuota) !== 0 ? { rectificacionDeducciones } : {}),
+      // [27]/[28]: todas las compras con inversion del sujeto pasivo (tambien las no deducibles), como [12]/[13] del 303.
+      ...(ispTodas.length ? { inversionSujetoPasivo: totalLineas(ispTodas, (_f, l) => aCentimos(l.cuota)) } : {}),
       adquisicionesIntraBienes: autoliquidadas(intraTodas.filter((f) => !esServicio(f))),
       adquisicionesIntraServicios: autoliquidadas(intraTodas.filter(esServicio)),
       deducibleIntraBienes: autoliquidadas(intra.filter((f) => !esServicio(f))),
       deducibleIntraServicios: autoliquidadas(intra.filter(esServicio)),
-      deducibleInterior: porTipo(deducibles.filter((f) => f.operacion === 'interior')),
+      // Inversion del sujeto pasivo: su IVA se deduce como el interior ([190]/[191], [603]-[606]), tambien la de fuera de la UE.
+      deducibleInterior: porTipo(deducibles.filter((f) => f.operacion === 'interior' || f.isp)),
       importaciones: porTipo(importaciones),
       baseNoDeducible: noDeducible / 100,
       volumen: datos.volumen ?? {

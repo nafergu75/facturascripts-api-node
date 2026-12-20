@@ -70,8 +70,9 @@ export interface FacturaFiscal {
   concurso?: boolean;
   /**
    * Compra con inversion del sujeto pasivo (la cuota la declara la empresa):
-   * autodevengo en [12]/[13] y deduccion en [28]/[29] o [30]/[31]. Hoy las
-   * compras no llevan esta marca: queda listo para cuando la tengan.
+   * autodevengo en [12]/[13] y deduccion en [28]/[29] o [30]/[31]. La pone
+   * ExpenseInvoice.tipoIvaIsp; sus lineas llegan con ese tipo y la cuota
+   * autoliquidada (la factura no la trae).
    */
   isp?: boolean;
   /**

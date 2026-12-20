@@ -125,6 +125,7 @@ MARCAS=(
   'pruebaConexionOk'
   'pruebaConexionTipo'
   'pruebaConexionMensaje'
+  'tipoIvaIsp'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {

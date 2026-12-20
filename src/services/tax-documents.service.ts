@@ -135,7 +135,7 @@ export class TaxDocumentsService {
     facturas: any[];
     totalBases: number;
     totalCuotas: number;
-    /** IVA autoliquidado de las compras del trimestre (adquisiciones intracomunitarias): no va en las filas. */
+    /** IVA autoliquidado de las compras del trimestre (adquisiciones intracomunitarias e inversion del sujeto pasivo): no va en las filas. */
     autoliquidado: number;
     nota: string | null;
   }> {
@@ -192,7 +192,7 @@ export class TaxDocumentsService {
       periodo: period,
       autoliquidado,
       nota: autoliquidado
-        ? `Las cuotas no incluyen ${eur(autoliquidado)} de IVA autoliquidado de adquisiciones intracomunitarias: está en la 472 (y en la 477) y en el 303.`
+        ? `Las cuotas no incluyen ${eur(autoliquidado)} de IVA autoliquidado (adquisiciones intracomunitarias e inversión del sujeto pasivo): está en la 472 (y en la 477) y en el 303.`
         : null,
       facturas: facturas.map((f) => ({
         fecha: f.fechaFactura,

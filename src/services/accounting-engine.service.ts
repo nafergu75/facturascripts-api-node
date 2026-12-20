@@ -439,7 +439,8 @@ export async function contabilizarFacturaGasto(
     sinLibroIva?: boolean;
     /**
      * IVA que autoliquida la empresa, por tipo (adquisicion intracomunitaria:
-     * el mismo que el 303 lleva a [10]/[11] y deduce en [36]/[37]). Va con la
+     * el mismo que el 303 lleva a [10]/[11] y deduce en [36]/[37]; inversion
+     * del sujeto pasivo: [12]/[13] y [28]/[29] o [30]/[31]). Va con la
      * 472 al debe y la 477 al haber por la cuota (PGC): asi el mayor de las dos
      * cuadra con los modelos. No cambia lo que se debe al proveedor.
      */
@@ -545,7 +546,7 @@ export async function contabilizarFacturaGasto(
     apunteConSigno(regla.ivaSoportado!, 'IVA soportado', 'DEBE', invoiceData.ivaTotal);
   }
 
-  // IVA autoliquidado (adquisicion intracomunitaria): soportado y repercutido
+  // IVA autoliquidado (adquisicion intracomunitaria o inversion del sujeto pasivo): soportado y repercutido
   // por la misma cuota. Una empresa sin IVA español no autoliquida nada.
   for (const a of sinLibroIva ? [] : (invoiceData.autoliquidacion ?? [])) {
     apunteConSigno(regla.ivaSoportado!, `IVA soportado autoliquidado ${a.tipoIva} %`, 'DEBE', a.cuota);

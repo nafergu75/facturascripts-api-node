@@ -265,6 +265,26 @@ describe('Fichero del 303 contra el diseño oficial 2026', () => {
     expect(campo(p3, 425, 1)).toBe(' '); // resultado cero, pero con actividad
   });
 
+  it('FIS-02: servicio de fuera de la UE sin IVA ni marca: fuera de las casillas y con aviso; con la marca, [12]/[13] y [28]/[29]', () => {
+    const sinMarca = generar([compra(1000, 0, { operacion: 'exportacion', cifnif: 'US1' })], P2T);
+    expect(leer({ '01': sinMarca.p1 }, '12')).toBe(0);
+    expect(sinMarca.datos.advertencias?.some((a) => a.includes('fuera de la UE sin IVA en la factura (base 1.000,00 €)'))).toBe(true);
+
+    const conMarca = generar([compra(1000, 21, { operacion: 'exportacion', isp: true })], P2T);
+    const l = (c: string) => leer({ '01': conMarca.p1 }, c);
+    expect([l('12'), l('13'), l('28'), l('29'), l('32'), l('33')]).toEqual([1000, 210, 1000, 210, 0, 0]);
+    expect(conMarca.datos.advertencias ?? []).toEqual([]);
+
+    // El caso del informe: el servicio de fuera de la UE y una obra nacional con ISP.
+    const ambos = generar([compra(1000, 21, { operacion: 'exportacion', isp: true }), compra(5000, 21, { isp: true })], P2T);
+    const a = (c: string) => leer({ '01': ambos.p1 }, c);
+    expect([a('12'), a('13'), a('28'), a('29'), a('46')]).toEqual([6000, 1260, 6000, 1260, 0]);
+
+    // Una anulación (rectificativa) sola de fuera de la UE no avisa.
+    const anulacion = generar([compra(-1000, 0, { operacion: 'exportacion', rectificativa: true })], P2T);
+    expect((anulacion.datos.advertencias ?? []).some((x) => x.includes('fuera de la UE'))).toBe(false);
+  });
+
   it('a compensar: [110] pendiente, [78] aplicado hasta dejar el resultado en cero y [87] lo que queda', () => {
     const { p1, p3 } = generar([venta(1000, 21)], P2T, { aCompensar: 300 });
     const l = (c: string) => leer({ '01': p1, '03': p3 }, c);

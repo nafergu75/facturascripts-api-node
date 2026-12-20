@@ -19,10 +19,10 @@ import {
   tipoRetencionLibro,
   type TipoGasto,
 } from '../domain/factura-gasto.model';
-import { esFechaReal, validarFacturaGasto, type FacturaGastoBody } from '../schemas/factura-gasto.schemas';
+import { esFechaReal, TEXTO_ISP_LINEAS_AL_0, validarFacturaGasto, type FacturaGastoBody } from '../schemas/factura-gasto.schemas';
 import { fechaIvaGasto, r2GastoConSigno } from '../domain/rectificativa-gasto.model';
 import { contabilizarFacturaGasto, desgloseIvaPorTipo } from './accounting-engine.service';
-import { autoliquidacionPorTipo, clasificarCompra } from './impuestosCalculo.service';
+import { autoliquidacionPorTipo, clasificarCompra, INICIO_COMPRAS_ISO2 } from './impuestosCalculo.service';
 import {
   bloquearFacturasGasto,
   columnasRectificativa,
@@ -151,6 +151,8 @@ export interface ExpenseInvoiceResp {
 /** Ficha completa de una factura de gasto (GET /:id y respuesta de alta, edicion y estado). */
 export interface GastoDetalle extends ExpenseInvoiceResp {
   numeroFacturaProveedor: string | null;
+  /** Inversion del sujeto pasivo: tipo autoliquidado (4, 10 o 21); null = sin ella. */
+  tipoIvaIsp: number | null;
   fechaRegistro: string | null;
   estadoTexto: string;
   estadoPagoTexto: string;
@@ -443,6 +445,8 @@ interface FacturaConLineas {
   totalFactura: number;
   /** Solo para el libro de IVA de una compra intracomunitaria con el IVA en un periodo de la gestoria. */
   esRectificativa?: boolean;
+  /** Inversion del sujeto pasivo: tipo autoliquidado (4, 10 o 21); null o sin el, ninguna. */
+  tipoIvaIsp?: number | null;
   fechaImputacionIva?: string | null;
   lineas: LineaGuardada[];
 }
@@ -724,6 +728,31 @@ async function comprobarPartidaGestoria(companyId: string, supplierId: string, n
 }
 
 /**
+ * Inversion del sujeto pasivo (art. 84.Uno.2.o LIVA) con el valor que se va a
+ * guardar (el del cuerpo, el conservado al corregir o el heredado de la
+ * original): un proveedor de otro pais de la UE ya se autoliquida como
+ * adquisicion intracomunitaria, y las lineas van al 0 %. null no comprueba nada.
+ */
+export function comprobarIsp(
+  tipoIvaIsp: number | null,
+  q: { lineas: Array<{ tipoIva: number }>; fechaContable: string; pais: string | null; nif: string | null; empresaEspanola?: boolean },
+): void {
+  if (tipoIvaIsp === null) return;
+  if (q.empresaEspanola === false) {
+    throw badRequest('La empresa no está establecida en España: no autoliquida IVA español. Quita la inversión del sujeto pasivo.', { campo: 'tipoIvaIsp' });
+  }
+  // Las dos clasificaciones (la de antes de 2027 usa la tabla ISO-3): un proveedor de la UE nunca lleva ISP.
+  if (clasificarCompra(q.fechaContable, q.pais, q.nif) === 'intracomunitaria' || clasificarCompra(INICIO_COMPRAS_ISO2, q.pais, q.nif) === 'intracomunitaria') {
+    throw badRequest(
+      'Las compras a proveedores de otros países de la UE ya se autoliquidan como adquisición intracomunitaria ([10]/[11]): quita la inversión del sujeto pasivo.',
+      { campo: 'tipoIvaIsp' },
+    );
+  }
+  const i = q.lineas.findIndex((l) => l.tipoIva !== 0);
+  if (i >= 0) throw badRequest(TEXTO_ISP_LINEAS_AL_0, { campo: `lineas.${i}.tipoIva` });
+}
+
+/**
  * Compra intracomunitaria con la factura de un periodo cuyo 303 presenta la
  * gestoria y registrada ya en un periodo de la app (por ejemplo, del 20-12-2026
  * y recibida en enero de 2027). Su IVA se devenga en la fecha de la factura,
@@ -880,6 +909,19 @@ async function comprobarRectificar303(
 }
 
 /**
+ * IVA que autoliquida la empresa en una compra, para el asiento (472 al debe y
+ * 477 al haber): adquisicion intracomunitaria (clasificada como en el 303, en su
+ * fecha contable), al tipo de la linea o al 21 %; inversion del sujeto pasivo, al
+ * tipo marcado. Nada en las demas.
+ */
+function autoliquidacionGasto(f: FacturaConLineas, s: { nifCif: string; pais?: string | null }): { autoliquidacion?: ReturnType<typeof autoliquidacionPorTipo> } {
+  const intra = clasificarCompra(fechaContableGasto(f), s.pais, s.nifCif) === 'intracomunitaria';
+  const tipoIsp = !intra && f.tipoIvaIsp ? f.tipoIvaIsp : null;
+  if (!intra && !tipoIsp) return {};
+  return { autoliquidacion: autoliquidacionPorTipo(f.lineas.map((l) => ({ tipoIva: tipoIsp ?? l.tipoIva, baseLine: Number(l.baseLine), ivaImporte: Number(l.ivaImporte) }))) };
+}
+
+/**
  * Datos del motor contable a partir de la factura guardada y su proveedor: la
  * fecha de registro, la cuenta de cada linea y la base de las lineas con
  * retencion. Lo usan el alta, la edicion y el boton Contabilizar.
@@ -927,11 +969,10 @@ export function datosContablesGasto(
       tipoRetencion: f.tipoRetencion,
       lineas: f.lineas.map((l) => ({ tipoRetencion: l.tipoRetencion, baseLine: Number(l.baseLine), retencionImporte: Number(l.retencionImporte) })),
     }),
-    // Adquisicion intracomunitaria (misma clasificacion que el 303 en su fecha
-    // contable): el IVA que autoliquida la empresa va a la 472 y a la 477.
-    ...(clasificarCompra(fechaContableGasto(f), s.pais, s.nifCif) === 'intracomunitaria'
-      ? { autoliquidacion: autoliquidacionPorTipo(f.lineas.map((l) => ({ tipoIva: l.tipoIva, baseLine: Number(l.baseLine), ivaImporte: Number(l.ivaImporte) }))) }
-      : {}),
+    // Autoliquidacion (misma clasificacion que el 303 en su fecha contable): el IVA
+    // que autoliquida la empresa va a la 472 y a la 477. Adquisicion intracomunitaria,
+    // al tipo de la linea o al 21 %; inversion del sujeto pasivo, al tipo marcado.
+    ...autoliquidacionGasto(f, s),
     estadoAsiento: extra.estadoAsiento,
     ...(extra.rectifica !== undefined ? { rectifica: extra.rectifica } : {}),
     ...(extra.fechaLibroIva ? { fechaLibroIva: extra.fechaLibroIva } : {}),
@@ -1146,6 +1187,9 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   }
 
   const fechaContable = v.fechaRegistro ?? v.fechaEmision;
+  // Inversion del sujeto pasivo: en un abono manda la original de la app; si no, la del cuerpo.
+  const tipoIvaIsp = rect ? rect.tipoIvaIsp : (v.tipoIvaIsp ?? null);
+  comprobarIsp(tipoIvaIsp, { lineas: v.lineas, fechaContable, pais: prov.pais, nif: prov.existente?.nifCif ?? prov.nuevo?.nifCif ?? null, empresaEspanola: espanola });
   await comprobarFechaAbierta(companyId, fechaContable);
   const ivaFuera = await ivaIntracomunitarioFuera(companyId, {
     esRectificativa: !!rect,
@@ -1203,6 +1247,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
             tipoRetencion: cabecera.tipoRetencion,
             totalFactura,
             observaciones,
+            tipoIvaIsp,
             ...columnasRectificativa(rect),
             ...(ivaFuera ? { fechaImputacionIva: ivaFuera } : {}),
             ...(confirmado303 ? { rectificar303ConfirmadoEn: new Date().toISOString() } : {}),
@@ -1439,9 +1484,12 @@ export async function editarGasto(
   const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: false, empresaEspanola: espanola });
   const rect = v.rectificativa ? await prepararRectificativa(companyId, v, prov.existente?.id ?? null, { excluirId: id }) : null;
   const { lineas, baseTotal, ivaTotal, retencionTotal, totalFactura, cabecera } = lineasParaGuardar(v);
-  // Con rectificativas vigentes, sus importes y su proveedor no cambian (los demas datos, si).
+  // Inversion del sujeto pasivo: sin el campo se conserva la de la factura (una pantalla antigua no la manda); null la quita.
+  const tipoIvaIsp = rect ? rect.tipoIvaIsp : v.tipoIvaIsp === undefined ? (actual.tipoIvaIsp ?? null) : v.tipoIvaIsp;
+  // Con rectificativas vigentes, sus importes, su proveedor y su inversion del sujeto pasivo no cambian (los demas datos, si).
   const cambiaImportes =
     prov.existente?.id !== actual.supplierId ||
+    tipoIvaIsp !== (actual.tipoIvaIsp ?? null) ||
     [
       [baseTotal, actual.baseTotal],
       [ivaTotal, actual.ivaTotal],
@@ -1460,6 +1508,7 @@ export async function editarGasto(
   }
 
   const fechaNueva = v.fechaRegistro ?? v.fechaEmision;
+  comprobarIsp(tipoIvaIsp, { lineas: v.lineas, fechaContable: fechaNueva, pais: prov.pais, nif: prov.existente?.nifCif ?? prov.nuevo?.nifCif ?? null, empresaEspanola: espanola });
   await comprobarFechaAbierta(companyId, fechaNueva);
   // Compra intracomunitaria con el IVA en un periodo de la gestoria: confirmada al registrarla, no se vuelve a pedir.
   const ivaFuera = await ivaIntracomunitarioFuera(companyId, {
@@ -1530,6 +1579,7 @@ export async function editarGasto(
           tipoRetencion: cabecera.tipoRetencion,
           totalFactura,
           observaciones: v.observaciones?.trim() || null,
+          tipoIvaIsp,
           ...columnasRectificativa(rect),
           ...(rect ? {} : { fechaImputacionIva: ivaFuera }),
           ...(marca303 !== undefined ? { rectificar303ConfirmadoEn: marca303 } : {}),
@@ -1854,6 +1904,7 @@ async function obtenerDetalle(companyId: string, id: string): Promise<GastoDetal
     vencida,
     tipoGasto: f.tipoGasto,
     tipoGastoTexto: tipo ? TIPO_GASTO_INFO[tipo].texto : f.tipoGasto,
+    tipoIvaIsp: f.tipoIvaIsp ?? null,
     cuentaGasto: cuentas.length === 1 && cuentas[0] ? cuentas[0] : null,
     tipoIva: f.tipoIva,
     tipoRetencion: f.tipoRetencion,

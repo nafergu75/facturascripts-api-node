@@ -85,6 +85,17 @@ describe('validarFacturaGasto', () => {
     expect(() => validarFacturaGasto(c, { paisProveedor: 'FR' })).not.toThrow();
   });
 
+  it('inversión del sujeto pasivo (FIS-02): 4, 10 o 21 %, líneas al 0 % y empresa española', () => {
+    const isp = (tipoIvaIsp: unknown, tipoIva = 0) => ({ ...valida(), lineas: [{ ...valida().lineas[0], tipoIva, tipoRetencion: 0 }], tipoIvaIsp });
+    expect(validarFacturaGasto(isp(21)).tipoIvaIsp).toBe(21);
+    expect(validarFacturaGasto(isp(null)).tipoIvaIsp).toBeNull();
+    expect(error(isp(7))).toMatchObject({ status: 400, message: 'El IVA de la inversión del sujeto pasivo tiene que ser 4, 10 o 21 %.' });
+    expect(error(isp(21, 21))).toMatchObject({ status: 400, campo: 'lineas.0.tipoIva' });
+    expect(error(isp(21), { empresaEspanola: false })).toMatchObject({ status: 400, campo: 'tipoIvaIsp' });
+    // Proveedor de EE. UU. con IVA y sin la marca: el mensaje dice cómo marcarla.
+    expect(error(isp(undefined, 21), { paisProveedor: 'US' }).message).toMatch(/Si es un servicio con inversión del sujeto pasivo, márcalo en la factura/);
+  });
+
   it('fecha de registro anterior a la de la factura', () => {
     expect(error({ ...valida(), fechaRegistro: '2026-04-02' })).toEqual({
       status: 400,

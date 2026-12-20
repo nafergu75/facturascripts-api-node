@@ -38,6 +38,9 @@ const fecha = (nombre: string) =>
 const numero = (nombre: string) =>
   z.number({ required_error: `Falta ${nombre}.`, invalid_type_error: `${nombre[0].toUpperCase()}${nombre.slice(1)} tiene que ser un número.` }).finite();
 
+/** Con inversion del sujeto pasivo las lineas van al 0 % (tambien la usa el servicio con la marca heredada o conservada). */
+export const TEXTO_ISP_LINEAS_AL_0 = 'Con inversión del sujeto pasivo el proveedor no cobra IVA: pon las líneas al 0 %. El IVA lo calcula la app al tipo indicado.';
+
 const LineaSchema = z.object({
   descripcion: z
     .string({ required_error: 'Falta la descripción de la línea.', invalid_type_error: 'Falta la descripción de la línea.' })
@@ -153,6 +156,14 @@ export const FacturaGastoSchema = z.object({
   serie: z.string().regex(/^[A-Z0-9]{1,10}$/, 'La serie tiene que ser de 1 a 10 letras mayúsculas o cifras.').optional(),
   /** Abono o rectificativa de proveedor. Sin el, una factura normal. */
   rectificativa: RectificativaSchema.optional(),
+  /**
+   * Inversion del sujeto pasivo: tipo al que la empresa autoliquida el IVA (4, 10 o 21).
+   * Sin el campo, al corregir se conserva el de la factura; null la quita.
+   */
+  tipoIvaIsp: numero('el tipo de la inversión del sujeto pasivo')
+    .refine((x) => [4, 10, 21].includes(x), 'El IVA de la inversión del sujeto pasivo tiene que ser 4, 10 o 21 %.')
+    .nullable()
+    .optional(),
 });
 
 /** Linea validada. `ivaFijado` solo lo pone el servidor (diferencias de una sustitucion). */
@@ -257,12 +268,20 @@ export function validarFacturaGasto(
       );
     }
   }
+  // Inversion del sujeto pasivo: la autoliquida una empresa española y el proveedor no cobra IVA.
+  if (typeof d.tipoIvaIsp === 'number') {
+    if (opciones.empresaEspanola === false) {
+      throw error('La empresa no está establecida en España: no autoliquida IVA español. Quita la inversión del sujeto pasivo.', 'tipoIvaIsp');
+    }
+    const i = d.lineas.findIndex((l) => l.tipoIva !== 0);
+    if (i >= 0) throw error(TEXTO_ISP_LINEAS_AL_0, `lineas.${i}.tipoIva`);
+  }
   const pais = String(opciones.paisProveedor ?? 'ES').trim().toUpperCase() || 'ES';
   if (pais !== 'ES' && pais !== 'ESP') {
     const i = d.lineas.findIndex((l) => l.tipoIva !== 0 || l.tipoRetencion !== 0);
     if (i >= 0) {
       throw error(
-        'Un proveedor de fuera de España no te cobra IVA español: pon el IVA al 0 % y el total como base. La inversión del sujeto pasivo y las retenciones a no residentes aún no están disponibles: consúltalo con tu asesor.',
+        'Un proveedor de fuera de España no te cobra IVA español: pon el IVA al 0 % y el total como base. Si es un servicio con inversión del sujeto pasivo, márcalo en la factura. Las retenciones a no residentes aún no están disponibles: consúltalo con tu asesor.',
         `lineas.${i}.${d.lineas[i].tipoIva !== 0 ? 'tipoIva' : 'tipoRetencion'}`,
       );
     }

@@ -918,6 +918,9 @@ model ExpenseInvoice {
   /// 349 de las compras a otro pais de la UE desde 2027: A (bienes) o I
   /// (servicios). null = segun el tipo de gasto (COMPRA = A; el resto = I).
   clave349               String?  @db.VarChar(1)
+  /// Inversion del sujeto pasivo (art. 84.Uno.2.o LIVA): tipo al que la empresa
+  /// autoliquida el IVA (4, 10 o 21). null = sin inversion. Las lineas van al 0 %.
+  tipoIvaIsp             Int?
   /// 180: inmueble de una factura de ALQUILER. null = el unico inmueble activo
   /// del arrendador (si tiene varios, hay que elegirlo).
   inmuebleArrendadoId    String?

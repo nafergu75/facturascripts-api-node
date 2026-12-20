@@ -10,7 +10,7 @@ import dr390 from '../domain/aeat/dr390-v102.json';
 import { construirModelo390, DISENO_390, liquidaciones390 } from '../aeat/oficial/modelo390';
 import { validarRegistro, type PaginaOficial } from '../aeat/oficial/diseno';
 import { entrada390Desde } from '../services/borradoresAeat.service';
-import { agregar303 } from '../services/impuestosCalculo.service';
+import { agregar303, agregar390 } from '../services/impuestosCalculo.service';
 import { periodoFiscal } from '../services/nominas/fiscal';
 import type { FacturaFiscal } from '../domain/impuestos.model';
 
@@ -369,5 +369,28 @@ describe('390: rectificativas de venta por concurso (R2) y por sustitución', ()
     expect(campo(p2, 1577, 17)).toBe('N' + '300000'.padStart(16, '0')); // [31]
     expect(campo(p2, 1594, 17)).toBe('N' + '63000'.padStart(16, '0')); // [32]
     expect(campo(p2, 1611, 17)).toBe(imp17(9500)); // [33]
+  });
+});
+
+describe('390: compra con inversión del sujeto pasivo (FIS-02)', () => {
+  const facturas: FacturaFiscal[] = [
+    venta('2027-02-15', [{ tipoIva: 21, base: 1000, cuota: 210 }]),
+    // Servicio de un proveedor de EE. UU. marcado con ISP: la línea llega con el tipo y la cuota autoliquidada.
+    compra('2027-05-10', [{ tipoIva: 21, base: 1000, cuota: 210 }], { operacion: 'exportacion', isp: true, cifnif: '123456789', tipoGasto: 'SERVICIO_PROFESIONAL' }),
+  ];
+  const { entrada, advertencias } = entrada390Desde(facturas, 2027, ID);
+  const d = construirModelo390(entrada);
+  const resultados303 = ['1T', '2T', '3T', '4T'].map((p) => agregar303(facturas, periodoFiscal(2027, p)).resultado);
+
+  it('va a [27]/[28] y al deducible interior, no a importaciones, y cuadra con los 303', () => {
+    expect(entrada.inversionSujetoPasivo).toEqual({ base: 1000, cuota: 210 });
+    expect(entrada.deducibleInterior).toEqual(expect.arrayContaining([expect.objectContaining({ tipo: 21, base: 1000, cuota: 210 })]));
+    expect(entrada.importaciones ?? []).toEqual([]);
+    expect(advertencias.some((a) => a.includes('fuera de la UE'))).toBe(false);
+    expect(d.errores).toEqual([]);
+    expect([d.casillas['27'], d.casillas['28'], d.casillas['33'], d.casillas['34']]).toEqual([1000, 210, 2000, 420]);
+    expect([d.casillas['605'], d.casillas['606'], d.casillas['64'], d.casillas['65']]).toEqual([1000, 210, 210, 210]);
+    expect(Math.round(resultados303.reduce((a, r) => a + r * 100, 0)) / 100).toBe(210);
+    expect(agregar390(facturas, 2027).resultadoAnual).toBe(210);
   });
 });

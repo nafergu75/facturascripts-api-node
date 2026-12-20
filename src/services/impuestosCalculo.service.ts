@@ -123,6 +123,11 @@ export function avisoIntraSinCuota(baseCentimos: number): string {
   return `Hay compras a proveedores de otros países de la UE sin IVA en la factura (base ${eur(baseCentimos / 100)}): la app calcula su IVA al tipo de la línea o, si no lo tiene, al 21 %, lo autoliquida en las casillas [10]/[11] y, si es deducible, lo deduce en [36]/[37]. Si el tipo que corresponde es otro, ponlo en la factura.`;
 }
 
+/** Aviso del 303 y del 390 cuando hay compras de fuera de la UE sin IVA en la factura ni inversión del sujeto pasivo (base en centimos). */
+export function avisoFueraUeSinCuota(baseCentimos: number): string {
+  return `Hay compras a proveedores de fuera de la UE sin IVA en la factura (base ${eur(baseCentimos / 100)}): no están en ninguna casilla de este modelo. Si son servicios (software, publicidad, asesoría...), marca en la factura la inversión del sujeto pasivo para autoliquidar su IVA en [12]/[13] y deducirlo en [28]/[29]. Si son bienes importados, su IVA es el del DUA: regístralo como gasto con su cuota.`;
+}
+
 const sumCuota = (d: DesgloseIva[]): number => round2(d.reduce((a, x) => a + x.cuota, 0));
 const sumBase = (d: DesgloseIva[]): number => round2(d.reduce((a, x) => a + x.base, 0));
 const baseDe = (fs: FacturaFiscal[]): number => round2(fs.reduce((a, f) => a + f.lineas.reduce((x, l) => x + l.base, 0), 0));
@@ -260,7 +265,8 @@ export interface OpcionesAgregar303 {
  *  - Ventas rectificativas: modificacion de bases y cuotas [14]/[15], con signo.
  *  - Autodevengo de las compras intracomunitarias [10]/[11] (con la cuota de
  *    cuotaAutoliquidadaCentimos, la misma que usa el 390) y de las compras con
- *    inversion del sujeto pasivo [12]/[13], con la cuota de la factura.
+ *    inversion del sujeto pasivo [12]/[13], con la cuota autoliquidada al tipo
+ *    marcado en la compra (la misma del asiento).
  * IVA deducible (compras deducibles), por naturaleza: interiores corrientes
  * [28]/[29] o bienes de inversion [30]/[31] (lineas de cuentas 2xx),
  * importaciones [32]-[35] (proveedor de fuera de la UE con cuota),
@@ -306,6 +312,7 @@ export function agregar303(
   const advertencias: string[] = [];
   const sinFila = new Map<number, { base: number; cuota: number }>();
   let intraSinCuota = 0;
+  let fueraUeSinCuota = 0;
 
   for (const f of ventasDevengo) {
     const lineas = f.lineas;
@@ -333,6 +340,8 @@ export function agregar303(
     if (f.tipo !== 'compra') continue;
     const deducible = f.deducible !== false;
     for (const l of f.lineas) {
+      // Compra normal de fuera de la UE sin cuota ni inversion del sujeto pasivo: no va a ninguna casilla (se avisa).
+      if (f.operacion === 'exportacion' && !f.isp && !f.rectificativa && aCentimos(l.cuota) === 0) fueraUeSinCuota += aCentimos(l.base);
       const conCuota = l.cuota !== 0 || l.tipoIva > 0;
       // Intracomunitaria: la cuota autoliquidada (la de la factura o, sin ella, al tipo de la linea o al 21 %).
       const intra = f.operacion === 'intracomunitaria';
@@ -405,6 +414,7 @@ export function agregar303(
     );
   }
   if (intraSinCuota !== 0) advertencias.push(avisoIntraSinCuota(intraSinCuota));
+  if (fueraUeSinCuota > 0) advertencias.push(avisoFueraUeSinCuota(fueraUeSinCuota));
 
   // Mapa de casillas de siempre (pantalla de Impuestos, Carmen), con los
   // importes oficiales. Las casillas nuevas solo si tienen importe.
@@ -472,7 +482,8 @@ export function agregar390(facturas: FacturaFiscal[], ejercicio: number): DatosM
   const ventas = delAno.filter(devengaIva);
   // Mismo criterio que el 303: los gastos no deducibles no entran, o la suma de
   // los 303 del ano no cuadra con el 390.
-  const compras = delAno.filter((f) => f.tipo === 'compra' && f.deducible !== false);
+  // Sin las de inversion del sujeto pasivo: este resumen no lleva su devengado y la deduccion no cuadraria.
+  const compras = delAno.filter((f) => f.tipo === 'compra' && f.deducible !== false && !f.isp);
 
   const resumenDevengado = agruparPorTipoIva(ventas);
   const resumenDeducible = agruparPorTipoIva(conIvaSoportado(compras));
@@ -860,6 +871,10 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
       // se devengo en un periodo de la gestoria: todo (303, 390, 349 y 347) va a esa fecha.
       const fecha = !f.esRectificativa && signo > 0 && f.fechaImputacionIva ? fechaIva : contable;
       if (!enRangoAp(fecha) && !enRangoAp(fechaIva)) continue;
+      const operacion = clasificarCompra(contable, f.supplier?.pais, f.supplier?.nifCif);
+      // Inversion del sujeto pasivo (no en una intracomunitaria, que ya se autoliquida): las lineas van
+      // al tipo marcado con la cuota autoliquidada, la misma del asiento (472/477) al centimo.
+      const tipoIsp = operacion !== 'intracomunitaria' && f.tipoIvaIsp ? f.tipoIvaIsp : null;
       out.push({
         idFactura: f.numeroFacturaProveedor ?? f.numeroCompleto,
         tipo: 'compra',
@@ -867,7 +882,8 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
         nombreTercero: f.supplier?.nombreFiscal ?? '',
         fecha,
         ...(fechaIva !== fecha && { fechaIva }),
-        operacion: clasificarCompra(contable, f.supplier?.pais, f.supplier?.nifCif),
+        operacion,
+        ...(tipoIsp && { isp: true }),
         // La anulacion (en negativo) y los abonos y rectificativas de proveedor
         // van en la rectificacion de deducciones ([40]/[41]); una ERROR_IVA que
         // reduce, no: netea en las casillas de su periodo (seccion 10.1).
@@ -877,9 +893,11 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
         ...(f.tipoGasto && f.tipoGasto !== 'COMPRA' && { tipoGasto: f.tipoGasto }),
         lineas: f.lineas.length
           ? f.lineas.map((l) => ({
-              tipoIva: l.tipoIva,
+              tipoIva: tipoIsp ?? l.tipoIva,
               base: signo * round2(l.baseLine),
-              cuota: signo * round2(l.ivaImporte),
+              cuota: tipoIsp
+                ? cuotaAutoliquidadaCentimos({ tipoIva: tipoIsp, base: signo * round2(l.baseLine), cuota: 0 }) / 100
+                : signo * round2(l.ivaImporte),
               ...(Number(l.tipoRetencion) > 0 ? { conRetencion: true } : {}),
               // Bien de inversion (casillas de bienes de inversion del 303): su propio criterio, no el del panel.
               ...(esCuentaBienInversionIva(l.accountCode) ? { inversion: true } : {}),
