@@ -149,7 +149,8 @@ export async function sesionCerrada(sid: string | undefined): Promise<boolean> {
 async function cerrarSesion(sid: string, userId: string): Promise<void> {
   await prisma.revokedToken.upsert({
     where: { jti: claveSesion(sid) },
-    create: { jti: claveSesion(sid), userId, expiresAt: new Date(Date.now() + DIAS_REFRESH * 86_400_000) },
+    // Un dia de margen sobre la vida de un refresh: ninguno de esa sesion sobrevive a la entrada.
+    create: { jti: claveSesion(sid), userId, expiresAt: new Date(Date.now() + (DIAS_REFRESH + 1) * 86_400_000) },
     update: {},
   });
 }
@@ -338,9 +339,14 @@ export const authService = {
 
     // Revoca el jti consumido (rotacion: ya no se podra volver a usar este refresh).
     if (payload.jti && payload.exp) {
-      await prisma.revokedToken.create({
-        data: { jti: payload.jti, userId: user.id, expiresAt: new Date(payload.exp * 1000) },
-      });
+      try {
+        await prisma.revokedToken.create({
+          data: { jti: payload.jti, userId: user.id, expiresAt: new Date(payload.exp * 1000) },
+        });
+      } catch {
+        // Dos refrescos a la vez con el mismo token: el segundo no emite nada (401, no 500).
+        throw unauthorized('Refresh token revocado. Inicia sesion de nuevo.');
+      }
     }
 
     const r = resultadoDeSesion(user);
@@ -361,9 +367,11 @@ export const authService = {
     const leer = (token: string | undefined): jwt.JwtPayload | null => {
       if (!token || typeof token !== 'string') return null;
       try {
-        return jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
+        // Caducado tambien vale para CERRAR (la firma se exige igual): el token de
+        // acceso dura 24 h y el refresh de su sesion, 7 dias.
+        return jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'], ignoreExpiration: true }) as jwt.JwtPayload;
       } catch {
-        return null; // invalido o caducado: nada que revocar
+        return null; // firma invalida: nada que revocar
       }
     };
     const refresco = leer(refreshToken);

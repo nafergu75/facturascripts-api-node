@@ -163,6 +163,16 @@ describe('cerrar sesion revoca la sesion entera (sid)', () => {
     user.findUnique.mockResolvedValue(null);
   });
 
+  it('cerrar sesion con el token de acceso ya caducado tambien cierra la sesion (el refresh dura 7 dias)', async () => {
+    const sid = '11111111-2222-3333-4444-555555555555';
+    const caducado = authService.generateToken({ ...CLAIMS, sid }, -10);
+    await authService.logout(undefined, caducado);
+    expect(await sesionCerrada(sid)).toBe(true);
+    // Con la firma mala, no.
+    await authService.logout(undefined, `${authService.generateToken({ ...CLAIMS, sid: 'otro-sid' })}x`);
+    expect(await sesionCerrada('otro-sid')).toBe(false);
+  });
+
   it('un token sin sid (emitido antes de este cambio) no se da por cerrado', async () => {
     expect(await sesionCerrada(undefined)).toBe(false);
     const viejo = authService.generateToken(CLAIMS);
