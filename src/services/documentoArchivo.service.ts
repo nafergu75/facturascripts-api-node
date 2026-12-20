@@ -5,6 +5,7 @@ import { nombreSeguro } from '../utils/nombre-seguro';
 import { createHash } from 'crypto';
 import {
   periodoDeFecha,
+  esErrorHuellaArchivo,
   leerCopiaVerificada,
   nombreArchivoFactura,
   rutaArchivoFactura,
@@ -266,7 +267,8 @@ export async function descargarArchivo(
       const buffer = await leerCopiaVerificada(documento);
       return { buffer, nombre: documento.archivoNombre, tipo: documento.archivoTipo };
     } catch (err) {
-      if (!documento.incomeInvoiceId) throw err;
+      // Solo el PDF que genero la app se puede volver a generar; un original subido, no.
+      if (!documento.incomeInvoiceId || (esErrorHuellaArchivo(err) && documento.origen !== 'emitida')) throw err;
     }
   }
   // Ventas sin copia (o ilegible): el PDF se genera al vuelo.

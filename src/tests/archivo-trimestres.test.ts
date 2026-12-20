@@ -17,6 +17,7 @@ import {
   archivarFacturaVenta,
   archivarFacturaGasto,
   regenerarArchivo,
+  rutaArchivoFactura,
   zipTrimestre,
 } from '../services/archivoFacturas.service';
 import { crearDocumentoArchivo, descargarArchivo } from '../services/documentoArchivo.service';
@@ -187,6 +188,18 @@ describe('Archivo por trimestres', () => {
     await prisma.documentoArchivo.update({ where: { id: doc.id }, data: { archivoHash: '' } });
     expect((await descargarArchivo(COMPANY_ID, doc.id)).buffer.toString()).toBe('%PDF-1.4 otro contenido');
     await prisma.documentoArchivo.update({ where: { id: doc.id }, data: { estado: 'anulado' } });
+  });
+
+  it('la clave con huella cabe en archivoPath aunque el nombre sea largo (URL de Vercel Blob + VARCHAR(191))', () => {
+    const largo = `2025-01-01_${'N'.repeat(40)}_${'Tercero'.repeat(10)}.pdf`;
+    const periodo = { anio: 2025, mes: 1, trimestre: 1 };
+    const clave = rutaArchivoFactura('c'.repeat(25), periodo, 'ventas', largo, Buffer.from('x'));
+    const fichero = clave.split('/').pop()!;
+    expect(fichero).toMatch(/^.{60}_[0-9a-f]{12}\.pdf$/);
+    // Prefijo de una URL privada de Blob (~106 caracteres con la carpeta) + fichero.
+    expect(106 + fichero.length).toBeLessThanOrEqual(191);
+    // Sin contenido (rutas antiguas) no cambia nada.
+    expect(rutaArchivoFactura('emp', periodo, 'gastos', 'a.pdf')).toBe('archivo/emp/2025/1T/gastos/a.pdf');
   });
 
   it('una subida manual aparece en el trimestre de su fecha', async () => {

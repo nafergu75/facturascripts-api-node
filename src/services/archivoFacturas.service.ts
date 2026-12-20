@@ -187,9 +187,20 @@ export function rutaArchivoFactura(companyId: string, periodo: Periodo, carpeta:
   if (contenido) {
     const marca = sha256(contenido).slice(0, 12);
     const punto = nombre.lastIndexOf('.');
-    fichero = punto > 0 ? `${nombre.slice(0, punto)}_${marca}${nombre.slice(punto)}` : `${nombre}_${marca}`;
+    // La base se recorta: con Vercel Blob se guarda la URL entera (unos 106
+    // caracteres de prefijo) y archivoPath es VARCHAR(191).
+    const base = (punto > 0 ? nombre.slice(0, punto) : nombre).slice(0, BASE_MAX_CON_HUELLA);
+    fichero = `${base}_${marca}${punto > 0 ? nombre.slice(punto) : ''}`;
   }
   return `archivo/${nombreSeguro(companyId)}/${periodo.anio}/${periodo.trimestre}T/${carpeta}/${fichero}`;
+}
+
+/** Largo maximo de la base del nombre cuando la ruta lleva la huella (ver rutaArchivoFactura). */
+const BASE_MAX_CON_HUELLA = 60;
+
+/** ¿Es el 409 de leerCopiaVerificada (el fichero guardado no es el archivado)? */
+export function esErrorHuellaArchivo(err: unknown): boolean {
+  return (err as { details?: { codigo?: string } } | null)?.details?.codigo === CODIGO_HUELLA_ARCHIVO;
 }
 
 /** details.codigo del 409 cuando el fichero guardado no es el que se archivo. */
@@ -667,6 +678,8 @@ export async function pdfFacturaVenta(companyId: string, incomeInvoiceId: string
     try {
       return { nombre: doc.archivoNombre, contenido: await leerCopiaVerificada(doc), mime: doc.archivoTipo || 'application/pdf' };
     } catch (err) {
+      // El original que se subio (no un PDF de la app) no se sustituye en silencio por otro.
+      if (esErrorHuellaArchivo(err) && doc.origen !== 'emitida') throw err;
       logger.warn(`[archivo] Copia de ${incomeInvoiceId} ilegible o cambiada; se genera al vuelo: ${err instanceof Error ? err.message : String(err)}`);
     }
   }

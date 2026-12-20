@@ -33,6 +33,7 @@ import { putObject, getObject } from '../utils/storage';
 import { badRequest, notFound } from '../utils/http-errors';
 import { direccionDeIa, PROPIEDADES_DIRECCION } from './lectura/direccion-ia';
 import type { DireccionLeida } from './lectura/tipos';
+import { nombreSeguro } from '../utils/nombre-seguro';
 
 // ---------------------------------------------------------------------------
 // Esquema de salida (contrato con los consumidores)
@@ -773,7 +774,9 @@ export const invoiceExtractorService = {
     }_${contraparte ? slugFn(contraparte) : 'CONTRAPARTE-DESCONOCIDA'}.pdf`;
 
     const buffer = await getObject(doc.storagePath);
-    const keyFinal = `facturas/${companyId}/${carpeta}/${nombreSugerido}`;
+    // El id del documento va en la clave: dos facturas con la misma fecha, numero y
+    // contraparte (o sin ellos) no comparten ruta y ninguna pisa el original de la otra (SEG-03).
+    const keyFinal = `facturas/${companyId}/${carpeta}/${nombreSeguro(id)}_${nombreSugerido}`;
     const rutaFinal = await putObject(keyFinal, buffer, doc.mimeType);
 
     await prisma.incomeReaderDocument.update({
