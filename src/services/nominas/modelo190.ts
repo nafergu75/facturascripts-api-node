@@ -2,20 +2,22 @@
  * Fichero del modelo 190 con el diseño de registro de la AEAT: registros de 500
  * posiciones, uno de tipo 1 (declarante) y uno de tipo 2 por perceptor, clave y
  * subclave, separados por CRLF y en ISO-8859-1. Las posiciones, longitudes y
- * tipos salen de la tabla src/domain/aeat/dr190-2025.json, transcrita de
- * DISENOS_LOGICOS_190_2025.pdf (Orden HAC/1431/2025, BOE de 12-12-2025).
+ * tipos salen de la tabla del ejercicio (DISENOS_190): dr190-2025.json
+ * (DISENOS_LOGICOS_190_2025.pdf, Orden HAC/1431/2025, BOE de 12-12-2025) y
+ * dr190-2026.json (DISENOS_LOGICOS_190_2026.pdf, Orden HAC/1310/2026, BOE de
+ * 04-12-2026: la 389 pasa a las claves A y E y entra un importe en 395-407).
  *
- * El 190 que hara la app es el de 2026 (enero de 2027) y el de 2027 (enero de
- * 2028). La AEAT publica el diseño de cada ejercicio en diciembre: mientras no
- * salga, se genera con el de 2025 como BORRADOR y con un aviso.
+ * La AEAT publica el diseño de cada ejercicio en diciembre. Un ejercicio
+ * posterior al ultimo diseño que tiene la app se genera con ese como BORRADOR
+ * y con un aviso.
  * TODO(diciembre de cada año): revisar en la sede (diseños de registro de los
- * modelos 100 a 199) si hay diseño nuevo, actualizar el JSON y añadir el
- * ejercicio a DISENOS_190_VERIFICADOS.
+ * modelos 100 a 199) si hay diseño nuevo, añadir su JSON a DISENOS_190
+ * (aeatRetenciones/diseno.ts) y el ejercicio a DISENOS_190_VERIFICADOS.
  */
 import * as XLSX from 'xlsx';
 import { badRequest, conflict } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
-import { componerRegistroDr, DR190, registroDr, type ValoresDr } from '../aeatRetenciones/diseno';
+import { componerRegistroDr, DISENOS_190, DR190, registroDr, type DisenoDr, type ValoresDr } from '../aeatRetenciones/diseno';
 import { errorNifDeclarante, motivoNifNoValido, telefonoAeat, textoAeat } from '../../aeat/common/normalizacion';
 import { erroresContacto } from '../borradoresAeat/comun';
 import type { Modelo190, Perceptor190 } from './fiscal';
@@ -23,6 +25,7 @@ import type { Modelo190, Perceptor190 } from './fiscal';
 /** Ejercicios cuyo diseño de registro se ha comprobado con el publicado por la AEAT. */
 export const DISENOS_190_VERIFICADOS: Readonly<Record<number, string>> = {
   2025: 'Orden HAC/1431/2025, de 3 de diciembre (BOE de 12 de diciembre de 2025)',
+  2026: 'Orden HAC/1310/2026, de 27 de noviembre (BOE de 4 de diciembre de 2026)',
 };
 
 /** Ultimo diseño publicado: el que se usa para los ejercicios posteriores, como borrador. */
@@ -30,8 +33,20 @@ export const ULTIMO_DISENO_190 = Math.max(...Object.keys(DISENOS_190_VERIFICADOS
 
 export const LONGITUD_REGISTRO_190 = 500;
 
-const T1 = registroDr(DR190, 'tipo1');
-const T2 = registroDr(DR190, 'tipo2');
+/**
+ * Diseño del 190 de un ejercicio para la pantalla (titulo, fuente, resumen):
+ * el suyo, o el ultimo si es posterior, o el primero si es anterior. No lanza.
+ */
+export function diseno190De(ejercicio: number): DisenoDr {
+  const claves = Object.keys(DISENOS_190).map(Number);
+  return DISENOS_190[ejercicio] ?? DISENOS_190[ejercicio > ULTIMO_DISENO_190 ? ULTIMO_DISENO_190 : Math.min(...claves)];
+}
+
+/** Registros de tipo 1 y 2 con que se genera el fichero del ejercicio (409 si no hay diseño). */
+const registros190 = (ejercicio: number) => {
+  const d = DISENOS_190[comprobarDiseno190(ejercicio).disenoEjercicio];
+  return { T1: registroDr(d, 'tipo1'), T2: registroDr(d, 'tipo2') };
+};
 
 /**
  * Diseño con que se genera el 190 de un ejercicio. Un ejercicio anterior al
@@ -45,8 +60,8 @@ export function comprobarDiseno190(ejercicio: number): { disenoEjercicio: number
       disenoEjercicio: ULTIMO_DISENO_190,
       borrador: true,
       aviso:
-        `Borrador con el diseño de registro de ${ULTIMO_DISENO_190}: la AEAT aún no ha publicado el del ejercicio ${ejercicio} ` +
-        '(suele salir en diciembre). Compruébalo cuando se publique antes de presentar el fichero.',
+        `Borrador con el diseño de registro de ${ULTIMO_DISENO_190}, el último que tiene la app. La AEAT suele publicar el de cada ejercicio ` +
+        `en diciembre: comprueba en la sede si hay uno nuevo para ${ejercicio} antes de presentar el fichero.`,
     };
   }
   const verificados = Object.keys(DISENOS_190_VERIFICADOS).join(', ');
@@ -77,7 +92,7 @@ export interface Declarante190 {
   numeroAnterior?: string | null;
 }
 
-/** Subclaves validas de cada clave (diseño de 2025). Las claves A, D y J no llevan subclave. */
+/** Subclaves validas de cada clave (iguales en los diseños de 2025 y 2026). Las claves A, D y J no llevan subclave. */
 export const SUBCLAVES_190: Readonly<Record<string, readonly string[]>> = {
   B: ['01', '02', '03', '04', '99'],
   C: ['01', '02', '03', '04', '05', '06', '07', '08', '09'],
@@ -155,7 +170,7 @@ export function idRegistro190(p: Perceptor190): string {
 
 /** Registro de tipo 2 (perceptor). */
 export function registroPerceptor190(ejercicio: number, nifDeclarante: string, p: Perceptor190): string {
-  return componerRegistroDr(T2, valoresPerceptor190(ejercicio, nifDeclarante, p));
+  return componerRegistroDr(registros190(ejercicio).T2, valoresPerceptor190(ejercicio, nifDeclarante, p));
 }
 
 /**
@@ -273,7 +288,7 @@ export function generarFicheroModelo190(ejercicio: number, declarante: Declarant
     throw badRequest(`No se puede generar el fichero del 190: ${errores.slice(0, 5).join(' ')}${errores.length > 5 ? ` (y ${errores.length - 5} más)` : ''}`, { errores });
   }
   const t = totales190(perceptores);
-  const tipo1 = componerRegistroDr(T1, {
+  const tipo1 = componerRegistroDr(registros190(ejercicio).T1, {
     ejercicio,
     nifDeclarante: declarante.nif,
     nombreDeclarante: declarante.nombre,

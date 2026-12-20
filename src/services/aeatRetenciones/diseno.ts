@@ -2,7 +2,8 @@
  * Diseños de registro oficiales de la AEAT de los modelos 111, 115 y 190,
  * cargados de las tablas JSON de src/domain/aeat (transcritas de los ficheros
  * que publica la AEAT: dr111e16v18.xls, DR115e15v13.xls y
- * DISENOS_LOGICOS_190_2025.pdf), y el codificador que compone cada registro a
+ * DISENOS_LOGICOS_190_2025.pdf y DISENOS_LOGICOS_190_2026.pdf, uno por
+ * ejercicio en DISENOS_190), y el codificador que compone cada registro a
  * partir de esas tablas. Las posiciones, longitudes, tipos y constantes salen
  * de la tabla: el codigo solo da los valores.
  *
@@ -17,6 +18,7 @@
 import dr111Json from '../../domain/aeat/dr111-v2.json';
 import dr115Json from '../../domain/aeat/dr115-v13.json';
 import dr190Json from '../../domain/aeat/dr190-2025.json';
+import dr190Json2026 from '../../domain/aeat/dr190-2026.json';
 import { badRequest } from '../../utils/http-errors';
 import { normalizarNif } from '../../utils/nif';
 import { errorNifDeclarante, ErrorImporteAeat, importeAeat, textoAeat } from '../../aeat/common/normalizacion';
@@ -83,7 +85,12 @@ export interface DisenoDr {
 
 export const DR111 = dr111Json as unknown as DisenoDr;
 export const DR115 = dr115Json as unknown as DisenoDr;
+/** Diseño del 190 del ejercicio 2025. */
 export const DR190 = dr190Json as unknown as DisenoDr;
+/** Diseño del 190 del ejercicio 2026 (Orden HAC/1310/2026): la 389 para las claves A y E y el importe nuevo en 395-407. */
+export const DR190_2026 = dr190Json2026 as unknown as DisenoDr;
+/** Diseños del 190 por ejercicio. */
+export const DISENOS_190: Readonly<Record<number, DisenoDr>> = { 2025: DR190, 2026: DR190_2026 };
 
 /** Registro de un diseño por su id ('cabecera', 'M11101', 'tipo2'...). */
 export function registroDr(diseno: DisenoDr, id: string): RegistroDr {

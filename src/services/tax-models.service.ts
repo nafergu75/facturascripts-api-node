@@ -47,8 +47,7 @@ import {
 import { casillasPantalla303, NOMBRE_TIPO_DECLARACION_303, type CasillaPantalla303 } from './modelo303.service';
 import { casillasAGuardadas, ficheroDeclaracion, formularioDeclaracion, type FormularioRetenciones } from './aeatRetenciones/declaracion';
 import type { Modelo190 } from './nominas/fiscal';
-import { DR190 } from './aeatRetenciones/diseno';
-import { comprobarDiseno190 } from './nominas/modelo190';
+import { comprobarDiseno190, diseno190De } from './nominas/modelo190';
 import { textoExceso, traspaso4709De, type Traspaso4709 } from './aeatRetenciones/traspaso4709';
 
 /** Aviso del diseño del 190 para la pantalla (null si esta publicado; sin error para ejercicios antiguos). */
@@ -548,6 +547,8 @@ export class TaxModelsService {
       },
     };
 
+    // Diseño del ejercicio para la pantalla (sin 409 en ejercicios antiguos).
+    const d190 = diseno190De(ejercicio);
     return {
       id: modelo?.id ?? null,
       ejercicio,
@@ -560,10 +561,10 @@ export class TaxModelsService {
       avisos: datos.avisos ?? [],
       cuadre111: { total: datos.cuadre111.total, coincide: datos.cuadre111.coincide },
       formulario: {
-        titulo: DR190.formulario.titulo,
-        fuente: DR190.fuente,
+        titulo: d190.formulario.titulo,
+        fuente: d190.fuente,
         // Mismos rotulos y casillas que el registro de tipo 1 del fichero.
-        resumen: (DR190.formulario.resumen ?? []).map((r) => {
+        resumen: (d190.formulario.resumen ?? []).map((r) => {
           const valor = r.campo === 'numeroPercepciones' ? v('num_percepciones') : r.campo === 'importePercepciones' ? v('importe_percepciones') : v('retenciones_ingresos_cuenta');
           return { casilla: r.casilla, rotulo: r.rotulo, valor, signo: r.campo === 'importePercepciones' && valor < 0 ? ('N' as const) : (' ' as const), tipo: r.campo === 'numeroPercepciones' ? ('numero' as const) : ('importe' as const) };
         }),

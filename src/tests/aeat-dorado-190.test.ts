@@ -1,21 +1,26 @@
 /**
  * Test dorado del modelo 190: el fichero que se importa en la sede, registro a
- * registro y campo a campo, contra la tabla del diseño oficial de 2025
- * (DISENOS_LOGICOS_190_2025.pdf, transcrito en src/domain/aeat/dr190-2025.json).
- * Caso real del ejercicio 2026 (borrador con el diseño de 2025): dos
- * trabajadores (clave A; una con discapacidad y conyuge a cargo), atrasos de
- * 2025 pagados en 2026, un reintegro de lo cobrado de mas en 2025, dietas
- * exentas (L.01) y dos profesionales (G.01 al 15 % y G.03 al 7 %).
+ * registro y campo a campo, contra las tablas de los diseños oficiales de 2025
+ * (DISENOS_LOGICOS_190_2025.pdf, en src/domain/aeat/dr190-2025.json) y de 2026
+ * (DISENOS_LOGICOS_190_2026.pdf, Orden HAC/1310/2026, en dr190-2026.json).
+ * Caso real del ejercicio 2026 (con el diseño de 2026): dos trabajadores
+ * (clave A; una con discapacidad y conyuge a cargo), atrasos de 2025 pagados en
+ * 2026, un reintegro de lo cobrado de mas en 2025, dietas exentas (L.01) y dos
+ * profesionales (G.01 al 15 % y G.03 al 7 %).
  */
 import { describe, it, expect } from '@jest/globals';
 import { perceptoresDeNominas, perceptoresProfesionales, codigoProvincia, revisarPerceptoresG, tipoPerceptorG, type NominaFiscal, type Perceptor190 } from '../services/nominas/fiscal';
-import { avisosFichero190, comprobarDiseno190, erroresFichero190, generarFicheroModelo190, resumen190, totales190 } from '../services/nominas/modelo190';
-import { DR190, registroDr } from '../services/aeatRetenciones/diseno';
+import { avisosFichero190, comprobarDiseno190, diseno190De, erroresFichero190, generarFicheroModelo190, resumen190, totales190 } from '../services/nominas/modelo190';
+import { DR190, DR190_2026, registroDr } from '../services/aeatRetenciones/diseno';
 import { letraNif } from '../utils/nif';
 import { cents, comprobarRegistro, comprobarTablaDiseno } from './aeat-dorado';
 
-const T1 = registroDr(DR190, 'tipo1');
-const T2 = registroDr(DR190, 'tipo2');
+/** Registros del diseño de 2025 (solo para su tabla). */
+const T1_2025 = registroDr(DR190, 'tipo1');
+const T2_2025 = registroDr(DR190, 'tipo2');
+/** Registros del diseño de 2026: los del fichero del 190 de 2026. */
+const T1 = registroDr(DR190_2026, 'tipo1');
+const T2 = registroDr(DR190_2026, 'tipo2');
 const nif = (n: number) => `${String(n).padStart(8, '0')}${letraNif(n)}`;
 const EMPRESA = 'B12345674';
 /** Comunidad de bienes (entidad en atribucion de rentas): perceptor valido de la clave G. */
@@ -76,18 +81,51 @@ describe('190: tabla del diseño oficial de 2025', () => {
       ['tipo2', 500],
     ]);
     const pos = (r: typeof T2, clave: string) => r.campos.find((c) => c.clave === clave)?.pos;
-    expect(pos(T1, 'importePercepciones')).toBe(146);
-    expect(pos(T1, 'importeRetenciones')).toBe(161);
-    expect(pos(T2, 'percepcionIntegra')).toBe(82);
-    expect(pos(T2, 'gastosDeducibles')).toBe(184);
-    expect(pos(T2, 'percepcionIT')).toBe(256);
-    expect(pos(T2, 'prestacionResto')).toBe(394);
+    expect(pos(T1_2025, 'importePercepciones')).toBe(146);
+    expect(pos(T1_2025, 'importeRetenciones')).toBe(161);
+    expect(pos(T2_2025, 'percepcionIntegra')).toBe(82);
+    expect(pos(T2_2025, 'gastosDeducibles')).toBe(184);
+    expect(pos(T2_2025, 'percepcionIT')).toBe(256);
+    expect(pos(T2_2025, 'prestacionResto')).toBe(394);
+    const ultimo = T2_2025.campos[T2_2025.campos.length - 1];
+    expect([ultimo.pos, ultimo.lon, ultimo.blancos]).toEqual([395, 106, true]);
   });
 
-  it('2026 y 2027 se generan con el diseño de 2025 como borrador; antes de 2025, 409', () => {
+  it('2025 y 2026 con su diseño; 2027 con el de 2026 como borrador; antes de 2025, 409', () => {
     expect(comprobarDiseno190(2025)).toEqual({ disenoEjercicio: 2025, borrador: false, aviso: null });
-    expect(comprobarDiseno190(2027)).toMatchObject({ disenoEjercicio: 2025, borrador: true, aviso: expect.stringMatching(/diseño de registro de 2025.*ejercicio 2027/) });
+    expect(comprobarDiseno190(2026)).toEqual({ disenoEjercicio: 2026, borrador: false, aviso: null });
+    const d2027 = comprobarDiseno190(2027);
+    expect(d2027).toMatchObject({ disenoEjercicio: 2026, borrador: true, aviso: expect.stringMatching(/diseño de registro de 2026.*2027/) });
+    expect(d2027.aviso).not.toMatch(/aún no ha publicado/);
     expect(() => comprobarDiseno190(2024)).toThrow(expect.objectContaining({ statusCode: 409 }));
+  });
+
+  it('diseno190De (pantalla) no lanza: 2024 da el de 2025, 2026 el suyo y 2027 el de 2026', () => {
+    expect(diseno190De(2024)).toBe(DR190);
+    expect(diseno190De(2025)).toBe(DR190);
+    expect(diseno190De(2026)).toBe(DR190_2026);
+    expect(diseno190De(2027)).toBe(DR190_2026);
+  });
+});
+
+describe('190: tabla del diseño oficial de 2026', () => {
+  it('registros de 500 posiciones; la 389 para las claves A y E, el importe nuevo en 395-407 y blancos en 408-500', () => {
+    comprobarTablaDiseno(DR190_2026);
+    expect(DR190_2026.registros.map((r) => [r.id, r.longitud])).toEqual([
+      ['tipo1', 500],
+      ['tipo2', 500],
+    ]);
+    // El registro de tipo 1 no cambia.
+    expect(T1.campos).toEqual(T1_2025.campos);
+    const campo = (clave: string) => T2.campos.find((c) => c.clave === clave);
+    expect(campo('prestacionResto')?.pos).toBe(394);
+    expect(campo('fondosEmprendimiento')).toMatchObject({ pos: 389, lon: 1, tipo: 'Num' });
+    expect(campo('fondosEmprendimiento')?.desc).toMatch(/claves A y E/);
+    expect(campo('importeFondosEmprendimiento')).toMatchObject({ n: 75, pos: 395, lon: 13, tipo: 'Num', decimales: 2 });
+    const ultimo = T2.campos[T2.campos.length - 1];
+    expect(ultimo).toMatchObject({ n: 76, pos: 408, lon: 93, blancos: true });
+    // Hasta la 394, igual que el de 2025.
+    expect(T2.campos.slice(0, 74)).toEqual(T2_2025.campos.slice(0, 74).map((c) => (c.n === 69 ? { ...c, desc: campo('fondosEmprendimiento')?.desc } : c)));
   });
 });
 
@@ -194,10 +232,21 @@ describe('190 de 2026: nominas, atrasos, reintegro y profesionales (caso real)',
     expect(codigoProvincia('38001', null)).toBe('38');
   });
 
-  it('avisos: diseño de 2025 en borrador y el numero identificativo que pone el fichero (no se cambia en la sede)', () => {
+  it('avisos: el numero identificativo que pone el fichero (no se cambia en la sede); en 2027, antes el borrador con el diseño de 2026', () => {
     const avisos = avisosFichero190(2026, declarante);
-    expect(avisos).toEqual([expect.stringMatching(/^Borrador con el diseño de registro de 2025/), expect.stringMatching(/^Número identificativo de esta declaración: 1902026000001\. Lo genera la app/)]);
+    expect(avisos).toEqual([expect.stringMatching(/^Número identificativo de esta declaración: 1902026000001\. Lo genera la app/)]);
     expect(avisos.join(' ')).not.toMatch(/sustitúyelo|provisional/);
+    const avisos2027 = avisosFichero190(2027, { ...declarante, numeroDeclaracion: '1902027000001' });
+    expect(avisos2027).toEqual([expect.stringMatching(/^Borrador con el diseño de registro de 2026/), expect.stringMatching(/^Número identificativo de esta declaración: 1902027000001/)]);
+    expect(avisos2027.join(' ')).not.toMatch(/aún no ha publicado/);
+  });
+
+  it('diseño de 2026: la 389 a 0, la 395-407 a ceros y la 408-500 en blanco', () => {
+    for (const r of regs.slice(1)) {
+      expect(r.slice(388, 389)).toBe('0');
+      expect(r.slice(394, 407)).toBe('0'.repeat(13));
+      expect(r.slice(407, 500)).toBe(' '.repeat(93));
+    }
   });
 
   it('sin numero identificativo no se compone el fichero (nunca uno fijo)', () => {

@@ -235,12 +235,23 @@ describe('fichero del 190 (diseno de registro del ejercicio 2025)', () => {
   const perceptorG: Perceptor190 = { ...perceptorL, clave: 'G', subclave: '01', nif: 'E12345674', nombre: 'Asesoría Muñoz, C.B.', provincia: '03', percepcionIntegra: 1500, retenciones: 225, origen: 'profesional' };
   const declarante = { nif: 'B98765431', nombre: 'Empresa de Prueba, S.L.', telefono: '600000000', contacto: 'Persona Contacto', email: 'contacto@example.com', numeroDeclaracion: '1902025000001' };
 
-  it('ejercicio anterior al diseno verificado: 409; posterior: borrador con el diseno de 2025', () => {
+  it('ejercicio anterior al diseno verificado: 409; 2026 con su diseño; posterior: borrador con el diseno de 2026', () => {
     expect(() => comprobarDiseno190(2024)).toThrow(expect.objectContaining({ statusCode: 409, message: expect.stringMatching(/2024 no está verificado/) }));
     expect(() => generarFicheroModelo190(2024, declarante, [perceptorA])).toThrow(/informe por perceptor/);
     expect(() => comprobarDiseno190(2025)).not.toThrow();
-    expect(comprobarDiseno190(2026)).toMatchObject({ borrador: true, disenoEjercicio: 2025 });
+    expect(comprobarDiseno190(2026)).toMatchObject({ borrador: false, disenoEjercicio: 2026 });
+    expect(comprobarDiseno190(2027)).toMatchObject({ borrador: true, disenoEjercicio: 2026 });
     expect(generarFicheroModelo190(2026, declarante, [perceptorA]).slice(4, 8)).toBe('2026');
+  });
+
+  it('diseño de 2026: perceptor de clave A con la 389 a 0, la 395-407 a ceros y la 408-500 en blanco', () => {
+    const a = registroPerceptor190(2026, 'B98765431', perceptorA);
+    expect(a).toHaveLength(500);
+    expect(a.slice(388, 389)).toBe('0');
+    expect(a.slice(394, 407)).toBe('0'.repeat(13));
+    expect(a.slice(407, 500)).toBe(' '.repeat(93));
+    // El mismo perceptor en 2025: 395-500 en blanco (diseño de 2025).
+    expect(registroPerceptor190(2025, 'B98765431', perceptorA).slice(394, 500)).toBe(' '.repeat(106));
   });
 
   it('registros de 500 posiciones: declarante con los totales y un registro por perceptor', () => {
