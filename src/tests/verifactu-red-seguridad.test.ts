@@ -29,7 +29,7 @@ const con = (cambios: Partial<DatosRedSeguridad>): DatosRedSeguridad => ({ ...ba
 const activo = (activaDesde: Date, entorno = 'PRODUCCION') => ({ estado: 'ACTIVO', entorno, activaDesde, motivoExclusion: null });
 
 describe('red de seguridad: fecha por hora de Madrid', () => {
-  it('31-12-2026 a las 23:59:59 en Madrid todavía se emite', () => {
+  it('5-10-2028 a las 23:59:59 en Madrid todavía se emite', () => {
     expect(evaluarRedSeguridad(base, ANTES_DEL_INICIO)).toEqual({ ok: true });
   });
 

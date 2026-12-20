@@ -116,9 +116,9 @@ describe('303: cadena 4T -> 1T del año siguiente', () => {
     const t1 = await pantalla(2027, '1T');
     expect(t1.d.aCompensar).toMatchObject({ importe: 840, origen: 'periodo-anterior', periodo: '4T de 2026', estado: 'presentado' });
     expect([t1.de('46'), t1.de('110'), t1.de('78'), t1.de('87'), t1.de('71')]).toEqual([420, 840, 420, 420, 0]);
-    // El fichero lleva lo mismo que la pantalla.
+    // El fichero lleva lo mismo que la pantalla. Diseño de 2027: [71] en la 425 y [112] en la 408.
     const txt = (await generarTxt303(E, 2027, '1T')).contenido;
-    expect([p3(txt, 255), p3(txt, 272), p3(txt, 289), p3(txt, 408)]).toEqual([840, 420, 420, 0]);
+    expect([p3(txt, 255), p3(txt, 272), p3(txt, 289), p3(txt, 425), p3(txt, 408)]).toEqual([840, 420, 420, 0, 0]);
 
     await presentar(2027, '1T', '3032027000001');
     const t2 = await pantalla(2027, '2T');
