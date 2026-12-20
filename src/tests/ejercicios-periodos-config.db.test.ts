@@ -71,8 +71,10 @@ beforeAll(async () => {
   await asientoCierre('2017-12-31', `CIE-AUTO-2017-${SUFIJO}`, 'CIERRE_AUTOMATICO', 'CIERRE CONTABLE - Período 2017-01-01 a 2017-12-31');
   // Un asiento normal del 2023: hay algo que cerrar.
   await asientoCierre('2023-03-15', `FV-2023-${SUFIJO}`, 'FACTURA_INGRESO', 'Factura 2023');
-  // Libros del ejercicio cerrado sin asientos: uno pendiente sin fichero y otro ya generado.
+  // Libros del ejercicio cerrado sin asientos: uno pendiente sin fichero, uno que la app no lleva
+  // (SIN_DATOS, sin fichero; ARI-03) y otro ya generado.
   await prisma.legalBook.create({ data: { companyId: EMPRESA, fiscalYearId: ids.sinAsientos, type: 'DIARIO', filePath: '', hash: '', status: 'PENDING' } });
+  await prisma.legalBook.create({ data: { companyId: EMPRESA, fiscalYearId: ids.sinAsientos, type: 'SOCIOS', filePath: '', hash: '', status: 'SIN_DATOS' } });
   await prisma.legalBook.create({ data: { companyId: EMPRESA, fiscalYearId: ids.sinAsientos, type: 'ACTAS', filePath: 'x.pdf', hash: 'h', status: 'GENERATED' } });
 });
 
@@ -157,7 +159,7 @@ describe('POST /fiscal-years/:fyId/reabrir', () => {
       estadoEfectivo: 'ABIERTO',
       closingDate: null,
       asientosBloqueados: false,
-      librosPendientesBorrados: 1,
+      librosPendientesBorrados: 2,
       mesesBloqueados: 12,
     });
     // Sus 12 meses quedan bloqueados hasta repetir el cierre.

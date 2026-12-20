@@ -292,7 +292,8 @@ export const fiscalYearsService = {
         data: { estado: 'OPEN', closingDate: null, legalizationDeadline: null, accountsDepositDeadline: null, asientosBloqueados: false },
       });
       if (r.count !== 1) throw conflict(`El ejercicio ${fy.label} ya está abierto.`);
-      const libros = await tx.legalBook.deleteMany({ where: { fiscalYearId: fy.id, status: 'PENDING', filePath: '' } });
+      // Filas sin PDF (borradores, y libros SIN_DATOS / ERROR): no son de un ejercicio abierto.
+      const libros = await tx.legalBook.deleteMany({ where: { fiscalYearId: fy.id, status: { in: ['PENDING', 'SIN_DATOS', 'ERROR'] }, filePath: '' } });
       let mesesBloqueados = 0;
       if (anio !== null) {
         const fechaApertura = new Date().toISOString();

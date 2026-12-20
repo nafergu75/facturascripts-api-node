@@ -45,32 +45,7 @@ export async function generarCuentasAnualesDetalle(companyId: string, ejercicio:
 
   const efe = calcularEFEDesdeAsientos(asientos, efectivoInicial);
 
-  // Datos de la empresa: si no se pueden leer, el resto se genera igual.
-  const [legal, empresa] = await Promise.all([
-    Promise.resolve()
-      .then(() => prisma.legalConfig.findUnique({ where: { companyId } }))
-      .catch(() => null),
-    Promise.resolve()
-      .then(() => prisma.company.findUnique({ where: { id: companyId }, select: { name: true } }))
-      .catch(() => null),
-  ]);
-
-  // Prioridad: lo que el contable puso en la configuracion legal; si falta,
-  // FacturaScripts; si tampoco, el nombre de la empresa en la aplicacion.
-  let denominacion = legal?.denominacion ?? '';
-  let nif = legal?.nif ?? '';
-  if (!denominacion || !nif) {
-    try {
-      const fs = await getFsClientForCompany(companyId);
-      const { items } = await fs.listWithMeta('empresas', { limit: 1 });
-      const e = items[0] as Record<string, unknown> | undefined;
-      denominacion = denominacion || String(e?.nombre ?? '');
-      nif = nif || String(e?.cifnif ?? '');
-    } catch {
-      // Si FS no responde, se sigue con lo que haya.
-    }
-  }
-  denominacion = denominacion || empresa?.name || '';
+  const { legal, denominacion, nif } = await identificacionSociedad(companyId);
 
   const formaJuridica = FORMA_JURIDICA[legal?.tipoSociedad ?? ''] ?? legal?.tipoSociedad ?? '';
   const domicilio = legal?.domicilioSocial
@@ -99,6 +74,42 @@ export async function generarCuentasAnualesDetalle(companyId: string, ejercicio:
   };
 }
 
+/** Fila de la configuracion legal (null si no hay o no se pudo leer). */
+type LegalConfigFila = Awaited<ReturnType<typeof prisma.legalConfig.findUnique>>;
+
+/**
+ * Denominacion y NIF de la sociedad. Prioridad: lo que el contable puso en la
+ * configuracion legal; si falta, FacturaScripts; si tampoco, el nombre de la
+ * empresa en la aplicacion. No lanza: si algo no se puede leer, cadena vacia.
+ */
+export async function identificacionSociedad(companyId: string): Promise<{ legal: LegalConfigFila; denominacion: string; nif: string }> {
+  // Datos de la empresa: si no se pueden leer, el resto se genera igual.
+  const [legal, empresa] = await Promise.all([
+    Promise.resolve()
+      .then(() => prisma.legalConfig.findUnique({ where: { companyId } }))
+      .catch(() => null),
+    Promise.resolve()
+      .then(() => prisma.company.findUnique({ where: { id: companyId }, select: { name: true } }))
+      .catch(() => null),
+  ]);
+
+  let denominacion = legal?.denominacion ?? '';
+  let nif = legal?.nif ?? '';
+  if (!denominacion || !nif) {
+    try {
+      const fs = await getFsClientForCompany(companyId);
+      const { items } = await fs.listWithMeta('empresas', { limit: 1 });
+      const e = items[0] as Record<string, unknown> | undefined;
+      denominacion = denominacion || String(e?.nombre ?? '');
+      nif = nif || String(e?.cifnif ?? '');
+    } catch {
+      // Si FS no responde, se sigue con lo que haya.
+    }
+  }
+  denominacion = denominacion || empresa?.name || '';
+  return { legal: legal ?? null, denominacion, nif };
+}
+
 const FORMA_JURIDICA: Record<string, string> = {
   SA: 'Sociedad Anónima',
   SL: 'Sociedad de Responsabilidad Limitada',
@@ -117,10 +128,24 @@ export function proponerAplicacion(resultado: number, capital: number, reservaLe
   return { resultadoEjercicio: resultado, aReservas: resultado, aReservaLegal, aReservasVoluntarias, aDividendos: 0, aCompensacionPerdidas: 0 };
 }
 
-/** Libro Diario: todos los asientos del ejercicio ordenados por fecha y numero. */
+/**
+ * Orden de dos numeros de asiento del mismo dia: numerico si los dos lo son; si
+ * no (AS-0010, FAC-ING-...), alfabetico con los numeros en orden natural. Agrupa
+ * por prefijo: no es el orden de grabacion (AsientoSimple no lo lleva).
+ */
+function compararNumeroAsiento(a: string | number, b: string | number): number {
+  const na = Number(a);
+  const nb = Number(b);
+  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+  return String(a).localeCompare(String(b), 'es', { numeric: true });
+}
+
+/** Libro Diario: todos los asientos del ejercicio ordenados por fecha y numero, con el nombre de cada cuenta. */
 export async function generarLibroDiario(companyId: string, ejercicio: number): Promise<LibroDiarioRM> {
   const asientos = await obtenerAsientosEjercicio(companyId, ejercicio);
-  asientos.sort((a, b) => (a.fecha === b.fecha ? Number(a.numero) - Number(b.numero) : a.fecha.localeCompare(b.fecha)));
+  asientos.sort((a, b) => (a.fecha === b.fecha ? compararNumeroAsiento(a.numero, b.numero) : a.fecha.localeCompare(b.fecha)));
+  const nombres = await nombresDeCuentas(prisma, companyId, asientos.flatMap((a) => a.lineas.map((l) => l.subcuenta)));
+  const nombreDe = (sub: string): string => nombres.get(sub) ?? nombrePorPrefijo(sub) ?? `Subcuenta ${sub}`;
 
   let totalDebe = 0;
   let totalHaber = 0;
@@ -133,7 +158,12 @@ export async function generarLibroDiario(companyId: string, ejercicio: number): 
 
   return {
     ejercicio,
-    asientos: asientos.map((a) => ({ numero: a.numero, fecha: a.fecha, concepto: a.concepto, lineas: a.lineas })),
+    asientos: asientos.map((a) => ({
+      numero: a.numero,
+      fecha: a.fecha,
+      concepto: a.concepto,
+      lineas: a.lineas.map((l) => ({ ...l, nombre: nombreDe(l.subcuenta) })),
+    })),
     totalDebe: round2(totalDebe),
     totalHaber: round2(totalHaber),
   };

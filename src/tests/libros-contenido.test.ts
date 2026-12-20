@@ -3,15 +3,29 @@ jest.mock('../services/cuentasAnuales.service', () => ({
   generarLibroDiario: jest.fn(),
   generarLibroInventarios: jest.fn(),
   generarCuentasAnuales: jest.fn(),
+  identificacionSociedad: jest.fn(),
 }));
 
-import { contenidoLibro } from '../services/booksService';
-import { generarLibroDiario, generarLibroInventarios, generarCuentasAnuales } from '../services/cuentasAnuales.service';
+import { contenidoLibro, LibroSinDatos } from '../services/booksService';
+import { generarLibroDiario, generarLibroInventarios, generarCuentasAnuales, identificacionSociedad } from '../services/cuentasAnuales.service';
 
 const fy = { companyId: '1', label: '2026', closingDate: '2026-12-31', fechaFin: '2026-12-31' };
 const texto = (l: Array<string | { texto: string; columnas?: string[] }>) => l.map((x) => (typeof x === 'string' ? x : [x.texto, ...(x.columnas ?? [])].join('  '))).join('\n');
 
+const LEGAL = {
+  pais: 'ES',
+  tipoSociedad: 'SL',
+  registroMercantilProvincia: 'Valencia',
+  registroTomo: '1234',
+  registroFolio: '56',
+  registroHoja: 'V-7890',
+  registroInscripcion: '1ª',
+};
+
 describe('booksService.contenidoLibro (contenido real)', () => {
+  beforeEach(() => {
+    (identificacionSociedad as jest.Mock).mockResolvedValue({ legal: LEGAL, denominacion: 'ACME SL', nif: 'B12345678' });
+  });
   afterEach(() => jest.clearAllMocks());
 
   it('DIARIO: vuelca asientos, apuntes y totales reales', async () => {
@@ -35,7 +49,7 @@ describe('booksService.contenidoLibro (contenido real)', () => {
 
     const txt = texto(await contenidoLibro('DIARIO', fy));
     expect(txt).toContain('Ejercicio: 2026');
-    expect(txt).toContain('Asiento 1');
+    expect(txt).toContain('Asiento nº 1');
     expect(txt).toContain('Venta F2026A1');
     expect(txt).toContain('4300000000');
     expect(txt).toContain('TOTALES');
@@ -96,16 +110,86 @@ describe('booksService.contenidoLibro (contenido real)', () => {
     expect(txt).toContain('Sin asiento de apertura en 2026: saldos de cierre de 2025.');
   });
 
-  it('libro societario (ACTAS): libro válido con nota de "sin módulo de datos"', async () => {
-    const txt = texto(await contenidoLibro('ACTAS', fy));
-    expect(txt).toContain('no tiene un módulo de datos integrado');
-    expect(generarLibroDiario).not.toHaveBeenCalled();
+  // ARI-03 T1
+  it('cabecera: denominacion, NIF y registro; nunca el companyId', async () => {
+    (generarLibroDiario as jest.Mock).mockResolvedValue({ ejercicio: 2026, asientos: [], totalDebe: 0, totalHaber: 0 });
+    const txt = texto(await contenidoLibro('DIARIO', { companyId: 'ckxyz123', label: '2026', closingDate: '2026-12-31' }));
+    expect(txt).toContain('Denominación social: ACME SL');
+    expect(txt).toContain('NIF: B12345678');
+    expect(txt).toContain('Inscrita en el Registro Mercantil de Valencia, Tomo 1234, Folio 56, Hoja V-7890, Inscripción 1ª.');
+    expect(txt).not.toContain('ckxyz123');
+    expect(txt).not.toContain('companyId');
   });
 
-  it('degrada a cabecera + motivo si la carga de datos falla (no aborta)', async () => {
-    (generarLibroDiario as jest.Mock).mockRejectedValue(new Error('BD no disponible'));
+  // ARI-03 T2
+  it('cabecera sin datos legales: marca PENDIENTE', async () => {
+    (identificacionSociedad as jest.Mock).mockResolvedValue({ legal: null, denominacion: '', nif: '' });
+    (generarLibroDiario as jest.Mock).mockResolvedValue({ ejercicio: 2026, asientos: [], totalDebe: 0, totalHaber: 0 });
     const txt = texto(await contenidoLibro('DIARIO', fy));
-    expect(txt).toContain('No se pudo cargar el contenido del libro');
-    expect(txt).toContain('BD no disponible');
+    expect(txt).toContain('[PENDIENTE');
+    expect(txt).not.toContain('Inscrita');
+  });
+
+  // ARI-03 T2b: la identificacion que ya trae generar() se usa tal cual (una llamada por expediente).
+  it('cabecera: usa la identificacion recibida sin volver a pedirla', async () => {
+    (generarLibroDiario as jest.Mock).mockResolvedValue({ ejercicio: 2026, asientos: [], totalDebe: 0, totalHaber: 0 });
+    const txt = texto(await contenidoLibro('DIARIO', fy, { legal: null, denominacion: 'OTRA SA', nif: 'A11111111' }));
+    expect(txt).toContain('Denominación social: OTRA SA');
+    expect(identificacionSociedad).not.toHaveBeenCalled();
+  });
+
+  // ARI-03 T3
+  it('DIARIO: numeracion correlativa, referencia interna, nombre de cuenta y columnas', async () => {
+    (generarLibroDiario as jest.Mock).mockResolvedValue({
+      ejercicio: 2026,
+      asientos: [
+        {
+          numero: 'FAC-ING-F2026A1',
+          fecha: '2026-03-01',
+          concepto: 'Venta F2026A1',
+          lineas: [
+            { subcuenta: '4300000000', nombre: 'Clientes', debe: 363, haber: 0 },
+            { subcuenta: '7000000000', nombre: 'Ventas de mercaderías', debe: 0, haber: 300 },
+            { subcuenta: '4770000000', nombre: 'H.P. IVA repercutido', debe: 0, haber: 63 },
+          ],
+        },
+        {
+          numero: 'AS-0002',
+          fecha: '2026-03-02',
+          concepto: 'Cobro',
+          lineas: [
+            { subcuenta: '5720000000', nombre: 'Bancos', debe: 363, haber: 0 },
+            { subcuenta: '4300000000', nombre: 'Clientes', debe: 0, haber: 363 },
+          ],
+        },
+      ],
+      totalDebe: 726,
+      totalHaber: 726,
+    });
+    const filas = await contenidoLibro('DIARIO', fy);
+    const txt = texto(filas);
+    expect(txt).toContain('Asiento nº 1');
+    expect(txt).toContain('Asiento nº 2');
+    expect(txt).toContain('(ref. FAC-ING-F2026A1)');
+    expect(txt).toContain('01/03/2026');
+    expect(txt).toContain('4300000000  Clientes');
+    expect(txt).toContain('Ventas de mercaderías');
+    const fila430 = filas.find((f) => typeof f !== 'string' && f.texto === '4300000000  Clientes');
+    expect(fila430).toMatchObject({ columnas: ['363,00', ''] });
+    const totales = filas.find((f) => typeof f !== 'string' && f.texto === 'TOTALES');
+    expect(totales).toMatchObject({ separador: true, columnas: ['726,00', '726,00'] });
+  });
+
+  // ARI-03 T4
+  it('ACTAS: lanza LibroSinDatos (no devuelve libro vacio)', async () => {
+    await expect(contenidoLibro('ACTAS', fy)).rejects.toBeInstanceOf(LibroSinDatos);
+    expect(generarLibroDiario).not.toHaveBeenCalled();
+    expect(identificacionSociedad).not.toHaveBeenCalled();
+  });
+
+  // ARI-03 T5
+  it('fallo de carga: el error sube', async () => {
+    (generarLibroDiario as jest.Mock).mockRejectedValue(new Error('BD no disponible'));
+    await expect(contenidoLibro('DIARIO', fy)).rejects.toThrow('BD no disponible');
   });
 });

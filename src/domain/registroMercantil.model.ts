@@ -8,7 +8,13 @@ export type TipoSociedad = 'SA' | 'SL' | 'SLU' | 'SCP' | 'OTRA';
 export type TipoLibro = 'DIARIO' | 'INVENTARIOS_CUENTAS_ANUALES' | 'ACTAS' | 'SOCIOS' | 'CONTRATOS';
 export const TIPOS_LIBRO: TipoLibro[] = ['DIARIO', 'INVENTARIOS_CUENTAS_ANUALES', 'ACTAS', 'SOCIOS', 'CONTRATOS'];
 
-export type EstadoLibro = 'PENDING' | 'GENERATED' | 'PACKAGE_READY' | 'FILED' | 'ACCEPTED' | 'REJECTED';
+/**
+ * SIN_DATOS: la aplicacion no lleva ese libro (Actas, Socios, Contratos); ERROR:
+ * fallo al cargar sus datos. Ninguno de los dos tiene PDF ni entra en el ZIP.
+ */
+export type EstadoLibro = 'PENDING' | 'GENERATED' | 'PACKAGE_READY' | 'FILED' | 'ACCEPTED' | 'REJECTED' | 'SIN_DATOS' | 'ERROR';
+/** Libros que la aplicacion genera con sus datos contables. */
+export const LIBROS_CON_DATOS: TipoLibro[] = ['DIARIO', 'INVENTARIOS_CUENTAS_ANUALES'];
 export type EstadoPaquete = 'CREATED' | 'FILED' | 'ACCEPTED' | 'REJECTED';
 export type EstadoCuentas = 'DRAFT' | 'READY' | 'FILED' | 'APROBADO' | 'DEFECTOS' | 'RECHAZADO';
 export type ModeloCuentas = 'NORMAL' | 'ABREVIADO' | 'PYME';

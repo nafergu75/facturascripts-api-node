@@ -529,7 +529,7 @@ export async function deshacerCierreEjercicio(companyId: string, ejercicio: numb
         where: { id: fy.id },
         data: { estado: 'OPEN', closingDate: null, legalizationDeadline: null, accountsDepositDeadline: null, asientosBloqueados: false },
       });
-      await tx.legalBook.deleteMany({ where: { fiscalYearId: fy.id, status: 'PENDING', filePath: '' } });
+      await tx.legalBook.deleteMany({ where: { fiscalYearId: fy.id, status: { in: ['PENDING', 'SIN_DATOS', 'ERROR'] }, filePath: '' } });
     }
     return { anulados };
   }, OPCIONES_TX);

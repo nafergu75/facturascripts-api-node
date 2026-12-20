@@ -4,8 +4,9 @@ import { generarPdfA, type FilaPdf } from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
 import { guardarArtefacto } from './registroMercantil.helpers';
 import { fiscalYearsService } from './fiscalYears.service';
-import { TipoLibro, TIPOS_LIBRO } from '../domain/registroMercantil.model';
-import { generarLibroDiario, generarLibroInventarios, generarCuentasAnuales } from './cuentasAnuales.service';
+import { LIBROS_CON_DATOS, TipoLibro, TIPOS_LIBRO } from '../domain/registroMercantil.model';
+import { generarLibroDiario, generarLibroInventarios, generarCuentasAnuales, identificacionSociedad } from './cuentasAnuales.service';
+import { textoInscripcionRegistral } from './legalConfig.service';
 import { anioEspana, formatearHusoMadrid } from '../utils/fechas';
 import { filasCuentasAnuales, importe } from './cuentasAnualesPdf';
 import { aCentimos } from '../utils/money';
@@ -30,9 +31,27 @@ function ejercicioDe(fy: { label: string; closingDate: string | null; fechaFin?:
 
 const imp = (n: number): string => Number(n).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function cabecera(fy: { companyId: string; label: string; closingDate: string | null; fechaFin?: string | null }): string[] {
+/** Identificacion de la sociedad que encabeza cada libro (ver identificacionSociedad). */
+export type IdentificacionSociedad = Awaited<ReturnType<typeof identificacionSociedad>>;
+
+/** El libro no lo lleva la aplicacion (Actas, Socios, Contratos): no se genera. */
+export class LibroSinDatos extends Error {
+  constructor(public readonly type: TipoLibro) {
+    super(`La aplicación no lleva el "${TITULO_LIBRO[type]}".`);
+    this.name = 'LibroSinDatos';
+  }
+}
+
+/** Cabecera: denominacion, NIF y datos registrales de la sociedad (nunca el id interno). */
+function cabecera(
+  fy: { label: string; closingDate: string | null; fechaFin?: string | null },
+  ident: IdentificacionSociedad,
+): string[] {
+  const inscripcion = ident.legal ? textoInscripcionRegistral(ident.legal as unknown as Record<string, unknown>) : null;
   return [
-    `Empresa (companyId): ${fy.companyId}`,
+    `Denominación social: ${ident.denominacion || '[PENDIENTE: complétala en Configuración legal]'}`,
+    `NIF: ${ident.nif || '[PENDIENTE: complétalo en Configuración legal]'}`,
+    ...(inscripcion ? [inscripcion] : []),
     `Ejercicio: ${fy.label}`,
     `Fecha de cierre: ${fy.closingDate ?? fy.fechaFin ?? '-'}`,
     `Generado: ${formatearHusoMadrid(new Date())}`,
@@ -40,19 +59,31 @@ function cabecera(fy: { companyId: string; label: string; closingDate: string | 
   ];
 }
 
-/** DIARIO: todos los asientos POSTED del ejercicio con sus apuntes y los totales. */
-async function contenidoDiario(companyId: string, ejercicio: number): Promise<string[]> {
+/** 'AAAA-MM-DD' -> 'DD/MM/AAAA' (sin pasar por Date). */
+const fechaEs = (f: string): string => (/^\d{4}-\d{2}-\d{2}/.test(f) ? `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}` : f);
+
+/**
+ * DIARIO: todos los asientos POSTED del ejercicio, numerados 1..N en el orden
+ * del libro (fecha y numero), con la referencia interna para cruzarlos con la
+ * aplicacion, cada apunte con el nombre de la cuenta y el Debe y el Haber en
+ * columnas, y los totales.
+ */
+async function contenidoDiario(companyId: string, ejercicio: number): Promise<Array<string | FilaPdf>> {
   const ld = await generarLibroDiario(companyId, ejercicio);
   if (ld.asientos.length === 0) return ['Sin asientos contabilizados en el ejercicio.'];
 
-  const out: string[] = [];
-  for (const a of ld.asientos) {
-    out.push(`Asiento ${a.numero}  ${a.fecha}  ${a.concepto}`.trimEnd());
+  const out: Array<string | FilaPdf> = [{ texto: 'Cuenta', sangria: 2, columnas: ['Debe', 'Haber'] }];
+  ld.asientos.forEach((a, i) => {
+    out.push(`Asiento nº ${i + 1}   ${fechaEs(a.fecha)}   ${a.concepto}   (ref. ${a.numero})`);
     for (const l of a.lineas) {
-      out.push(`    ${String(l.subcuenta).padEnd(12)}  Debe ${imp(l.debe).padStart(14)}   Haber ${imp(l.haber).padStart(14)}`);
+      out.push({
+        texto: `${l.subcuenta}  ${l.nombre ?? ''}`.trimEnd(),
+        sangria: 2,
+        columnas: [l.debe ? imp(l.debe) : '', l.haber ? imp(l.haber) : ''],
+      });
     }
-  }
-  out.push('', `${'TOTALES'.padEnd(18)}Debe ${imp(ld.totalDebe).padStart(14)}   Haber ${imp(ld.totalHaber).padStart(14)}`);
+  });
+  out.push({ texto: 'TOTALES', separador: true, columnas: [imp(ld.totalDebe), imp(ld.totalHaber)] });
   return out;
 }
 
@@ -111,30 +142,44 @@ async function contenidoInventarios(companyId: string, ejercicio: number): Promi
 }
 
 /**
- * Contenido REAL del libro según su tipo (ya no es stub):
+ * Contenido del libro según su tipo:
  *  - DIARIO / INVENTARIOS_CUENTAS_ANUALES -> datos contables reales (asientos
- *    POSTED, saldos por subcuenta, cuentas anuales).
- *  - ACTAS / SOCIOS / CONTRATOS -> no hay módulo societario con datos: se genera
- *    un libro válido con cabecera y nota explícita (sin movimientos).
- * Si la carga de datos falla, degrada a "solo cabecera + motivo" (visible en el
- * PDF, no silencioso) para no abortar todo el expediente de legalización.
+ *    POSTED, saldos por subcuenta, cuentas anuales), con la identificacion de
+ *    la sociedad en la cabecera.
+ *  - ACTAS / SOCIOS / CONTRATOS -> la aplicacion no los lleva: lanza
+ *    LibroSinDatos (antes de pedir nada) en vez de devolver un libro vacio.
+ * Si la carga de datos falla, el error sube: quien llama lo marca como ERROR
+ * en vez de dar por bueno un libro con solo la cabecera.
+ * `ident`: la identificacion ya calculada (generar() la pide una vez para todos
+ * los libros); si falta, se pide aqui.
  */
 export async function contenidoLibro(
   type: TipoLibro,
   fy: { companyId: string; label: string; closingDate: string | null; fechaFin?: string | null },
+  ident?: IdentificacionSociedad,
 ): Promise<Array<string | FilaPdf>> {
-  const head = cabecera(fy);
-  try {
-    if (type === 'DIARIO') return [...head, ...(await contenidoDiario(fy.companyId, ejercicioDe(fy)))];
-    if (type === 'INVENTARIOS_CUENTAS_ANUALES') return [...head, ...(await contenidoInventarios(fy.companyId, ejercicioDe(fy)))];
-    return [
-      ...head,
-      `El "${TITULO_LIBRO[type]}" no tiene un módulo de datos integrado en el sistema.`,
-      'Libro generado sin movimientos registrados.',
-    ];
-  } catch (e) {
-    return [...head, 'No se pudo cargar el contenido del libro:', `  ${(e as Error)?.message ?? String(e)}`, '', 'Libro generado solo con cabecera (revisar el origen de datos).'];
-  }
+  if (!LIBROS_CON_DATOS.includes(type)) throw new LibroSinDatos(type);
+  const id = ident ?? (await identificacionSociedad(fy.companyId).catch(() => ({ legal: null, denominacion: '', nif: '' })));
+  const head = cabecera(fy, id);
+  if (type === 'DIARIO') return [...head, ...(await contenidoDiario(fy.companyId, ejercicioDe(fy)))];
+  return [...head, ...(await contenidoInventarios(fy.companyId, ejercicioDe(fy)))];
+}
+
+const MOTIVO_SIN_DATOS = 'La aplicación no lleva este libro: redáctalo aparte y cárgalo en el programa de legalización.';
+const AVISO_SIN_IDENTIFICACION = 'Falta la denominación o el NIF en Configuración legal: el libro no identifica a la sociedad.';
+
+export interface ResultadoLibro {
+  bookId: string;
+  type: string;
+  status: 'GENERATED' | 'SIN_DATOS' | 'ERROR';
+  filePath?: string;
+  format?: string;
+  hash?: string;
+  /** Por que no se genero (SIN_DATOS / ERROR). */
+  motivo?: string;
+  /** El libro ya tenia PDF y no se ha tocado (el fallo no borra un libro bueno ni uno legalizado). */
+  conservado?: boolean;
+  avisos?: string[];
 }
 
 export const booksService = {
@@ -142,8 +187,11 @@ export const booksService = {
    * Genera el PDF/A de cada libro solicitado. Exige que el ejercicio esté CERRADO.
    * Si ya existía una fila del libro (borrador PENDING creado al cerrar), la
    * actualiza a GENERATED; si no, la crea.
+   * Un libro que la aplicacion no lleva queda SIN_DATOS y uno cuyos datos no se
+   * pueden cargar, ERROR; ninguno tiene PDF (no entran en el ZIP). Si la fila ya
+   * tenia un PDF (generado o legalizado) no se toca: solo se informa.
    */
-  async generar(fyId: string, tipos: TipoLibro[]) {
+  async generar(fyId: string, tipos: TipoLibro[]): Promise<ResultadoLibro[]> {
     const fy = await fiscalYearsService.obtener(fyId);
     if (fy.estado !== 'CLOSED') throw badRequest('No se pueden generar libros: el ejercicio no está cerrado.');
     if (!Array.isArray(tipos) || tipos.length === 0) throw badRequest('Indica al menos un tipo de libro.');
@@ -151,9 +199,35 @@ export const booksService = {
     const invalidos = tipos.filter((t) => !TIPOS_LIBRO.includes(t));
     if (invalidos.length) throw badRequest(`Tipos de libro no válidos: ${invalidos.join(', ')}.`);
 
-    const resultados = [];
+    // La identificacion de la sociedad se pide una vez (puede llamar a FacturaScripts).
+    let ident: IdentificacionSociedad | undefined;
+    if (tipos.some((t) => LIBROS_CON_DATOS.includes(t))) {
+      ident = await identificacionSociedad(fy.companyId).catch(() => ({ legal: null, denominacion: '', nif: '' }));
+    }
+    const avisos = ident && (!ident.denominacion || !ident.nif) ? [AVISO_SIN_IDENTIFICACION] : [];
+
+    const resultados: ResultadoLibro[] = [];
     for (const type of tipos) {
-      const pdf = await generarPdfA(TITULO_LIBRO[type], await contenidoLibro(type, fy));
+      let contenido: Array<string | FilaPdf>;
+      try {
+        contenido = await contenidoLibro(type, fy, ident);
+      } catch (e) {
+        const estado = e instanceof LibroSinDatos ? 'SIN_DATOS' : 'ERROR';
+        const motivo = estado === 'SIN_DATOS' ? MOTIVO_SIN_DATOS : ((e as Error)?.message ?? String(e));
+        const existente = await prisma.legalBook.findFirst({ where: { fiscalYearId: fyId, type } });
+        if (existente?.filePath) {
+          resultados.push({ bookId: existente.id, type, status: estado, motivo, conservado: true });
+          continue;
+        }
+        const libro = existente
+          ? await prisma.legalBook.update({ where: { id: existente.id }, data: { filePath: '', hash: '', status: estado } })
+          : await prisma.legalBook.create({
+              data: { companyId: fy.companyId, fiscalYearId: fyId, type, filePath: '', hash: '', format: 'PDF/A', status: estado },
+            });
+        resultados.push({ bookId: libro.id, type, status: estado, motivo });
+        continue;
+      }
+      const pdf = await generarPdfA(TITULO_LIBRO[type], contenido);
       const hash = sha256(pdf);
       const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}.pdf`, pdf);
 
@@ -167,7 +241,15 @@ export const booksService = {
             data: { companyId: fy.companyId, fiscalYearId: fyId, type, filePath, hash, format: 'PDF/A', status: 'GENERATED' },
           });
 
-      resultados.push({ bookId: libro.id, type: libro.type, filePath: libro.filePath, format: libro.format, hash: libro.hash });
+      resultados.push({
+        bookId: libro.id,
+        type: libro.type,
+        status: 'GENERATED',
+        filePath: libro.filePath,
+        format: libro.format,
+        hash: libro.hash,
+        ...(avisos.length ? { avisos } : {}),
+      });
     }
     return resultados;
   },

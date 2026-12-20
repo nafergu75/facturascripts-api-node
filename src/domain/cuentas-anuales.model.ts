@@ -13,6 +13,8 @@ export type ECPNRM = EstadoCambiosPatrimonioNeto;
 // --- Libros contables ---
 export interface LineaLibroDiario {
   subcuenta: string;
+  /** Nombre de la cuenta (plan de la empresa o, si no esta, el del PGC). */
+  nombre?: string;
   debe: number;
   haber: number;
 }

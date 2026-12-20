@@ -118,6 +118,59 @@ export interface FilaPdf {
 const ANCHO_COLUMNA = 78;
 const Y_MINIMA = 50;
 
+/** Mayor k en [0, max] con cabe(k) (cabe es monotona: si cabe k, cabe k-1); 0 si ninguno. Busqueda binaria. */
+function mayorQueCabe(max: number, cabe: (k: number) => boolean): number {
+  let lo = 0;
+  let hi = max;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (cabe(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * Recorta un texto que no cabe con "…" (el mas largo que quepa; como minimo
+ * "…"). Mismo resultado que quitar caracteres de uno en uno, pero midiendo
+ * log(n) veces: con lineas largas el bucle lineal tardaba segundos por fila.
+ */
+function recortar(texto: string, anchoMax: number, medir: (s: string) => number): string {
+  if (texto.length <= 1 || medir(texto) <= anchoMax) return texto;
+  const k = mayorQueCabe(texto.length - 2, (n) => medir(`${texto.slice(0, n)}…`) <= anchoMax);
+  return `${texto.slice(0, k)}…`;
+}
+
+/**
+ * Parte un texto en lineas que no pasen de `anchoMax` (medido con `medir`):
+ * por espacios, y una palabra mas ancha que la linea se corta por caracteres.
+ * Ninguna linea pasa del ancho salvo la de un unico caracter. '' -> [''].
+ */
+export function partirTexto(texto: string, anchoMax: number, medir: (s: string) => number): string[] {
+  if (medir(texto) <= anchoMax) return [texto];
+  const out: string[] = [];
+  let actual = '';
+  for (const palabra of texto.split(' ').filter((p) => p !== '')) {
+    const junto = actual ? `${actual} ${palabra}` : palabra;
+    if (medir(junto) <= anchoMax) {
+      actual = junto;
+      continue;
+    }
+    if (actual) out.push(actual);
+    actual = '';
+    // Palabra mas ancha que la linea: se corta por caracteres; el resto sigue en la linea.
+    let resto = palabra;
+    while (medir(resto) > anchoMax && resto.length > 1) {
+      const n = Math.max(1, mayorQueCabe(resto.length - 1, (k) => medir(resto.slice(0, k)) <= anchoMax));
+      out.push(resto.slice(0, n));
+      resto = resto.slice(n);
+    }
+    actual = resto;
+  }
+  if (actual || out.length === 0) out.push(actual);
+  return out;
+}
+
 /**
  * Genera un PDF/A (por defecto 2b) de A4 con un título y líneas de texto, o
  * filas de tabla (FilaPdf) para estados financieros. Devuelve el Buffer del PDF.
@@ -149,11 +202,29 @@ export async function generarPdfA(
     p.drawText(titulo, { x: MARGEN_X, y: TITULO_Y, size: TAM_TITULO, font });
     return p;
   };
+  // Las filas sin columnas que no caben se parten en varias (antes se salian
+  // por la derecha). Una linea sin espacios (rayas) no se parte: se recorta.
+  const derechaPagina = A4_ANCHO - MARGEN_X;
+  const filas: FilaPdf[] = [];
+  for (const linea of lineas) {
+    const fila: FilaPdf = typeof linea === 'string' ? { texto: linea } : linea;
+    const anchoLibre = derechaPagina - (MARGEN_X + (fila.sangria ?? 0) * 12) - 6;
+    const medir = (s: string) => font.widthOfTextAtSize(s, TAM_LINEA);
+    if ((fila.columnas ?? []).length || !fila.texto.trim().includes(' ') || medir(fila.texto) <= anchoLibre) {
+      filas.push(fila);
+      continue;
+    }
+    // Los espacios del principio (sangria escrita en el texto) se repiten en cada trozo.
+    const prefijo = /^ */.exec(fila.texto)?.[0] ?? '';
+    partirTexto(fila.texto.slice(prefijo.length), anchoLibre - medir(prefijo), medir).forEach((trozo, i) =>
+      filas.push(i === 0 ? { ...fila, texto: prefijo + trozo } : { texto: prefijo + trozo, sangria: fila.sangria }),
+    );
+  }
+
   let page = nuevaPagina();
   let y = PRIMERA_LINEA_Y;
   let enPagina = 0;
-  for (const linea of lineas) {
-    const fila: FilaPdf = typeof linea === 'string' ? { texto: linea } : linea;
+  for (const fila of filas) {
     if (enPagina >= LINEAS_POR_PAGINA || y < Y_MINIMA || (fila.nuevaPagina && enPagina > 0)) {
       page = nuevaPagina();
       y = PRIMERA_LINEA_Y;
@@ -168,10 +239,7 @@ export async function generarPdfA(
     // El texto se recorta para no pisar las columnas de importes.
     const x = MARGEN_X + (fila.sangria ?? 0) * 12;
     const maxAncho = derecha - columnas.length * ANCHO_COLUMNA - x - 6;
-    let texto = fila.texto;
-    while (columnas.length && texto.length > 1 && font.widthOfTextAtSize(texto, TAM_LINEA) > maxAncho) {
-      texto = `${texto.slice(0, -2)}…`;
-    }
+    const texto = recortar(fila.texto, maxAncho, (s) => font.widthOfTextAtSize(s, TAM_LINEA));
     if (texto) page.drawText(texto, { x, y, size: TAM_LINEA, font });
     columnas.forEach((valor, k) => {
       const borde = derecha - (columnas.length - 1 - k) * ANCHO_COLUMNA;
