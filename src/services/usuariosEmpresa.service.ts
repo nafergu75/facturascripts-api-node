@@ -17,6 +17,11 @@
  *   recibir el administrador global. Si no, al darle acceso pasaria a estar
  *   "solo en sus empresas" y el administrador de empresa podria cambiarle la
  *   contrasena y quedarse con ella.
+ * - Una cuenta que ya entra en alguna empresa que quien pregunta NO administra
+ *   tampoco se recibe desde la empresa: solo el administrador global. Su
+ *   contrasena la puede conocer el administrador de esa otra empresa (la dio
+ *   de alta el, o le genero una provisional), que entraria aqui con el rol
+ *   concedido. No se comprueba de quien es un correo (la app no envia correo).
  * - La empresa no se queda sin administrador activo (protegerUltimoAdmin).
  */
 import { prisma } from '../config/database';
@@ -259,8 +264,8 @@ export function catalogoUsuariosEmpresa(): CatalogoPermisos {
 /** Lo justo de una cuenta que ya existe para decidir si se le puede dar acceso desde la empresa. */
 interface CuentaExistente {
   isGlobalAdmin: boolean;
-  /** Accesos a cualquier empresa. */
-  _count: { memberships: number };
+  /** Empresas en las que ya entra (todas, no solo esta). */
+  empresas: string[];
 }
 
 /**
@@ -268,11 +273,14 @@ interface CuentaExistente {
  * - El administrador global de la plataforma: solo lo toca otro global.
  * - Una cuenta sin ninguna empresa: si la recibiera, quedaria "solo en sus
  *   empresas" y podria cambiarle la contrasena (ver la cabecera).
- * El mismo texto en los dos casos (MENSAJE_SOLO_ADMIN_GLOBAL_ALTA).
+ * - Una cuenta que entra en alguna empresa que quien pregunta no administra:
+ *   su contrasena la puede conocer el administrador de esa otra empresa.
+ * El mismo texto en los tres casos (MENSAJE_SOLO_ADMIN_GLOBAL_ALTA).
  */
-export function motivoNoDarAccesoACuenta(actor: Actor, cuenta: CuentaExistente): string | null {
-  if (actor.esAdminGlobal) return null;
-  if (cuenta.isGlobalAdmin || cuenta._count.memberships === 0) return MENSAJE_SOLO_ADMIN_GLOBAL_ALTA;
+export function motivoNoDarAccesoACuenta(actor: Actor, cuenta: CuentaExistente, administradas: Administradas): string | null {
+  if (actor.esAdminGlobal || administradas === 'todas') return null;
+  if (cuenta.isGlobalAdmin || cuenta.empresas.length === 0) return MENSAJE_SOLO_ADMIN_GLOBAL_ALTA;
+  if (!cuenta.empresas.every((c) => administradas.has(c))) return MENSAJE_SOLO_ADMIN_GLOBAL_ALTA;
   return null;
 }
 
@@ -289,10 +297,14 @@ export async function comprobarCorreo(
   const correo = conCampo('email', () => normalizarEmail(email));
   const u = await prisma.user.findUnique({
     where: { email: correo },
-    select: { isGlobalAdmin: true, _count: { select: { memberships: true } }, memberships: { where: { companyId }, select: { id: true } } },
+    select: { isGlobalAdmin: true, memberships: { select: { companyId: true } } },
   });
-  const yaTieneAcceso = !!u?.memberships.length;
-  return { existe: !!u, yaTieneAcceso, soloAdminGlobal: !!u && !yaTieneAcceso && motivoNoDarAccesoACuenta(actor, u) !== null };
+  if (!u) return { existe: false, yaTieneAcceso: false, soloAdminGlobal: false };
+  const empresas = u.memberships.map((m) => m.companyId);
+  const yaTieneAcceso = empresas.includes(companyId);
+  const soloAdminGlobal =
+    !yaTieneAcceso && motivoNoDarAccesoACuenta(actor, { isGlobalAdmin: u.isGlobalAdmin, empresas }, await empresasAdministradas(actor)) !== null;
+  return { existe: true, yaTieneAcceso, soloAdminGlobal };
 }
 
 // --- ACCIONES ---
@@ -334,7 +346,8 @@ export type ResultadoAlta =
  * Alta desde la empresa. Si el correo ya tiene usuario no se crea otro: se le
  * da acceso a esta empresa con el rol y los permisos elegidos (sin tocar su
  * contrasena ni su nombre, que son de su cuenta). Si ya entraba, 409. Si es
- * el administrador global o una cuenta sin ninguna empresa, solo el global (403).
+ * el administrador global, una cuenta sin ninguna empresa o una que entra en
+ * empresas que quien da el alta no administra, solo el global (403).
  * Si es nuevo, la contrasena la genera siempre el servidor y es provisional.
  */
 export async function altaEnEmpresa(actor: Actor, companyId: string, datos: DatosAlta): Promise<ResultadoAlta> {
@@ -348,16 +361,17 @@ export async function altaEnEmpresa(actor: Actor, companyId: string, datos: Dato
   if (datos.nombre !== undefined && datos.nombre !== null && datos.nombre !== '') normalizarNombrePersona(datos.nombre);
   const existente = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, isGlobalAdmin: true, _count: { select: { memberships: true } }, memberships: { where: { companyId }, select: { id: true } } },
+    select: { id: true, isGlobalAdmin: true, memberships: { select: { companyId: true } } },
   });
   if (existente) {
-    if (existente.memberships.length) {
+    const empresas = existente.memberships.map((m) => m.companyId);
+    if (empresas.includes(companyId)) {
       throw conflict('Este correo ya tiene acceso a esta empresa. Para cambiarle el rol o los permisos, usa «Editar acceso».', {
         codigo: 'YA_TIENE_ACCESO',
         userId: existente.id,
       });
     }
-    exigir(motivoNoDarAccesoACuenta(actor, existente));
+    exigir(motivoNoDarAccesoACuenta(actor, { isGlobalAdmin: existente.isGlobalAdmin, empresas }, await empresasAdministradas(actor)));
     const acceso = await asignarRol(existente.id, companyId, datos.rol, datos.areas);
     return { usuarioNuevo: false, userId: existente.id, acceso };
   }

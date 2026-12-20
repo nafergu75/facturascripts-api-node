@@ -49,14 +49,24 @@ describe('quién puede hacer qué desde una empresa', () => {
     expect(accionesPermitidas(adminA, objetivo({ empresas: ['A', 'B'] }), soloA, ['admin-a']).datosPersonales).toBe(false);
   });
 
-  it('una cuenta que ya existe se recibe desde la empresa salvo si es el global o no entra en ninguna', () => {
-    const cuenta = (isGlobalAdmin: boolean, memberships: number) => ({ isGlobalAdmin, _count: { memberships } });
-    expect(motivoNoDarAccesoACuenta(adminA, cuenta(false, 1))).toBeNull();
-    // El mismo texto en los dos casos: el alta no deja saber qué correos son de administradores globales.
-    expect(motivoNoDarAccesoACuenta(adminA, cuenta(true, 1))).toBe(MENSAJE_SOLO_ADMIN_GLOBAL_ALTA);
-    expect(motivoNoDarAccesoACuenta(adminA, cuenta(false, 0))).toBe(MENSAJE_SOLO_ADMIN_GLOBAL_ALTA);
-    expect(motivoNoDarAccesoACuenta(global, cuenta(false, 0))).toBeNull();
-    expect(motivoNoDarAccesoACuenta(global, cuenta(true, 0))).toBeNull();
+  it('una cuenta que ya existe se recibe desde la empresa solo si todas sus empresas las administra quien la recibe', () => {
+    const cuenta = (isGlobalAdmin: boolean, empresas: string[]) => ({ isGlobalAdmin, empresas });
+    expect(motivoNoDarAccesoACuenta(adminA, cuenta(false, ['A']), soloA)).toBeNull();
+    // El mismo texto en todos los casos: el alta no deja saber qué correos son de administradores globales.
+    expect(motivoNoDarAccesoACuenta(adminA, cuenta(true, ['A']), soloA)).toBe(MENSAJE_SOLO_ADMIN_GLOBAL_ALTA);
+    expect(motivoNoDarAccesoACuenta(adminA, cuenta(false, []), soloA)).toBe(MENSAJE_SOLO_ADMIN_GLOBAL_ALTA);
+    expect(motivoNoDarAccesoACuenta(global, cuenta(false, []), 'todas')).toBeNull();
+    expect(motivoNoDarAccesoACuenta(global, cuenta(true, []), 'todas')).toBeNull();
+  });
+
+  it('una cuenta de otra empresa no se recibe desde la empresa: su contraseña la puede conocer el otro administrador (AUT-02)', () => {
+    const cuenta = (empresas: string[]) => ({ isGlobalAdmin: false, empresas });
+    // La dio de alta el administrador de B (o le generó una provisional): A no la recibe.
+    expect(motivoNoDarAccesoACuenta(adminA, cuenta(['B']), soloA)).toBe(MENSAJE_SOLO_ADMIN_GLOBAL_ALTA);
+    expect(motivoNoDarAccesoACuenta(adminA, cuenta(['A', 'B']), soloA)).toBe(MENSAJE_SOLO_ADMIN_GLOBAL_ALTA);
+    // Quien administra las dos sí: ya podía cambiarle la contraseña.
+    expect(motivoNoDarAccesoACuenta(adminA, cuenta(['A', 'B']), new Set(['A', 'B', 'C']))).toBeNull();
+    expect(motivoNoDarAccesoACuenta(global, cuenta(['B']), 'todas')).toBeNull();
   });
 
   it('a una cuenta desactivada solo le da contraseña el administrador global', () => {

@@ -223,7 +223,8 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       const t = como(tokenAdminA);
       const comprobar = async (email: string) => (await t.post(`/companies/${A}/usuarios/comprobar-correo`, { email })).body.data;
       expect(await comprobar(correo('nadie'))).toEqual({ existe: false, yaTieneAcceso: false, soloAdminGlobal: false });
-      expect(await comprobar(`  ${soloB.email.toUpperCase()} `)).toEqual({ existe: true, yaTieneAcceso: false, soloAdminGlobal: false });
+      // Entra en B, que adminA no administra: su contraseña la puede conocer el administrador de B (AUT-02).
+      expect(await comprobar(`  ${soloB.email.toUpperCase()} `)).toEqual({ existe: true, yaTieneAcceso: false, soloAdminGlobal: true });
       expect(await comprobar(soloA.email)).toEqual({ existe: true, yaTieneAcceso: true, soloAdminGlobal: false });
       // Ni el administrador global ni una cuenta sin empresas se reciben desde aquí.
       expect(await comprobar(G.email)).toEqual({ existe: true, yaTieneAcceso: false, soloAdminGlobal: true });
@@ -298,9 +299,20 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       expect((await t.get(`/companies/${A}/usuarios`)).status).toBe(403);
     });
 
+    it('una cuenta que entra en otra empresa no se recibe desde la empresa: solo el administrador global (AUT-02)', async () => {
+      // adminB conoce (o puede generar) la contraseña de soloB: si adminA le diera acceso, adminB entraría en A.
+      const res = await como(tokenAdminA).post(`/companies/${A}/usuarios`, { nombre: 'Otro Nombre', email: soloB.email, rol: 'contable' });
+      expect(res.status).toBe(403);
+      expect(await acceso(soloB.id, A)).toBeNull();
+      expect(await auditoria('ASIGNAR_USUARIO_EMPRESA', soloB.id)).toHaveLength(0);
+      // El mismo texto que con el global: no dice de quién es la cuenta.
+      const global = await como(tokenAdminA).post(`/companies/${A}/usuarios`, { email: G.email, rol: 'solo_lectura' });
+      expect(res.body.message).toBe(global.body.message);
+    });
+
     it('con un correo que ya existe no crea otro usuario: le da acceso a esta empresa', async () => {
       const antes = await prisma.user.findUniqueOrThrow({ where: { id: soloB.id }, select: { passwordHash: true, nombre: true } });
-      const res = await como(tokenAdminA).post(`/companies/${A}/usuarios`, { nombre: 'Otro Nombre', email: ` ${soloB.email.toUpperCase()}`, rol: 'solo_lectura' });
+      const res = await como(tokenG).post(`/companies/${A}/usuarios`, { nombre: 'Otro Nombre', email: ` ${soloB.email.toUpperCase()}`, rol: 'solo_lectura' });
       expect(res.status).toBe(200);
       expect(res.body.data.usuarioNuevo).toBe(false);
       expect(res.body.data.contrasenaProvisional).toBeUndefined();
@@ -312,7 +324,7 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       expect(await acceso(soloB.id, A)).toMatchObject({ role: 'solo_lectura' });
       expect(await acceso(soloB.id, B)).toMatchObject({ role: 'solo_lectura' });
       const [log] = await auditoria('ASIGNAR_USUARIO_EMPRESA', soloB.id);
-      expect(log).toMatchObject({ userId: adminA.id, companyId: A });
+      expect(log).toMatchObject({ userId: G.id, companyId: A });
     });
 
     it('si ya entra en esta empresa, 409: se cambia con «Editar acceso»', async () => {

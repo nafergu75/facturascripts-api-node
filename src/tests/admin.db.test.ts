@@ -443,6 +443,24 @@ describeBd('modo administrador global (BD real)', () => {
       expect((await como(tokenB).get('/admin/empresas')).status).toBe(403);
     });
 
+    it('dar el modo administrador global restablece la contraseña en el mismo acto (AUT-02)', async () => {
+      // La cuenta la «creó otro»: su contraseña la conoce quien la dio de alta.
+      const conocida = `Conocida-${randomBytes(9).toString('base64url')}1a`;
+      const c = await prisma.user.create({ data: { email: `ascendido-${SUFIJO}@test.local`, passwordHash: hashPassword(conocida) }, select: { id: true, email: true } });
+      const res = await como(tokenA).patch(`/admin/usuarios/${c.id}`, { esAdminGlobal: true });
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ esAdminGlobal: true, debeCambiarContrasena: true });
+      expect(typeof res.body.data.contrasenaProvisional).toBe('string');
+      // Con la contraseña que conocía el otro ya no se entra; con la provisional, sí.
+      expect((await request(app).post('/auth/login').send({ email: c.email, password: conocida })).status).toBe(401);
+      expect((await request(app).post('/auth/login').send({ email: c.email, password: res.body.data.contrasenaProvisional })).status).toBe(200);
+      // Repetirlo sobre quien ya es administrador no le vuelve a cambiar la contraseña.
+      const otra = await como(tokenA).patch(`/admin/usuarios/${c.id}`, { esAdminGlobal: true });
+      expect(otra.status).toBe(200);
+      expect(otra.body.data.contrasenaProvisional).toBeUndefined();
+      await prisma.user.update({ where: { id: c.id }, data: { isGlobalAdmin: false, isActive: false } });
+    });
+
     it('no deja la plataforma sin ningun administrador global activo', async () => {
       const otros = await prisma.user.count({ where: { isGlobalAdmin: true, isActive: true, id: { not: adminA.id } } });
       // En CI la base esta vacia y A es el unico administrador. En una base con

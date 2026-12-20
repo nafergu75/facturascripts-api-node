@@ -831,7 +831,7 @@ export async function actualizarUsuario(
   const telefono = datos.telefono === undefined ? undefined : normalizarTelefono(datos.telefono);
   const hayDatos = nombre !== undefined || telefono !== undefined;
   const esAdminGlobal = leerBooleano(datos.esAdminGlobal, 'esAdminGlobal');
-  const restablecer = leerBooleano(datos.restablecerContrasena, 'restablecerContrasena') === true;
+  let restablecer = leerBooleano(datos.restablecerContrasena, 'restablecerContrasena') === true;
   const hayContrasena = datos.nuevaContrasena !== undefined && datos.nuevaContrasena !== '';
   const exigirCambio = leerBooleano(datos.exigirCambioContrasena, 'exigirCambioContrasena');
   // Solo true: quitar la obligacion dejaria como definitiva una contrasena que conoce el administrador.
@@ -855,6 +855,14 @@ export async function actualizarUsuario(
   if (userId === actorId && activo === false) throw badRequest('No puedes desactivar tu propio usuario.');
   if (userId === actorId && esAdminGlobal === false) {
     throw badRequest('No puedes quitarte a ti mismo el modo administrador. Pídeselo a otro administrador global.');
+  }
+  // Dar el modo administrador global a una cuenta que no lo era restablece su
+  // contrasena en el mismo acto (AUT-02): nadie comprueba de quien es un correo,
+  // y la contrasena de esa cuenta la puede conocer quien la dio de alta en su
+  // empresa, que pasaria a ver todas. La provisional nueva solo la ve quien da el modo.
+  if (esAdminGlobal === true && !hayContrasena && !restablecer && userId !== actorId) {
+    const previo = await prisma.user.findUnique({ where: { id: userId }, select: { isGlobalAdmin: true } });
+    if (previo && !previo.isGlobalAdmin) restablecer = true;
   }
   // Se genera, se valida y se hashea fuera de la transaccion (scrypt tarda): no retiene el bloqueo.
   const generada = restablecer ? generarContrasenaProvisional() : null;
@@ -915,7 +923,7 @@ export async function actualizarUsuario(
       if (generada) cambios.contrasenaGenerada = true;
     }
     // Si ya la tenia que cambiar, no hay nada que hacer (ni que auditar).
-    if (exigirCambio && !objetivo.debeCambiarContrasena) {
+    if (exigirCambio && !nuevaContrasena && !objetivo.debeCambiarContrasena) {
       data.debeCambiarContrasena = cambios.exigirCambioContrasena = true;
       // Es la suya de siempre: no caduca (si no entra en dias, no se queda fuera).
       data.contrasenaProvisionalHasta = null;
