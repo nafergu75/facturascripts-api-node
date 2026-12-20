@@ -290,3 +290,69 @@ describe('corregir, anular y abonar una compra con inversión del sujeto pasivo'
     expect(l2['477']).toBeUndefined();
   });
 });
+
+/**
+ * FIS-06: la factura indica el tipo al que se autoliquida la adquisicion
+ * intracomunitaria (tipoIvaIntra: 4, 10 o 21; sin el, el 21 %). Las lineas
+ * siguen al 0 %: el total no cambia; la 472/477 y [11]/[37] van a ese tipo.
+ */
+describe('tipo de la adquisición intracomunitaria (FIS-06)', () => {
+  let E: string;
+  let italiano: string;
+  let usa: string;
+  const libros = (numero: string, fecha: string, precio: number, extra: Record<string, unknown> = {}) => ({
+    ...compra(italiano, numero, fecha, [{ descripcion: 'Libros', cantidad: 1, precioUnitario: precio, tipoIva: 0 }]),
+    ...extra,
+  });
+  const vigente = async (facturaId: string) => (await prisma.journalEntry.findFirstOrThrow({ where: { companyId: E, invoiceId: facturaId, estado: 'POSTED' } })).id;
+
+  beforeAll(async () => {
+    E = await empresa('intra-tipo');
+    italiano = (await proveedoresService.create(E, { nombreFiscal: 'Rossi SpA', nifCif: 'IT12345678901', pais: 'IT' })).id;
+    usa = (await proveedoresService.create(E, { nombreFiscal: 'Acme Inc', nifCif: '123456789', pais: 'US' })).id;
+  });
+
+  it('al 10 %: 472/477 por 100, la ficha lo devuelve, el total no cambia y el 303 lo lleva a [11]/[37]', async () => {
+    const r = await registrarGasto(E, libros('IT-010', '2027-05-12', 1000, { tipoIvaIntra: 10 }), { contabilizar: 'POSTED' });
+    expect(r.factura.tipoIvaIntra).toBe(10);
+    expect(Number(r.factura.totalFactura)).toBe(1000);
+    expect(await lados(r.asientoId)).toEqual({ '600': [1000, 0], '472': [100, 0], '477': [0, 100], '400': [0, 1000] });
+    const m = await calcularModelo303(E, periodoFiscal(2027, '2T'));
+    expect(m.casillasOficiales).toMatchObject({ '10': 1000, '11': 100, '36': 1000, '37': 100 });
+    expect((m.advertencias ?? []).some((a) => /sin IVA en la factura/.test(a))).toBe(false);
+  });
+
+  it('corregir: sin el campo se conserva; con null vuelve al 21 %', async () => {
+    const r = await registrarGasto(E, libros('IT-011', '2027-08-12', 1000, { tipoIvaIntra: 10 }), { contabilizar: 'POSTED' });
+    const sinCampo = await editarGasto(E, r.factura.id, libros('IT-011', '2027-08-12', 1000, { observaciones: 'Pedido de agosto' }));
+    expect(sinCampo.tipoIvaIntra).toBe(10);
+    expect(await lados(await vigente(r.factura.id))).toMatchObject({ '472': [100, 0], '477': [0, 100] });
+    const quitado = await editarGasto(E, r.factura.id, libros('IT-011', '2027-08-12', 1000, { tipoIvaIntra: null }));
+    expect(quitado.tipoIvaIntra).toBeNull();
+    expect(await lados(await vigente(r.factura.id))).toMatchObject({ '472': [210, 0], '477': [0, 210] });
+  });
+
+  it('el abono de una factura al 10 % hereda el tipo', async () => {
+    const o = await registrarGasto(E, libros('IT-012', '2027-10-05', 1000, { tipoIvaIntra: 10 }), { contabilizar: 'POSTED' });
+    const ab = await registrarGasto(
+      E,
+      libros('IT-012-A', '2027-10-20', -200, { rectificativa: { tipo: 'I', causa: 'DEVOLUCION', motivo: 'Libros devueltos', originales: [{ id: o.factura.id }] } }),
+      { contabilizar: 'POSTED' },
+    );
+    expect(ab.factura.tipoIvaIntra).toBe(10);
+    expect(await lados(ab.asientoId)).toMatchObject({ '472': [0, 20], '477': [20, 0] });
+  });
+
+  it('rechazos: proveedor de fuera de la UE; al cambiar a uno de fuera sin el campo, se quita', async () => {
+    const e = await registrarGasto(E, { ...compra(usa, 'US-010', '2027-05-12', [{ descripcion: 'Libros', cantidad: 1, precioUnitario: 100, tipoIva: 0 }]), tipoIvaIntra: 10 }, { contabilizar: 'POSTED' }).then(
+      () => null,
+      (x: unknown) => x as { statusCode?: number; details?: { campo?: string } },
+    );
+    expect(e?.statusCode).toBe(400);
+    expect(e?.details?.campo).toBe('tipoIvaIntra');
+    // Corregir una al 10 % cambiando el proveedor a uno de EE. UU. sin mandar el campo: se quita (no se guarda un tipo que se ignoraría).
+    const r = await registrarGasto(E, libros('IT-013', '2027-05-20', 300, { tipoIvaIntra: 10 }), { contabilizar: 'POSTED' });
+    const cambiada = await editarGasto(E, r.factura.id, compra(usa, 'IT-013', '2027-05-20', [{ descripcion: 'Libros', cantidad: 1, precioUnitario: 300, tipoIva: 0 }]));
+    expect(cambiada.tipoIvaIntra).toBeNull();
+  });
+});

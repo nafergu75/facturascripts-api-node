@@ -164,6 +164,15 @@ export const FacturaGastoSchema = z.object({
     .refine((x) => [4, 10, 21].includes(x), 'El IVA de la inversión del sujeto pasivo tiene que ser 4, 10 o 21 %.')
     .nullable()
     .optional(),
+  /**
+   * Adquisicion intracomunitaria (proveedor de otro pais de la UE): tipo al que la
+   * empresa autoliquida el IVA (4, 10 o 21). null = 21 %. Las lineas siguen al 0 %.
+   * Sin el campo, al corregir se conserva el de la factura.
+   */
+  tipoIvaIntra: numero('el IVA de la adquisición intracomunitaria')
+    .refine((x) => [4, 10, 21].includes(x), 'El IVA de la adquisición intracomunitaria tiene que ser 4, 10 o 21 %.')
+    .nullable()
+    .optional(),
 });
 
 /** Linea validada. `ivaFijado` solo lo pone el servidor (diferencias de una sustitucion). */
@@ -276,12 +285,16 @@ export function validarFacturaGasto(
     const i = d.lineas.findIndex((l) => l.tipoIva !== 0);
     if (i >= 0) throw error(TEXTO_ISP_LINEAS_AL_0, `lineas.${i}.tipoIva`);
   }
+  // Adquisicion intracomunitaria a otro tipo: solo la autoliquida una empresa española.
+  if (typeof d.tipoIvaIntra === 'number' && opciones.empresaEspanola === false) {
+    throw error('La empresa no está establecida en España: no autoliquida IVA español. Quita el IVA de la adquisición intracomunitaria.', 'tipoIvaIntra');
+  }
   const pais = String(opciones.paisProveedor ?? 'ES').trim().toUpperCase() || 'ES';
   if (pais !== 'ES' && pais !== 'ESP') {
     const i = d.lineas.findIndex((l) => l.tipoIva !== 0 || l.tipoRetencion !== 0);
     if (i >= 0) {
       throw error(
-        'Un proveedor de fuera de España no te cobra IVA español: pon el IVA al 0 % y el total como base. Si es un servicio con inversión del sujeto pasivo, márcalo en la factura. Las retenciones a no residentes aún no están disponibles: consúltalo con tu asesor.',
+        'Un proveedor de fuera de España no te cobra IVA español: pon el IVA al 0 % y el total como base. Si es un servicio con inversión del sujeto pasivo, márcalo en la factura. Si es un proveedor de otro país de la UE y el IVA no es el 21 %, indícalo en el IVA de la adquisición intracomunitaria. Las retenciones a no residentes aún no están disponibles: consúltalo con tu asesor.',
         `lineas.${i}.${d.lineas[i].tipoIva !== 0 ? 'tipoIva' : 'tipoRetencion'}`,
       );
     }

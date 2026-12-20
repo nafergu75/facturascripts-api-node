@@ -77,10 +77,12 @@ const conIvaSoportado = (facturas: FacturaFiscal[]): FacturaFiscal[] =>
 
 /**
  * Tipo al que se autoliquida una linea de compra intracomunitaria: el de la
- * linea o, si viene sin tipo (el proveedor de la UE no cobra IVA), el 21 %.
+ * linea (facturas antiguas con tipo propio) o, si viene sin tipo (el proveedor
+ * de la UE no cobra IVA), el que indica la factura (ExpenseInvoice.tipoIvaIntra,
+ * FIS-06) o, si no lo indica, el 21 %.
  */
-export function tipoAutoliquidado(l: { tipoIva: number }): number {
-  return l.tipoIva > 0 ? l.tipoIva : 21;
+export function tipoAutoliquidado(l: { tipoIva: number; tipoAutoliquidacion?: number | null }): number {
+  return l.tipoIva > 0 ? l.tipoIva : (l.tipoAutoliquidacion ?? 21);
 }
 
 /**
@@ -90,7 +92,7 @@ export function tipoAutoliquidado(l: { tipoIva: number }): number {
  * de las rectificativas) y el 390, para que el resumen anual cuadre con la suma
  * de los cuatro 303. El redondeo es simetrico (un abono da lo mismo con signo).
  */
-export function cuotaAutoliquidadaCentimos(l: { tipoIva: number; base: number; cuota: number }): number {
+export function cuotaAutoliquidadaCentimos(l: { tipoIva: number; base: number; cuota: number; tipoAutoliquidacion?: number | null }): number {
   const cuota = aCentimos(l.cuota);
   if (cuota !== 0) return cuota;
   const base = aCentimos(l.base);
@@ -104,14 +106,16 @@ export function cuotaAutoliquidadaCentimos(l: { tipoIva: number; base: number; c
  * cuota en la factura: si el proveedor la cobro (facturas antiguas, hoy el alta
  * no lo admite), esa cuota ya va a la 472 y al proveedor y no se autoliquida.
  */
-export function autoliquidacionPorTipo(lineas: Array<{ tipoIva: number; baseLine: number; ivaImporte: number }>): Array<{ tipoIva: number; base: number; cuota: number }> {
+export function autoliquidacionPorTipo(
+  lineas: Array<{ tipoIva: number; baseLine: number; ivaImporte: number; tipoAutoliquidacion?: number | null }>,
+): Array<{ tipoIva: number; base: number; cuota: number }> {
   const porTipo = new Map<number, { base: number; cuota: number }>();
   for (const l of lineas) {
     if (aCentimos(l.ivaImporte) !== 0 || aCentimos(l.baseLine) === 0) continue;
     const tipo = tipoAutoliquidado(l);
     const t = porTipo.get(tipo) ?? { base: 0, cuota: 0 };
     t.base += aCentimos(l.baseLine);
-    t.cuota += cuotaAutoliquidadaCentimos({ tipoIva: l.tipoIva, base: l.baseLine, cuota: 0 });
+    t.cuota += cuotaAutoliquidadaCentimos({ tipoIva: l.tipoIva, base: l.baseLine, cuota: 0, tipoAutoliquidacion: l.tipoAutoliquidacion });
     porTipo.set(tipo, t);
   }
   return [...porTipo]
@@ -121,7 +125,7 @@ export function autoliquidacionPorTipo(lineas: Array<{ tipoIva: number; baseLine
 
 /** Aviso del 303 y del 390 cuando hay compras intracomunitarias sin IVA en la factura (base en centimos). */
 export function avisoIntraSinCuota(baseCentimos: number): string {
-  return `Hay compras a proveedores de otros países de la UE sin IVA en la factura (base ${eur(baseCentimos / 100)}): la app calcula su IVA al tipo de la línea o, si no lo tiene, al 21 %, lo autoliquida en las casillas [10]/[11] y, si es deducible, lo deduce en [36]/[37]. Si el tipo que corresponde es otro, ponlo en la factura.`;
+  return `Hay compras a proveedores de otros países de la UE sin IVA en la factura (base ${eur(baseCentimos / 100)}): la app calcula su IVA al tipo indicado en la factura o, si no lo tiene, al 21 %, lo autoliquida en las casillas [10]/[11] y, si es deducible, lo deduce en [36]/[37]. Si el tipo que corresponde es otro (10 % o 4 %), indícalo en la factura, en el IVA de la adquisición intracomunitaria.`;
 }
 
 /** FIS-05: avisos de los periodos anteriores a 2027 con compras a fichas de la UE con el pais en ISO-2. */
@@ -360,7 +364,7 @@ export function agregar303(
         const [b, q] = f.rectificativa ? ['14', '15'] : intra ? ['10', '11'] : ['12', '13'];
         suma(b, l.base);
         suma(q, cuota);
-        if (intra && aCentimos(l.cuota) === 0) intraSinCuota += aCentimos(l.base);
+        if (intra && aCentimos(l.cuota) === 0 && !l.tipoAutoliquidacion) intraSinCuota += aCentimos(l.base);
       }
       if (!deducible) continue;
       let par: [string, string] | null;
@@ -908,6 +912,8 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
       // Inversion del sujeto pasivo (no en una intracomunitaria, que ya se autoliquida): las lineas van
       // al tipo marcado con la cuota autoliquidada, la misma del asiento (472/477) al centimo.
       const tipoIsp = operacion !== 'intracomunitaria' && f.tipoIvaIsp ? f.tipoIvaIsp : null;
+      // FIS-06: tipo de la adquisicion intracomunitaria indicado en la factura (lineas al 0 %, sin cuota).
+      const tipoIntra = operacion === 'intracomunitaria' && f.tipoIvaIntra ? f.tipoIvaIntra : null;
       out.push({
         idFactura: f.numeroFacturaProveedor ?? f.numeroCompleto,
         tipo: 'compra',
@@ -935,8 +941,18 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
               ...(Number(l.tipoRetencion) > 0 ? { conRetencion: true } : {}),
               // Bien de inversion (casillas de bienes de inversion del 303): su propio criterio, no el del panel.
               ...(esCuentaBienInversionIva(l.accountCode) ? { inversion: true } : {}),
+              // FIS-06: tipo al que se autoliquida la adquisicion intracomunitaria (sin el, el 21 %).
+              ...(tipoIntra ? { tipoAutoliquidacion: tipoIntra } : {}),
             }))
-          : [{ tipoIva: 0, base: signo * round2(f.baseTotal), cuota: 0, ...(aCentimos(Number(f.retencionTotal)) !== 0 ? { conRetencion: true } : {}) }],
+          : [
+              {
+                tipoIva: 0,
+                base: signo * round2(f.baseTotal),
+                cuota: 0,
+                ...(aCentimos(Number(f.retencionTotal)) !== 0 ? { conRetencion: true } : {}),
+                ...(tipoIntra ? { tipoAutoliquidacion: tipoIntra } : {}),
+              },
+            ],
       });
     }
   }

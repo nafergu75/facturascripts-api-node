@@ -240,7 +240,7 @@ export function entrada390Desde(
   // Mismo aviso que el 303 cuando una compra intracomunitaria no trae la cuota en la factura.
   const intraSinCuota = [...intraTodas, ...comprasRectificativas.filter((f) => f.operacion === 'intracomunitaria')]
     .flatMap((f) => f.lineas)
-    .filter((l) => aCentimos(l.cuota) === 0)
+    .filter((l) => aCentimos(l.cuota) === 0 && !l.tipoAutoliquidacion)
     .reduce((a, l) => a + aCentimos(l.base), 0);
   if (intraSinCuota !== 0) advertencias.push(avisoIntraSinCuota(intraSinCuota));
   const importaciones = deducibles

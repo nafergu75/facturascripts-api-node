@@ -96,6 +96,19 @@ describe('validarFacturaGasto', () => {
     expect(error(isp(undefined, 21), { paisProveedor: 'US' }).message).toMatch(/Si es un servicio con inversión del sujeto pasivo, márcalo en la factura/);
   });
 
+  it('IVA de la adquisición intracomunitaria (FIS-06): 4, 10 o 21 %, de una empresa española', () => {
+    const intra = (tipoIvaIntra: unknown, tipoIva = 0) => ({ ...valida(), tipoGasto: 'COMPRA', lineas: [{ ...valida().lineas[0], tipoIva, tipoRetencion: 0 }], tipoIvaIntra });
+    // Hoy el campo no existe y se descarta (undefined).
+    expect(validarFacturaGasto(intra(10), { paisProveedor: 'FR' }).tipoIvaIntra).toBe(10);
+    expect(validarFacturaGasto(intra(null), { paisProveedor: 'FR' }).tipoIvaIntra).toBeNull();
+    expect(error(intra(7), { paisProveedor: 'FR' })).toMatchObject({ status: 400, campo: 'tipoIvaIntra', message: expect.stringMatching(/4, 10 o 21 %/) });
+    expect(error(intra(10), { paisProveedor: 'FR', empresaEspanola: false })).toMatchObject({ status: 400, campo: 'tipoIvaIntra' });
+    // Las líneas siguen al 0 %: el tipo va en la factura, no en la línea.
+    const e = error(intra(undefined, 10), { paisProveedor: 'FR' });
+    expect(e).toMatchObject({ status: 400, campo: 'lineas.0.tipoIva' });
+    expect(e.message).toMatch(/fuera de España no te cobra IVA español/);
+  });
+
   it('fecha de registro anterior a la de la factura', () => {
     expect(error({ ...valida(), fechaRegistro: '2026-04-02' })).toEqual({
       status: 400,

@@ -86,8 +86,10 @@ export interface FacturaFiscal {
    * retencion de IRPF; cuenta en el 303 pero no en el 347 (va en el 190/180).
    * `inversion`: linea de una compra de bien de inversion (cuenta 2xx del PGC),
    * que en el 303 va en las casillas de bienes de inversion.
+   * `tipoAutoliquidacion`: adquisicion intracomunitaria, tipo de
+   * ExpenseInvoice.tipoIvaIntra (FIS-06); la linea sigue al 0 % y sin cuota.
    */
-  lineas: Array<{ tipoIva: number; base: number; cuota: number; conRetencion?: boolean; inversion?: boolean }>;
+  lineas: Array<{ tipoIva: number; base: number; cuota: number; conRetencion?: boolean; inversion?: boolean; tipoAutoliquidacion?: number }>;
 }
 
 /** Desglose de base y cuota para un tipo de IVA. */
