@@ -148,6 +148,47 @@ describe('Archivo por trimestres', () => {
     expect(await regenerarArchivo(COMPANY_ID)).toMatchObject({ ventas: 0, gastos: 0, pendientes: 0 });
   });
 
+  it('dos ficheros distintos con la misma fecha, numero y tercero no se pisan en el almacenamiento', async () => {
+    const subir = (contenido: string) =>
+      crearDocumentoArchivo(COMPANY_ID, {
+        tipo: 'gasto',
+        fecha: '2019-08-10',
+        numeroFactura: 'A-1',
+        emisor: 'ACME',
+        archivoNombre: 'factura.pdf',
+        archivoTipo: 'application/pdf',
+        archivoBuffer: Buffer.from(contenido),
+      });
+    const primero = await subir('%PDF-1.4 el original');
+    const segundo = await subir('%PDF-1.4 otro documento');
+    expect(segundo.archivoPath).not.toBe(primero.archivoPath);
+    // El primero sigue devolviendo SU fichero, no el del segundo.
+    expect((await descargarArchivo(COMPANY_ID, primero.id)).buffer.toString()).toBe('%PDF-1.4 el original');
+    expect((await descargarArchivo(COMPANY_ID, segundo.id)).buffer.toString()).toBe('%PDF-1.4 otro documento');
+    // El mismo fichero otra vez cae en la misma ruta (no acumula copias).
+    expect((await subir('%PDF-1.4 el original')).archivoPath).toBe(primero.archivoPath);
+  });
+
+  it('si el fichero guardado ya no es el que se archivó, la descarga da 409 en vez de entregarlo', async () => {
+    const doc = await crearDocumentoArchivo(COMPANY_ID, {
+      tipo: 'gasto',
+      fecha: '2019-08-11',
+      numeroFactura: 'H-1',
+      emisor: 'ACME',
+      archivoNombre: 'factura.pdf',
+      archivoTipo: 'application/pdf',
+      archivoBuffer: Buffer.from('%PDF-1.4 el bueno'),
+    });
+    expect((await descargarArchivo(COMPANY_ID, doc.id)).buffer.toString()).toBe('%PDF-1.4 el bueno');
+    // Alguien (u otro documento, con la clave antigua) cambia el fichero en el almacenamiento.
+    await fsp.writeFile(path.join(process.cwd(), doc.archivoPath), '%PDF-1.4 otro contenido');
+    await expect(descargarArchivo(COMPANY_ID, doc.id)).rejects.toMatchObject({ statusCode: 409, details: { codigo: 'ARCHIVO_HUELLA_NO_COINCIDE' } });
+    // Un registro antiguo sin huella se sigue pudiendo descargar.
+    await prisma.documentoArchivo.update({ where: { id: doc.id }, data: { archivoHash: '' } });
+    expect((await descargarArchivo(COMPANY_ID, doc.id)).buffer.toString()).toBe('%PDF-1.4 otro contenido');
+    await prisma.documentoArchivo.update({ where: { id: doc.id }, data: { estado: 'anulado' } });
+  });
+
   it('una subida manual aparece en el trimestre de su fecha', async () => {
     const doc = await crearDocumentoArchivo(COMPANY_ID, {
       tipo: 'gasto',

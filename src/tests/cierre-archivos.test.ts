@@ -71,8 +71,9 @@ describe('crearDocumentoArchivo', () => {
     }).catch(() => undefined); // solo interesa la clave usada al guardar
 
     const [key] = putObject.mock.calls[0];
-    // Va a la carpeta del trimestre de su fecha, con un nombre sin rutas.
-    expect(key).toMatch(/^archivo\/empresa-1\/2026\/1T\/gastos\/2026-03-15_F-2026-\.\.-\.\.-001_\.\.-\.\.-Proveedor\.pdf$/);
+    // Va a la carpeta del trimestre de su fecha, con un nombre sin rutas y con el
+    // principio de la huella del fichero (dos ficheros distintos no comparten clave).
+    expect(key).toMatch(/^archivo\/empresa-1\/2026\/1T\/gastos\/2026-03-15_F-2026-\.\.-\.\.-001_\.\.-\.\.-Proveedor_[0-9a-f]{12}\.pdf$/);
     expect(key.split('/')).toHaveLength(6);
     expect(key.split('/')).not.toContain('..');
     expect(key).not.toContain('\\');

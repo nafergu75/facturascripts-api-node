@@ -1,10 +1,11 @@
 import { prisma } from '../config/database';
 import { badRequest, notFound } from '../utils/http-errors';
-import { putObject, getObject } from '../utils/storage';
+import { putObject } from '../utils/storage';
 import { nombreSeguro } from '../utils/nombre-seguro';
 import { createHash } from 'crypto';
 import {
   periodoDeFecha,
+  leerCopiaVerificada,
   nombreArchivoFactura,
   rutaArchivoFactura,
   extensionDe,
@@ -126,7 +127,8 @@ export async function crearDocumentoArchivo(
     tercero || input.emisor || input.receptor,
     extensionDe(input.archivoNombre, input.archivoTipo),
   );
-  const rutaCompleta = rutaArchivoFactura(companyId, { anio, mes, trimestre }, carpeta, nombreArchivo);
+  // La ruta lleva la huella del fichero: nunca pisa el original de otro documento.
+  const rutaCompleta = rutaArchivoFactura(companyId, { anio, mes, trimestre }, carpeta, nombreArchivo, input.archivoBuffer);
 
   // Guardar archivo en storage (local o Vercel Blob)
   const archivoPath = await putObject(rutaCompleta, input.archivoBuffer, input.archivoTipo);
@@ -260,7 +262,8 @@ export async function descargarArchivo(
   // Copia guardada: se sirve tal cual.
   if (documento.archivoPath) {
     try {
-      const buffer = await getObject(documento.archivoPath);
+      // Con la huella comprobada: nunca el fichero de otro documento (409 si no coincide).
+      const buffer = await leerCopiaVerificada(documento);
       return { buffer, nombre: documento.archivoNombre, tipo: documento.archivoTipo };
     } catch (err) {
       if (!documento.incomeInvoiceId) throw err;

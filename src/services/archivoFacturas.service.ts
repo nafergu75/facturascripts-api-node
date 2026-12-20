@@ -17,7 +17,7 @@
 import { createHash } from 'crypto';
 import { prisma } from '../config/database';
 import { logger } from '../config/logger';
-import { badRequest, notFound } from '../utils/http-errors';
+import { badRequest, notFound, conflict } from '../utils/http-errors';
 import { putObject, getObject } from '../utils/storage';
 import { nombreSeguro } from '../utils/nombre-seguro';
 import { crearZip, ZipEntry } from '../utils/zip';
@@ -172,9 +172,46 @@ export function nombreArchivoFactura(fecha: string, numeroOId: string, tercero: 
   return `${nombreSeguro(base).slice(0, 110)}.${nombreSeguro(ext).toLowerCase()}`;
 }
 
-/** Ruta completa en el almacenamiento: archivo/<empresa>/<anio>/<T>T/<carpeta>/<nombre> */
-export function rutaArchivoFactura(companyId: string, periodo: Periodo, carpeta: CarpetaArchivo, nombre: string): string {
-  return `archivo/${nombreSeguro(companyId)}/${periodo.anio}/${periodo.trimestre}T/${carpeta}/${nombre}`;
+/**
+ * Ruta completa en el almacenamiento: archivo/<empresa>/<anio>/<T>T/<carpeta>/<nombre>.
+ *
+ * Con `contenido`, el nombre lleva delante de la extension el principio de la
+ * huella del fichero (<nombre>_<12 hex>.<ext>). Asi dos ficheros distintos
+ * nunca comparten ruta, aunque coincidan en fecha, numero y tercero: el
+ * almacenamiento sobrescribe (putObject) y, sin esto, el segundo reemplazaba
+ * en silencio el original del primero. El mismo fichero da la misma ruta.
+ * El nombre que ve la persona (archivoNombre) no cambia.
+ */
+export function rutaArchivoFactura(companyId: string, periodo: Periodo, carpeta: CarpetaArchivo, nombre: string, contenido?: Buffer): string {
+  let fichero = nombre;
+  if (contenido) {
+    const marca = sha256(contenido).slice(0, 12);
+    const punto = nombre.lastIndexOf('.');
+    fichero = punto > 0 ? `${nombre.slice(0, punto)}_${marca}${nombre.slice(punto)}` : `${nombre}_${marca}`;
+  }
+  return `archivo/${nombreSeguro(companyId)}/${periodo.anio}/${periodo.trimestre}T/${carpeta}/${fichero}`;
+}
+
+/** details.codigo del 409 cuando el fichero guardado no es el que se archivo. */
+export const CODIGO_HUELLA_ARCHIVO = 'ARCHIVO_HUELLA_NO_COINCIDE';
+
+/**
+ * Lee una copia del archivo y comprueba que es la que se archivo: su SHA-256
+ * tiene que coincidir con el guardado en el registro (archivoHash). Si no
+ * coincide, el fichero se ha cambiado o lo ha pisado otro documento (pasaba
+ * antes de que la ruta llevara la huella): 409, no se entrega un fichero que no
+ * es el de ese documento. Los registros sin huella (antiguos) se leen tal cual.
+ */
+export async function leerCopiaVerificada(doc: { id: string; archivoPath: string; archivoHash?: string | null }): Promise<Buffer> {
+  const buffer = await getObject(doc.archivoPath);
+  if (doc.archivoHash && sha256(buffer) !== doc.archivoHash) {
+    logger.error(`[archivo] La huella del fichero de ${doc.id} no coincide con la archivada (${doc.archivoPath}).`);
+    throw conflict('El fichero guardado no coincide con el que se archivó. No se entrega: súbelo de nuevo desde el original.', {
+      codigo: CODIGO_HUELLA_ARCHIVO,
+      documentoId: doc.id,
+    });
+  }
+  return buffer;
 }
 
 /** Guarda en el almacenamiento; si no se puede (p. ej. Vercel sin Blob), avisa y devuelve ''. */
@@ -258,7 +295,7 @@ export async function archivarFacturaVenta(companyId: string, incomeInvoiceId: s
     totalDivisa: enDivisa ? num(factura.totalFacturaDoc) : null, // moneda-doc: dato secundario del archivo, no se suma
     tipoCambio: enDivisa ? factura.tipoCambio : null,
   };
-  const archivoPath = contenido ? await guardarSinRomper(rutaArchivoFactura(companyId, periodo, 'ventas', nombre), contenido, mime) : '';
+  const archivoPath = contenido ? await guardarSinRomper(rutaArchivoFactura(companyId, periodo, 'ventas', nombre, contenido), contenido, mime) : '';
 
   const datos = {
     archivoNombre: nombre,
@@ -322,7 +359,7 @@ export async function archivarFacturaGasto(companyId: string, expenseInvoiceId: 
     factura.supplier?.nombreFiscal,
     fichero ? extensionDe(fichero.nombre, fichero.mime) : 'pdf',
   );
-  const archivoPath = fichero ? await guardarSinRomper(rutaArchivoFactura(companyId, periodo, 'gastos', nombre), fichero.buffer, fichero.mime) : '';
+  const archivoPath = fichero ? await guardarSinRomper(rutaArchivoFactura(companyId, periodo, 'gastos', nombre, fichero.buffer), fichero.buffer, fichero.mime) : '';
 
   const datos = {
     archivoNombre: fichero ? nombre : '',
@@ -628,9 +665,9 @@ export async function pdfFacturaVenta(companyId: string, incomeInvoiceId: string
   const doc = await prisma.documentoArchivo.findFirst({ where: { companyId, incomeInvoiceId, estado: 'activo' } });
   if (doc?.archivoPath) {
     try {
-      return { nombre: doc.archivoNombre, contenido: await getObject(doc.archivoPath), mime: doc.archivoTipo || 'application/pdf' };
+      return { nombre: doc.archivoNombre, contenido: await leerCopiaVerificada(doc), mime: doc.archivoTipo || 'application/pdf' };
     } catch (err) {
-      logger.warn(`[archivo] Copia de ${incomeInvoiceId} ilegible; se genera al vuelo: ${err instanceof Error ? err.message : String(err)}`);
+      logger.warn(`[archivo] Copia de ${incomeInvoiceId} ilegible o cambiada; se genera al vuelo: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   const pdf = await generarPdfFactura(companyId, incomeInvoiceId);
@@ -702,7 +739,7 @@ export async function zipTrimestre(companyId: string, anio: number, trimestre: n
     const d = documentoId ? docs.get(documentoId) : undefined;
     if (!d?.archivoPath) return null;
     try {
-      return { buffer: await getObject(d.archivoPath), nombre: d.archivoNombre || `${d.id}.${extensionDe(undefined, d.archivoTipo)}` };
+      return { buffer: await leerCopiaVerificada(d), nombre: d.archivoNombre || `${d.id}.${extensionDe(undefined, d.archivoTipo)}` };
     } catch (err) {
       logger.warn(`[archivo] ZIP: no se pudo leer ${d.archivoPath}: ${err instanceof Error ? err.message : String(err)}`);
       return null;
