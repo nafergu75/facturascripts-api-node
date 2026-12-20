@@ -1,11 +1,14 @@
 import jwt from 'jsonwebtoken';
-import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { config } from '../config/env';
 import { prisma } from '../config/database';
 import { contrasenaProvisionalCaducada, hashPassword, MENSAJE_PROVISIONAL_CADUCADA, verifyPassword } from '../utils/password';
 import { badRequest, conflict, unauthorized } from '../utils/http-errors';
 import { permisosPorEmpresaDe, personalizadoPorEmpresaDe } from './rbac.service';
 import { conCampo, validarContrasena } from './admin.service';
+import { registrarAuditoria } from './auditoria.service';
+import { CAMBIO_USUARIO, devolverIntento, LOGIN_CUENTA, normalizarSujeto, Reserva, sumarIntento } from './limite-compartido.service';
+import { logger } from '../config/logger';
 
 /** Agrupa las membresias del usuario: { companyId: [roles] }. */
 export function rolesPorEmpresaDe(memberships: Array<{ companyId: string; role: unknown }>): Record<string, string[]> {
@@ -114,6 +117,62 @@ export interface LoginInput {
    *  empresa y la marca como seleccionada en la respuesta/token. Si NO se envia,
    *  se devuelve la lista de empresas para que el front elija. */
   empresaCodigo?: string;
+}
+
+/** Datos de la peticion que el login necesita ademas del cuerpo. */
+export interface ContextoLogin {
+  ip?: string;
+  /** Intento ya reservado por el limite por cuenta (limiteCompartido, LOGIN_CUENTA). */
+  reserva?: Reserva & { intentos: number };
+}
+
+/** userId de AuditLog (NOT NULL) cuando el correo no tiene usuario. */
+export const USUARIO_DESCONOCIDO = '-';
+
+export type MotivoFalloLogin = 'credenciales' | 'provisional_caducada' | 'empresa_desactivada' | 'sin_acceso_empresa';
+
+/**
+ * Deja rastro de un inicio de sesion fallido (AUT-03, CFG-06): LOGIN_FALLIDO en
+ * AuditLog (accion distinta de LOGIN, que es la que usa el «ultimo acceso»).
+ * Nunca la contrasena. Con un correo sin usuario se guarda solo el dominio y
+ * una huella corta, no el correo en claro (minimizacion, decision D2).
+ *
+ * `cuenta`: el fallo suma al limite por cuenta (solo la contrasena erronea).
+ * Por HTTP el intento ya esta reservado (ctx.reserva) y se deja contado; en
+ * una llamada directa al servicio se cuenta aqui. En el fallo numero max
+ * exacto se anota ademas LOGIN_BLOQUEADO, una vez por ventana.
+ *
+ * Si el registro falla, el login sigue respondiendo el 401 de siempre.
+ */
+async function registrarFalloLogin(p: {
+  email: string;
+  userId?: string;
+  motivo: MotivoFalloLogin;
+  ctx: ContextoLogin;
+  cuenta: boolean;
+}): Promise<void> {
+  try {
+    const email = normalizarSujeto(p.email);
+    const quien: Record<string, string> = p.userId
+      ? { email }
+      : { dominio: email.split('@')[1] ?? '', emailHash: createHash('sha256').update(email).digest('hex').slice(0, 16) };
+    let bloqueadoHasta: Date | undefined;
+    if (p.cuenta) {
+      let r = p.ctx.reserva;
+      if (!r) {
+        const s = await sumarIntento(LOGIN_CUENTA.ambito, email, LOGIN_CUENTA.ventanaMs);
+        r = { ...s.reserva, intentos: s.intentos };
+      }
+      if (r.intentos === LOGIN_CUENTA.max) bloqueadoHasta = r.caducaEn;
+    }
+    const base = { userId: p.userId ?? USUARIO_DESCONOCIDO, companyId: undefined, resourceType: 'AUTH', resourceId: p.userId };
+    await registrarAuditoria({ ...base, action: 'LOGIN_FALLIDO', meta: { motivo: p.motivo, ip: p.ctx.ip, ...quien } });
+    if (bloqueadoHasta) {
+      await registrarAuditoria({ ...base, action: 'LOGIN_BLOQUEADO', meta: { ip: p.ctx.ip, hasta: bloqueadoHasta.toISOString(), ...quien } });
+    }
+  } catch (err) {
+    logger.warn('[auth] no se ha podido registrar un inicio de sesion fallido', { error: (err as { name?: string })?.name ?? 'Error' });
+  }
 }
 
 /** Claims que viajan dentro del JWT de acceso. */
@@ -242,7 +301,7 @@ function resultadoDeSesion(usuario: UsuarioConAccesos, empresaSeleccionada?: str
 }
 
 export const authService = {
-  async login(input: LoginInput): Promise<LoginResult> {
+  async login(input: LoginInput, ctx: ContextoLogin = {}): Promise<LoginResult> {
     const user = input?.email
       ? await prisma.user.findUnique({
           where: { email: input.email },
@@ -250,12 +309,24 @@ export const authService = {
         })
       : null;
 
+    // Cada fallo deja rastro (registrarFalloLogin) con await y ANTES del throw:
+    // el texto y el codigo de los errores no cambian.
+    const fallo = (motivo: MotivoFalloLogin, cuenta: boolean) =>
+      registrarFalloLogin({ email: input?.email ?? '', userId: user?.id, motivo, ctx, cuenta });
+
     // TODO: passwords hasheadas con scrypt (utils/password). Migrable a bcrypt.
     if (!user || !user.isActive || !verifyPassword(input.password ?? '', user.passwordHash)) {
+      await fallo('credenciales', true);
       throw unauthorized('Credenciales invalidas.');
     }
+    // La contrasena es buena: el intento reservado por el limite por cuenta se
+    // devuelve ya, asi los fallos de mas abajo no suman (solo cuenta probar contrasenas).
+    await devolverIntento(ctx.reserva);
     // Despues de comprobar la contrasena: solo quien la sabe se entera de que caduco.
-    if (contrasenaProvisionalCaducada(user)) throw unauthorized(MENSAJE_PROVISIONAL_CADUCADA);
+    if (contrasenaProvisionalCaducada(user)) {
+      await fallo('provisional_caducada', false);
+      throw unauthorized(MENSAJE_PROVISIONAL_CADUCADA);
+    }
 
     // Seccion 5 — empresaCodigo opcional: valida acceso a esa empresa concreta.
     let empresaSeleccionada: string | undefined;
@@ -263,9 +334,11 @@ export const authService = {
       const elegida = soloEmpresasActivas(user.memberships).find((m) => m.company.codigo === input.empresaCodigo);
       const desactivada = user.memberships.some((m) => m.company.codigo === input.empresaCodigo && m.company.isActive === false);
       if (desactivada && !user.isGlobalAdmin) {
+        await fallo('empresa_desactivada', false);
         throw unauthorized(`La empresa '${input.empresaCodigo}' está desactivada. Habla con el administrador de la plataforma.`);
       }
       if (!elegida && !user.isGlobalAdmin) {
+        await fallo('sin_acceso_empresa', false);
         throw unauthorized(`El usuario no tiene acceso a la empresa '${input.empresaCodigo}'.`);
       }
       empresaSeleccionada = elegida?.companyId;
@@ -471,16 +544,35 @@ export const authService = {
    * restablece justo a la vez, no se pisa (409). Devuelve tokens NUEVOS con la
    * huella nueva; los anteriores, de acceso y de refresco, dejan de valer solos.
    */
-  async cambiarContrasena(userId: string, actual: string, nueva: string): Promise<LoginResult & { eraProvisional: boolean }> {
+  async cambiarContrasena(
+    userId: string,
+    actual: string,
+    nueva: string,
+    reserva?: Reserva,
+  ): Promise<LoginResult & { eraProvisional: boolean }> {
     const incluir = { memberships: { include: { company: true } } } as const;
     const user = await prisma.user.findUnique({ where: { id: userId }, include: incluir });
     if (!user || !user.isActive) throw unauthorized('Usuario inactivo o inexistente.');
     // authMiddleware ya lo para; esto cubre que caduque justo entre medias.
     if (contrasenaProvisionalCaducada(user)) throw unauthorized(MENSAJE_PROVISIONAL_CADUCADA);
 
+    // Limite por usuario (CAMBIO_USUARIO), compartido entre instancias: solo
+    // cuenta la actual erronea. Por HTTP el intento ya esta reservado
+    // (limiteCompartido) y se queda; en una llamada directa se suma aqui, con
+    // la misma clave que la ruta (`usuario:<id>`).
     if (!verifyPassword(actual ?? '', user.passwordHash)) {
+      if (!reserva) {
+        try {
+          await sumarIntento(CAMBIO_USUARIO.ambito, `usuario:${userId}`, CAMBIO_USUARIO.ventanaMs);
+        } catch {
+          /* el servicio ya cae a memoria; esto es solo una red */
+        }
+      }
       throw badRequest('La contraseña actual no es correcta.', { campo: 'actual' });
     }
+    // La actual es buena: se devuelve la reserva. Asi el 400 de «nueva igual a
+    // la actual», el de una nueva que no vale o el 409 no cuentan como probar contrasenas.
+    await devolverIntento(reserva);
     conCampo('nueva', () => validarContrasena(nueva, user.email));
     if (verifyPassword(nueva, user.passwordHash)) {
       throw badRequest('La nueva contraseña tiene que ser distinta de la actual.', { campo: 'nueva' });

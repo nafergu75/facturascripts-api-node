@@ -1,7 +1,8 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { authorize } from '../middleware/authorize.middleware';
-import { rateLimit } from '../middleware/rate-limit.middleware';
+import { limiteCompartido } from '../middleware/rate-limit.middleware';
+import { CORREOS_USUARIO } from '../services/limite-compartido.service';
 import { usuariosEmpresaController as c } from '../controllers/usuariosEmpresa.controller';
 import { badRequest } from '../utils/http-errors';
 
@@ -59,12 +60,12 @@ const esquemaVacio = z.object({}).strict();
  * un alta rechazada tampoco deja rastro. Por eso las dos comparten un limite
  * por usuario: asi ninguna sirve para repasar listas de correos. Al escribir el
  * correo la pantalla pregunta una vez por pausa y despues graba una vez, asi
- * que el uso normal queda muy por debajo.
+ * que el uso normal queda muy por debajo. La cuenta se comparte entre
+ * instancias (LimiteIntento, CFG-09): en Vercel cada una llevaba la suya.
  */
-const correosPorUsuario = rateLimit({
-  ventanaMs: 10 * 60_000,
-  max: 60,
-  keyGenerator: (req) => `usuario:${req.user?.userId ?? req.ip}`,
+const correosPorUsuario = limiteCompartido({
+  ...CORREOS_USUARIO,
+  sujeto: (req) => `usuario:${req.user?.userId ?? req.ip}`,
   mensaje: 'Has probado demasiados correos seguidos. Espera unos minutos y vuelve a probar.',
 });
 

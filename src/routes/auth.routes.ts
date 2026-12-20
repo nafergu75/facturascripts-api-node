@@ -2,22 +2,29 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authController } from '../controllers/auth.controller';
 import { validate } from '../middleware/validation.middleware';
-import { porEmail, rateLimit } from '../middleware/rate-limit.middleware';
+import { limiteCompartido, rateLimit } from '../middleware/rate-limit.middleware';
+import { CAMBIO_USUARIO, LOGIN_CUENTA } from '../services/limite-compartido.service';
 import { authMiddlewarePermitiendoProvisional } from '../middleware/auth.middleware';
 
 const router = Router();
 
-// Anti fuerza-bruta sobre credenciales: 10 intentos/min por IP (OWASP API2).
+// 10 peticiones/min por IP para dev-login, refresh y logout (OWASP API2).
 const authLimit = rateLimit({ ventanaMs: 60_000, max: 10 });
 
-// Segunda capa, por CUENTA: el limite por IP no frena el brute-force
-// distribuido (N IPs contra un mismo email). Solo cuenta intentos fallidos,
-// asi el uso legitimo nunca agota la cuota.
-const loginPorCuenta = rateLimit({
-  ventanaMs: 15 * 60_000,
-  max: 10,
-  keyGenerator: porEmail,
-  soloFallos: true,
+// /login tiene su PROPIO limitador por IP (10/min): ya no comparte cubo con
+// refresh y logout (CFG-09). Sigue en memoria de cada instancia: compartirlo
+// en la base espera a comprobar en produccion que req.ip es la del usuario y
+// no la de la infraestructura del rewrite del frontend (decision D4); si no lo
+// fuera, un limite comun bloquearia el login de todos a la vez.
+const loginPorIp = rateLimit({ ventanaMs: 60_000, max: 10 });
+
+// Segunda capa, por CUENTA y COMPARTIDA entre instancias (LimiteIntento): el
+// limite por IP no frena el brute-force distribuido (N IPs contra un mismo
+// email). Cada intento reserva uno; si la contrasena es buena, el servicio lo
+// devuelve (auth.service, login): asi solo quedan los fallos.
+const loginPorCuenta = limiteCompartido({
+  ...LOGIN_CUENTA,
+  sujeto: (req) => String((req.body as { email?: unknown } | undefined)?.email ?? ''),
   mensaje: 'Demasiados intentos fallidos para esta cuenta, intentalo mas tarde.',
 });
 
@@ -33,7 +40,7 @@ const loginSchema = z.object({
 router.get('/health', authController.health);
 // loginPorCuenta va DESPUES de validate: asi la clave se construye sobre un
 // email ya validado y los payloads malformados no comparten un mismo cubo.
-router.post('/login', authLimit, validate(loginSchema), loginPorCuenta, authController.login);
+router.post('/login', loginPorIp, validate(loginSchema), loginPorCuenta, authController.login);
 router.post('/dev-login', authLimit, authController.devLogin);
 router.post('/refresh', authLimit, authController.refresh);
 router.post('/logout', authLimit, authController.logout);
@@ -55,12 +62,13 @@ const cambiarContrasenaSchema = z
 // sumaria intentos de cosas distintas en el mismo cubo.
 const cambioPorIp = rateLimit({ ventanaMs: 60_000, max: 10 });
 
-// Por usuario y solo fallos: frena probar contrasenas con una sesion robada.
-const cambioPorUsuario = rateLimit({
-  ventanaMs: 15 * 60_000,
-  max: 10,
-  soloFallos: true,
-  keyGenerator: (req) => `usuario:${req.user?.userId ?? req.ip}`,
+// Por usuario, compartido entre instancias y solo «actual erronea»: frena
+// probar contrasenas con una sesion robada. Si la actual es buena, el servicio
+// devuelve la reserva (auth.service, cambiarContrasena). La clave tiene que
+// ser la misma que usa el servicio: `usuario:<id>`.
+const cambioPorUsuario = limiteCompartido({
+  ...CAMBIO_USUARIO,
+  sujeto: (req) => `usuario:${req.user?.userId ?? req.ip}`,
   mensaje: 'Demasiados intentos. Espera unos minutos y vuelve a probar.',
 });
 

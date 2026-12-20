@@ -15,6 +15,7 @@ import { leerUso, motivoConfiguracion, motivoSinIA, TEXTO_MOTIVO } from '../serv
 import type { Request } from 'express';
 import { enviarPendientes } from '../services/verifactu/envio.service';
 import { PRESUPUESTO_CRON_DIARIO_MS, resumenSinDatos } from '../services/verifactu/disparoEnvio';
+import { purgarLimites } from '../services/limite-compartido.service';
 
 /** Longitud máxima de una pregunta a Carmen. */
 export const MAX_MENSAJE = 500;
@@ -196,6 +197,14 @@ export const chatAssistantController = {
     } catch (err) {
       logger.warn('[verifactu] El envío del cron diario ha fallado', { error: (err as { name?: string })?.name ?? 'Error' });
     }
-    sendOk(res, { borrados, lecturas, verifactu });
+    // Contadores de intentos caducados (LimiteIntento, CFG-09). Al final, despues
+    // de VERI*FACTU, para no comerle tiempo de su presupuesto.
+    let limites: number | null = null;
+    try {
+      limites = await purgarLimites();
+    } catch (err) {
+      logger.warn('[limite] La purga diaria de contadores ha fallado', { error: (err as { name?: string })?.name ?? 'Error' });
+    }
+    sendOk(res, { borrados, lecturas, verifactu, limites });
   }),
 };

@@ -2,6 +2,8 @@ import { asyncHandler } from '../utils/async-handler';
 import { authService } from '../services/auth.service';
 import { sendOk } from '../utils/response';
 import { registrarAuditoria } from '../services/auditoria.service';
+import { reservaDe } from '../middleware/rate-limit.middleware';
+import { CAMBIO_USUARIO, LOGIN_CUENTA } from '../services/limite-compartido.service';
 
 export const authController = {
   health: asyncHandler(async (_req, res) => {
@@ -9,7 +11,9 @@ export const authController = {
   }),
 
   login: asyncHandler(async (req, res) => {
-    const tokens = await authService.login(req.body);
+    // ip y reserva del limite por cuenta: el servicio registra los fallos y
+    // devuelve la reserva si la contrasena es buena (CFG-09, AUT-03).
+    const tokens = await authService.login(req.body, { ip: req.ip, reserva: reservaDe(res, LOGIN_CUENTA.ambito) });
     // Auditoria de acceso (Seccion 6): LOGIN.
     await registrarAuditoria({
       userId: tokens.user.id,
@@ -39,7 +43,7 @@ export const authController = {
   cambiarContrasena: asyncHandler(async (req, res) => {
     const userId = req.user!.userId;
     const { actual, nueva } = req.body as { actual: string; nueva: string };
-    const { eraProvisional, ...resultado } = await authService.cambiarContrasena(userId, actual, nueva);
+    const { eraProvisional, ...resultado } = await authService.cambiarContrasena(userId, actual, nueva, reservaDe(res, CAMBIO_USUARIO.ambito));
     // Solo que se cambio y si era la provisional: nunca ninguna de las dos contrasenas.
     await registrarAuditoria({
       userId,

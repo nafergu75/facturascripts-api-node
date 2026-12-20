@@ -1,4 +1,5 @@
-import { Request, RequestHandler } from 'express';
+import { Request, RequestHandler, Response } from 'express';
+import { DefinicionLimite, Reserva, sumarIntento } from '../services/limite-compartido.service';
 
 export interface RateLimitOpts {
   ventanaMs?: number;
@@ -29,10 +30,12 @@ export function porEmail(req: Request): string {
 /**
  * Rate limiting basico en memoria (ventana deslizante simple).
  *
- * NOTA OWASP API4:2023 (Unrestricted Resource Consumption): en produccion el
- * rate limiting deberia hacerse a nivel de GATEWAY/reverse-proxy (Nginx, API
- * Gateway, Cloudflare) o con un store distribuido (Redis). Este middleware es un
- * fallback en proceso, no apto para multi-instancia.
+ * NOTA OWASP API4:2023 (Unrestricted Resource Consumption): la cuenta vive en
+ * el proceso, asi que en Vercel cada instancia lleva la suya. Los limitadores
+ * de SEGURIDAD (fallos de login por cuenta, cambio de contrasena por usuario,
+ * comprobar-correo) comparten la cuenta en la base con `limiteCompartido` (mas
+ * abajo, services/limite-compartido.service). Este queda como freno barato en
+ * proceso: el global, el de Carmen, el de VERI*FACTU y los de por IP.
  */
 export function rateLimit(opts: RateLimitOpts = {}): RequestHandler {
   const ventanaMs = opts.ventanaMs ?? 60_000;
@@ -89,6 +92,56 @@ export function rateLimit(opts: RateLimitOpts = {}): RequestHandler {
       });
     }
 
+    next();
+  };
+}
+
+export interface LimiteCompartidoOpts extends DefinicionLimite {
+  /** De quien es la cuenta (correo, `usuario:<id>`...). Se normaliza y se guarda con hash. */
+  sujeto: (req: Request) => string;
+  mensaje?: string;
+  detalles?: Record<string, unknown>;
+}
+
+/** Reservas de la peticion, por ambito (res.locals.limites). */
+type ReservasPeticion = Record<string, Reserva & { intentos: number }>;
+
+/** La reserva que hizo `limiteCompartido` en esta peticion para ese ambito, si la hay. */
+export function reservaDe(res: Response, ambito: string): (Reserva & { intentos: number }) | undefined {
+  return (res.locals.limites as ReservasPeticion | undefined)?.[ambito];
+}
+
+/**
+ * Limite COMPARTIDO entre instancias (CFG-09, AUT-03). Suma el intento en la
+ * base ANTES de seguir (incremento atomico) y responde 429 si pasa de max: asi
+ * N peticiones simultaneas, en una o en varias instancias, no pueden pasar
+ * todas a la vez (leer y luego decidir si dejaria pasar a todas).
+ *
+ * Para los limites de «solo fallos» la peticion buena devuelve su reserva: el
+ * servicio que comprueba la contrasena llama a devolverIntento(reservaDe(...))
+ * con await y antes de responder (no en res.on('finish'), que en serverless
+ * puede no llegar a ejecutarse).
+ *
+ * Si algo falla aqui se deja pasar: el servicio ya cae a memoria si la base no
+ * responde, asi que esto es solo una red.
+ */
+export function limiteCompartido(opts: LimiteCompartidoOpts): RequestHandler {
+  const mensaje = opts.mensaje ?? 'Demasiadas peticiones, intentalo mas tarde.';
+  return async (req, res, next) => {
+    let r: Awaited<ReturnType<typeof sumarIntento>>;
+    try {
+      r = await sumarIntento(opts.ambito, opts.sujeto(req), opts.ventanaMs);
+    } catch {
+      next();
+      return;
+    }
+    const reservas = (res.locals.limites ??= {}) as ReservasPeticion;
+    reservas[opts.ambito] = { ...r.reserva, intentos: r.intentos };
+    if (r.intentos > opts.max) {
+      res.setHeader('Retry-After', r.retryAfterS);
+      res.status(429).json({ message: mensaje, statusCode: 429, ...(opts.detalles ? { details: opts.detalles } : {}) });
+      return;
+    }
     next();
   };
 }
