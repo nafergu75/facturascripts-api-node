@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 /**
- * Convierte el diseño de registro OFICIAL del modelo 303 (AEAT, DR303e26v101.xlsx,
- * exportado hoja a hoja a texto con columnas separadas por " | ") a la tabla
- * JSON que usan el generador del fichero y su test dorado
- * (src/domain/aeat/dr303-2026.json).
+ * Convierte un diseño de registro OFICIAL del modelo 303 (AEAT, DR303e26v101.xlsx,
+ * DR303e27.xlsx..., exportado hoja a hoja a texto con columnas separadas por
+ * " | ") a la tabla JSON que usan el generador del fichero y sus tests dorados
+ * (src/domain/aeat/dr303-2026.json, dr303-2027.json...).
  *
  * Uso: node scripts/aeat/dr303-a-json.js <carpeta con DP30300.txt...> <salida.json>
+ *        [version] [ejercicios] [fuente]
+ * Sin los tres últimos argumentos se usan los del diseño de 2026 (v1.01).
+ * Ejemplo 2027:
+ *   node scripts/aeat/dr303-a-json.js C:/tmp/conta-specs/dr303-2027 src/domain/aeat/dr303-2027.json
+ *     "1.00" "Ejercicio 2027 y siguientes" "AEAT, diseño de registro DR303e27.xlsx"
  *
  * Solo transcribe: Nº, posición, longitud, tipo, descripción, validación y
  * contenido de cada campo, la longitud total y las notas de cada hoja. Además
@@ -90,9 +95,15 @@ function aTexto(json) {
 }
 
 function main() {
-  const [dir, salida] = process.argv.slice(2);
+  const [
+    dir,
+    salida,
+    version = '1.01',
+    ejercicios = 'Presentaciones a partir del ejercicio 2026',
+    fuente = 'AEAT, diseño de registro DR303e26v101.xlsx (sede.agenciatributaria.gob.es, procedimiento G414)',
+  ] = process.argv.slice(2);
   if (!dir || !salida) {
-    console.error('Uso: node scripts/aeat/dr303-a-json.js <carpeta> <salida.json>');
+    console.error('Uso: node scripts/aeat/dr303-a-json.js <carpeta> <salida.json> [version] [ejercicios] [fuente]');
     process.exit(1);
   }
   const paginas = {};
@@ -101,9 +112,9 @@ function main() {
   }
   const json = {
     modelo: '303',
-    version: '1.01',
-    ejercicios: 'Presentaciones a partir del ejercicio 2026',
-    fuente: 'AEAT, diseño de registro DR303e26v101.xlsx (sede.agenciatributaria.gob.es, procedimiento G414)',
+    version,
+    ejercicios,
+    fuente,
     columnas: { n: 'Nº', pos: 'Posición', lon: 'Longitud', tipo: 'Tipo', comp: 'Comp', descripcion: 'Descripción', validacion: 'Validación', contenido: 'Contenido' },
     paginas,
   };

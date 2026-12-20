@@ -214,6 +214,8 @@ export class TaxModelsService {
     advertencias: string[];
     /** Autoliquidación rectificativa en preparación o presentada (B4). */
     rectificativa: { justificanteAnterior: string } | null;
+    /** Diseño de registro del 303 con el que se monta (FIS-01). */
+    diseno303: ResultadoBorrador303['borrador']['diseno'];
     /** Id de la fila del calendario; null si aún no existe (leer no la crea). */
     id: string | null;
   }> {
@@ -267,7 +269,8 @@ export class TaxModelsService {
       origen: modelo?.origen ?? null,
       casillas: estado === 'presentado' && modelo?.casillas ? (modelo.casillas as CasillasGuardadas) : casillas,
       rectificativa: borrador.rectificativa,
-      casillas303: casillasPantalla303({ casillas: oficiales }),
+      casillas303: casillasPantalla303({ casillas: oficiales, periodo: borrador.periodo }),
+      diseno303: borrador.diseno,
       tipoDeclaracion,
       tiposDeclaracion: borrador.tiposDeclaracion.map((codigo) => ({ codigo, nombre: NOMBRE_TIPO_DECLARACION_303[codigo] })),
       aCompensar,

@@ -1388,7 +1388,8 @@ async function borrador303DelPeriodo(companyId: string, periodo: PeriodoFiscal, 
 
 /**
  * Fichero oficial del 303 de un trimestre (1T-4T) o de un mes (01-12) con el
- * diseno de registro 2026: lo que descarga el boton de la pantalla del 303.
+ * diseno de registro del ejercicio (diseno303De): lo que descarga el boton de
+ * la pantalla del 303.
  * Sale del mismo borrador que la pantalla (si esta presentado, de las casillas
  * guardadas). Sin NIF ni razon social no se genera: la sede lo rechazaria.
  */

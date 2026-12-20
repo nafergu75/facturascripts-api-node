@@ -78,7 +78,7 @@ function leerDelFichero(fichero: string, casilla: string): number {
   for (const [pagina, etiqueta] of [['01', '<T30301000>'], ['03', '<T30303000>']] as const) {
     let campo;
     try {
-      campo = campoDeCasilla303(pagina, casilla);
+      campo = campoDeCasilla303(pagina, casilla, 2026);
     } catch {
       continue;
     }

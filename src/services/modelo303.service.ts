@@ -1,15 +1,18 @@
 /**
- * Borrador del modelo 303 con el diseño de registro oficial 2026 (v1.01):
- * de los datos calculados (agregar303) a las páginas del fichero que se importa
- * en el formulario de la sede y a las casillas que enseña la pantalla. Las dos
- * cosas salen del mismo borrador, así que la pantalla y el fichero coinciden.
+ * Borrador del modelo 303 con el diseño de registro oficial del ejercicio del
+ * periodo (2026: v1.01; 2027 y siguientes: v1.00; ver diseno303De): de los
+ * datos calculados (agregar303) a las páginas del fichero que se importa en el
+ * formulario de la sede y a las casillas que enseña la pantalla. Las dos cosas
+ * salen del mismo borrador, así que la pantalla y el fichero coinciden.
  *
  * Todo es puro (sin BD): la empresa (NIF, ajustes fiscales, IBAN) llega en el
  * contexto. Lo lee calcularBorrador303 en impuestosModulo.service.
  */
 import { conResultadoPagina3_303, DatosModelo303, filasRegimenGeneral303, PeriodoFiscal } from '../domain/impuestos.model';
 import {
+  CAMPOS_PAGINA3_303,
   componerPagina303,
+  diseno303De,
   paginaDiseno303,
   type CampoDr303,
   type ValorCampo303,
@@ -89,6 +92,12 @@ export interface Borrador303 {
   iban: string | null;
   /** Autoliquidación rectificativa (B4): justificante de la anterior; null si es la normal. */
   rectificativa: { justificanteAnterior: string } | null;
+  /**
+   * Diseño de registro con el que se monta (FIS-01): `ejercicio` es el primero
+   * de su «Ejercicio X y siguientes»; `exacto` = false si no está comprobado
+   * para el ejercicio del periodo (va con una advertencia).
+   */
+  diseno: { ejercicio: number; version: string; exacto: boolean };
   /** Lo que impide generar el fichero (falta el NIF...). La pantalla lo enseña. */
   errores: string[];
   advertencias: string[];
@@ -124,7 +133,8 @@ export function tiposDeclaracion303(
  * foral, conjunta y concurso, "2"; régimen simplificado, "3" (solo RG);
  * REDEME y criterio de caja según los ajustes; prorrata especial, en blanco
  * salvo en el último periodo ("2", Nota 6); carburantes, "0" en los trimestres
- * y en el mes 01, "2" desde el 02 (Notas 8 y 9).
+ * y "2" en los meses, salvo el mes 01 con el diseño de 2026, que va "0" (Notas
+ * 8 y 9 de 2026; el de 2027 quita la Nota 9 y el mes 01 de la Nota 8).
  *  - Campo 22, SII VOLUNTARIO: "1" solo si lleva el SII sin estar obligada. Con
  *    REDEME o siendo gran empresa el SII es obligatorio (art. 62.6 RIVA), así
  *    que va "2".
@@ -141,7 +151,7 @@ export function indicadoresPagina1_303(
   const exonerado390 = ctx.sii; // Quien lleva los libros por el SII no presenta el 390 (art. 71.7 RIVA).
   const siiVoluntario = ctx.sii && !ctx.redeme && !ctx.granEmpresa;
   const conVolumen = Math.round((ctx.volumenAnual ?? 0) * 100) !== 0;
-  const mensualDesde02 = periodo.tipo === 'mensual' && periodo.periodo >= '02';
+  const conIndicadorCarburantes = periodo.tipo === 'mensual' && (diseno303De(periodo.ejercicio).desde >= 2027 || periodo.periodo >= '02');
   return {
     11: '2', // tributación exclusivamente foral
     12: ctx.redeme ? '1' : '2', // REDEME
@@ -155,7 +165,7 @@ export function indicadoresPagina1_303(
     22: siiVoluntario ? '1' : '2', // SII voluntario
     23: ultimo ? (exonerado390 ? '1' : '2') : '0', // exonerado del 390
     24: ultimo && exonerado390 ? (conVolumen ? '1' : '2') : '0', // volumen anual distinto de cero
-    25: mensualDesde02 ? '2' : '0', // pago a cuenta de carburantes
+    25: conIndicadorCarburantes ? '2' : '0', // pago a cuenta de carburantes
   };
 }
 
@@ -257,6 +267,7 @@ export function montarBorrador303(
   opciones: OpcionesMontar303 = {},
 ): Borrador303 {
   const periodo = datos.periodo;
+  const d = diseno303De(periodo.ejercicio);
   const guardadas = casillasOficiales303De(datos);
   const devolver = puedePedirDevolucion303(periodo.periodo, ctx.redeme);
   const rect = opciones.rectificativa ?? null;
@@ -289,6 +300,7 @@ export function montarBorrador303(
   const ibanEscrito = (ctx.iban ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') || null;
   const iban = ibanAeat(ibanEscrito);
   const errores: string[] = [];
+  if (d.bloqueo) errores.push(d.bloqueo);
   const errorNif = errorNifDeclarante(ctx.nif);
   if (errorNif) errores.push(errorNif);
   if (!razonSocial) errores.push('Falta la razón social de la empresa. Rellénala en Registro Mercantil > Datos para la memoria y vuelve a descargar el fichero.');
@@ -317,6 +329,7 @@ export function montarBorrador303(
   }
 
   const advertencias = [...(datos.advertencias ?? [])];
+  if (!d.bloqueo && d.aviso) advertencias.push(d.aviso);
   if (rect) {
     if (!/^[0-9A-Z]{13}$/.test(rect.justificanteAnterior)) errores.push('La autoliquidación rectificativa necesita el número de justificante de la anterior (13 caracteres).');
     if ((casillas['111'] ?? 0) > 0) {
@@ -351,6 +364,7 @@ export function montarBorrador303(
     sinActividad: datos.sinActividad === true,
     iban: conDid ? iban : null,
     rectificativa: rect ? { justificanteAnterior: rect.justificanteAnterior } : null,
+    diseno: { ejercicio: d.desde, version: d.version, exacto: d.exacto },
     errores,
     advertencias,
   };
@@ -366,21 +380,23 @@ export function pagina1Borrador303(b: Borrador303): string {
     10: b.periodo.periodo,
     ...b.indicadores,
   };
-  return componerPagina303('01', { casillas: b.casillas, campos });
+  return componerPagina303('01', { casillas: b.casillas, campos }, b.periodo.ejercicio);
 }
 
 /** Página 3 (información adicional y resultado). */
 export function pagina3Borrador303(b: Borrador303): string {
   const r = b.rectificativa;
-  const campos: Record<number, ValorCampo303> = { 30: b.sinActividad ? 'X' : null };
-  // Rectificativa: marca, justificante de la anterior y motivo «Rectificaciones» (campos 31, 32 y 35).
-  if (r) Object.assign(campos, { 31: 'X', 32: r.justificanteAnterior, 35: 'X' });
-  return componerPagina303('03', { casillas: b.casillas, campos });
+  // Nº de campo de cada dato según el diseño del ejercicio (en 2027 se desplazan).
+  const n = CAMPOS_PAGINA3_303[diseno303De(b.periodo.ejercicio).desde];
+  const campos: Record<number, ValorCampo303> = { [n.sinActividad]: b.sinActividad ? 'X' : null };
+  // Rectificativa: marca, justificante de la anterior y motivo «Rectificaciones».
+  if (r) Object.assign(campos, { [n.rectificativa]: 'X', [n.justificante]: r.justificanteAnterior, [n.motivoRectificaciones]: 'X' });
+  return componerPagina303('03', { casillas: b.casillas, campos }, b.periodo.ejercicio);
 }
 
 /** Página DID (domiciliación, devolución o [111] de una rectificativa): IBAN español y marca SEPA "1". */
-export function paginaDidBorrador303(iban: string): string {
-  return componerPagina303('DID', { campos: { 6: iban, 11: '1' } });
+export function paginaDidBorrador303(iban: string, ejercicio: number): string {
+  return componerPagina303('DID', { campos: { 6: iban, 11: '1' } }, ejercicio);
 }
 
 /**
@@ -395,7 +411,7 @@ export function ficheroBorrador303(b: Borrador303, programa: ProgramaAeat = prog
   const paginas = [pagina1Borrador303(b), pagina3Borrador303(b)];
   // El borrador solo trae IBAN cuando lleva DID: domiciliación (U), devolución
   // (D) o rectificativa con importe en [111] (Nota 3 del DP303DID).
-  if (b.iban) paginas.push(paginaDidBorrador303(b.iban));
+  if (b.iban) paginas.push(paginaDidBorrador303(b.iban, ejercicio));
   return cabeceraAux('303', ejercicio, periodo, programa) + paginas.join('') + cierreAux('303', ejercicio, periodo);
 }
 
@@ -408,6 +424,8 @@ const COLUMNAS: Readonly<Record<string, string>> = {
   base: 'Base',
   'tipo %': 'Tipo %',
   cuota: 'Cuota',
+  // [75] en el diseño de 2027: «... - Cuota soportada [75]» (en 2026, «- Cuota»).
+  'cuota soportada': 'Cuota',
 };
 
 /** Separa la descripción del diseño en bloque, concepto, columna y fórmula. */
@@ -442,10 +460,10 @@ function partesDescripcion(pagina: '01' | '03', c: CampoDr303): Pick<CasillaPant
  * descripción oficial y el importe del borrador (el mismo que va al fichero).
  * Los tipos % fijos del diseño salen como porcentaje.
  */
-export function casillasPantalla303(b: Pick<Borrador303, 'casillas'>): CasillaPantalla303[] {
+export function casillasPantalla303(b: Pick<Borrador303, 'casillas' | 'periodo'>): CasillaPantalla303[] {
   const out: CasillaPantalla303[] = [];
   for (const pagina of ['01', '03'] as const) {
-    for (const c of paginaDiseno303(pagina).campos) {
+    for (const c of paginaDiseno303(pagina, b.periodo.ejercicio).campos) {
       if (!c.casilla) continue;
       const porcentaje = c.constante !== undefined || c.casilla === '65';
       const valor = c.constante !== undefined ? Number(c.constante) / 100 : b.casillas[c.casilla] ?? (c.casilla === '65' ? 100 : 0);
