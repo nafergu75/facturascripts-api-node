@@ -190,10 +190,19 @@ export const FacturaGastoSchema = z.object({
     .refine((x) => [4, 10, 21].includes(x), 'El IVA de la adquisición intracomunitaria tiene que ser 4, 10 o 21 %.')
     .nullable()
     .optional(),
+  /**
+   * DUA de importacion (VFIS-N1): el documento solo trae el IVA pagado en la aduana.
+   * Con true, las lineas son las del DUA (validarDua); sin el, una factura normal.
+   */
+  importacionDua: z.boolean().optional(),
 });
 
-/** Linea validada. `ivaFijado` solo lo pone el servidor (diferencias de una sustitucion). */
-export type LineaGastoBody = z.infer<typeof LineaSchema> & { ivaFijado?: number };
+/**
+ * Linea validada. `ivaFijado` y `baseImportacion` solo los pone el servidor
+ * (diferencias de una sustitucion y lineas de un DUA): LineaSchema no los admite,
+ * asi que un cuerpo normal no puede colarlos.
+ */
+export type LineaGastoBody = z.infer<typeof LineaSchema> & { ivaFijado?: number; baseImportacion?: number };
 export type FacturaGastoBody = Omit<z.infer<typeof FacturaGastoSchema>, 'lineas' | 'rectificativa'> & {
   lineas: LineaGastoBody[];
   rectificativa?: RectificativaBody;
@@ -246,6 +255,8 @@ export function validarFacturaGasto(
   if (bruto.proveedor === undefined && bruto.provider !== undefined) bruto.proveedor = bruto.provider;
   if (!opciones.permitirSerie) delete bruto.serie;
   if (bruto.rectificativa === null) delete bruto.rectificativa;
+  // DUA de importacion (VFIS-N1): lineas propias y sin el bloqueo por pais.
+  if (bruto.importacionDua === true) return validarDua(bruto, opciones);
   // Sustitucion: las lineas del cuerpo son las de la factura corregida (despues se cambian por la diferencia).
   const rb = bruto.rectificativa as { tipo?: unknown; corregida?: { lineas?: unknown } } | undefined;
   if (rb && typeof rb === 'object' && rb.tipo === 'S') {
@@ -342,6 +353,104 @@ export function validarFacturaGasto(
 }
 
 const ddmmaaaa = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}`;
+
+/** Descripcion de la linea de un DUA si no viene otra. */
+export const DESCRIPCION_DUA = 'IVA de importación (DUA)';
+/** Tipos de IVA de un DUA (sin el 0 %: un DUA sin cuota no se registra aqui). */
+const TIPOS_IVA_DUA = [4, 5, 10, 21] as const;
+
+/** Linea de un DUA tal como la manda la pantalla: base, tipo y, si se quiere, la cuota que pone el DUA. */
+const LineaDuaSchema = z.object({
+  descripcion: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z
+      .string({ invalid_type_error: 'La descripción de la línea tiene que ser un texto.' })
+      .trim()
+      .max(500, 'La descripción de la línea es demasiado larga (500 caracteres como mucho).')
+      .optional(),
+  ),
+  baseImportacion: numero('la base del DUA')
+    .positive('La base imponible del DUA tiene que ser mayor que cero.')
+    .max(1e10, 'La base imponible del DUA es demasiado grande.'),
+  tipoIva: numero('el IVA').refine((v) => (TIPOS_IVA_DUA as readonly number[]).includes(v), 'En un DUA el IVA tiene que ser 4, 5, 10 o 21 %.'),
+  cuota: numero('la cuota del DUA').optional(),
+  tipoRetencion: z.literal(0, { errorMap: () => ({ message: 'Un DUA no lleva retención de IRPF.' }) }).optional(),
+});
+
+const LineasDuaSchema = z
+  .array(LineaDuaSchema, { required_error: 'El DUA necesita al menos una línea.', invalid_type_error: 'El DUA necesita al menos una línea.' })
+  .min(1, 'El DUA necesita al menos una línea.')
+  .max(200, 'Un DUA admite como mucho 200 líneas.');
+
+/** Cabecera de un DUA: la de una factura, sin lineas ni rectificativa (las lineas van aparte). */
+const CabeceraDuaSchema = FacturaGastoSchema.omit({ lineas: true, rectificativa: true });
+
+/**
+ * DUA de importacion (VFIS-N1). Se registra como factura de gasto marcada con
+ * importacionDua: cada linea guarda la base del DUA (baseImportacion) y su
+ * cuota (ivaFijado), con la base de la linea a 0, porque la mercancia ya es
+ * gasto con la factura del proveedor extranjero. El acreedor puede ser el
+ * transitario (de aqui o de fuera) o la Agencia Tributaria: por eso no se
+ * aplica el bloqueo por pais del proveedor. Su IVA va a [32]/[33] del 303.
+ */
+function validarDua(
+  bruto: Record<string, unknown>,
+  opciones: { paisProveedor?: string | null; empresaEspanola?: boolean },
+): FacturaGastoBody {
+  if (bruto.rectificativa !== undefined) {
+    throw error('Un DUA no se registra como abono. Si la aduana ha cambiado la liquidación, anula el DUA y regístralo de nuevo.', 'importacionDua');
+  }
+  if (typeof bruto.tipoIvaIsp === 'number') throw error('Un DUA no lleva inversión del sujeto pasivo: quítala.', 'tipoIvaIsp');
+  if (typeof bruto.tipoIvaIntra === 'number') throw error('Un DUA no es una adquisición intracomunitaria: quita su IVA.', 'tipoIvaIntra');
+  if (opciones.empresaEspanola === false) {
+    throw error('La empresa no está establecida en España: no deduce IVA de importación español.', 'importacionDua');
+  }
+  const rl = LineasDuaSchema.safeParse(bruto.lineas);
+  if (!rl.success) {
+    const primero = rl.error.issues[0];
+    throw error(primero.message, ['lineas', ...primero.path].join('.'), rl.error.flatten());
+  }
+  const lineas: LineaGastoBody[] = rl.data.map((l, i) => {
+    const cuotaCalc = r2GastoConSigno((l.baseImportacion * l.tipoIva) / 100);
+    if (l.cuota !== undefined && Math.abs(aCentimos(l.cuota) - aCentimos(cuotaCalc)) > 2) {
+      throw error('La cuota no cuadra con la base y el tipo: revisa el DUA.', `lineas.${i}.cuota`);
+    }
+    return {
+      descripcion: l.descripcion ?? DESCRIPCION_DUA,
+      cantidad: 1,
+      precioUnitario: 0,
+      descuentoPorcentaje: 0,
+      tipoIva: l.tipoIva,
+      tipoRetencion: 0,
+      ivaFijado: l.cuota !== undefined ? r2GastoConSigno(l.cuota) : cuotaCalc,
+      baseImportacion: r2GastoConSigno(l.baseImportacion),
+    };
+  });
+  const { lineas: _l, rectificativa: _r, ...cabecera } = bruto;
+  const rc = CabeceraDuaSchema.safeParse(cabecera);
+  if (!rc.success) {
+    const primero = rc.error.issues[0];
+    const campo = primero.path.join('.') || 'cuerpo';
+    const mensaje = campo === 'numeroFacturaProveedor' && primero.code !== 'too_big' ? 'Escribe el número del DUA.' : primero.message;
+    throw error(mensaje, campo, rc.error.flatten());
+  }
+  const d: FacturaGastoBody = { ...rc.data, tipoIvaIsp: null, tipoIvaIntra: null, importacionDua: true, lineas };
+  if (d.fechaRegistro && d.fechaRegistro < d.fechaEmision) {
+    throw error('La fecha de registro no puede ser anterior a la fecha de admisión del DUA.', 'fechaRegistro');
+  }
+  if (d.fechaVencimiento && d.fechaVencimiento < d.fechaEmision) {
+    throw error('El vencimiento no puede ser anterior a la fecha de admisión del DUA.', 'fechaVencimiento');
+  }
+  const cuotas = lineas.reduce((a, l) => a + aCentimos(l.ivaFijado ?? 0), 0);
+  if (cuotas <= 0) throw error('La cuota del DUA tiene que ser mayor que cero.', 'lineas');
+  if (d.totalDocumento !== undefined && Math.abs(aCentimos(d.totalDocumento) - cuotas) > 2) {
+    throw error(
+      `La cuota del DUA (${eur(cuotas / 100)}) no coincide con el total indicado (${eur(d.totalDocumento)}): en un DUA el total es solo la cuota del IVA.`,
+      'totalDocumento',
+    );
+  }
+  return d;
+}
 
 /**
  * Reglas del bloque `rectificativa` que no necesitan la BD (seccion 7.2 de la

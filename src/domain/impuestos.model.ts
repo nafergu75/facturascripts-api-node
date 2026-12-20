@@ -81,6 +81,12 @@ export interface FacturaFiscal {
    */
   recuperadaIso2?: boolean;
   /**
+   * DUA de importacion (VFIS-N1, ExpenseInvoice.importacionDua): IVA pagado en la
+   * aduana. Llega con operacion 'exportacion' (de fuera de la UE) y la base del
+   * DUA: va a [32]/[33] del 303 y a «importaciones» del 390.
+   */
+  importacion?: boolean;
+  /**
    * Desglose por tipo de IVA. `conRetencion`: linea de una compra con
    * retencion de IRPF; cuenta en el 303 pero no en el 347 (va en el 190/180).
    * `inversion`: linea de una compra de bien de inversion (cuenta 2xx del PGC),

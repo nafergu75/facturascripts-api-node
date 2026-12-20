@@ -267,8 +267,10 @@ export async function movimientos349(companyId: string, p: PeriodoFiscal): Promi
   }
 
   // Compras: facturas de gasto por fecha contable (una anulada con contraasiento resta en su periodo).
+  // VFIS-N1: sin los DUA (IVA de importacion): un DUA con acreedor de la UE no es una
+  // adquisicion intracomunitaria. Solo aqui: whereGastosFiscales la comparten el 303 y el 390.
   const compras = await prisma.expenseInvoice.findMany({
-    where: whereGastosFiscales(companyId, p.fechaInicio, p.fechaFin),
+    where: { AND: [whereGastosFiscales(companyId, p.fechaInicio, p.fechaFin), { importacionDua: false }] },
     include: {
       supplier: { select: { nifCif: true, nombreFiscal: true, pais: true } },
       lineas: { select: { baseLine: true } },

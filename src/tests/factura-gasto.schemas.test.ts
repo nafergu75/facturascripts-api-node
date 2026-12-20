@@ -352,3 +352,64 @@ describe('IVA deducible por línea (FIS-04, T12)', () => {
     expect(error(sust([l(100, 50)], [l(80, 100)]))).toEqual(mezcla);
   });
 });
+
+describe('DUA de importación (VFIS-N1)', () => {
+  const dua = (extra: Record<string, unknown> = {}, linea: Record<string, unknown> = {}) => ({
+    importacionDua: true,
+    proveedor: { id: 'sup_1' },
+    numeroFacturaProveedor: '27ES00281110012345',
+    fechaEmision: '2027-02-10',
+    tipoGasto: 'COMPRA',
+    lineas: [{ baseImportacion: 1250, tipoIva: 21, ...linea }],
+    ...extra,
+  });
+
+  it('con proveedor de EE. UU. pasa y la línea queda con la base del DUA y la cuota fijada', () => {
+    const d = validarFacturaGasto(dua(), { paisProveedor: 'US', empresaEspanola: true });
+    expect(d.importacionDua).toBe(true);
+    expect(d.lineas).toHaveLength(1);
+    expect(d.lineas[0]).toMatchObject({ cantidad: 1, precioUnitario: 0, tipoIva: 21, tipoRetencion: 0, ivaFijado: 262.5, baseImportacion: 1250 });
+    expect(d.lineas[0].descripcion).toBe('IVA de importación (DUA)');
+  });
+
+  it('con el transitario español también pasa', () => {
+    const d = validarFacturaGasto(dua(), { paisProveedor: 'ES' });
+    expect(d.lineas[0]).toMatchObject({ ivaFijado: 262.5, baseImportacion: 1250 });
+  });
+
+  it('la cuota del DUA se acepta con 2 céntimos de margen', () => {
+    expect(validarFacturaGasto(dua({}, { cuota: 262.52 })).lineas[0].ivaFijado).toBe(262.52);
+    expect(error(dua({}, { cuota: 262.6 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuota', message: 'La cuota no cuadra con la base y el tipo: revisa el DUA.' });
+  });
+
+  it('el tipo tiene que ser 4, 5, 10 o 21 %', () => {
+    expect(error(dua({}, { tipoIva: 0 }))).toMatchObject({ status: 400, campo: 'lineas.0.tipoIva', message: 'En un DUA el IVA tiene que ser 4, 5, 10 o 21 %.' });
+  });
+
+  it('la base tiene que ser mayor que cero', () => {
+    expect(error(dua({}, { baseImportacion: 0 }))).toMatchObject({ status: 400, campo: 'lineas.0.baseImportacion' });
+    expect(error(dua({}, { baseImportacion: -100 }))).toMatchObject({ status: 400, campo: 'lineas.0.baseImportacion' });
+  });
+
+  it('no admite inversión del sujeto pasivo ni abonos', () => {
+    expect(error(dua({ tipoIvaIsp: 21 }))).toMatchObject({ status: 400, campo: 'tipoIvaIsp' });
+    const rect = { tipo: 'I', causa: 'DESCUENTO', originales: [{ numero: '27ES0001', fecha: '2027-01-10' }] };
+    expect(error(dua({ rectificativa: rect }))).toMatchObject({ status: 400, campo: 'importacionDua' });
+  });
+
+  it('una empresa no establecida en España no registra DUA', () => {
+    expect(error(dua(), { empresaEspanola: false })).toMatchObject({ status: 400, campo: 'importacionDua' });
+  });
+
+  it('el total del documento se cruza con la cuota', () => {
+    expect(() => validarFacturaGasto(dua({ totalDocumento: 262.5 }))).not.toThrow();
+    expect(error(dua({ totalDocumento: 1512.5 }))).toMatchObject({ status: 400, campo: 'totalDocumento' });
+  });
+
+  it('una factura normal no puede colar la base del DUA ni la cuota fijada', () => {
+    const d = validarFacturaGasto({ ...valida(), lineas: [{ ...valida().lineas[0], baseImportacion: 999, ivaFijado: 1 }] });
+    expect(d.lineas[0]).not.toHaveProperty('baseImportacion');
+    expect(d.lineas[0]).not.toHaveProperty('ivaFijado');
+    expect(d.importacionDua).toBeUndefined();
+  });
+});

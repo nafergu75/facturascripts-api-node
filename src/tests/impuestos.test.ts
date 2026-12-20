@@ -1,4 +1,4 @@
-import { agregar303, agregar347, agregar349, agregar390, clasificarCompra, recuperadaIso2 } from '../services/impuestosCalculo.service';
+import { agregar303, agregar347, agregar349, agregar390, avisoFueraUeSinCuota, clasificarCompra, recuperadaIso2 } from '../services/impuestosCalculo.service';
 import { FacturaFiscal, PeriodoFiscal } from '../domain/impuestos.model';
 
 const segundoTrimestre: PeriodoFiscal = {
@@ -118,5 +118,14 @@ describe('clasificación de las compras por el país del proveedor', () => {
     expect(recuperadaIso2('2026-11-15', null, 'DE123456789')).toBe(false);
     expect(recuperadaIso2('2026-11-15', 'US', '1')).toBe(false);
     expect(recuperadaIso2('2027-02-10', 'DE', 'DE123456789')).toBe(false);
+  });
+});
+
+describe('aviso de compras de fuera de la UE sin IVA', () => {
+  it('el aviso de compras de fuera de la UE remite al alta de DUA (VFIS-N1)', () => {
+    const t = avisoFueraUeSinCuota(100000);
+    expect(t).toMatch(/Importación \(DUA\)/);
+    expect(t).toMatch(/\[32\]\/\[33\]/);
+    expect(t).not.toMatch(/regístralo como gasto con su cuota/);
   });
 });

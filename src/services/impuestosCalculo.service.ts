@@ -183,7 +183,7 @@ export const AVISO_349_RECUPERADAS_ISO2 =
 
 /** Aviso del 303 y del 390 cuando hay compras de fuera de la UE sin IVA en la factura ni inversión del sujeto pasivo (base en centimos). */
 export function avisoFueraUeSinCuota(baseCentimos: number): string {
-  return `Hay compras a proveedores de fuera de la UE sin IVA en la factura (base ${eur(baseCentimos / 100)}): no están en ninguna casilla de este modelo. Si son servicios (software, publicidad, asesoría...), marca en la factura la inversión del sujeto pasivo para autoliquidar su IVA en [12]/[13] y deducirlo en [28]/[29]. Si son bienes importados, su IVA es el del DUA: regístralo como gasto con su cuota.`;
+  return `Hay compras a proveedores de fuera de la UE sin IVA en la factura (base ${eur(baseCentimos / 100)}): no están en ninguna casilla de este modelo. Si son servicios (software, publicidad, asesoría...), marca en la factura la inversión del sujeto pasivo para autoliquidar su IVA en [12]/[13] y deducirlo en [28]/[29]. Si son bienes importados, el IVA lo pagaste en la aduana: regístralo en Compras › Nueva factura de gasto › Importación (DUA), con la base y la cuota del DUA, para deducirlo en [32]/[33]. Si ya lo has hecho, no tienes que hacer nada más.`;
 }
 
 const sumCuota = (d: DesgloseIva[]): number => round2(d.reduce((a, x) => a + x.cuota, 0));
@@ -955,10 +955,13 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
       // se devengo en un periodo de la gestoria: todo (303, 390, 349 y 347) va a esa fecha.
       const fecha = !f.esRectificativa && signo > 0 && f.fechaImputacionIva ? fechaIva : contable;
       if (!enRangoAp(fecha) && !enRangoAp(fechaIva)) continue;
-      const operacion = clasificarCompra(contable, f.supplier?.pais, f.supplier?.nifCif);
+      // VFIS-N1: un DUA es IVA de importacion ([32]/[33] y «importaciones» del 390) sea cual sea
+      // el pais del acreedor (transitario de aqui o de fuera, o la Agencia Tributaria).
+      const dua = f.importacionDua === true;
+      const operacion = dua ? 'exportacion' : clasificarCompra(contable, f.supplier?.pais, f.supplier?.nifCif);
       // Inversion del sujeto pasivo (no en una intracomunitaria, que ya se autoliquida): las lineas van
       // al tipo marcado con la cuota autoliquidada, la misma del asiento (472/477) al centimo.
-      const tipoIsp = operacion !== 'intracomunitaria' && f.tipoIvaIsp ? f.tipoIvaIsp : null;
+      const tipoIsp = !dua && operacion !== 'intracomunitaria' && f.tipoIvaIsp ? f.tipoIvaIsp : null;
       // FIS-06: tipo de la adquisicion intracomunitaria indicado en la factura (lineas al 0 %, sin cuota).
       const tipoIntra = operacion === 'intracomunitaria' && f.tipoIvaIntra ? f.tipoIvaIntra : null;
       out.push({
@@ -969,7 +972,8 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
         fecha,
         ...(fechaIva !== fecha && { fechaIva }),
         operacion,
-        ...(recuperadaIso2(contable, f.supplier?.pais, f.supplier?.nifCif) && { recuperadaIso2: true }),
+        ...(dua && { importacion: true }),
+        ...(!dua && recuperadaIso2(contable, f.supplier?.pais, f.supplier?.nifCif) && { recuperadaIso2: true }),
         ...(tipoIsp && { isp: true }),
         // La anulacion (en negativo) y los abonos y rectificativas de proveedor
         // van en la rectificacion de deducciones ([40]/[41]); una ERROR_IVA que
@@ -981,13 +985,15 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
         lineas: f.lineas.length
           ? f.lineas.map((l) => ({
               tipoIva: tipoIsp ?? l.tipoIva,
-              base: signo * round2(l.baseLine),
+              // DUA: la base del DUA (la de la linea es 0; el gasto va en la factura del proveedor extranjero).
+              base: signo * round2(dua ? Number(l.baseImportacion ?? 0) : l.baseLine),
               cuota: tipoIsp
                 ? cuotaAutoliquidadaCentimos({ tipoIva: tipoIsp, base: signo * round2(l.baseLine), cuota: 0 }) / 100
                 : signo * round2(l.ivaImporte),
               ...(Number(l.tipoRetencion) > 0 ? { conRetencion: true } : {}),
               // Bien de inversion (casillas de bienes de inversion del 303): su propio criterio, no el del panel.
-              ...(esCuentaBienInversionIva(l.accountCode) ? { inversion: true } : {}),
+              // Un DUA va siempre a bienes corrientes ([32]/[33]): el 390 de la app no tiene importaciones de inversion.
+              ...(!dua && esCuentaBienInversionIva(l.accountCode) ? { inversion: true } : {}),
               // FIS-06: tipo al que se autoliquida la adquisicion intracomunitaria (sin el, el 21 %).
               ...(tipoIntra ? { tipoAutoliquidacion: tipoIntra } : {}),
               // FIS-04: % del IVA que se deduce (sin el, 100).

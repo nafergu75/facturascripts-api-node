@@ -38,6 +38,8 @@ export const CAMPOS_DECIMALES: ReadonlySet<string> = new Set([
   "kgPlasticoUnidad", "kgPlastico", "ieepnrImporte", "pesoBrutoKg", "ieepnrPorKg",
   // Plantilla B (ceramica): m2, piezas y pesos de la linea, peso neto y datos del articulo.
   "metros2", "piezas", "pesoKg", "pesoNetoKg", "metros2PorCaja", "pesoKgPorUnidad",
+  // DUA de importacion (VFIS-N1): base imponible de la importacion en la linea.
+  "baseImportacion",
 ]);
 
 /**
@@ -150,6 +152,7 @@ export const importesComoNumero = Prisma.defineExtension({
       descuentoImporte: { needs: { descuentoImporte: true }, compute: (r) => aNumero(r.descuentoImporte) },
       ivaImporte: { needs: { ivaImporte: true }, compute: (r) => aNumero(r.ivaImporte) },
       retencionImporte: { needs: { retencionImporte: true }, compute: (r) => aNumero(r.retencionImporte) },
+      baseImportacion: { needs: { baseImportacion: true }, compute: (r) => aNumero(r.baseImportacion) },
     },
     product: {
       precio: { needs: { precio: true }, compute: (r) => aNumero(r.precio) },

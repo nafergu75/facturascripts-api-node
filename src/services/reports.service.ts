@@ -446,16 +446,33 @@ export class FinancialReportsService {
     };
   }
 
+  /**
+   * Asientos de los DUA de importacion (VFIS-N1; tambien su contraasiento de
+   * anulacion). Su fila del libro de IVA lleva la base del DUA, que no es gasto:
+   * la mercancia ya es gasto con la factura del proveedor extranjero.
+   */
+  private async asientosDeDua(companyId: string): Promise<string[]> {
+    const duas = await prisma.expenseInvoice.findMany({ where: { companyId, importacionDua: true }, select: { id: true } });
+    if (!duas.length) return [];
+    const asientos = await prisma.journalEntry.findMany({
+      where: { companyId, invoiceType: 'GASTO', invoiceId: { in: duas.map((d) => d.id) } },
+      select: { id: true },
+    });
+    return asientos.map((a) => a.id);
+  }
+
   // ── Gastos ─────────────────────────────────────────────────────────────────
   async getExpensesReport(companyId: string, fromDate: Date, toDate: Date) {
     const moneda = await this.monedaCuenta(companyId);
-    const postedIds = await this.postedAsientoIds(companyId);
+    const [postedIds, deDua] = await Promise.all([this.postedAsientoIds(companyId), this.asientosDeDua(companyId)]);
     const rows = await prisma.vATBook.findMany({
       where: {
         companyId,
         tipoLibro: 'RECIBIDAS',
         fechaFactura: { gte: fromDate, lte: toDate },
         ...(postedIds.length > 0 && { asientoId: { in: postedIds } }),
+        // Las filas sin asiento (si las hay) siguen contando: notIn solo no las cogeria.
+        ...(deDua.length > 0 && { OR: [{ asientoId: null }, { asientoId: { notIn: deDua } }] }),
       },
       orderBy: { fechaFactura: 'asc' },
     });

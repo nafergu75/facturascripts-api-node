@@ -150,6 +150,8 @@ export interface ExpenseInvoiceResp {
     retencionImporte: number;
     /** % del IVA de la linea que se deduce (FIS-04); 100 = todo. */
     porcentajeDeducible: number;
+    /** DUA de importacion (VFIS-N1): base imponible del DUA; null en una factura (la ficha siempre lo trae). */
+    baseImportacion?: number | null;
   }>;
 }
 
@@ -160,6 +162,8 @@ export interface GastoDetalle extends ExpenseInvoiceResp {
   tipoIvaIsp: number | null;
   /** Adquisicion intracomunitaria: tipo autoliquidado (4, 10 o 21); null = el 21 %. */
   tipoIvaIntra: number | null;
+  /** DUA de importacion (VFIS-N1): solo la cuota del IVA de la aduana; la base del DUA, en las lineas. */
+  importacionDua: boolean;
   fechaRegistro: string | null;
   estadoTexto: string;
   estadoPagoTexto: string;
@@ -244,6 +248,8 @@ export interface ListadoGastos {
     esRectificativa: boolean;
     /** Abono (total < 0). */
     esAbono: boolean;
+    /** DUA de importacion (VFIS-N1). */
+    importacionDua: boolean;
   }>;
   total: number;
   page: number;
@@ -438,6 +444,8 @@ interface LineaGuardada {
   accountCode: string | null;
   /** % del IVA de la linea que se deduce (FIS-04). Sin el (filas anteriores), 100. */
   porcentajeDeducible?: number;
+  /** DUA de importacion (VFIS-N1): base imponible del DUA; null fuera de un DUA. */
+  baseImportacion?: number | null;
 }
 /** Lo que el asiento necesita de una factura guardada. */
 interface FacturaConLineas {
@@ -462,6 +470,8 @@ interface FacturaConLineas {
    */
   tipoIvaIntra?: number | null;
   fechaImputacionIva?: string | null;
+  /** DUA de importacion (VFIS-N1): sin gasto ni autoliquidacion; el libro de IVA lleva la base del DUA. */
+  importacionDua?: boolean;
   lineas: LineaGuardada[];
 }
 type ProveedorBasico = { id: string; nombreFiscal: string; nifCif: string; pais: string };
@@ -882,10 +892,14 @@ function lineasParaGuardar(v: FacturaGastoBody) {
     ivaImporte: l.ivaImporte,
     tipoRetencion: l.tipoRetencion ?? 0,
     retencionImporte: l.retencionImporte,
-    accountCode: v.lineas[i].cuenta ?? v.cuentaGasto ?? null,
+    accountCode: v.importacionDua ? null : (v.lineas[i].cuenta ?? v.cuentaGasto ?? null),
     porcentajeDeducible: v.lineas[i].porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
+    // DUA (VFIS-N1): la base del DUA va aparte; la de la linea es 0 (no es gasto).
+    baseImportacion: v.lineas[i].baseImportacion ?? null,
   }));
-  return { ...calculo, lineas, cabecera: cabeceraTipos(lineas) };
+  // En un DUA la base de las lineas es 0: el tipo de la cabecera es el de la mayor base del DUA.
+  const cabecera = v.importacionDua ? cabeceraTipos(lineas.map((l) => ({ ...l, baseLine: l.baseImportacion ?? 0 }))) : cabeceraTipos(lineas);
+  return { ...calculo, lineas, cabecera };
 }
 
 const NOMBRE_CUENTA = new Map(PGC_BASE.map((n) => [n.code, n.name]));
@@ -954,6 +968,9 @@ function autoliquidacionGasto(
   cuentaDe: (l: LineaGuardada) => string,
 ): { autoliquidacion?: Array<ReturnType<typeof autoliquidacionPorTipo>[number] & { cuotaDeducible?: number }>; noDeduciblePorCuenta: Map<string, number> } {
   const noDeduciblePorCuenta = new Map<string, number>();
+  // DUA (VFIS-N1): el IVA lo liquido la aduana; nunca se autoliquida, aunque el acreedor sea de la UE
+  // (sin esto, un transitario aleman lo haria intracomunitaria por su pais).
+  if (f.importacionDua) return { noDeduciblePorCuenta };
   const intra = clasificarCompra(fechaContableGasto(f), s.pais, s.nifCif) === 'intracomunitaria';
   const tipoIsp = !intra && f.tipoIvaIsp ? f.tipoIvaIsp : null;
   if (!intra && !tipoIsp) return { noDeduciblePorCuenta };
@@ -1017,6 +1034,9 @@ export function datosContablesGasto(
   // que autoliquida la empresa va a la 472 (la parte deducible) y a la 477 (entero).
   const { autoliquidacion, noDeduciblePorCuenta } = autoliquidacionGasto(f, s, cuentaDe);
   for (const [c, nd] of noDeduciblePorCuenta) porCuenta.set(c, (porCuenta.get(c) ?? 0) + nd);
+  // DUA (VFIS-N1): el libro de IVA lleva la base del DUA y su cuota; el asiento, solo la cuota (472 contra el acreedor).
+  const dua = f.importacionDua === true;
+  const observacionesLibroIva = extra.observacionesLibroIva ?? (dua ? 'Importación (DUA)' : undefined);
   return {
     baseTotal: Number(f.baseTotal),
     ivaTotal: Number(f.ivaTotal),
@@ -1032,8 +1052,10 @@ export function datosContablesGasto(
     proveedorNif: s.nifCif,
     proveedorNombre: s.nombreFiscal,
     tipoGasto: tipo,
-    desgloseIva: f.lineas.length ? desgloseIvaPorTipo(f.lineas.map((l) => ({ tipoIva: l.tipoIva, baseLine: Number(l.baseLine), ivaImporte: Number(l.ivaImporte) }))) : undefined,
-    gastoPorCuenta: f.lineas.length
+    desgloseIva: f.lineas.length
+      ? desgloseIvaPorTipo(f.lineas.map((l) => ({ tipoIva: l.tipoIva, baseLine: dua ? Number(l.baseImportacion ?? 0) : Number(l.baseLine), ivaImporte: Number(l.ivaImporte) })))
+      : undefined,
+    gastoPorCuenta: f.lineas.length && !dua
       ? [...porCuenta].map(([cuenta, centimos]) => ({ cuenta, nombre: extra.nombresCuentas?.get(cuenta) ?? NOMBRE_CUENTA.get(cuenta) ?? 'Gastos', base: centimos / 100 }))
       : undefined,
     desgloseRetencion: desgloseRetencionGasto({
@@ -1049,7 +1071,7 @@ export function datosContablesGasto(
     estadoAsiento: extra.estadoAsiento,
     ...(extra.rectifica !== undefined ? { rectifica: extra.rectifica } : {}),
     ...(extra.fechaLibroIva ? { fechaLibroIva: extra.fechaLibroIva } : {}),
-    ...(extra.observacionesLibroIva ? { observacionesLibroIva: extra.observacionesLibroIva } : {}),
+    ...(observacionesLibroIva ? { observacionesLibroIva } : {}),
     ...(extra.numeroAsiento ? { numeroAsiento: extra.numeroAsiento } : {}),
     ...(extra.cuentaAcreedor ? { cuentaAcreedor: extra.cuentaAcreedor } : {}),
     ...(extra.nombreCuentaAcreedor ? { nombreCuentaAcreedor: extra.nombreCuentaAcreedor } : {}),
@@ -1261,13 +1283,16 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
 
   const fechaContable = v.fechaRegistro ?? v.fechaEmision;
   // Inversion del sujeto pasivo: en un abono manda la original de la app; si no, la del cuerpo.
-  const tipoIvaIsp = rect ? rect.tipoIvaIsp : (v.tipoIvaIsp ?? null);
+  // DUA (VFIS-N1): ni inversion del sujeto pasivo ni IVA intracomunitario (validarDua ya los rechaza).
+  const dua = v.importacionDua === true;
+  const tipoIvaIsp = rect ? rect.tipoIvaIsp : dua ? null : (v.tipoIvaIsp ?? null);
   comprobarIsp(tipoIvaIsp, { lineas: v.lineas, fechaContable, pais: prov.pais, nif: prov.existente?.nifCif ?? prov.nuevo?.nifCif ?? null, empresaEspanola: espanola });
   // IVA de la adquisicion intracomunitaria (FIS-06): en un abono, el de la original de la app; si no, el del cuerpo.
-  const tipoIvaIntra = rect ? rect.tipoIvaIntra : (v.tipoIvaIntra ?? null);
+  const tipoIvaIntra = rect ? rect.tipoIvaIntra : dua ? null : (v.tipoIvaIntra ?? null);
   comprobarTipoIntra(tipoIvaIntra, { fechaContable, pais: prov.pais, nif: prov.existente?.nifCif ?? prov.nuevo?.nifCif ?? null, empresaEspanola: espanola });
   await comprobarFechaAbierta(companyId, fechaContable);
-  const ivaFuera = await ivaIntracomunitarioFuera(companyId, {
+  // Un DUA no es una compra intracomunitaria aunque el acreedor sea de la UE.
+  const ivaFuera = dua ? null : await ivaIntracomunitarioFuera(companyId, {
     esRectificativa: !!rect,
     fechaEmision: v.fechaEmision,
     fechaContable,
@@ -1325,6 +1350,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
             observaciones,
             tipoIvaIsp,
             tipoIvaIntra,
+            importacionDua: dua,
             ...columnasRectificativa(rect),
             ...(ivaFuera ? { fechaImputacionIva: ivaFuera } : {}),
             ...(confirmado303 ? { rectificar303ConfirmadoEn: new Date().toISOString() } : {}),
@@ -1558,18 +1584,26 @@ export async function editarGasto(
       { campo: 'rectificativa' },
     );
   }
+  // DUA de importacion (VFIS-N1): la marca no cambia al corregir. Se decide antes de validar:
+  // una factura normal llega sin el campo (undefined) y su fila tiene false.
+  const esDua = bruto.importacionDua === true;
+  if (esDua !== actual.importacionDua) {
+    throw badRequest('Un DUA no se convierte en factura ni al revés: anúlalo y regístralo de nuevo.', { campo: 'importacionDua' });
+  }
   const prov = await prepararProveedor(companyId, bruto.proveedor);
   const { espanola } = await perfilEmpresa(companyId);
   const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: false, empresaEspanola: espanola });
   const rect = v.rectificativa ? await prepararRectificativa(companyId, v, prov.existente?.id ?? null, { excluirId: id }) : null;
   const { lineas, baseTotal, ivaTotal, retencionTotal, totalFactura, cabecera } = lineasParaGuardar(v);
   // Inversion del sujeto pasivo: sin el campo se conserva la de la factura (una pantalla antigua no la manda); null la quita.
-  const tipoIvaIsp = rect ? rect.tipoIvaIsp : v.tipoIvaIsp === undefined ? (actual.tipoIvaIsp ?? null) : v.tipoIvaIsp;
+  const tipoIvaIsp = esDua ? null : rect ? rect.tipoIvaIsp : v.tipoIvaIsp === undefined ? (actual.tipoIvaIsp ?? null) : v.tipoIvaIsp;
   const fechaNueva = v.fechaRegistro ?? v.fechaEmision;
   const nifNuevo = prov.existente?.nifCif ?? prov.nuevo?.nifCif ?? null;
   // IVA de la adquisicion intracomunitaria (FIS-06): sin el campo se conserva el de la factura, salvo que
   // con el proveedor o la fecha nuevos ya no sea intracomunitaria (entonces se quita); null lo quita.
-  const tipoIvaIntra = rect
+  const tipoIvaIntra = esDua
+    ? null
+    : rect
     ? rect.tipoIvaIntra
     : v.tipoIvaIntra !== undefined
       ? v.tipoIvaIntra
@@ -1586,6 +1620,8 @@ export async function editarGasto(
       [ivaTotal, actual.ivaTotal],
       [retencionTotal, actual.retencionTotal],
       [totalFactura, actual.totalFactura],
+      // DUA (VFIS-N1): la base del DUA esta en las lineas (la de la factura es 0).
+      [lineas.reduce((a, l) => a + Number(l.baseImportacion ?? 0), 0), actual.lineas.reduce((a, l) => a + Number(l.baseImportacion ?? 0), 0)],
     ].some(([a, b]) => aCentimos(Number(a)) !== aCentimos(Number(b)));
   if (cambiaImportes) await comprobarSinRectificativas(companyId, id, 'corregir');
   // Lo compensado con abonos cuenta como pagado: el total no puede bajar de ahi; un abono aplicado a mano no se corrige.
@@ -1602,7 +1638,7 @@ export async function editarGasto(
   comprobarTipoIntra(tipoIvaIntra, { fechaContable: fechaNueva, pais: prov.pais, nif: nifNuevo, empresaEspanola: espanola });
   await comprobarFechaAbierta(companyId, fechaNueva);
   // Compra intracomunitaria con el IVA en un periodo de la gestoria: confirmada al registrarla, no se vuelve a pedir.
-  const ivaFuera = await ivaIntracomunitarioFuera(companyId, {
+  const ivaFuera = esDua ? null : await ivaIntracomunitarioFuera(companyId, {
     esRectificativa: !!rect,
     fechaEmision: v.fechaEmision,
     fechaContable: fechaNueva,
@@ -1885,6 +1921,9 @@ export async function anularGasto(
 // Ficha y listado
 // ---------------------------------------------------------------------------
 
+/** Tipo de gasto que se ensena de un DUA de importacion (VFIS-N1). */
+const TEXTO_TIPO_DUA = 'Importación (DUA)';
+
 const lineaResp = (l: LineaGuardada) => ({
   id: l.id,
   descripcion: l.descripcion,
@@ -1899,6 +1938,7 @@ const lineaResp = (l: LineaGuardada) => ({
   retencionImporte: l.retencionImporte,
   accountCode: l.accountCode ?? null,
   porcentajeDeducible: l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
+  baseImportacion: l.baseImportacion ?? null,
 });
 
 /** Ficha completa (GastoDetalle) con lo pagado, el asiento y lo que se puede hacer con ella. */
@@ -1996,9 +2036,10 @@ async function obtenerDetalle(companyId: string, id: string): Promise<GastoDetal
     estadoPagoTexto: textoEstadoPago(f.estadoPago, vencida),
     vencida,
     tipoGasto: f.tipoGasto,
-    tipoGastoTexto: tipo ? TIPO_GASTO_INFO[tipo].texto : f.tipoGasto,
+    tipoGastoTexto: f.importacionDua ? TEXTO_TIPO_DUA : tipo ? TIPO_GASTO_INFO[tipo].texto : f.tipoGasto,
     tipoIvaIsp: f.tipoIvaIsp ?? null,
     tipoIvaIntra: f.tipoIvaIntra ?? null,
+    importacionDua: f.importacionDua,
     cuentaGasto: cuentas.length === 1 && cuentas[0] ? cuentas[0] : null,
     tipoIva: f.tipoIva,
     tipoRetencion: f.tipoRetencion,
@@ -2140,7 +2181,7 @@ async function listarGastos(companyId: string, filtros: FiltrosGastos = {}): Pro
         supplier: f.supplier,
         supplierNombre: f.supplier.nombreFiscal,
         tipoGasto: f.tipoGasto,
-        tipoGastoTexto: tipo ? TIPO_GASTO_INFO[tipo].texto : f.tipoGasto,
+        tipoGastoTexto: f.importacionDua ? TEXTO_TIPO_DUA : tipo ? TIPO_GASTO_INFO[tipo].texto : f.tipoGasto,
         estado: f.estado,
         estadoTexto: textoEstadoGasto(f.estado),
         estadoPago: f.estadoPago,
@@ -2153,6 +2194,7 @@ async function listarGastos(companyId: string, filtros: FiltrosGastos = {}): Pro
         importePendiente: f.estado === 'ANULADA' ? 0 : round2(Number(f.totalFactura) - (pagado.get(f.id) ?? 0)),
         esRectificativa: f.esRectificativa,
         esAbono: aCentimos(Number(f.totalFactura)) < 0,
+        importacionDua: f.importacionDua,
       };
     }),
     total,

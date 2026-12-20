@@ -86,6 +86,9 @@ const cargarOriginales = (companyId: string, ids: string[]) =>
   prisma.expenseInvoice.findMany({ where: { companyId, id: { in: ids } }, include: { lineas: true } });
 type OriginalApp = Awaited<ReturnType<typeof cargarOriginales>>[number];
 
+/** Un DUA de importacion (VFIS-N1) no admite abonos ni rectificativas. */
+export const TEXTO_DUA_SIN_ABONOS = 'Un DUA no admite abonos: anúlalo y regístralo de nuevo.';
+
 /** Asiento vigente de una factura de gasto (el ultimo de origen FACTURA_GASTO que no esta REVERSED). */
 async function asientoVigenteDe(db: Db, companyId: string, invoiceId: string) {
   return db.journalEntry.findFirst({
@@ -154,6 +157,8 @@ export async function prepararRectificativa(
     if (f.id === opciones.excluirId) throw badRequest('Una rectificativa no puede rectificarse a sí misma.', { campo: `rectificativa.originales.${i}.id` });
     if (f.supplierId !== supplierId) throw badRequest(`La factura ${num} es de otro proveedor.`, { campo: `rectificativa.originales.${i}.id` });
     if (f.estado === 'ANULADA') throw badRequest(`La factura ${num} está anulada: no se puede rectificar.`, { campo: `rectificativa.originales.${i}.id` });
+    // VFIS-N1: un DUA solo trae la cuota de la aduana; si la liquidacion cambia, se anula y se registra otro.
+    if (f.importacionDua) throw badRequest(TEXTO_DUA_SIN_ABONOS, { campo: `rectificativa.originales.${i}.id` });
     if (f.estado === 'DRAFT') {
       throw badRequest(`Aprueba antes la factura ${num}: está pendiente de revisar en el Motor contable.`, { campo: `rectificativa.originales.${i}.id` });
     }
@@ -679,6 +684,7 @@ export async function datosParaRectificar(companyId: string, id: string) {
   });
   if (!f) throw notFound('Factura de gasto no encontrada.');
   if (f.estado === 'ANULADA') throw conflict(`La factura ${numeroDe(f)} está anulada: no se puede rectificar.`);
+  if (f.importacionDua) throw conflict(TEXTO_DUA_SIN_ABONOS);
   if (f.estado === 'DRAFT') throw conflict(`Aprueba antes la factura ${numeroDe(f)}: está pendiente de revisar en el Motor contable.`);
   const tipo: TipoGasto = esTipoGasto(f.tipoGasto) ? f.tipoGasto : 'COMPRA';
   const vigentes = await rectificativasVigentesDe(prisma, companyId, [f.id]);
