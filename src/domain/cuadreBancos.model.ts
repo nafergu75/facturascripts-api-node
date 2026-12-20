@@ -7,11 +7,15 @@ export interface DiferenciaCuentaBancaria {
   saldoExtracto: number;
   diferencia: number; // contable - extracto
   cuadra: boolean;
+  /** El extracto empieza despues del corte: no hay saldo bancario a esa fecha con el que comparar. */
+  sinExtractoAFecha?: boolean;
 }
 
 /** Resultado del cuadre de todas las cuentas bancarias de la empresa. */
 export interface CuadreBancosEmpresa {
   ejercicio: number;
+  /** Fecha de corte del cuadre (AAAA-12-31). */
+  fecha: string;
   tolerancia: number;
   cuentas: DiferenciaCuentaBancaria[];
   todasCuadran: boolean;

@@ -264,7 +264,10 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
     const cuadre = await calcularCuadreBancos(companyId, ejercicio, config.toleranciaCuadre);
     bancos.cuadra = cuadre.todasCuadran;
     bancos.descuadradas = cuadre.cuentas.filter((c) => !c.cuadra).length;
-    if (!cuadre.todasCuadran) motivos.push(`${bancos.descuadradas} cuenta(s) bancaria(s) no cuadran con la contabilidad (la empresa exige el cuadre para cerrar).`);
+    const sinExtracto = cuadre.cuentas.filter((c) => c.sinExtractoAFecha).length;
+    const descuadre = bancos.descuadradas - sinExtracto;
+    if (descuadre > 0) motivos.push(`${descuadre} cuenta(s) bancaria(s) no cuadran con el extracto a 31-12-${ejercicio} (la empresa exige el cuadre para cerrar).`);
+    if (sinExtracto > 0) motivos.push(`El extracto de ${sinExtracto} cuenta(s) bancaria(s) empieza después del 31-12-${ejercicio}: no se puede comprobar el cuadre (la empresa lo exige para cerrar).`);
   }
 
   let calculo: CalculoCierre | null = null;
