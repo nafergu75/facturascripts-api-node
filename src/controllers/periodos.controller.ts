@@ -6,6 +6,7 @@ import { deshacerCierreEjercicio, ejecutarCierreEjercicio, previsualizarCierre }
 import { registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
 import { avisoAmortizacionPendiente } from '../services/arranque/inmovilizado.service';
+import { anularAplicacionResultado, aplicarResultado, previsualizarAplicacionResultado } from '../services/liquidaciones/aplicacionResultado';
 
 
 // A mano solo se bloquea o se desbloquea un mes: 'cerrado' lo pone el cierre del ejercicio.
@@ -95,5 +96,20 @@ export const periodosController = {
       meta: r,
     });
     sendOk(res, r);
+  }),
+  vistaAplicacion: asyncHandler(async (req, res) => {
+    sendOk(res, await previsualizarAplicacionResultado(req.companyId!, parseEjercicio(req.query.ejercicio)));
+  }),
+  aplicarResultado: asyncHandler(async (req, res) => {
+    const r = await aplicarResultado(req.companyId!, parseEjercicio(req.query.ejercicio ?? req.body?.ejercicio), {
+      fecha: typeof req.body?.fecha === 'string' ? req.body.fecha : null,
+      destino: req.body?.destino,
+      confirmar: req.body?.confirmar === true,
+      userId: req.user!.userId,
+    });
+    sendOk(res, r, undefined, 201);
+  }),
+  anularAplicacion: asyncHandler(async (req, res) => {
+    sendOk(res, await anularAplicacionResultado(req.companyId!, parseEjercicio(req.query.ejercicio), { userId: req.user!.userId }));
   }),
 };

@@ -40,6 +40,9 @@ export async function cuentasNominasEmpresa(companyId: string): Promise<{ cuenta
 const CUENTAS_PGC_QUE_FALTAN: Record<string, string> = {
   '460': 'Anticipos de remuneraciones',
   '471': 'Organismos de la Seguridad Social, deudores',
+  // Asientos fiscales (MC-01): aplicación del resultado.
+  '112': 'Reserva legal',
+  '526': 'Dividendo activo a pagar',
 };
 
 /**

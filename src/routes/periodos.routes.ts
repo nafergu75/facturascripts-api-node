@@ -10,5 +10,9 @@ router.put('/:mes/estado', authorize('contabilidad:write'), periodosController.c
 router.get('/cierre', authorize('contabilidad:read'), periodosController.vistaCierre);
 router.post('/cierre', authorize('contabilidad:write'), periodosController.cierre);
 router.delete('/cierre', authorize('contabilidad:write'), periodosController.deshacerCierre);
+// Aplicación del resultado del ejercicio (MC-01): ?ejercicio= es el año del resultado; el asiento va en el siguiente.
+router.get('/cierre/aplicacion-resultado', authorize('contabilidad:read'), periodosController.vistaAplicacion);
+router.post('/cierre/aplicacion-resultado', authorize('contabilidad:write'), periodosController.aplicarResultado);
+router.delete('/cierre/aplicacion-resultado', authorize('contabilidad:write'), periodosController.anularAplicacion);
 
 export default router;

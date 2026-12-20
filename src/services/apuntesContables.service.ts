@@ -342,6 +342,9 @@ async function totalesSql(companyId: string, f: FiltroApuntes): Promise<TotalesA
 // ---------------------------------------------------------------------------
 
 export type TipoDocumentoApunte =
+  | 'LIQUIDACION_IVA'
+  | 'IMPUESTO_SOCIEDADES'
+  | 'APLICACION_RESULTADO'
   | 'FACTURA_VENTA'
   | 'COBRO'
   | 'FACTURA_COMPRA'
@@ -503,6 +506,13 @@ async function completar(companyId: string, filas: FilaSql[]): Promise<Apunte[]>
     if (f.invoiceType === 'NOMINA') return { tipo: 'NOMINA', texto: 'Nómina', enlace: '/dashboard/nominas' };
     if (f.invoiceType === 'NOMINA_PAGO') return { tipo: 'PAGO_NOMINAS', texto: `Pago de las nóminas${mesDeClave(f.invoiceId)}`, enlace: '/dashboard/nominas' };
     if (f.invoiceType === 'SEG_SOCIAL') return { tipo: 'SEGUROS_SOCIALES', texto: `Seguros sociales${mesDeClave(f.invoiceId)}`, enlace: '/dashboard/nominas' };
+    // Asientos fiscales (MC-01): se anulan desde su pantalla, no como asiento manual.
+    if (f.invoiceType === 'LIQUIDACION_IVA' || f.invoiceType === 'LIQUIDACION_IVA_ANULADA') {
+      const anulada = f.invoiceType === 'LIQUIDACION_IVA_ANULADA' ? ' (anulada)' : '';
+      return { tipo: 'LIQUIDACION_IVA', texto: `Liquidación del IVA${anulada}`, enlace: '/dashboard/fiscal/modelo-303' };
+    }
+    if (f.invoiceType === 'IMPUESTO_SOCIEDADES') return { tipo: 'IMPUESTO_SOCIEDADES', texto: 'Impuesto sobre Sociedades', enlace: '/dashboard/fiscal/modelo-200' };
+    if (f.invoiceType === 'APLICACION_RESULTADO') return { tipo: 'APLICACION_RESULTADO', texto: 'Aplicación del resultado', enlace: '/dashboard/contabilidad/cierre-ejercicio' };
     if (f.invoiceType === 'TRASPASO_4709' || f.invoiceType === 'TRASPASO_4709_ANULADO') {
       const modelo = (f.invoiceId ?? '').startsWith('115') ? '115' : '111';
       return { tipo: 'RETENCIONES', texto: `Modelo ${modelo}`, enlace: `/dashboard/fiscal/modelo-${modelo}` };

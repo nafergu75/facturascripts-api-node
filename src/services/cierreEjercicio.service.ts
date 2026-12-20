@@ -23,6 +23,32 @@ import { analizarCuentas } from './puestaEnMarcha/planCuentas';
 import { asegurarEjercicio, cuentaResultado } from './puestaEnMarcha/puestaEnMarcha.service';
 import { FILTRO_ASIENTOS_APERTURA, FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 import { ENLACE_CONFIG_EJERCICIOS, mensajeCerradoSinAsientos, reaperturaDelAnio } from './fiscalYears.service';
+import { opcionesCalendarioEmpresa } from './impuestosModulo.service';
+import { periodos303SinLiquidar } from './liquidaciones/liquidacionIva';
+import { hayAsientoImpuestoSociedades } from './liquidaciones/impuestoSociedades';
+
+/**
+ * Avisos del cierre por asientos fiscales que faltan (MC-01). No bloquean: el
+ * usuario puede llevarlos fuera de la app o con asientos manuales.
+ */
+async function avisosLiquidaciones(companyId: string, ejercicio: number, todos: AsientoSimple[], resultado: number): Promise<string[]> {
+  const avisos: string[] = [];
+  const { autonomo } = await opcionesCalendarioEmpresa(companyId);
+  const balance = saldosDelEjercicio(todos, ejercicio).balance;
+  const conSaldo = (p: string) => [...balance].some(([c, v]) => c.startsWith(p) && aCentimos(v) !== 0);
+  if (!autonomo && aCentimos(resultado) > 0 && !(await hayAsientoImpuestoSociedades(companyId, ejercicio))) {
+    avisos.push(
+      `No está apuntado el Impuesto sobre Sociedades de ${ejercicio}: el resultado se cerraría antes de impuestos. Apúntalo en Fiscal > Modelo 200.`,
+    );
+  }
+  const sinLiquidar = await periodos303SinLiquidar(companyId, ejercicio);
+  if (sinLiquidar.length) avisos.push(`IVA sin liquidar: ${sinLiquidar.join(', ')}. Apunta la liquidación desde la pantalla del modelo 303.`);
+  else if (conSaldo('472') || conSaldo('477')) avisos.push('La 472 o la 477 tienen saldo: hay IVA sin liquidar. Apunta la liquidación desde la pantalla del modelo 303.');
+  if (!autonomo && conSaldo('129')) {
+    avisos.push(`La 129 tiene el resultado de ${ejercicio - 1} sin aplicar: se mezclaría con el resultado de ${ejercicio}. Aplícalo antes en Cierre y traspaso de saldos.`);
+  }
+  return avisos;
+}
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -247,7 +273,9 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
   if (cerrado) {
     motivos.push(`El ejercicio ${ejercicio} ya está cerrado.`);
   } else {
-    calculo = calcularAsientosCierre(await obtenerAsientosHastaFinDe(companyId, ejercicio), ejercicio);
+    const todos = await obtenerAsientosHastaFinDe(companyId, ejercicio);
+    calculo = calcularAsientosCierre(todos, ejercicio);
+    avisos.push(...(await avisosLiquidaciones(companyId, ejercicio, todos, calculo.resultado)));
     const codigos = [...new Set([...calculo.regularizacion, ...calculo.cierre].map((l) => l.cuenta))];
     const { nombres } = await analizarCuentas(companyId, codigos.map((codigo) => ({ codigo, nombre: '' })));
     const nombrar = (l: LineaCierre[]) => l.map((x) => ({ ...x, nombre: nombres.get(x.cuenta) ?? '' }));

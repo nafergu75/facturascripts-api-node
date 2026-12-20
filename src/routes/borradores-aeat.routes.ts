@@ -17,6 +17,9 @@
  * Y en el 111 y el 115, la retencion de abonos que no cabe (decision P1 de abonos):
  *  - POST /<111|115>/traspaso-4709          asiento Debe 4709 / Haber 4751 por el exceso
  *  - POST /<111|115>/traspaso-4709/anular   lo anula (REVERSED o contraasiento)
+ * Y los asientos fiscales (MC-01):
+ *  - GET/POST /303/liquidacion-iva, POST /303/liquidacion-iva/anular   liquidación del IVA del periodo
+ *  - GET/POST /200/asiento-impuesto, POST /200/asiento-impuesto/anular gasto por Impuesto sobre Sociedades
  */
 import { Router, type Request } from 'express';
 import { authorize } from '../middleware/authorize.middleware';
@@ -29,6 +32,9 @@ import { calcularBorrador202, ficheroModelo202, opcionesEntrada202 } from '../se
 import { ejercicioDe, enviarFicheroAeat, guardarOpciones } from '../services/borradoresAeat/comun';
 import { ficheroRetenciones, periodoRetenciones, taxModelsService } from '../services/tax-models.service';
 import { anularTraspaso4709, traspasarExcesoA4709 } from '../services/aeatRetenciones/traspaso4709';
+import { opciones200De } from '../services/borradoresAeat.service';
+import { anularLiquidacionIva, liquidarIva, previsualizarLiquidacionIva } from '../services/liquidaciones/liquidacionIva';
+import { anularImpuestoSociedades, contabilizarImpuestoSociedades, previsualizarImpuestoSociedades } from '../services/liquidaciones/impuestoSociedades';
 import {
   actualizarInmueble,
   asignarClave349Compra,
@@ -203,6 +209,63 @@ router.post(
       userId: req.user?.userId,
     });
     sendOk(res, r);
+  }),
+);
+
+// --- MC-01: liquidación del IVA del 303 (solo dos segmentos: tax-models tiene GET /:codigo/:ejercicio/:periodo) ---
+const fechaDe = (v: unknown) => (typeof v === 'string' && v ? v : null);
+router.get(
+  '/303/liquidacion-iva',
+  authorize('impuestos:read', 'contabilidad:read'),
+  asyncHandler(async (req, res) => {
+    sendOk(res, await previsualizarLiquidacionIva(empresa(req), ejercicioDe(req.query.ejercicio), req.query.periodo));
+  }),
+);
+router.post(
+  '/303/liquidacion-iva',
+  authorize('impuestos:write', 'contabilidad:write'),
+  asyncHandler(async (req, res) => {
+    const r = await liquidarIva(empresa(req), ejercicioDe(req.body?.ejercicio), req.body?.periodo, {
+      fecha: fechaDe(req.body?.fecha),
+      aceptarDiferencias: req.body?.aceptarDiferencias === true,
+      userId: req.user?.userId,
+    });
+    sendOk(res, r, undefined, 201);
+  }),
+);
+router.post(
+  '/303/liquidacion-iva/anular',
+  authorize('impuestos:write', 'contabilidad:write'),
+  asyncHandler(async (req, res) => {
+    sendOk(res, await anularLiquidacionIva(empresa(req), ejercicioDe(req.body?.ejercicio), req.body?.periodo, { fecha: fechaDe(req.body?.fecha), userId: req.user?.userId }));
+  }),
+);
+
+// --- MC-01: asiento del Impuesto sobre Sociedades, con las mismas opciones que la pantalla del 200 ---
+router.get(
+  '/200/asiento-impuesto',
+  authorize('impuestos:read', 'contabilidad:read'),
+  asyncHandler(async (req, res) => {
+    sendOk(res, await previsualizarImpuestoSociedades(empresa(req), ejercicioDe(req.query.ejercicio), opciones200De(req.query as Record<string, unknown>)));
+  }),
+);
+router.post(
+  '/200/asiento-impuesto',
+  authorize('impuestos:write', 'contabilidad:write'),
+  asyncHandler(async (req, res) => {
+    const r = await contabilizarImpuestoSociedades(empresa(req), ejercicioDe(req.body?.ejercicio), {
+      opciones: opciones200De((req.body?.opciones ?? {}) as Record<string, unknown>),
+      aceptarDiferencias: req.body?.aceptarDiferencias === true,
+      userId: req.user?.userId,
+    });
+    sendOk(res, r, undefined, 201);
+  }),
+);
+router.post(
+  '/200/asiento-impuesto/anular',
+  authorize('impuestos:write', 'contabilidad:write'),
+  asyncHandler(async (req, res) => {
+    sendOk(res, await anularImpuestoSociedades(empresa(req), ejercicioDe(req.body?.ejercicio), { userId: req.user?.userId }));
   }),
 );
 
