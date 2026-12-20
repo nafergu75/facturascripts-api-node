@@ -10,6 +10,8 @@
  *   GET /sumas-saldos?nivel=subcuenta|3|4  balance de sumas y saldos
  *   GET /mayor?cuenta=572 | ?cuentaDesde=600&cuentaHasta=629
  *   GET /diario?incluirCierre=1
+ *     (mayor y diario: hasta 2.000 filas en PDF y 20.000 en Excel o en pantalla;
+ *     con mas, 400 DEMASIADAS_FILAS que pide acotar el periodo)
  *   GET /terceros/:tipo?soloConSaldo=1&q=   tipo = clientes | proveedores
  *   GET /terceros/:tipo/:terceroId
  *   GET /apuntes                           apuntes de los asientos, paginados, con filtros y totales
@@ -35,6 +37,7 @@ import {
   terceroParaMayor,
 } from '../services/informesContables.service';
 import { filtroApuntesDeConsulta, informeApuntes, listarApuntes, paginaDeConsulta } from '../services/apuntesContables.service';
+import { comprobarTopeFilas } from '../services/topesDescarga';
 
 export const informesContablesRoutes = Router({ mergeParams: true });
 
@@ -150,7 +153,10 @@ informesContablesRoutes.get(
     const tercero = terceroId ? await terceroParaMayor(req.companyId!, tipoFicha(req.query.tipoTercero), terceroId) : undefined;
     const filtro = filtroCuentas(req.query);
     if (!tercero && !filtro) throw badRequest('Indica una cuenta (p. ej. 572), un rango de cuentas o un cliente o proveedor.');
-    await responder(res, req.query.formato, await informeMayor(req.companyId!, periodo(req.query), filtro ?? {}, tercero), req);
+    const informe = await informeMayor(req.companyId!, periodo(req.query), filtro ?? {}, tercero);
+    // Tope de filas (ARI-14) solo aqui y en el diario: /apuntes tiene el suyo por apuntes.
+    comprobarTopeFilas(informe.tabla, req.query.formato, 'El libro mayor');
+    await responder(res, req.query.formato, informe, req);
   }),
 );
 
@@ -169,7 +175,9 @@ informesContablesRoutes.get(
   '/diario',
   authorize('contabilidad:read'),
   asyncHandler(async (req, res) => {
-    await responder(res, req.query.formato, await informeDiario(req.companyId!, periodo(req.query), si(req.query.incluirCierre)), req);
+    const informe = await informeDiario(req.companyId!, periodo(req.query), si(req.query.incluirCierre));
+    comprobarTopeFilas(informe.tabla, req.query.formato, 'El libro diario');
+    await responder(res, req.query.formato, informe, req);
   }),
 );
 
@@ -203,7 +211,7 @@ informesContablesRoutes.get(
  *   &cuenta=43 &tercero=<id>&tipoTercero=cliente|proveedor &texto=luz
  *   &estado=todos|aprobados|borradores &importeMin=&importeMax=
  *   &pagina=1&porPagina=50 (hasta 200)
- *   &formato=pdf|xlsx: todos los apuntes del filtro (hasta MAX_DESCARGA: 5.000 en PDF y 20.000 en Excel).
+ *   &formato=pdf|xlsx: todos los apuntes del filtro (hasta MAX_DESCARGA: 2.000 en PDF y 20.000 en Excel).
  */
 informesContablesRoutes.get(
   '/apuntes',

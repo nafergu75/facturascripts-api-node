@@ -21,6 +21,9 @@ import {
   type Periodo,
 } from '../services/informesContables.calculo';
 import { nombreFichero, tablaAPdf, tablaAXlsx, textoPeriodo, type TablaInforme } from '../services/informesContables.documentos';
+import { comprobarTopeFilas, MAX_DESCARGA, MAX_FILAS_PANTALLA } from '../services/topesDescarga';
+import { saldosDelEjercicio, tipoAsiento, type AsientoSimple } from '../services/contabilidadDatos.service';
+import { HttpError } from '../utils/http-errors';
 
 let n = 0;
 const asiento = (
@@ -287,5 +290,143 @@ describe('descarga en PDF y Excel', () => {
   it('nombre de fichero sin tildes ni espacios', () => {
     expect(nombreFichero('Mayor de clientes 2026', 'pdf')).toBe('Mayor_de_clientes_2026.pdf');
     expect(nombreFichero(tabla.fichero, 'xlsx')).toBe('libro_mayor_572_n.xlsx');
+  });
+});
+
+describe('tope de filas del diario y del mayor (ARI-14)', () => {
+  const tablaDe = (filas: number): TablaInforme => ({
+    titulo: 'Libro diario',
+    periodo: 'Ejercicio 2026',
+    empresa: { nombre: 'X', nif: '' },
+    columnas: [{ titulo: 'Concepto', tipo: 'texto', ancho: 1 }],
+    filas: Array.from({ length: filas }, () => ({ celdas: ['x'] })),
+    fichero: 'diario',
+  });
+  const lanza = (filas: number, formato: unknown): HttpError | null => {
+    try {
+      comprobarTopeFilas(tablaDe(filas), formato, 'El libro diario');
+      return null;
+    } catch (e) {
+      return e as HttpError;
+    }
+  };
+
+  it('PDF: 2.000 filas pasan; con 2.001, 400 que propone el Excel', () => {
+    expect(MAX_DESCARGA.pdf).toBe(2000);
+    expect(lanza(2000, 'pdf')).toBeNull();
+    const e = lanza(2001, 'pdf')!;
+    expect(e).toBeInstanceOf(HttpError);
+    expect(e.statusCode).toBe(400);
+    expect(e.details).toEqual({ codigo: 'DEMASIADAS_FILAS', filas: 2001, maximo: 2000 });
+    expect(e.message).toContain('El libro diario de este periodo tiene 2.001 filas');
+    expect(e.message).toContain('2.000');
+    expect(e.message).toContain('descarga el Excel, que admite hasta 20.000');
+  });
+
+  it('Excel: tope de 20.000, sin proponer otra descarga (xlsx y excel)', () => {
+    expect(lanza(20000, 'xlsx')).toBeNull();
+    for (const f of ['xlsx', 'excel']) {
+      const e = lanza(20001, f)!;
+      expect(e.details).toEqual({ codigo: 'DEMASIADAS_FILAS', filas: 20001, maximo: 20000 });
+      expect(e.message).toContain('el Excel admite 20.000 como mucho');
+      expect(e.message).not.toContain('descarga el Excel');
+    }
+  });
+
+  it('pantalla (json o sin formato): tope de 20.000', () => {
+    expect(MAX_FILAS_PANTALLA).toBe(20000);
+    expect(lanza(20000, undefined)).toBeNull();
+    expect(lanza(20000, 'json')).toBeNull();
+    const e = lanza(20001, undefined)!;
+    expect(e.message).toContain('la pantalla admite 20.000');
+    expect(e.details).toMatchObject({ codigo: 'DEMASIADAS_FILAS', maximo: 20000 });
+  });
+});
+
+/**
+ * ARI-14 / CAL-04: cargar los asientos desde la ultima apertura <= F (la fecha
+ * mas antigua que mira el calculo) da los mismos saldos que con toda la
+ * historia. Sin BD, con aperturas dentro del periodo, una apertura por concepto
+ * y un ajuste de apertura posterior a la apertura.
+ */
+describe('corte por la ultima apertura: mismo resultado que con toda la historia', () => {
+  let k = 0;
+  const as = (fecha: string, concepto: string, lineas: Array<[string, number, number]>, origen = 'AJUSTE_MANUAL'): AsientoInforme => ({
+    id: `e${++k}`,
+    fecha,
+    numero: `E-${String(k).padStart(3, '0')}`,
+    concepto,
+    tipo: tipoAsiento(origen, concepto),
+    invoiceId: null,
+    invoiceType: null,
+    origen,
+    lineas: lineas.map(([cuenta, debe, haber]) => ({ cuenta, nombre: '', debe, haber, referencia: null })),
+  });
+  const todos: AsientoInforme[] = [
+    as('2024-03-01', 'Capital', [['572', 1000, 0], ['100', 0, 1000]]),
+    as('2024-06-01', 'Gasto', [['600', 200, 0], ['572', 0, 200]]),
+    as('2025-01-01', 'Apertura ejercicio 2025', [['572', 800, 0], ['129', 200, 0], ['100', 0, 1000]], 'APERTURA'),
+    as('2025-05-10', 'Venta', [['572', 500, 0], ['700', 0, 500]]),
+    as('2025-12-31', 'Regularizacion ejercicio 2025', [['700', 500, 0], ['129', 0, 500]], 'REGULARIZACION'),
+    as('2026-01-01', '  Apertura ejercicio 2026', [['572', 1300, 0], ['100', 0, 1000], ['129', 0, 300]]),
+    as('2026-01-15', 'Ajuste de la apertura', [['572', 10, 0], ['129', 0, 10]], 'APERTURA_AJUSTE'),
+    as('2026-02-05', 'Venta', [['572', 40, 0], ['700', 0, 40]]),
+    // Apertura dentro del periodo de febrero (p. ej. tras traer la contabilidad de la gestoria).
+    as('2026-02-10', 'Apertura ejercicio 2026 (gestoría)', [['572', 1400, 0], ['100', 0, 1100], ['129', 0, 300]], 'APERTURA'),
+    as('2026-02-15', 'Venta', [['572', 250, 0], ['700', 0, 250]]),
+    as('2026-03-20', 'Gasto', [['629', 30, 0], ['572', 0, 30]]),
+  ];
+  const simple = (a: AsientoInforme): AsientoSimple => ({
+    idasiento: a.id,
+    fecha: a.fecha,
+    numero: a.numero,
+    concepto: a.concepto,
+    tipo: a.tipo,
+    lineas: a.lineas.map((l) => ({ subcuenta: l.cuenta, debe: l.debe, haber: l.haber })),
+  });
+  /** Lo que hace ultimaAperturaHasta en la base: la apertura mas reciente <= F. */
+  const aperturaHasta = (f: string): string | null =>
+    todos.filter((a) => a.tipo === 'APERTURA' && a.fecha <= f).reduce<string | null>((m, a) => (!m || a.fecha > m ? a.fecha : m), null);
+  const desdeCorte = (f: string) => {
+    const x = aperturaHasta(f);
+    return x ? todos.filter((a) => a.fecha >= x) : todos;
+  };
+  const fechas = ['2024-12-31', '2025-01-01', '2025-06-30', '2025-12-31', '2026-01-01', '2026-01-31', '2026-02-01', '2026-02-10', '2026-02-28', '2026-03-31', '2026-12-31'];
+  const comoObjeto = (s: ReturnType<typeof saldosDelEjercicio>) => ({ balance: Object.fromEntries(s.balance), pyg: Object.fromEntries(s.pyg), resultadoAnteriores: s.resultadoAnteriores });
+
+  it('el corte de verdad recorta (si no, la prueba no probaria nada)', () => {
+    expect(desdeCorte('2026-02-28').length).toBeLessThan(todos.length);
+    expect(aperturaHasta('2026-02-28')).toBe('2026-02-10');
+  });
+
+  it('saldosDelEjercicio: igual para cualquier corte F <= hasta y ejercicio >= año de hasta', () => {
+    for (const f of fechas) {
+      for (const h of fechas.filter((x) => x >= f)) {
+        for (const ej of [Number(h.slice(0, 4)), Number(h.slice(0, 4)) + 1]) {
+          const completo = saldosDelEjercicio(todos.filter((a) => a.fecha <= h).map(simple), ej);
+          const cortado = saldosDelEjercicio(desdeCorte(f).filter((a) => a.fecha <= h).map(simple), ej);
+          expect({ f, h, ej, ...comoObjeto(cortado) }).toEqual({ f, h, ej, ...comoObjeto(completo) });
+        }
+      }
+    }
+  });
+
+  it('movimientosDelPeriodo: igual con F = desde, con y sin la regularizacion y el cierre', () => {
+    for (const desde of fechas) {
+      for (const hasta of fechas.filter((x) => x >= desde && x.slice(0, 4) === desde.slice(0, 4))) {
+        const periodo = { desde, hasta, ejercicio: Number(desde.slice(0, 4)) };
+        for (const incluirCierre of [false, true]) {
+          const completo = movimientosDelPeriodo(todos, periodo, { incluirCierre });
+          const cortado = movimientosDelPeriodo(desdeCorte(desde), periodo, { incluirCierre });
+          expect({ desde, hasta, incluirCierre, saldos: Object.fromEntries(cortado.saldosIniciales), ids: cortado.asientos.map((a) => a.id) }).toEqual({
+            desde,
+            hasta,
+            incluirCierre,
+            saldos: Object.fromEntries(completo.saldosIniciales),
+            ids: completo.asientos.map((a) => a.id),
+          });
+        }
+      }
+    }
   });
 });

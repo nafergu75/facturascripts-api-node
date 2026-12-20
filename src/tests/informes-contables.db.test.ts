@@ -5,8 +5,13 @@
  *
  * Necesita MySQL (en GitHub Actions lo levanta el workflow de tests).
  */
-import { describe, it, expect, beforeAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterEach, jest } from '@jest/globals';
 import * as XLSX from 'xlsx';
+import express from 'express';
+import request from 'supertest';
+import { errorMiddleware } from '../middleware/error.middleware';
+import { informesContablesRoutes } from '../routes/informesContables.routes';
+import { MAX_DESCARGA, MAX_FILAS_PANTALLA } from '../services/topesDescarga';
 import { prisma } from '../config/database';
 import {
   ejerciciosDisponibles,
@@ -218,5 +223,52 @@ describe('informes contables con BD', () => {
     expect(r25.terceros.map((t) => [t.id, t.saldoFinal])).toEqual([[prov, 363]]);
     const r26 = await informeMayorTerceros(COMPANY_ID, 'proveedores', { desde: '2026-01-01', hasta: '2026-12-31', ejercicio: 2026 });
     expect(r26.terceros.map((t) => [t.id, t.saldoInicial, t.debe, t.saldoFinal])).toEqual([[prov, 363, 363, 0]]);
+  });
+});
+
+describe('tope de filas del diario y del mayor por la API (ARI-14)', () => {
+  const app = () => {
+    const a = express();
+    a.use((req, _res, next) => {
+      req.user = { userId: 'u', email: 'u@test.local', roles: ['x'], companies: [COMPANY_ID], rolesPorEmpresa: { [COMPANY_ID]: ['x'] }, permisosPorEmpresa: { [COMPANY_ID]: ['contabilidad:read'] } } as never;
+      req.companyId = COMPANY_ID;
+      next();
+    });
+    a.use('/informes', informesContablesRoutes);
+    a.use(errorMiddleware);
+    return a;
+  };
+  const binario = (r: request.Test) =>
+    r.buffer(true).parse((res, cb) => {
+      const partes: Buffer[] = [];
+      res.on('data', (c: Buffer) => partes.push(c));
+      res.on('end', () => cb(null, Buffer.concat(partes)));
+    });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('diario de 2026 (12 filas): con el PDF rebajado a 11, 400 DEMASIADAS_FILAS; el Excel sale', async () => {
+    jest.replaceProperty(MAX_DESCARGA as { pdf: number; xlsx: number }, 'pdf', 11);
+    const pdf = await request(app()).get('/informes/diario?ejercicio=2026&formato=pdf');
+    expect(pdf.status).toBe(400);
+    expect(pdf.body.details).toEqual({ codigo: 'DEMASIADAS_FILAS', filas: 12, maximo: 11 });
+    expect(pdf.body.message).toContain('El libro diario de este periodo tiene 12 filas');
+    const xlsx = await binario(request(app()).get('/informes/diario?ejercicio=2026&formato=xlsx'));
+    expect(xlsx.status).toBe(200);
+    expect(xlsx.headers['content-type']).toContain('spreadsheetml');
+    const ok = await binario(request(app()).get('/informes/diario?ejercicio=2026&formato=pdf&desde=2026-02-01&hasta=2026-02-28'));
+    expect(ok.status).toBe(200);
+  });
+
+  it('mayor de la 572 en 2026 (5 filas): tope del PDF y de la pantalla', async () => {
+    jest.replaceProperty(MAX_DESCARGA as { pdf: number; xlsx: number }, 'pdf', 4);
+    const pdf = await request(app()).get('/informes/mayor?ejercicio=2026&cuenta=572&formato=pdf');
+    expect(pdf.status).toBe(400);
+    expect(pdf.body.message).toContain('El libro mayor de este periodo tiene 5 filas');
+    expect(MAX_FILAS_PANTALLA).toBe(20000);
+    const json = await request(app()).get('/informes/mayor?ejercicio=2026&cuenta=572');
+    expect(json.status).toBe(200);
   });
 });

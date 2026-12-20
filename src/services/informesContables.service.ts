@@ -15,7 +15,7 @@ import { prisma } from '../config/database';
 import { notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
 import { calcularPendiente, cobradoPorFactura } from './cobrosPagos.service';
-import { saldosDelEjercicio, type AsientoSimple } from './contabilidadDatos.service';
+import { saldosDelEjercicio, tipoAsiento, type AsientoSimple } from './contabilidadDatos.service';
 import { fuenteEjercicioAnterior } from './fuenteEjercicioAnterior';
 import { calcularEstadosDesdeSaldos } from './impuestoSociedadesCalculo.service';
 import { calcularPyGModelo } from '../domain/modelos-cuentas-anuales';
@@ -68,15 +68,67 @@ async function simboloCuenta(companyId: string): Promise<string> {
   return moneda === 'EUR' ? '€' : moneda;
 }
 
-/** Asientos POSTED hasta una fecha (incluida), con sus lineas. */
-export async function cargarAsientos(companyId: string, hasta: string): Promise<AsientoInforme[]> {
+/**
+ * Asientos POSTED hasta una fecha (incluida), con sus lineas; con `desde`, solo
+ * los de ese dia en adelante (ARI-14: los informes cargan desde la ultima
+ * apertura que necesitan, ver ultimaAperturaHasta).
+ */
+export async function cargarAsientos(companyId: string, hasta: string, desde?: string | null): Promise<AsientoInforme[]> {
   const [y, m, d] = hasta.split('-').map(Number);
+  const [y0, m0, d0] = (desde ?? '').split('-').map(Number);
   const entries = await prisma.journalEntry.findMany({
-    where: { companyId, estado: 'POSTED', fecha: { lt: new Date(Date.UTC(y, m - 1, d + 1)) } },
+    where: {
+      companyId,
+      estado: 'POSTED',
+      fecha: { lt: new Date(Date.UTC(y, m - 1, d + 1)), ...(desde ? { gte: new Date(Date.UTC(y0, m0 - 1, d0)) } : {}) },
+    },
     include: { lineas: { orderBy: [{ debe: 'desc' }, { createdAt: 'asc' }] } },
     orderBy: [{ fecha: 'asc' }, { numeroAsiento: 'asc' }],
   });
   return entries.map(aAsientoInforme);
+}
+
+/** Candidatos a apertura que se leen de cada vez en ultimaAperturaHasta. */
+const LOTE_APERTURAS = 50;
+
+/**
+ * Fecha (AAAA-MM-DD) de la apertura POSTED mas reciente con fecha <= `fecha`,
+ * o null si no hay ninguna (ARI-14 / CAL-04).
+ *
+ * Los calculos de los informes (saldosDelEjercicio y movimientosDelPeriodo)
+ * parten de la apertura mas reciente que ven y saltan lo anterior, asi que
+ * cargar desde la apertura mas reciente <= F, siendo F la fecha mas antigua
+ * que mira el calculo, da el mismo resultado con menos asientos.
+ *
+ * La base solo preselecciona candidatos (por el origen o porque el concepto
+ * lleva «pertura»); el tipo lo decide tipoAsiento(), el mismo de los calculos.
+ * Asi no depende de la colacion de la base: si la consulta no ve una apertura
+ * (p. ej. un concepto en mayusculas en TiDB, que distingue), sale una anterior
+ * o null y se cargan MAS asientos, nunca menos. Si falla, el error sigue su
+ * curso, como en el resto del servicio.
+ */
+export async function ultimaAperturaHasta(companyId: string, fecha: string): Promise<string | null> {
+  // prisma simulado en algunos tests: sin corte.
+  if (typeof (prisma as { journalEntry?: { findMany?: unknown } })?.journalEntry?.findMany !== 'function') return null;
+  const [y, m, d] = fecha.split('-').map(Number);
+  const where = {
+    companyId,
+    estado: 'POSTED',
+    fecha: { lt: new Date(Date.UTC(y, m - 1, d + 1)) },
+    OR: [{ origen: { in: ['APERTURA', 'APERTURA_AJUSTE', 'HISTORICO_APERTURA'] } }, { descripcion: { contains: 'pertura' } }],
+  };
+  for (let skip = 0; ; skip += LOTE_APERTURAS) {
+    const lote = await prisma.journalEntry.findMany({
+      where,
+      select: { fecha: true, origen: true, descripcion: true },
+      orderBy: [{ fecha: 'desc' }, { id: 'desc' }],
+      skip,
+      take: LOTE_APERTURAS,
+    });
+    const apertura = lote.find((a) => tipoAsiento(a.origen, a.descripcion) === 'APERTURA');
+    if (apertura) return apertura.fecha.toISOString().slice(0, 10);
+    if (lote.length < LOTE_APERTURAS) return null;
+  }
 }
 
 /** Nombres del plan contable (los de la empresa mandan sobre los del plan base). */
@@ -188,7 +240,9 @@ const suma = (ps: BalancePartida[]) => round2(ps.reduce((s, p) => s + p.importe,
 
 export async function informeBalance(companyId: string, periodo: Periodo) {
   const hastaAnt = unAnioAntes(periodo.hasta);
-  const todos = (await cargarAsientos(companyId, periodo.hasta)).map(aSimple);
+  // Desde la apertura que necesita la columna mas antigua (saldosAnt2, al corte de hace dos años).
+  const desdeCarga = await ultimaAperturaHasta(companyId, unAnioAntes(hastaAnt));
+  const todos = (await cargarAsientos(companyId, periodo.hasta, desdeCarga)).map(aSimple);
   const corte = (d: string) => todos.filter((a) => a.fecha <= d);
   const saldos = saldosDelEjercicio(corte(periodo.hasta), periodo.ejercicio);
   const cierreAnual = periodo.hasta.endsWith('-12-31');
@@ -270,7 +324,9 @@ const PYG_SUBTOTALES: Array<{ despuesDe: string; titulo: string; clave: 'explota
 export async function informePerdidasGanancias(companyId: string, periodo: Periodo) {
   const desdeAnt = unAnioAntes(periodo.desde);
   const hastaAnt = unAnioAntes(periodo.hasta);
-  const todos = (await cargarAsientos(companyId, periodo.hasta)).map(aSimple);
+  // Desde la apertura que necesita el corte mas antiguo de la columna N-1 (pygHasta y fuenteAnt).
+  const desdeCarga = await ultimaAperturaHasta(companyId, periodo.desde.endsWith('-01-01') ? hastaAnt : diaAnterior(desdeAnt));
+  const todos = (await cargarAsientos(companyId, periodo.hasta, desdeCarga)).map(aSimple);
 
   // Saldos de 6/7 del ejercicio hasta una fecha; un periodo que no empieza el
   // 1 de enero es la diferencia entre dos cortes.
@@ -353,7 +409,8 @@ const textoFiltro = (f: FiltroCuentas | undefined): string | null => {
 };
 
 export async function informeSumasYSaldos(companyId: string, periodo: Periodo, nivel: NivelSumas, opciones: OpcionesSumasSaldos = {}) {
-  const todos = await cargarAsientos(companyId, periodo.hasta);
+  // movimientosDelPeriodo parte de la apertura mas reciente <= hasta y suma desde `desde`: basta desde la apertura <= desde.
+  const todos = await cargarAsientos(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde));
   const nombre = await nombrador(companyId, todos);
   const ocultar = opciones.ocultarSinMovimiento ?? true;
   const r = calcularSumasYSaldos(movimientosDelPeriodo(todos, periodo), nivel, nombre, {
@@ -426,7 +483,7 @@ export async function terceroParaMayor(companyId: string, tipo: 'cliente' | 'pro
 export async function informeMayor(companyId: string, periodo: Periodo, filtroCuentas: FiltroCuentas, tercero?: TerceroDelMayor) {
   // Con un cliente o proveedor: solo sus subcuentas (una ficha sin subcuenta no tiene mayor propio).
   const filtro: FiltroCuentas = tercero ? { lista: tercero.subcuentas } : filtroCuentas;
-  const todos = await cargarAsientos(companyId, periodo.hasta);
+  const todos = await cargarAsientos(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde));
   const nombre = await nombrador(companyId, todos);
   const cuentas = calcularMayor(movimientosDelPeriodo(todos, periodo), filtro, nombre);
 
@@ -492,7 +549,7 @@ export async function informeMayor(companyId: string, periodo: Periodo, filtroCu
 const NOMBRE_TIPO: Record<string, string> = { APERTURA: 'Apertura', REGULARIZACION: 'Regularización', CIERRE: 'Cierre' };
 
 export async function informeDiario(companyId: string, periodo: Periodo, incluirCierre: boolean) {
-  const todos = await cargarAsientos(companyId, periodo.hasta);
+  const todos = await cargarAsientos(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde));
   const nombre = await nombrador(companyId, todos);
   const { asientos } = movimientosDelPeriodo(todos, periodo, { incluirCierre });
   const diario = calcularDiario(asientos, nombre);

@@ -23,6 +23,7 @@ import { validarEjercicio } from '../utils/anios';
 import { tipoAsiento, type TipoAsiento } from './contabilidadDatos.service';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { datosEmpresa, terceroParaMayor, type TerceroDelMayor } from './informesContables.service';
+import { MAX_DESCARGA, miles, type FormatoDescarga } from './topesDescarga';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -616,17 +617,11 @@ export async function listarApuntes(companyId: string, f: FiltroApuntes, opcione
 // ---------------------------------------------------------------------------
 
 /**
- * Apuntes que caben en una descarga; con mas, se pide acotar el filtro. El PDF
- * tiene un tope menor: el exportador comun tarda unos 3,5 ms por fila fuera de
- * Jest (1.000 filas en 3,8 s y 5.000 en 17,6 s, medido el 14-10-2026), y en
- * Vercel, con una CPU mas lenta, mas. Con 2.000, unos 7 s en local. El Excel,
- * 20.000 en menos de medio segundo.
+ * Apuntes que caben en una descarga (MAX_DESCARGA, en topesDescarga: pdf 2.000
+ * y xlsx 20.000); con mas, se pide acotar el filtro. Se reexporta para quien ya
+ * lo importaba de aqui.
  */
-export const MAX_DESCARGA = { pdf: 2000, xlsx: 20000 } as const;
-export type FormatoDescarga = keyof typeof MAX_DESCARGA;
-
-/** 12345 -> «12.345» (Intl en es-ES no agrupa los de 4 cifras en todas las versiones de Node). */
-const miles = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+export { MAX_DESCARGA, type FormatoDescarga };
 
 /** El motivo cuando hay demasiados apuntes para descargar. */
 function demasiados(apuntes: number, formato: FormatoDescarga) {
