@@ -36,6 +36,8 @@ export function mismaHuella(a: unknown, b: string): boolean {
 
 /** Estado ACTUAL del usuario en la BD: con esto se decide cada peticion, no con el token. */
 export interface SesionBd {
+  /** La sesion del token (su `sid`) se cerro con logout. */
+  cerrada: boolean;
   activo: boolean;
   esAdminGlobal: boolean;
   huellaContrasena: string;
@@ -66,8 +68,10 @@ export function soloEmpresasActivas<T extends { company?: { isActive?: boolean |
  * sus permisos (tambien los personalizados), si tiene una contrasena
  * provisional y la huella de su contrasena. null si el usuario no existe.
  */
-export async function sesionDeBd(userId: string): Promise<SesionBd | null> {
-  const u = await prisma.user.findUnique({
+export async function sesionDeBd(userId: string, sid?: string): Promise<SesionBd | null> {
+  // La sesion cerrada se mira a la vez que el usuario: no alarga la peticion.
+  const [u, cerrada] = await Promise.all([
+   prisma.user.findUnique({
     where: { id: userId },
     select: {
       isActive: true,
@@ -83,10 +87,13 @@ export async function sesionDeBd(userId: string): Promise<SesionBd | null> {
         select: { companyId: true, role: true, permisosPersonalizados: true },
       },
     },
-  });
+   }),
+   sesionCerrada(sid),
+  ]);
   if (!u) return null;
   const memberships = u.memberships;
   return {
+    cerrada,
     activo: u.isActive,
     esAdminGlobal: u.isGlobalAdmin,
     huellaContrasena: huellaContrasena(u.passwordHash),
@@ -123,6 +130,28 @@ export interface AuthClaims {
   empresaSeleccionada?: string;
   /** Huella de la contrasena (huellaContrasena): el token deja de valer si se cambia. */
   huellaContrasena?: string;
+  /** Id de la sesion (comun al token de acceso y a sus refresh): cerrar sesion la revoca entera. */
+  sid?: string;
+}
+
+/** Lo que dura un refresh token: una sesion cerrada se recuerda ese tiempo. */
+const DIAS_REFRESH = 7;
+/** Clave de una sesion cerrada en RevokedToken (misma tabla que los jti de los refresh). */
+const claveSesion = (sid: string) => `sid:${sid}`;
+
+/** ¿Se ha cerrado esta sesion (logout)? Sin sid (tokens anteriores) no se puede saber: false. */
+export async function sesionCerrada(sid: string | undefined): Promise<boolean> {
+  if (!sid) return false;
+  return (await prisma.revokedToken.findUnique({ where: { jti: claveSesion(sid) }, select: { jti: true } })) !== null;
+}
+
+/** Cierra la sesion: ni su token de acceso ni sus refresh vuelven a valer. Idempotente. */
+async function cerrarSesion(sid: string, userId: string): Promise<void> {
+  await prisma.revokedToken.upsert({
+    where: { jti: claveSesion(sid) },
+    create: { jti: claveSesion(sid), userId, expiresAt: new Date(Date.now() + DIAS_REFRESH * 86_400_000) },
+    update: {},
+  });
 }
 
 export interface EmpresaLogin {
@@ -243,8 +272,7 @@ export const authService = {
 
     const r = resultadoDeSesion(user, empresaSeleccionada);
     return {
-      token: this.generateToken(r.claims),
-      refreshToken: this.signRefreshToken(user.id, user.passwordHash),
+      ...this.tokensDeSesion(r.claims, user),
       user: r.user,
       empresas: r.empresas,
       empresaSeleccionada,
@@ -276,10 +304,17 @@ export const authService = {
     }
     if (payload.type !== 'refresh' || !payload.sub) throw unauthorized('El token no es de tipo refresh.');
 
+    const sid = typeof payload.sid === 'string' ? payload.sid : undefined;
     if (payload.jti) {
       const revocado = await prisma.revokedToken.findUnique({ where: { jti: payload.jti } });
-      if (revocado) throw unauthorized('Refresh token revocado. Inicia sesion de nuevo.');
+      if (revocado) {
+        // Un refresh ya usado que vuelve: alguien tiene una copia. Se cierra la
+        // sesion entera (tambien el refresh nuevo y el token de acceso que salieron de el).
+        if (sid) await cerrarSesion(sid, String(payload.sub));
+        throw unauthorized('Refresh token revocado. Inicia sesion de nuevo.');
+      }
     }
+    if (await sesionCerrada(sid)) throw unauthorized('La sesión se ha cerrado. Inicia sesion de nuevo.');
 
     const user = await prisma.user.findUnique({
       where: { id: String(payload.sub) },
@@ -310,28 +345,45 @@ export const authService = {
 
     const r = resultadoDeSesion(user);
     return {
-      token: this.generateToken(r.claims),
-      refreshToken: this.signRefreshToken(user.id, user.passwordHash),
+      ...this.tokensDeSesion(r.claims, user, sid),
       user: r.user,
       empresas: r.empresas,
     };
   },
 
-  /** Revoca un refresh token (logout). Idempotente: si ya no tiene jti o ya esta revocado, no falla. */
-  async logout(refreshToken: string): Promise<void> {
-    let payload: jwt.JwtPayload;
-    try {
-      payload = jwt.verify(refreshToken ?? '', config.jwtSecret) as jwt.JwtPayload;
-    } catch {
-      return; // token ya invalido/expirado: nada que revocar
-    }
-    if (!payload.jti || !payload.exp || !payload.sub) return;
+  /**
+   * Cierra la sesion (logout). Vale con el refresh token, con el token de acceso
+   * o con los dos: se revoca el refresh (jti) y la sesion entera (sid), asi que
+   * el token de acceso deja de valer en la siguiente peticion, no a las 24 h.
+   * Idempotente: tokens invalidos, caducados o sin sid no fallan.
+   */
+  async logout(refreshToken?: string, accessToken?: string): Promise<void> {
+    const leer = (token: string | undefined): jwt.JwtPayload | null => {
+      if (!token || typeof token !== 'string') return null;
+      try {
+        return jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
+      } catch {
+        return null; // invalido o caducado: nada que revocar
+      }
+    };
+    const refresco = leer(refreshToken);
+    const acceso = leer(accessToken);
 
-    await prisma.revokedToken.upsert({
-      where: { jti: payload.jti },
-      create: { jti: payload.jti, userId: String(payload.sub), expiresAt: new Date(payload.exp * 1000) },
-      update: {},
-    });
+    if (refresco?.type === 'refresh' && refresco.jti && refresco.exp && refresco.sub) {
+      await prisma.revokedToken.upsert({
+        where: { jti: refresco.jti },
+        create: { jti: refresco.jti, userId: String(refresco.sub), expiresAt: new Date(refresco.exp * 1000) },
+        update: {},
+      });
+    }
+    for (const p of [refresco, acceso]) {
+      if (p?.sub && typeof p.sid === 'string') await cerrarSesion(p.sid, String(p.sub));
+    }
+  },
+
+  /** Los dos tokens de una sesion, con el mismo sid. Sin `sid`, sesion nueva. */
+  tokensDeSesion(claims: AuthClaims, user: { id: string; passwordHash: string }, sid: string = randomUUID()): { token: string; refreshToken: string } {
+    return { token: this.generateToken({ ...claims, sid }), refreshToken: this.signRefreshToken(user.id, user.passwordHash, sid) };
   },
 
   /**
@@ -339,9 +391,9 @@ export const authService = {
    * individualmente) y la huella de la contrasena actual. Sin passwordHash no
    * lleva huella y refresh() lo rechaza: solo sirve para cerrar sesion.
    */
-  signRefreshToken(userId: string, passwordHash?: string): string {
+  signRefreshToken(userId: string, passwordHash?: string, sid?: string): string {
     const pwd = passwordHash ? huellaContrasena(passwordHash) : undefined;
-    return jwt.sign({ sub: userId, type: 'refresh', jti: randomUUID(), pwd }, config.jwtSecret, { expiresIn: '7d' });
+    return jwt.sign({ sub: userId, type: 'refresh', jti: randomUUID(), pwd, sid }, config.jwtSecret, { expiresIn: `${DIAS_REFRESH}d` });
   },
 
   /** Emite un access token firmado con los claims del usuario. */
@@ -356,6 +408,7 @@ export const authService = {
         esAdminGlobal: user.esAdminGlobal ?? false,
         empresaSeleccionada: user.empresaSeleccionada,
         pwd: user.huellaContrasena,
+        sid: user.sid,
       },
       config.jwtSecret,
       { expiresIn: expiresIn as jwt.SignOptions['expiresIn'] },
@@ -376,8 +429,7 @@ export const authService = {
     const empresaSeleccionada = soloEmpresasActivas(user.memberships)[0]?.companyId;
     const r = resultadoDeSesion(user, empresaSeleccionada);
     return {
-      token: this.generateToken(r.claims),
-      refreshToken: this.signRefreshToken(user.id, user.passwordHash),
+      ...this.tokensDeSesion(r.claims, user),
       user: r.user,
       empresas: r.empresas,
       empresaSeleccionada,
@@ -436,8 +488,7 @@ export const authService = {
     if (!ahora || !ahora.isActive) throw unauthorized('Usuario inactivo o inexistente.');
     const s = resultadoDeSesion(ahora);
     return {
-      token: this.generateToken(s.claims),
-      refreshToken: this.signRefreshToken(ahora.id, ahora.passwordHash),
+      ...this.tokensDeSesion(s.claims, ahora),
       user: s.user,
       empresas: s.empresas,
       eraProvisional: user.debeCambiarContrasena === true,

@@ -58,7 +58,10 @@ export const authController = {
   }),
 
   logout: asyncHandler(async (req, res) => {
-    await authService.logout(req.body?.refreshToken);
+    // Con el refresh token, con el de acceso (cabecera Authorization) o con los dos.
+    const cabecera = req.header('authorization') ?? '';
+    const acceso = /^Bearer\s+(.+)$/i.exec(cabecera)?.[1];
+    await authService.logout(req.body?.refreshToken, acceso);
     sendOk(res, { ok: true });
   }),
 

@@ -15,6 +15,8 @@ export interface AuthUser {
   empresaSeleccionada?: string;
   /** Huella de la contrasena con la que se emitio el token (claim `pwd`). */
   huellaContrasena?: string;
+  /** Id de la sesion del token (logout la revoca). */
+  sid?: string;
   /** Permisos efectivos por empresa, calculados en authMiddleware con permisosDeAcceso (BD). */
   permisosPorEmpresa?: Record<string, string[]>;
   /** true: contrasena provisional; solo puede usar /auth/me y /auth/cambiar-contrasena. */

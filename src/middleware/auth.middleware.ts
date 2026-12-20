@@ -48,6 +48,7 @@ function usuarioDelToken(header: string): AuthUser | Error {
     esAdminGlobal: payload.esAdminGlobal === true,
     empresaSeleccionada: payload.empresaSeleccionada as string | undefined,
     huellaContrasena: typeof payload.pwd === 'string' ? payload.pwd : undefined,
+    sid: typeof payload.sid === 'string' ? payload.sid : undefined,
   };
 }
 
@@ -64,6 +65,7 @@ const errorProvisional = () =>
  * eso, ademas de la firma, se mira la BD en cada peticion y se usa lo que dice
  * ella, no el token:
  * - usuario desactivado o borrado -> 401 al momento;
+ * - sesion cerrada (POST /auth/logout revoca su `sid`) -> 401 al momento;
  * - contrasena cambiada desde que se emitio el token (huella `pwd`) -> 401;
  * - empresas, rol y permisos (tambien los personalizados) en cada empresa y
  *   modo administrador global: los ACTUALES. Quitar un acceso, bajar un rol,
@@ -91,7 +93,7 @@ function crearAuthMiddleware(permitirProvisional: boolean): RequestHandler {
     const delToken = usuarioDelToken(req.header('authorization') ?? '');
     if (delToken instanceof Error) return next(delToken);
 
-    sesionDeBd(delToken.userId)
+    sesionDeBd(delToken.userId, delToken.sid)
       .then((bd) => {
         if (!bd) {
           // Atajo de desarrollo: tokens dummy de usuarios que no estan en la BD.
@@ -101,6 +103,7 @@ function crearAuthMiddleware(permitirProvisional: boolean): RequestHandler {
           }
           return next(unauthorized('Tu usuario ya no existe. Inicia sesión de nuevo.'));
         }
+        if (bd.cerrada) return next(unauthorized('Has cerrado esta sesión. Inicia sesión de nuevo.'));
         if (!bd.activo) return next(unauthorized('Tu usuario está desactivado. Habla con el administrador de la plataforma.'));
         // Tokens emitidos antes de llevar huella: valen hasta que caducan (24 h).
         if (delToken.huellaContrasena !== undefined && !mismaHuella(delToken.huellaContrasena, bd.huellaContrasena)) {

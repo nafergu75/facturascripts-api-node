@@ -33,7 +33,7 @@ jest.mock('../config/database', () => {
   };
 });
 
-import { authService } from '../services/auth.service';
+import { authService, sesionCerrada, sesionDeBd } from '../services/auth.service';
 import { prisma } from '../config/database';
 
 /** Extrae el jti del payload sin verificar firma. */
@@ -97,5 +97,75 @@ describe('revocacion de refresh tokens', () => {
   it('logout con un token invalido no lanza', async () => {
     await expect(authService.logout('esto-no-es-un-jwt')).resolves.toBeUndefined();
     expect(revokedToken.create).not.toHaveBeenCalled();
+  });
+});
+
+// AUT-04: cerrar sesion no invalidaba nada en el servidor. El token de acceso
+// seguia valiendo sus 24 h y el refresh se podia encadenar sin fin. Ahora los
+// dos tokens de una sesion comparten `sid` y el logout lo revoca.
+describe('cerrar sesion revoca la sesion entera (sid)', () => {
+  const HASH = 'hash-de-prueba';
+  const CLAIMS = { userId: 'u-s', email: 'u-s@test.local', roles: [], companies: [] };
+  const USUARIO = { id: 'u-s', email: 'u-s@test.local', isActive: true, isGlobalAdmin: false, passwordHash: HASH, debeCambiarContrasena: false, contrasenaProvisionalHasta: null, memberships: [] };
+  const sidDe = (token: string): string => JSON.parse(Buffer.from(token.split('.')[1], 'base64').toString()).sid;
+  const user = prisma.user as unknown as { findUnique: jest.Mock };
+
+  it('los dos tokens de una sesion llevan el mismo sid, y cada sesion el suyo', () => {
+    const a = authService.tokensDeSesion(CLAIMS, { id: 'u-s', passwordHash: HASH });
+    const b = authService.tokensDeSesion(CLAIMS, { id: 'u-s', passwordHash: HASH });
+    expect(sidDe(a.token)).toBe(sidDe(a.refreshToken));
+    expect(sidDe(a.token)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sidDe(a.token)).not.toBe(sidDe(b.token));
+  });
+
+  it('logout SOLO con el token de acceso (lo que guarda el frontend): ese token deja de valer al momento', async () => {
+    const s = authService.tokensDeSesion(CLAIMS, { id: 'u-s', passwordHash: HASH });
+    user.findUnique.mockResolvedValue(USUARIO);
+    expect((await sesionDeBd('u-s', sidDe(s.token)))?.cerrada).toBe(false);
+
+    await authService.logout(undefined, s.token);
+
+    expect(await sesionCerrada(sidDe(s.token))).toBe(true);
+    expect((await sesionDeBd('u-s', sidDe(s.token)))?.cerrada).toBe(true);
+    // Y su refresh tampoco: no se puede encadenar otra sesion desde el.
+    await expect(authService.refresh(s.refreshToken)).rejects.toThrow(/sesi[oó]n se ha cerrado/i);
+    user.findUnique.mockResolvedValue(null);
+  });
+
+  it('logout con el refresh token cierra tambien el token de acceso de esa sesion', async () => {
+    const s = authService.tokensDeSesion(CLAIMS, { id: 'u-s', passwordHash: HASH });
+    await authService.logout(s.refreshToken);
+    expect(await sesionCerrada(sidDe(s.token))).toBe(true);
+  });
+
+  it('otra sesion del mismo usuario (abierta antes o despues) sigue valiendo', async () => {
+    const vieja = authService.tokensDeSesion(CLAIMS, { id: 'u-s', passwordHash: HASH });
+    const cerrada = authService.tokensDeSesion(CLAIMS, { id: 'u-s', passwordHash: HASH });
+    await authService.logout(cerrada.refreshToken, cerrada.token);
+    const nueva = authService.tokensDeSesion(CLAIMS, { id: 'u-s', passwordHash: HASH });
+    expect(await sesionCerrada(sidDe(vieja.token))).toBe(false);
+    expect(await sesionCerrada(sidDe(nueva.token))).toBe(false);
+  });
+
+  it('refrescar mantiene el sid; reutilizar un refresh ya usado cierra toda la sesion', async () => {
+    const s = authService.tokensDeSesion(CLAIMS, { id: 'u-s', passwordHash: HASH });
+    user.findUnique.mockResolvedValue(USUARIO);
+    const r1 = await authService.refresh(s.refreshToken);
+    expect(sidDe(r1.token)).toBe(sidDe(s.token));
+    expect(sidDe(r1.refreshToken)).toBe(sidDe(s.token));
+    expect(await sesionCerrada(sidDe(s.token))).toBe(false);
+
+    // El refresh original vuelve a aparecer (copia robada o el original tras el robo).
+    await expect(authService.refresh(s.refreshToken)).rejects.toThrow(/revocado/i);
+    expect(await sesionCerrada(sidDe(s.token))).toBe(true);
+    // El refresh nuevo, que salio del robado, tampoco vale ya.
+    await expect(authService.refresh(r1.refreshToken)).rejects.toThrow(/sesi[oó]n se ha cerrado/i);
+    user.findUnique.mockResolvedValue(null);
+  });
+
+  it('un token sin sid (emitido antes de este cambio) no se da por cerrado', async () => {
+    expect(await sesionCerrada(undefined)).toBe(false);
+    const viejo = authService.generateToken(CLAIMS);
+    await expect(authService.logout(undefined, viejo)).resolves.toBeUndefined();
   });
 });
