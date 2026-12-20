@@ -11,10 +11,12 @@ on:
   pull_request:
   workflow_dispatch:
 
-# CFG-10: en los PR se cancela la ejecucion anterior (tarda unos 30 min); en main no,
-# para que cada commit de main tenga su resultado.
+# CFG-10: en los PR se cancela la ejecucion anterior (tarda unos 30 min). Fuera de los PR
+# el grupo es el commit: GitHub deja una sola ejecucion pendiente por grupo y cancela la
+# pendiente al llegar otra aunque cancel-in-progress sea false; asi cada commit de main
+# tiene su resultado.
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
