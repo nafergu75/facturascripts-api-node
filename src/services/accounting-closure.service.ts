@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { badRequest, notFound } from '../utils/http-errors';
 import { randomUUID as uuid } from 'crypto';
 import { prisma } from '../config/database';
@@ -176,53 +177,62 @@ export async function listarArchivosCierre(
   return archivos;
 }
 
+/** Estados que admite un ejercicio anterior. */
+const ESTADOS_EJERCICIO_ANTERIOR = ['BORRADOR', 'CONFIRMADO', 'AUDITADO'] as const;
+/** Importe que cabe en DECIMAL(14,2), redondeado a centimos. */
+const importeEjercicioAnterior = z
+  .number()
+  .finite()
+  .min(-999_999_999_999.99)
+  .max(999_999_999_999.99)
+  .transform((v) => Math.round(v * 100) / 100);
+/** PriorYearData.datosJSON y observaciones son TEXT (64 KB). */
+const textoEjercicioAnterior = z.string().max(60_000).nullable();
+
 /**
- * Crear o actualizar datos de ejercicio anterior.
+ * Lista blanca de lo que se puede guardar de un ejercicio anterior. `.strict()`:
+ * cualquier otro campo (companyId, id, ejercicio, fechas...) es un 400. Antes el
+ * cuerpo iba entero a Prisma y un `companyId` en el dejaba la fila en otra empresa.
  */
-export async function guardarDatosEjercicioAnterior(
-  companyId: string,
-  ejercicio: number,
-  datos: {
-    estado?: string;
-    baseImponible?: number;
-    ivaDevengado?: number;
-    ivaRepercutido?: number;
-    irpfRetenido?: number;
-    gasto?: number;
-    ingresos?: number;
-    beneficio?: number;
-    datosJSON?: string;
-    observaciones?: string;
-  },
-): Promise<any> {
-  // Filtrar datos undefined para Prisma
-  const datosLimpios = Object.fromEntries(
-    Object.entries(datos).filter(([, v]) => v !== undefined),
-  );
+const esquemaEjercicioAnterior = z
+  .object({
+    estado: z.enum(ESTADOS_EJERCICIO_ANTERIOR),
+    baseImponible: importeEjercicioAnterior,
+    ivaDevengado: importeEjercicioAnterior,
+    ivaRepercutido: importeEjercicioAnterior,
+    irpfRetenido: importeEjercicioAnterior,
+    gasto: importeEjercicioAnterior,
+    ingresos: importeEjercicioAnterior,
+    beneficio: importeEjercicioAnterior,
+    datosJSON: textoEjercicioAnterior,
+    observaciones: textoEjercicioAnterior,
+  })
+  .partial()
+  .strict();
 
-  // Buscar si existe
-  let registro = await prisma.priorYearData.findFirst({
-    where: { companyId, ejercicio },
-  });
+export type CamposEjercicioAnterior = z.infer<typeof esquemaEjercicioAnterior>;
 
-  if (registro) {
-    // Actualizar
-    registro = await prisma.priorYearData.update({
-      where: { id: registro.id },
-      data: datosLimpios as any,
-    });
-  } else {
-    // Crear
-    registro = await prisma.priorYearData.create({
-      data: {
-        companyId,
-        ejercicio,
-        ...datosLimpios,
-      } as any,
-    });
+/** Del cuerpo de la peticion, SOLO los campos permitidos y validados; si no, 400 con el campo. */
+export function camposEjercicioAnterior(datos: unknown): CamposEjercicioAnterior {
+  const r = esquemaEjercicioAnterior.safeParse(datos ?? {});
+  if (r.success) return r.data;
+  const fallo = r.error.issues[0];
+  const campo = fallo.code === 'unrecognized_keys' ? fallo.keys[0] : String(fallo.path[0] ?? '');
+  if (fallo.code === 'unrecognized_keys') {
+    throw badRequest(`El campo «${campo}» no se puede enviar. La empresa y el ejercicio salen de la dirección, no del cuerpo.`, { campo });
   }
+  throw badRequest(campo ? `El valor de «${campo}» no es válido.` : 'Los datos del ejercicio no son válidos.', campo ? { campo } : undefined);
+}
 
-  return registro;
+/**
+ * Crear o actualizar datos de ejercicio anterior. La empresa y el ejercicio
+ * salen de la ruta, nunca de `datos`.
+ */
+export async function guardarDatosEjercicioAnterior(companyId: string, ejercicio: number, datos: unknown) {
+  const campos = camposEjercicioAnterior(datos);
+  const previo = await prisma.priorYearData.findFirst({ where: { companyId, ejercicio }, select: { id: true } });
+  if (previo) return prisma.priorYearData.update({ where: { id: previo.id }, data: campos });
+  return prisma.priorYearData.create({ data: { ...campos, estado: campos.estado ?? 'BORRADOR', companyId, ejercicio } });
 }
 
 /**

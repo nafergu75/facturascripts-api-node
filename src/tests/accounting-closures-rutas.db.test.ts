@@ -66,3 +66,47 @@ describe('PATCH /:ejercicio/status', () => {
     expect((await prisma.accountingClosure.findFirstOrThrow({ where: { companyId: COMPANY_ID, ejercicio: 2024 } })).estado).toBe('EN_CIERRE');
   });
 });
+
+describe('POST /prior-years: la empresa y el ejercicio los pone el servidor (AUTZA-01)', () => {
+  const OTRA = `${COMPANY_ID}-otra`;
+  const enOtra = () => prisma.priorYearData.count({ where: { companyId: OTRA } });
+
+  it('alta: un companyId (o un id) en el cuerpo es un 400 y no se crea nada, ni aqui ni en la otra empresa', async () => {
+    for (const extra of [{ companyId: OTRA }, { id: 'id-elegido' }, { createdAt: '2020-01-01' }]) {
+      const res = await request(app).post(`${ruta}/prior-years`).send({ ejercicio: 2021, estado: 'CONFIRMADO', ingresos: 100, ...extra });
+      expect([extra, res.status]).toEqual([extra, 400]);
+      expect(res.body.details?.campo).toBe(Object.keys(extra)[0]);
+    }
+    expect(await enOtra()).toBe(0);
+    expect(await prisma.priorYearData.count({ where: { companyId: COMPANY_ID, ejercicio: 2021 } })).toBe(0);
+  });
+
+  it('alta sin campos de mas: la fila queda en la empresa de la ruta, con los importes a centimos', async () => {
+    const res = await request(app).post(`${ruta}/prior-years`).send({ ejercicio: 2021, estado: 'CONFIRMADO', ingresos: 1234.567 });
+    expect(res.status).toBe(201);
+    const fila = await prisma.priorYearData.findFirstOrThrow({ where: { companyId: COMPANY_ID, ejercicio: 2021 } });
+    expect([Number(fila.ingresos), fila.estado]).toEqual([1234.57, 'CONFIRMADO']);
+  });
+
+  it('modificacion: tampoco se puede mover la fila a otra empresa, y la fila no cambia', async () => {
+    const res = await request(app).post(`${ruta}/prior-years`).send({ ejercicio: 2021, gasto: 10, companyId: OTRA });
+    expect(res.status).toBe(400);
+    expect(await enOtra()).toBe(0);
+    const igual = await prisma.priorYearData.findFirstOrThrow({ where: { companyId: COMPANY_ID, ejercicio: 2021 } });
+    expect([Number(igual.gasto), Number(igual.ingresos), igual.estado]).toEqual([0, 1234.57, 'CONFIRMADO']);
+    // Sin el campo de mas, se modifica solo lo enviado.
+    expect((await request(app).post(`${ruta}/prior-years`).send({ ejercicio: 2021, gasto: 10 })).status).toBe(201);
+    const fila = await prisma.priorYearData.findFirstOrThrow({ where: { companyId: COMPANY_ID, ejercicio: 2021 } });
+    expect([Number(fila.gasto), Number(fila.ingresos), fila.estado]).toEqual([10, 1234.57, 'CONFIRMADO']);
+  });
+
+  it('sin estado, el alta queda en BORRADOR; un estado o un importe raros son un 400', async () => {
+    expect((await request(app).post(`${ruta}/prior-years`).send({ ejercicio: 2020 })).status).toBe(201);
+    expect((await prisma.priorYearData.findFirstOrThrow({ where: { companyId: COMPANY_ID, ejercicio: 2020 } })).estado).toBe('BORRADOR');
+    for (const cuerpo of [{ estado: 'LO_QUE_SEA' }, { ingresos: '100' }, { ingresos: 1e15 }, { gasto: null }, { observaciones: 7 }]) {
+      const mal = await request(app).post(`${ruta}/prior-years`).send({ ejercicio: 2019, ...cuerpo });
+      expect([cuerpo, mal.status]).toEqual([cuerpo, 400]);
+    }
+    expect(await prisma.priorYearData.count({ where: { companyId: COMPANY_ID, ejercicio: 2019 } })).toBe(0);
+  });
+});
