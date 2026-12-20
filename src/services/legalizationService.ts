@@ -15,10 +15,13 @@ export interface PresentacionInput {
 
 export const legalizationService = {
   /**
-   * Empaqueta los libros seleccionados (o todos los GENERATED del ejercicio) en
-   * un ZIP, calcula su SHA-256 y crea el expediente (status CREATED). Los libros
-   * incluidos pasan a PACKAGE_READY. La API NO firma el ZIP (eso lo hace el
-   * usuario con su certificado en sede.registradores.org).
+   * Empaqueta en un ZIP los PDF de los libros seleccionados (o todos los
+   * GENERATED/PACKAGE_READY del ejercicio) para que el usuario los cargue en el
+   * programa de legalizacion de los Registradores. NO es el fichero de envio al
+   * Registro (no lleva DATOS.TXT ni NOMBRES.TXT de la Instruccion DGRN de
+   * 12-02-2015) y la API no firma nada. Calcula el SHA-256 del ZIP, crea el
+   * expediente (status CREATED), pasa los libros incluidos a PACKAGE_READY y
+   * devuelve la huella SHA-256 de cada libro.
    */
   async crearPaquete(fyId: string, bookIds?: string[]) {
     const fy = await fiscalYearsService.obtener(fyId);
@@ -46,7 +49,15 @@ export const legalizationService = {
 
     await prisma.legalBook.updateMany({ where: { id: { in: conPdf.map((l) => l.id) } }, data: { status: 'PACKAGE_READY' } });
 
-    return { packageId: paquete.id, hash: paquete.hash, size: paquete.size, createdAt: paquete.createdAt, status: paquete.status };
+    return {
+      packageId: paquete.id,
+      hash: paquete.hash,
+      size: paquete.size,
+      createdAt: paquete.createdAt,
+      status: paquete.status,
+      // Huella (hex SHA-256) de cada PDF, calculada al generarlo.
+      libros: conPdf.map((l) => ({ bookId: l.id, type: l.type, hash: l.hash })),
+    };
   },
 
   async listar(fyId: string) {
