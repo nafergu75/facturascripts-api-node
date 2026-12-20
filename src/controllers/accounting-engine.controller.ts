@@ -10,6 +10,9 @@
  */
 
 import { badRequest, conflict, notFound, notImplemented } from '../utils/http-errors';
+import type { Prisma } from '@prisma/client';
+import type { PaginationParams } from '../utils/pagination';
+import { diaCompleto, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { accountingEngineService, desgloseIvaPorTipo } from '../services/accounting-engine.service';
@@ -81,6 +84,51 @@ const QUE_HACER_LISTAR_ASIENTOS: QueHacerFalloBD = {
   resultado: 'No se han podido cargar los asientos',
   repetir: 'vuelve a intentarlo dentro de un momento',
 };
+
+/** Filtros del listado de asientos: los de la ruta (consultaListadoAsientos) o los de una llamada interna. */
+export interface FiltrosListarAsientos {
+  estado?: string;
+  estados?: string[];
+  /** Desde ese dia (AAAA-MM-DD) o esa fecha. */
+  desde?: string | Date;
+  /** Hasta ese dia entero (AAAA-MM-DD): se filtra con < el dia siguiente. */
+  hasta?: string;
+  /** Ya calculado: el dia siguiente a «hasta» (se filtra con lt). */
+  hastaExcl?: Date;
+  origen?: string;
+}
+
+/** Fecha en texto de una llamada interna que no es AAAA-MM-DD (p. ej. con hora): tal cual, si es valida. */
+function fechaTexto(v: string, campo: string): Date {
+  const f = new Date(v);
+  if (Number.isNaN(f.getTime())) throw badRequest(`Fecha no válida en «${campo}»: usa AAAA-MM-DD.`);
+  return f;
+}
+
+/**
+ * where del listado. «hasta» (AAAA-MM-DD) es de dia completo: se filtra con <
+ * el dia siguiente. Antes era <= ese dia a las 00:00 y se perdia lo grabado con
+ * hora ese mismo dia.
+ */
+function whereListado(companyId: string, filtros: FiltrosListarAsientos): Prisma.JournalEntryWhereInput {
+  const where: Prisma.JournalEntryWhereInput = { companyId };
+  if (filtros.estados && filtros.estados.length > 1) where.estado = { in: filtros.estados };
+  else if (filtros.estados && filtros.estados.length === 1) where.estado = filtros.estados[0];
+  else if (filtros.estado) where.estado = filtros.estado;
+  if (filtros.origen) where.origen = filtros.origen;
+
+  const fecha: Prisma.DateTimeFilter = {};
+  if (filtros.desde instanceof Date) fecha.gte = filtros.desde;
+  else if (filtros.desde) fecha.gte = diaCompleto(filtros.desde)?.inicio ?? fechaTexto(filtros.desde, 'desde');
+  if (filtros.hastaExcl) fecha.lt = filtros.hastaExcl;
+  else if (filtros.hasta) {
+    const dia = diaCompleto(filtros.hasta);
+    if (dia) fecha.lt = dia.siguiente;
+    else fecha.lte = fechaTexto(filtros.hasta, 'hasta');
+  }
+  if (Object.keys(fecha).length) where.fecha = fecha;
+  return where;
+}
 
 /** Mismo cliente o proveedor. */
 const mismaFicha = (a: { tipo: string; id: string } | null | undefined, b: { tipo: string; id: string } | null | undefined) =>
@@ -851,47 +899,66 @@ export class AccountingEngineController {
   }
 
   /**
-   * Listar asientos con filtros
+   * Listar asientos con filtros (modo antiguo, sin paginar): un array con las
+   * lineas completas y, como mucho, MAX_LISTADO_SIN_PAGINAR asientos (CAL-03).
    *
    * Filtros:
-   * - estado: DRAFT, PENDING_REVIEW, POSTED, REVERSED
-   * - desde/hasta: rango de fechas
-   * - origen: INCOME_INVOICE, EXPENSE_INVOICE, etc.
+   * - estado (uno) o estados (varios): DRAFT, PENDING_REVIEW, POSTED, REVERSED...
+   * - desde/hasta: rango de fechas de dia completo (hasta entra entero); o
+   *   desde/hastaExcl ya calculados (consultaListadoAsientos)
+   * - origen: FACTURA_INGRESO, FACTURA_GASTO, etc.
    */
-  async listarAsientos(
+  async listarAsientos(companyId: string, filtros: FiltrosListarAsientos): Promise<any[]> {
+    return (await this.listarAsientosConTope(companyId, filtros)).asientos;
+  }
+
+  /**
+   * El listado sin paginar y si se ha recortado: pide un asiento mas del tope
+   * para saberlo sin contar (con justo `max` asientos no esta recortado).
+   */
+  async listarAsientosConTope(
     companyId: string,
-    filtros: {
-      estado?: string;
-      desde?: string;
-      hasta?: string;
-      origen?: string;
-    },
-  ): Promise<any[]> {
+    filtros: FiltrosListarAsientos,
+    max: number = MAX_LISTADO_SIN_PAGINAR,
+  ): Promise<{ asientos: any[]; recortado: boolean }> {
     try {
-      const where: any = { companyId };
-
-      if (filtros.estado) {
-        where.estado = filtros.estado;
-      }
-      if (filtros.origen) {
-        where.origen = filtros.origen;
-      }
-      if (filtros.desde || filtros.hasta) {
-        where.fecha = {};
-        if (filtros.desde) {
-          where.fecha.gte = new Date(filtros.desde);
-        }
-        if (filtros.hasta) {
-          where.fecha.lte = new Date(filtros.hasta);
-        }
-      }
-
       // Con await: si no, un fallo de la consulta no pasaba por este catch.
-      return await prisma.journalEntry.findMany({
-        where,
+      const asientos = await prisma.journalEntry.findMany({
+        where: whereListado(companyId, filtros),
         include: { lineas: true },
-        orderBy: { fecha: 'desc' },
+        orderBy: [{ fecha: 'desc' }, { id: 'desc' }],
+        take: max + 1,
       });
+      return asientos.length > max ? { asientos: asientos.slice(0, max), recortado: true } : { asientos, recortado: false };
+    } catch (err) {
+      throw (
+        errorFalloBD(err, QUE_HACER_LISTAR_ASIENTOS, 'listar los asientos') ??
+        badRequest(`Error listando asientos: ${err instanceof Error ? err.message : ''}`)
+      );
+    }
+  }
+
+  /**
+   * Listado paginado ({ items, total, limit, offset, page }, como
+   * proveedoresService.list). Primero los que esperan aprobacion: el orden por
+   * estado (DRAFT < PENDING_REVIEW < POSTED < REVERSED...) y, dentro, de mas
+   * nuevo a mas antiguo; el id desempata para que las paginas no se solapen.
+   * Las lineas llevan solo debe y haber: es lo unico que suma la pantalla.
+   */
+  async listarAsientosPagina(companyId: string, filtros: FiltrosListarAsientos, pagina: PaginationParams) {
+    try {
+      const where = whereListado(companyId, filtros);
+      const [items, total] = await Promise.all([
+        prisma.journalEntry.findMany({
+          where,
+          orderBy: [{ estado: 'asc' }, { fecha: 'desc' }, { id: 'desc' }],
+          skip: pagina.offset,
+          take: pagina.limit,
+          include: { lineas: { select: { debe: true, haber: true } } },
+        }),
+        prisma.journalEntry.count({ where }),
+      ]);
+      return { items, total, limit: pagina.limit, offset: pagina.offset, page: pagina.page };
     } catch (err) {
       throw (
         errorFalloBD(err, QUE_HACER_LISTAR_ASIENTOS, 'listar los asientos') ??

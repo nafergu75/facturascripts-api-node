@@ -21,6 +21,7 @@ import { contabilizarQuerySchema } from '../schemas/accounting-engine.schemas';
 import { HttpError } from '../utils/http-errors';
 import { anularAsientoManual, crearAsientoManual, editarAsientoManual } from '../services/asientosManuales.service';
 import { errorFalloBD, QUE_HACER_GENERICO } from '../utils/errores-bd';
+import { consultaListadoAsientos, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 
 // mergeParams: hereda :companyId del router padre (/companies/:companyId/accounting).
 export const accountingEngineRoutes = Router({ mergeParams: true });
@@ -85,15 +86,25 @@ accountingEngineRoutes.post(
 /**
  * GET /api/companies/:companyId/accounting/journal-entries
  *
- * Listar asientos con filtros
+ * Listar asientos con filtros (CAL-03)
  *
  * Query params:
- *   - estado: 'DRAFT' | 'PENDING_REVIEW' | 'POSTED' | 'REVERSED'
+ *   - estado: uno o varios separados por comas: DRAFT, PENDING_REVIEW, POSTED,
+ *     REVERSED o SUSTITUIDO (p. ej. estado=DRAFT,PENDING_REVIEW)
  *   - desde: YYYY-MM-DD (fecha inicio)
- *   - hasta: YYYY-MM-DD (fecha fin)
- *   - origen: 'INCOME_INVOICE' | 'EXPENSE_INVOICE'
+ *   - hasta: YYYY-MM-DD (fecha fin, el dia entero)
+ *   - origen: 'FACTURA_INGRESO' | 'FACTURA_GASTO' | ...
+ *   - page / limit: paginado (50 por pagina por defecto, 200 como mucho)
  *
- * Response: JournalEntry[]
+ * Response:
+ *   - con page o limit: { items, total, limit, offset, page }; primero los que
+ *     esperan aprobacion y, dentro de cada estado, de mas nuevo a mas antiguo.
+ *     Las lineas de cada asiento llevan solo debe y haber.
+ *   - sin page ni limit (modo antiguo): JournalEntry[] con las lineas completas,
+ *     de mas nuevo a mas antiguo y como mucho MAX_LISTADO_SIN_PAGINAR (1.000).
+ *     Si se recorta, la cabecera X-Listado-Recortado lo deja como traza (no la
+ *     lee nadie: un frontend de otro origen no la ve sin Access-Control-Expose-Headers).
+ *   - estado o fecha no validos: 400.
  */
 accountingEngineRoutes.get(
   '/journal-entries',
@@ -102,18 +113,13 @@ accountingEngineRoutes.get(
   async (req: Request, res: Response) => {
     try {
       const { companyId } = req.params;
-      const { estado, desde, hasta, origen } = req.query;
-
-      const asientos = await accountingEngineController.listarAsientos(
-        companyId,
-        {
-          estado: estado as string,
-          desde: desde as string,
-          hasta: hasta as string,
-          origen: origen as string,
-        }
-      );
-
+      const { filtros, pagina } = consultaListadoAsientos(req.query as Record<string, unknown>);
+      if (pagina) {
+        res.json(await accountingEngineController.listarAsientosPagina(companyId, filtros, pagina));
+        return;
+      }
+      const { asientos, recortado } = await accountingEngineController.listarAsientosConTope(companyId, filtros);
+      if (recortado) res.setHeader('X-Listado-Recortado', String(MAX_LISTADO_SIN_PAGINAR));
       res.json(asientos);
     } catch (err) {
       responderError(req, res, err);
