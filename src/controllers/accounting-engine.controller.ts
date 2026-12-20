@@ -24,6 +24,7 @@ import { esEmpresaEspanola, perfilEmpresa } from '../services/perfilEmpresa.serv
 import { motivoSinTipoFijado, notaDivisa } from '../domain/divisas';
 import { esTipoOperacion, fechaDevengoVenta } from '../domain/tipo-operacion.model';
 import { fechaContableGasto } from '../domain/factura-gasto.model';
+import { esAsientoManual, TIPO_MANUAL, TIPO_MANUAL_ANULACION, TIPO_MANUAL_ANULADO, validarAsientoManual } from '../domain/asiento-manual.model';
 import {
   abonoReduceIva,
   bloqueoPeriodoGasto,
@@ -606,6 +607,14 @@ export class AccountingEngineController {
           `Asiento desequilibrado: debe ${totalDebe} ≠ haber ${totalHaber}. Contacta al equipo de soporte.`
         );
       }
+      // Asiento manual (MC-01): la misma forma que al crearlo (el PATCH de una linea admite negativos y debe y haber a la vez).
+      if (esAsientoManual(asiento)) {
+        validarAsientoManual({
+          fecha: fechaAsiento,
+          descripcion: asiento.descripcion,
+          lineas: asiento.lineas.map((l) => ({ cuenta: l.accountCode, debe: Number(l.debe), haber: Number(l.haber), concepto: l.referencia })),
+        });
+      }
 
       // Borradores de amortizacion creados antes de que el alta del bien dejara sus cuentas en el plan (MC-05).
       if (asiento.origen === 'AMORTIZACION') {
@@ -756,6 +765,11 @@ export class AccountingEngineController {
     };
     permitidoAprobar: boolean;
     permitidoAjustar: boolean;
+    esManual: boolean;
+    permitidoEditar: boolean;
+    permitidoAnular: boolean;
+    /** Original de un asiento manual anulado con contraasiento: el contraasiento. */
+    anuladoPor?: { id: string; numeroAsiento: string } | null;
   }> {
     try {
       const asiento = await prisma.journalEntry.findFirst({
@@ -769,7 +783,8 @@ export class AccountingEngineController {
 
       // Obtener factura asociada buscando en la tabla correcta según invoiceType
       let factura: any = null;
-      if (asiento.invoiceId) {
+      // El invoiceId de la anulacion de un asiento manual es el id del asiento anulado, no de una factura.
+      if (asiento.invoiceId && !(asiento.invoiceType ?? '').startsWith(TIPO_MANUAL)) {
         if (asiento.invoiceType === 'GASTO' || asiento.origen === 'FACTURA_GASTO') {
           factura = await prisma.expenseInvoice.findUnique({
             where: { id: asiento.invoiceId },
@@ -795,6 +810,16 @@ export class AccountingEngineController {
         );
       }
 
+      // Asiento manual (MC-01): se corrige mientras es borrador y se anula (borrador o contabilizado).
+      const esManual = esAsientoManual(asiento);
+      const anuladoPor =
+        asiento.invoiceType === TIPO_MANUAL_ANULADO
+          ? await prisma.journalEntry.findFirst({
+              where: { companyId, invoiceType: TIPO_MANUAL_ANULACION, invoiceId: asiento.id },
+              select: { id: true, numeroAsiento: true },
+            })
+          : undefined;
+
       return {
         asiento,
         lineas: asiento.lineas,
@@ -804,6 +829,10 @@ export class AccountingEngineController {
           errores,
           advertencias: [],
         },
+        esManual,
+        permitidoEditar: esManual && ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
+        permitidoAnular: esManual && ['DRAFT', 'PENDING_REVIEW', 'POSTED'].includes(asiento.estado),
+        ...(anuladoPor !== undefined ? { anuladoPor } : {}),
         // Lo mismo que acepta aprobarAsiento.
         permitidoAprobar: ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
         permitidoAjustar: ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),

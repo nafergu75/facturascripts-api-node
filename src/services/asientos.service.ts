@@ -311,6 +311,8 @@ export interface ApunteAsiento {
   debe: number;
   haber: number;
   concepto: string;
+  /** Referencia de este apunte (el concepto de la linea en el asiento manual); manda sobre la general. */
+  referencia?: string;
 }
 
 const PREFIJO_ORIGEN: Record<string, string> = {
@@ -378,10 +380,11 @@ async function siguienteNumeroAsiento(companyId: string, prefijo: string): Promi
 /**
  * Crea un asiento contable en PRISMA (JournalEntry + JournalEntryLine) a partir de
  * apuntes (subcuenta + debe/haber). MIGRADO desde FacturaScripts (ADR-002): el
- * asiento queda POSTED y por tanto es visible para informes/libros/impuestos
- * (obtenerAsientosEjercicio lee JournalEntry POSTED). Es el ÚNICO punto de
- * creacion de asientos: lo reutilizan la contabilizacion de facturas, la
- * tesoreria/conciliacion y el cierre de ejercicio. El retorno conserva la forma
+ * asiento queda POSTED (salvo que se pida DRAFT, como el asiento manual) y por
+ * tanto es visible para informes/libros/impuestos (obtenerAsientosEjercicio lee
+ * JournalEntry POSTED). Lo reutilizan la contabilizacion de facturas, la
+ * tesoreria/conciliacion y el asiento manual; el cierre, la apertura, la
+ * importacion y las amortizaciones usan grabarAsientos (puestaEnMarcha/asientosEnBloque). El retorno conserva la forma
  * legacy `{ asiento:{idasiento,...}, partidas }` por compatibilidad con los callers.
  */
 export async function crearAsientoConApuntes(
@@ -402,6 +405,8 @@ export async function crearAsientoConApuntes(
     tx?: TransaccionBD;
     /** Rechazar el asiento si debe != haber (por defecto, solo en los origenes de nominas). */
     exigirCuadre?: boolean;
+    /** POSTED por defecto; DRAFT para el asiento manual. */
+    estado?: 'POSTED' | 'DRAFT';
     // codejercicio/idempresa: ya no se usan (eran de FS); se aceptan por compat.
     codejercicio?: string;
     idempresa?: unknown;
@@ -432,7 +437,7 @@ export async function crearAsientoConApuntes(
         numeroAsiento: await siguienteNumeroEnTx(tx, companyId, PREFIJO_ORIGEN[origen] ?? 'AS'),
         descripcion: params.concepto.slice(0, 190),
         origen,
-        estado: 'POSTED',
+        estado: params.estado ?? 'POSTED',
         invoiceId: params.invoiceId,
         invoiceType: params.invoiceType,
         lineas: {
@@ -442,7 +447,7 @@ export async function crearAsientoConApuntes(
               accountName: (ap.concepto || `Subcuenta ${ap.subcuenta}`).slice(0, 190),
               debe: round2(ap.debe),
               haber: round2(ap.haber),
-              referencia: (params.referencia ?? params.invoiceId ?? null)?.slice(0, 190) ?? null,
+              referencia: (ap.referencia ?? params.referencia ?? params.invoiceId ?? null)?.slice(0, 190) ?? null,
               companyId,
             })),
           },
@@ -473,7 +478,7 @@ export async function crearAsientoConApuntes(
       numeroAsiento,
       descripcion: params.concepto,
       origen,
-      estado: 'POSTED',
+      estado: params.estado ?? 'POSTED',
       invoiceId: params.invoiceId,
       invoiceType: params.invoiceType,
     },
@@ -489,7 +494,7 @@ export async function crearAsientoConApuntes(
           accountName: ap.concepto || `Subcuenta ${ap.subcuenta}`,
           debe: ap.debe,
           haber: ap.haber,
-          referencia: params.referencia ?? params.invoiceId,
+          referencia: ap.referencia ?? params.referencia ?? params.invoiceId,
           companyId,
         },
       }),
