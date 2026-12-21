@@ -19,6 +19,24 @@ export function verifyPassword(plain: string, stored: string): boolean {
   return hashBuf.length === testBuf.length && timingSafeEqual(hashBuf, testBuf);
 }
 
+/**
+ * Hash de una cadena aleatoria, con el mismo formato y parametros que
+ * hashPassword. Se calcula al cargar el modulo: asi el primer login con un
+ * correo sin usuario no tarda mas que los demas.
+ */
+const HASH_FICTICIO = hashPassword(randomBytes(32).toString('hex'));
+
+/**
+ * Hace el mismo trabajo que verifyPassword contra un hash que no es de nadie y
+ * devuelve siempre false (AUT-07). El login la usa cuando el correo no tiene
+ * usuario o esta desactivado: asi tarda lo mismo y el tiempo no delata que
+ * correos tienen cuenta.
+ */
+export function verificarContraFicticio(plain: string): false {
+  verifyPassword(plain, HASH_FICTICIO);
+  return false;
+}
+
 /** Sin caracteres que se confunden al dictarlos o copiarlos a mano (0/O, 1/l/I). */
 const ALFABETO = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 

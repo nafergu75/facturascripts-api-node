@@ -2,7 +2,13 @@ import jwt from 'jsonwebtoken';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { config } from '../config/env';
 import { prisma } from '../config/database';
-import { contrasenaProvisionalCaducada, hashPassword, MENSAJE_PROVISIONAL_CADUCADA, verifyPassword } from '../utils/password';
+import {
+  contrasenaProvisionalCaducada,
+  hashPassword,
+  MENSAJE_PROVISIONAL_CADUCADA,
+  verificarContraFicticio,
+  verifyPassword,
+} from '../utils/password';
 import { badRequest, conflict, unauthorized } from '../utils/http-errors';
 import { permisosPorEmpresaDe, personalizadoPorEmpresaDe } from './rbac.service';
 import { conCampo, validarContrasena } from './admin.service';
@@ -335,7 +341,11 @@ export const authService = {
       registrarFalloLogin({ email: input?.email ?? '', userId: user?.id, motivo, ctx, cuenta });
 
     // TODO: passwords hasheadas con scrypt (utils/password). Migrable a bcrypt.
-    if (!user || !user.isActive || !verifyPassword(input.password ?? '', user.passwordHash)) {
+    // Sin usuario o desactivado se calcula scrypt igual (AUT-07): el tiempo de
+    // respuesta no puede delatar que correos tienen cuenta.
+    const contrasenaBuena =
+      user && user.isActive ? verifyPassword(input.password ?? '', user.passwordHash) : verificarContraFicticio(input.password ?? '');
+    if (!user || !user.isActive || !contrasenaBuena) {
       await fallo('credenciales', true);
       throw unauthorized('Credenciales invalidas.');
     }

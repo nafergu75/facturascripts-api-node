@@ -91,6 +91,24 @@ describe('Auth / login (BD via Prisma)', () => {
     expect(res.status).toBe(401);
   });
 
+  // AUT-07: sin usuario o desactivado tambien se calcula scrypt; si no, el
+  // tiempo de respuesta delata que correos tienen cuenta.
+  it('usuario inexistente o desactivado: se calcula scrypt igual (sin pista por el tiempo)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const crypto = require('crypto') as typeof import('crypto');
+    const espia = jest.spyOn(crypto, 'scryptSync');
+    try {
+      for (const usuario of [null, { ...demoUser, isActive: false }, demoUser]) {
+        findUnique.mockResolvedValue(usuario);
+        espia.mockClear();
+        await expect(authService.login({ email: 'demo@empresa.com', password: 'mala' })).rejects.toMatchObject({ statusCode: 401 });
+        expect(espia).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      espia.mockRestore();
+    }
+  });
+
   it('email invalido responde 400 (validacion)', async () => {
     const res = await request(app)
       .post('/auth/login')
