@@ -8,9 +8,14 @@ import { clienteGlobalEnTransaccion, dentroDeTransaccion, sitioDeLaConsulta } fr
  * tardar mas de los 5 s que espera Prisma y la primera peticion (a menudo el
  * login) devolvia un 500.
  *
- * Solo se reintenta si el error es de CONEXION: la consulta no ha llegado a
- * ejecutarse, asi que repetirla es seguro aunque sea una escritura. Cualquier
- * otro error se devuelve tal cual, sin reintentar.
+ * Solo se reintenta si el error es de CONEXION. Cualquier otro error se
+ * devuelve tal cual, sin reintentar.
+ *
+ * Ojo (CAL-15): P1008 (tiempo agotado), P1017 y «Server has closed the
+ * connection» pueden llegar cuando el servidor YA ha ejecutado la consulta.
+ * Repetir una lectura no hace dano, pero una escritura podria quedar duplicada.
+ * Por eso las escrituras solo se repiten ante los fallos en los que la consulta
+ * no llego a salir (esFalloAntesDeEjecutar); ver reintentablePara.
  */
 const CODIGOS_CONEXION = new Set(['P1001', 'P1002', 'P1008', 'P1017']);
 export const ESPERAS_MS = [1000, 2000];
@@ -34,12 +39,45 @@ export function esPoolAgotado(e: unknown): boolean {
 }
 
 /**
- * Dentro del callback de una transaccion, el pool agotado no se repite: con una
- * sola conexion (produccion) la tiene la propia transaccion y no se va a soltar
- * mientras esta consulta espera. Repetirla solo alargaria la espera hasta que
- * la transaccion caduca (P2028), que es lo que paso el 14-10-2026.
+ * La consulta no llego a enviarse: no se pudo conectar (arranque del motor,
+ * P1001, P1002) o no habia conexion libre en el pool. Repetirla es seguro
+ * aunque sea una escritura.
  */
-const reintentableEnTransaccion = (e: unknown) => esErrorDeConexion(e) && !esPoolAgotado(e);
+export function esFalloAntesDeEjecutar(e: unknown): boolean {
+  if (e instanceof Prisma.PrismaClientInitializationError) return true;
+  const codigo = (e as { code?: string; errorCode?: string } | null)?.code ?? (e as { errorCode?: string } | null)?.errorCode;
+  if (codigo === 'P1001' || codigo === 'P1002') return true;
+  if (esPoolAgotado(e)) return true;
+  return /Can't reach database server/i.test(String((e as Error | null)?.message ?? ''));
+}
+
+/** Operaciones que solo leen: se pueden repetir ante cualquier error de conexion. */
+const OPERACIONES_LECTURA = new Set([
+  'findUnique',
+  'findUniqueOrThrow',
+  'findFirst',
+  'findFirstOrThrow',
+  'findMany',
+  'count',
+  'aggregate',
+  'groupBy',
+]);
+
+/**
+ * Que errores se repiten en `operacion`. Lecturas: cualquier error de conexion.
+ * Escrituras (y cualquier operacion que no sea una lectura conocida): solo si
+ * la consulta no llego a ejecutarse.
+ *
+ * `enCallback`: cliente global dentro del callback de una transaccion. Ahi el
+ * pool agotado no se repite: con una sola conexion (produccion) la tiene la
+ * propia transaccion y no se va a soltar mientras esta consulta espera.
+ * Repetirla solo alargaria la espera hasta que la transaccion caduca (P2028),
+ * que es lo que paso el 14-10-2026.
+ */
+export function reintentablePara(operacion: string, enCallback = false): (e: unknown) => boolean {
+  const base = OPERACIONES_LECTURA.has(operacion) ? esErrorDeConexion : esFalloAntesDeEjecutar;
+  return enCallback ? (e) => base(e) && !esPoolAgotado(e) : base;
+}
 
 const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -89,7 +127,7 @@ export const reintentoConexion = Prisma.defineExtension({
       if (enCallback) clienteGlobalEnTransaccion(etiqueta, sitioDeLaConsulta(parametros));
       // Las consultas en crudo fuera de una transaccion siguen sin reintento.
       if (!model) return query(args);
-      return conReintento(() => query(args), etiqueta, ESPERAS_MS, enCallback ? reintentableEnTransaccion : esErrorDeConexion);
+      return conReintento(() => query(args), etiqueta, ESPERAS_MS, reintentablePara(operation, enCallback));
     },
   },
 });
