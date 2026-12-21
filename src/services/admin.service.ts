@@ -22,6 +22,7 @@ import {
 import { HttpError, badRequest, conflict, notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
 import { validarNifEspanol } from '../utils/nif';
+import { esContrasenaComun, nucleoContrasena } from '../data/contrasenas-comunes';
 import { problemaCodigoPostal } from '../utils/geografia';
 import {
   INSCRIBIBLES,
@@ -73,7 +74,12 @@ export function normalizarEmail(valor: unknown): string {
   return email;
 }
 
-/** Contrasena inicial o restablecida: minimo razonable, sin reglas de composicion raras. */
+/**
+ * Contrasena inicial o restablecida: minimo razonable, sin reglas de composicion
+ * raras. Desde AUT-11 tampoco admite las faciles de adivinar (lista local, sin
+ * llamar a servicios de fuera) ni las que llevan dentro la parte local del
+ * correo (con 4 caracteres o mas, para no rechazar por una letra suelta).
+ */
 export function validarContrasena(valor: unknown, email?: string): string {
   if (typeof valor !== 'string' || valor.length === 0) throw badRequest('Falta la contraseña.');
   if (valor.length < CONTRASENA_MIN) throw badRequest(`La contraseña debe tener al menos ${CONTRASENA_MIN} caracteres.`);
@@ -81,6 +87,13 @@ export function validarContrasena(valor: unknown, email?: string): string {
   if (/^(.)\1*$/.test(valor)) throw badRequest('La contraseña no puede ser un mismo carácter repetido.');
   if (email && valor.trim().toLowerCase() === email.trim().toLowerCase()) {
     throw badRequest('La contraseña no puede ser el propio email.');
+  }
+  if (esContrasenaComun(valor)) {
+    throw badRequest('Esa contraseña es demasiado común o fácil de adivinar. Prueba con una frase de varias palabras.');
+  }
+  const local = email ? nucleoContrasena(email.split('@')[0] ?? '') : '';
+  if (local.length >= 4 && nucleoContrasena(valor).includes(local)) {
+    throw badRequest('La contraseña no puede llevar dentro tu nombre de usuario del email.');
   }
   return valor;
 }

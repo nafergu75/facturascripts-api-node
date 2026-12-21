@@ -17,6 +17,7 @@ import { app } from '../app';
 import { prisma } from '../config/database';
 import { authService, huellaContrasena } from '../services/auth.service';
 import { authorize } from '../middleware/authorize.middleware';
+import { generarContrasenaProvisional } from '../utils/password';
 import {
   CONTRASENA_MIN,
   ROLES_VALIDOS,
@@ -85,6 +86,26 @@ describe('contrasena', () => {
   it('rechaza valores que no son texto', () => {
     expect(estado(() => validarContrasena(undefined))).toBe(400);
     expect(estado(() => validarContrasena(123456789012345))).toBe(400);
+  });
+
+  // AUT-11: con 12 caracteres pasaban contrasenas de diccionario.
+  it('rechaza contrasenas comunes aunque tengan 12 caracteres o mas', () => {
+    for (const comun of ['contrasena123', 'Contraseña2026!', 'Password1234', 'qwertyuiop12', '123456789012', 'Bienvenido2026', 'abcabcabcabc', 'administrador1']) {
+      expect(`${comun} ${estado(() => validarContrasena(comun))}`).toBe(`${comun} 400`);
+    }
+  });
+
+  it('rechaza la que contiene la parte local del correo', () => {
+    expect(estado(() => validarContrasena('PepeGarcia-2026-casa', 'pepegarcia@empresa.es'))).toBe(400);
+    expect(validarContrasena('una-frase-larga-2026', 'pepegarcia@empresa.es')).toBe('una-frase-larga-2026');
+  });
+
+  it('acepta una aleatoria de 16 y las provisionales generadas siempre pasan', () => {
+    expect(validarContrasena('k7Qp-v2Lm-x9Rt-h4Wz')).toBe('k7Qp-v2Lm-x9Rt-h4Wz');
+    for (let i = 0; i < 500; i++) {
+      const c = generarContrasenaProvisional();
+      expect(validarContrasena(c, 'alguien@test.local')).toBe(c);
+    }
   });
 });
 
