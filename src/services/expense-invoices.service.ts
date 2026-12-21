@@ -1296,7 +1296,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   const prov = await prepararProveedor(companyId, bruto.proveedor);
   // Empresa no establecida en Espana: sin IVA español ni retenciones (como en ventas).
   const { espanola } = await perfilEmpresa(companyId);
-  const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: true, empresaEspanola: espanola });
+  const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: true, empresaEspanola: espanola, altaNueva: true });
   // Abono o rectificativa: enlaces con lo que rectifica y herencia de la original (puede cambiar las lineas y el tipo de gasto).
   const rect = v.rectificativa ? await prepararRectificativa(companyId, v, prov.existente?.id ?? null) : null;
   const { lineas, baseTotal, ivaTotal, retencionTotal, totalFactura, cabecera } = lineasParaGuardar(v);

@@ -26,6 +26,7 @@ import { calcularIeepnr, redondearKg, resumenEnvases, type ResumenEnvases } from
 import { lineaConCeramica, resumenCeramica, type DatosCeramicaLinea, type ResumenCeramica, type UnidadPrecio } from '../domain/ceramica';
 import { aplicarCeramica, exigirCabeceraCeramica, leerCabeceraCeramica, leerCeramicaLinea } from './ventasCeramica';
 import type { TipoDocumentoSerie } from '../domain/series.model';
+import { MENSAJE_IVA_5, devengoMasAntiguo, tipoIvaVigente } from '../domain/tipos-iva-vigentes';
 import { listarCobros, recalcularEstadoCobroVenta, registrarCobroFactura, tieneCobrosActivos, type DatosCobro } from './cobrosPagos.service';
 import { comprobarFechaAbierta } from './periodos.service';
 import {
@@ -1993,6 +1994,18 @@ async function prepararAlta(
     });
   }
   let fechaOperacion = validarFechaOperacion(dto.fechaOperacion, fechaEmision);
+  // FIS-10: el 5 % solo se aplicó hasta 2024. Solo en el alta (las guardadas no
+  // se tocan); la rectificativa, con el devengo de lo que rectifica.
+  const devengoTipo = esRectificativa
+    ? devengoMasAntiguo([
+        ...(plan?.filas.map((f) => f.devengo) ?? []),
+        ...(originalAntigua ? [originalAntigua.fechaOperacion ?? originalAntigua.fechaEmision] : []),
+        ...(rectFuera ? [rectFuera.fecha] : []),
+      ])
+    : (fechaOperacion ?? fechaEmision);
+  lineasPedidas.forEach((l, i) => {
+    if (!tipoIvaVigente(Number(l.tipoIva ?? 21), devengoTipo)) throw badRequest(`Línea ${i + 1}: ${MENSAJE_IVA_5}`, { campo: `lineas.${i}.tipoIva` });
+  });
   // Una factura emitida (o registrada desde el lector) lleva asiento en su fecha:
   // no puede caer en un mes bloqueado ni en un ejercicio cerrado. Se comprueba
   // antes de numerarla, para no gastar un numero de la serie.

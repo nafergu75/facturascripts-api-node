@@ -8,6 +8,7 @@
  */
 import { z } from 'zod';
 import { TIPOS_GASTO, TIPO_GASTO_INFO, TIPOS_IVA_GASTO, type TipoGasto } from '../domain/factura-gasto.model';
+import { MENSAJE_IVA_5, devengoMasAntiguo, tipoIvaVigente } from '../domain/tipos-iva-vigentes';
 import { badRequest } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
 import {
@@ -256,7 +257,8 @@ export const COMO_ABONO =
  */
 export function validarFacturaGasto(
   cuerpo: unknown,
-  opciones: { paisProveedor?: string | null; permitirSerie?: boolean; empresaEspanola?: boolean } = {},
+  /** altaNueva: alta de una factura (no la corrección de una guardada); comprueba los tipos vigentes (FIS-10). */
+  opciones: { paisProveedor?: string | null; permitirSerie?: boolean; empresaEspanola?: boolean; altaNueva?: boolean } = {},
 ): FacturaGastoBody {
   const bruto = { ...((cuerpo ?? {}) as Record<string, unknown>) };
   if (bruto.proveedor === undefined && bruto.provider !== undefined) bruto.proveedor = bruto.provider;
@@ -282,6 +284,11 @@ export function validarFacturaGasto(
     if (i >= 0) throw error(`El precio no puede ser negativo. ${COMO_ABONO}`, `lineas.${i}.precioUnitario`);
   } else {
     validarBloqueRectificativa(d);
+  }
+  if (opciones.altaNueva) {
+    // La rectificativa, con el devengo de lo que rectifica (sin fecha conocida no se rechaza).
+    const r = d.rectificativa;
+    comprobarTiposVigentes(d.lineas, r ? devengoMasAntiguo([...r.originales.map((o) => o.fecha), ...(r.periodo ? [r.periodo.desde] : [])]) : d.fechaEmision);
   }
 
   if (d.fechaRegistro && d.fechaRegistro < d.fechaEmision) {
@@ -366,6 +373,12 @@ export function validarFacturaGasto(
   return d;
 }
 
+/** FIS-10: el 5 % solo se aplicó hasta 2024 (domain/tipos-iva-vigentes). */
+function comprobarTiposVigentes(lineas: Array<{ tipoIva: number }>, devengo: string | null): void {
+  const i = lineas.findIndex((l) => !tipoIvaVigente(l.tipoIva, devengo));
+  if (i >= 0) throw error(MENSAJE_IVA_5, `lineas.${i}.tipoIva`);
+}
+
 const ddmmaaaa = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}`;
 
 /** Descripcion de la linea de un DUA si no viene otra. */
@@ -409,7 +422,7 @@ const CabeceraDuaSchema = FacturaGastoSchema.omit({ lineas: true, rectificativa:
  */
 function validarDua(
   bruto: Record<string, unknown>,
-  opciones: { paisProveedor?: string | null; empresaEspanola?: boolean },
+  opciones: { paisProveedor?: string | null; empresaEspanola?: boolean; altaNueva?: boolean },
 ): FacturaGastoBody {
   if (bruto.rectificativa !== undefined) {
     throw error('Un DUA no se registra como abono. Si la aduana ha cambiado la liquidación, anula el DUA y regístralo de nuevo.', 'importacionDua');
@@ -449,6 +462,7 @@ function validarDua(
     throw error(mensaje, campo, rc.error.flatten());
   }
   const d: FacturaGastoBody = { ...rc.data, tipoIvaIsp: null, tipoIvaIntra: null, importacionDua: true, lineas };
+  if (opciones.altaNueva) comprobarTiposVigentes(lineas, d.fechaEmision);
   if (d.fechaRegistro && d.fechaRegistro < d.fechaEmision) {
     throw error('La fecha de registro no puede ser anterior a la fecha de admisión del DUA.', 'fechaRegistro');
   }
