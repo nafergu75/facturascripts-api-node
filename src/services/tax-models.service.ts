@@ -14,7 +14,6 @@ import { badRequest, notFound } from '../utils/http-errors';
 import { prisma } from '../config/database';
 import { estadosEnRectificacion } from './declaracionesAeat/declaraciones.service';
 import { taxDocumentsService } from './tax-documents.service';
-import { reportsService } from './reports.service';
 import { registrarAuditoria } from './auditoria.service';
 import { esEmpresaEspanolaFiscal, MENSAJE_SIN_MODELOS, ventasQuePuedenDevengarseEntre } from './impuestosCalculo.service';
 import { esTipoOperacion, fechaDevengoVenta, paisLegacy } from '../domain/tipo-operacion.model';

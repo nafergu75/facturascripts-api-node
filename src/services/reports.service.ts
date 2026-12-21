@@ -12,7 +12,7 @@
 
 import { prisma } from '../config/database';
 import { perfilEmpresa } from './perfilEmpresa.service';
-import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
+import { FILTRO_ASIENTOS_APERTURA, FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 import { informeBalance } from './informesContables.service';
 
 /**
@@ -209,10 +209,11 @@ export class ReportsService {
       for (const linea of entry.lineas) {
         if (!linea.accountCode) continue;
         const grupo = parseInt(linea.accountCode.charAt(0));
+        // ARI-15: saldo neto, como obtenerPyG (un abono de venta resta ingresos).
         if (grupo === 7) {
-          meses[mes].ingresos += Number(linea.haber ?? 0);
+          meses[mes].ingresos += Number(linea.haber ?? 0) - Number(linea.debe ?? 0);
         } else if (grupo === 6) {
-          meses[mes].gastos += Number(linea.debe ?? 0);
+          meses[mes].gastos += Number(linea.debe ?? 0) - Number(linea.haber ?? 0);
         }
       }
     }
@@ -366,8 +367,9 @@ export class FinancialReportsService {
           companyId,
           tipoLibro: 'EMITIDAS',
           fechaFactura: { gte: fromDate, lte: toDate },
-          // Solo incluir entradas de asientos ya aprobados (POSTED)
-          ...(postedIds.length > 0 && { asientoId: { in: postedIds } }),
+          // Solo incluir entradas de asientos ya aprobados (POSTED). ARI-15: sin
+          // ninguno aprobado, nada (antes se quitaba el filtro y contaban los borradores).
+          asientoId: { in: postedIds },
         },
         orderBy: { fechaFactura: 'asc' },
       });
@@ -423,7 +425,7 @@ export class FinancialReportsService {
         companyId,
         tipoLibro: 'RECIBIDAS',
         fechaFactura: { gte: fromDate, lte: toDate },
-        ...(postedIds.length > 0 && { asientoId: { in: postedIds } }),
+        asientoId: { in: postedIds },
         // Las filas sin asiento (si las hay) siguen contando: notIn solo no las cogeria.
         ...(deDua.length > 0 && { OR: [{ asientoId: null }, { asientoId: { notIn: deDua } }] }),
       },
@@ -495,7 +497,7 @@ export class FinancialReportsService {
       companyId,
       tipoLibro: tipo,
       fechaFactura: { gte: fromDate, lte: toDate },
-      ...(postedIds.length > 0 && { asientoId: { in: postedIds } }),
+      asientoId: { in: postedIds },
     });
     const [emitidas, recibidas] = await Promise.all([
       prisma.vATBook.findMany({ where: vatWhere('EMITIDAS'), orderBy: { fechaFactura: 'asc' } }),
@@ -561,7 +563,7 @@ export class FinancialReportsService {
       where: {
         companyId,
         ano: { gte: fromYear, lte: toYear },
-        ...(postedIds.length > 0 && { asientoId: { in: postedIds } }),
+        asientoId: { in: postedIds },
       },
       orderBy: { ano: 'asc' },
     });
@@ -632,12 +634,30 @@ export class FinancialReportsService {
       beforeLines.reduce((s, l) => s + (l.debe || 0) - (l.haber || 0), 0),
     );
 
+    // ARI-15: el cierre deja la 57x a cero y la apertura siguiente la repone;
+    // ninguno de los dos es un cobro o un pago. En el periodo no cuentan los
+    // asientos de cierre ni las aperturas posteriores al primer cierre del
+    // periodo (las anteriores, o sin cierre delante, si: son el saldo de partida).
+    // En el saldo anterior cierre y apertura se compensan y se dejan.
+    const primerCierre = await prisma.journalEntry.findFirst({
+      where: { companyId, estado: 'POSTED', fecha: { gte: fromDate, lte: toDate }, ...FILTRO_ASIENTOS_CIERRE },
+      orderBy: { fecha: 'asc' },
+      select: { fecha: true },
+    });
+
     // Movimientos del periodo
     const periodLines = await prisma.journalEntryLine.findMany({
       where: {
         companyId,
         accountCode: { startsWith: '57' },
-        entry: { estado: 'POSTED', fecha: { gte: fromDate, lte: toDate } },
+        entry: {
+          estado: 'POSTED',
+          fecha: { gte: fromDate, lte: toDate },
+          AND: [
+            { NOT: FILTRO_ASIENTOS_CIERRE },
+            ...(primerCierre ? [{ NOT: { AND: [FILTRO_ASIENTOS_APERTURA, { fecha: { gt: primerCierre.fecha } }] } }] : []),
+          ],
+        },
       },
       include: {
         entry: { select: { fecha: true, descripcion: true, numeroAsiento: true } },
