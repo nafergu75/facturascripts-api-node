@@ -156,3 +156,57 @@ el OCR la trata como "sin clave" si no empieza por `sk-ant-` real.)
 - Si esos puntos te molestan, **Railway/Render** (proceso largo) encajan mejor con
   el mismo código y la misma BD; el almacenamiento en Blob también funciona allí.
 ```
+
+---
+
+## Rescate de administrador
+
+La app no tiene recuperación de contraseña por correo: la de un usuario solo la
+restablece un administrador global desde **Administración**. Si quien la pierde
+es el único administrador global, se usa `scripts/rescatar-admin.ts` (AUT-15).
+
+**Antes de entregar: deja al menos DOS administradores globales activos** (con
+`scripts/hacer-admin-global.sh`). Así uno siempre puede restablecer la del otro
+desde el panel y este script queda solo para la emergencia.
+
+Qué hace, para el correo que le pases:
+
+1. Genera una contraseña provisional fuerte (16 caracteres, la misma función que el panel).
+2. Guarda solo su hash (scrypt con los parámetros en el hash, AUT-10).
+3. La marca como provisional: vale 7 días y, al entrar, la app obliga a poner una propia.
+4. Cierra **todas** sus sesiones: los tokens de acceso y de refresco llevan la
+   huella del hash de la contraseña y el servidor la compara en cada petición,
+   así que ninguno de los emitidos antes vuelve a valer.
+5. Lo anota en la auditoría (`AuditLog`, acción `RESCATE_CONTRASENA`, autor
+   `script:rescatar-admin`, con el usuario y el equipo del sistema que lo lanza).
+   Nunca la contraseña.
+6. Enseña la contraseña **una sola vez** por la consola. No queda guardada en ningún sitio.
+
+No cambia nada más: ni el modo administrador, ni las empresas, ni si está
+activo (si está desactivado lo avisa; otro administrador tendrá que reactivarlo).
+
+Salvaguardas:
+
+- `DATABASE_URL` se pasa **de forma explícita** en la orden; si falta, no hace nada.
+- Siempre enseña a qué **servidor** de base apunta (solo el host, nunca usuario
+  ni contraseña) y si es local o no.
+- Sin `--confirmar` solo mira: dice si el usuario existe y no cambia nada.
+- Si el correo no tiene usuario, se niega (código de salida 1).
+
+Uso (Git Bash, desde la carpeta del backend; primero sin `--confirmar` para ver
+servidor y usuario):
+
+```bash
+DATABASE_URL="$(grep -m1 '^DATABASE_URL=' .env.vercel-prod.local | cut -d= -f2-)" \
+  npx ts-node scripts/rescatar-admin.ts admin@tuempresa.es
+# Si el servidor y el usuario son los que esperas:
+DATABASE_URL="$(grep -m1 '^DATABASE_URL=' .env.vercel-prod.local | cut -d= -f2-)" \
+  npx ts-node scripts/rescatar-admin.ts admin@tuempresa.es --confirmar
+```
+
+Códigos de salida: `0` hecho · `1` no hay usuario o error · `2` uso (faltan
+argumentos, falta `DATABASE_URL` o falta `--confirmar`).
+
+Después: entrega la contraseña al administrador por un canal seguro (en persona
+o por teléfono, no por correo). Si tenía la cuenta bloqueada por demasiados
+intentos fallidos, el bloqueo se levanta solo a los 15 minutos.
