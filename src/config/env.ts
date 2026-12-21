@@ -9,8 +9,9 @@ const envSchema = z.object({
   // debe quedar en modo estricto, nunca en el relajado de desarrollo.
   NODE_ENV: z.enum(['development', 'production', 'test']).default('production'),
 
-  // Atajo de desarrollo: aceptar tokens sin firma valida y cualquier companyId.
-  // Solo tiene efecto con NODE_ENV=development y ademas este flag a '1'.
+  // Solo abre POST /auth/dev-login en desarrollo local (NODE_ENV=development,
+  // este flag a '1' y fuera de Vercel). Ya no acepta tokens sin firma ni
+  // cualquier companyId (SOB-06): ese atajo se ha quitado.
   ALLOW_INSECURE_DEV_AUTH: z.string().optional(),
 
   // BD propia (MySQL via Prisma)
@@ -209,9 +210,8 @@ export const config = {
   nodeEnv: env.NODE_ENV,
   isProd: env.NODE_ENV === 'production',
   isTest: env.NODE_ENV === 'test',
-  allowInsecureDevAuth: env.NODE_ENV === 'development' && env.ALLOW_INSECURE_DEV_AUTH === '1',
-  // POST /auth/dev-login (AUT-13): los dos candados de allowInsecureDevAuth y,
-  // ademas, fuera de Vercel. Si no, la ruta ni se registra.
+  // POST /auth/dev-login (AUT-13): NODE_ENV=development, ALLOW_INSECURE_DEV_AUTH=1
+  // y, ademas, fuera de Vercel. Si no, la ruta ni se registra.
   devLoginPermitido: env.NODE_ENV === 'development' && env.ALLOW_INSECURE_DEV_AUTH === '1' && !process.env.VERCEL,
   databaseUrl: env.DATABASE_URL,
   encryptionKey: env.ENCRYPTION_KEY,

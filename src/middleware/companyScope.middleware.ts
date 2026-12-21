@@ -1,6 +1,5 @@
 import { RequestHandler } from 'express';
 import { badRequest, forbidden, notFound, unauthorized } from '../utils/http-errors';
-import { config } from '../config/env';
 import { prisma } from '../config/database';
 import { logger } from '../config/logger';
 
@@ -36,11 +35,8 @@ export const companyScope: RequestHandler = (req, _res, next) => {
 
   // El admin GLOBAL puede acceder a cualquier empresa valida; el resto, solo a
   // las empresas de su token (memberships).
-  // Solo con el atajo de desarrollo explicito se acepta cualquier companyId.
   if (!req.user.esAdminGlobal && !req.user.companies.includes(companyId)) {
-    if (!config.allowInsecureDevAuth) {
-      return next(forbidden('El usuario no tiene acceso a esta empresa.', { companyId }));
-    }
+    return next(forbidden('El usuario no tiene acceso a esta empresa.', { companyId }));
   }
 
   req.companyId = companyId;

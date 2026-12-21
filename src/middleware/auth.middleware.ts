@@ -15,22 +15,8 @@ function usuarioDelToken(header: string): AuthUser | Error {
 
   let payload: jwt.JwtPayload;
   try {
-    // Solo con el atajo de desarrollo activado de forma explicita
-    // (NODE_ENV=development + ALLOW_INSECURE_DEV_AUTH=1) se aceptan tokens
-    // sin firma valida, para probar con tokens dummy del frontend.
-    if (config.allowInsecureDevAuth) {
-      try {
-        payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
-      } catch {
-        // Atajo de desarrollo: decodifica sin validar firma
-        const decoded = jwt.decode(token);
-        if (!decoded || typeof decoded !== 'object') return unauthorized('Token invalido o no decodificable.');
-        payload = decoded as jwt.JwtPayload;
-      }
-    } else {
-      // Modo normal: validacion estricta de la firma
-      payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
-    }
+    // Siempre con la firma validada, tambien en desarrollo (SOB-06).
+    payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
   } catch {
     return unauthorized('Token JWT invalido o expirado.');
   }
@@ -96,11 +82,6 @@ function crearAuthMiddleware(permitirProvisional: boolean): RequestHandler {
     sesionDeBd(delToken.userId, delToken.sid)
       .then((bd) => {
         if (!bd) {
-          // Atajo de desarrollo: tokens dummy de usuarios que no estan en la BD.
-          if (config.allowInsecureDevAuth) {
-            req.user = delToken;
-            return next();
-          }
           return next(unauthorized('Tu usuario ya no existe. Inicia sesión de nuevo.'));
         }
         if (bd.cerrada) return next(unauthorized('Has cerrado esta sesión. Inicia sesión de nuevo.'));

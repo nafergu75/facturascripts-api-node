@@ -35,8 +35,8 @@ function noLlegaADevLogin(res: request.Response): void {
   expect(res.body?.token ?? res.body?.data?.token).toBeUndefined();
 }
 
-function cargar(entorno: { ALLOW_INSECURE_DEV_AUTH: string; VERCEL?: string }) {
-  process.env.NODE_ENV = 'development';
+function cargar(entorno: { ALLOW_INSECURE_DEV_AUTH: string; VERCEL?: string; NODE_ENV?: string }) {
+  process.env.NODE_ENV = entorno.NODE_ENV ?? 'development';
   // Cadena vacia y no delete: dotenv no pisa una variable ya definida.
   process.env.ALLOW_INSECURE_DEV_AUTH = entorno.ALLOW_INSECURE_DEV_AUTH;
   if (entorno.VERCEL === undefined) delete process.env.VERCEL;
@@ -74,4 +74,24 @@ describe('dev-login: solo con los dos candados y fuera de Vercel (AUT-13)', () =
     expect(res.body.message).toMatch(/demo no encontrado/);
     expect(res.body?.token ?? res.body?.data?.token).toBeUndefined();
   });
+});
+
+// SOB-06: el atajo que aceptaba tokens sin firma valida y cualquier companyId
+// (allowInsecureDevAuth) ya no existe, ni con NODE_ENV=development y
+// ALLOW_INSECURE_DEV_AUTH=1. Ese flag solo abre /auth/dev-login, que emite
+// tokens firmados de un usuario real.
+describe('sin atajo de tokens sin firma (SOB-06)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const jwt = require('jsonwebtoken') as typeof import('jsonwebtoken');
+  const falso = jwt.sign({ sub: 'intruso', companies: ['1'], roles: ['admin'] }, 'otro-secreto-que-no-es-el-de-la-api');
+
+  for (const NODE_ENV of ['development', 'production']) {
+    it(`NODE_ENV=${NODE_ENV} con ALLOW_INSECURE_DEV_AUTH=1: token sin firma valida -> 401, tambien en otra empresa`, async () => {
+      const { app } = cargar({ ALLOW_INSECURE_DEV_AUTH: '1', NODE_ENV });
+      const me = await request(app).get('/auth/me').set('Authorization', `Bearer ${falso}`);
+      expect(me.status).toBe(401);
+      const ajena = await request(app).get('/companies/999/anios').set('Authorization', `Bearer ${falso}`);
+      expect(ajena.status).toBe(401);
+    });
+  }
 });
