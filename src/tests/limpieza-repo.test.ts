@@ -73,4 +73,16 @@ describe('limpieza del repositorio (bloque 5)', () => {
     expect(existsSync(join(raiz, 'scripts', 'list-endpoints.ts'))).toBe(false);
     expect(quienCita('list-endpoints')).toEqual([]);
   });
+
+  describe('informes generados en la raiz: fuera del repo y en .gitignore', () => {
+    const ignorados = () =>
+      readFileSync(join(raiz, '.gitignore'), 'utf8')
+        .split(/\r?\n/)
+        .map((l) => l.trim());
+
+    it('endpoints.json', () => {
+      expect(existsSync(join(raiz, 'endpoints.json'))).toBe(false);
+      expect(ignorados()).toContain('/endpoints.json');
+    });
+  });
 });

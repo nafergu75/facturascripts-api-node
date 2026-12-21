@@ -68,3 +68,6 @@ ifeval sport/
 
 # Informe de cobertura (npm run test:coverage, CAL-16)
 coverage/
+
+# Informes generados en la raiz por scripts de auditoria (bloque 5): no se versionan
+/endpoints.json
