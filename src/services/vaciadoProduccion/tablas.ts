@@ -71,6 +71,11 @@ export const REGLAS: Record<string, { destino: Destino; motivo: string }> = {
     destino: 'PARCIAL',
     motivo: 'Se conservan los administradores globales que confirmes, con su contraseña. El resto de usuarios se borra.',
   },
+  LimiteIntento: {
+    destino: 'VACIAR',
+    motivo:
+      'Contadores de intentos de login y de cambio de contraseña (caducan solos en minutos). Sin datos personales en claro; vaciarla solo reinicia los límites.',
+  },
   RevokedToken: {
     destino: 'PARCIAL',
     motivo:
