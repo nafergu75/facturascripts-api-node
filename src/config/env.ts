@@ -61,6 +61,41 @@ if (env.NODE_ENV === 'production' && env.JWT_SECRET.length < JWT_SECRET_MINIMO) 
   console.error(`AVISO DE SEGURIDAD: JWT_SECRET tiene menos de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
 }
 
+/**
+ * true si la URL de la BD exige TLS con el certificado verificado:
+ * sslaccept=strict (Prisma/MySQL), ssl={...} o sslmode=verify-full / verify-ca.
+ */
+function bdConTlsVerificado(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const q = new URL(url).searchParams;
+    return q.get('sslaccept') === 'strict' || q.has('ssl') || ['verify-full', 'verify-ca'].includes(q.get('sslmode') ?? '');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Avisos de configuracion de produccion (SEG-10). Solo AVISAN: la API arranca
+ * igual, porque un rechazo al arrancar podria dejar produccion caida si la
+ * variable de Vercel no cumple. Nunca llevan el valor (ni la URL ni el host).
+ * Pasarlos a error de arranque es decision del propietario, tras comprobar
+ * los valores en Vercel.
+ */
+export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[] {
+  if ((fuente.NODE_ENV ?? 'production') !== 'production') return [];
+  const avisos: string[] = [];
+  if (!bdConTlsVerificado(fuente.DATABASE_URL)) {
+    avisos.push(
+      'AVISO DE SEGURIDAD: DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (o ssl={...} / sslmode=verify-full).',
+    );
+  }
+  return avisos;
+}
+
+// eslint-disable-next-line no-console
+for (const aviso of avisosEntorno(process.env)) console.error(aviso);
+
 // ---------------- Carmen y tareas programadas ----------------
 //
 // Van fuera de envSchema a proposito: si fallaran ahi, una errata en una opcion
