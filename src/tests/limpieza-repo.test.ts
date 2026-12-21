@@ -68,4 +68,9 @@ describe('limpieza del repositorio (bloque 5)', () => {
     expect(pkg.scripts['script:find-dead-endpoints']).toBeUndefined();
     expect(quienCita('find-dead-endpoints')).toEqual([]);
   });
+
+  it('no hay scripts/list-endpoints.ts y nadie lo cita ni pide ejecutarlo', () => {
+    expect(existsSync(join(raiz, 'scripts', 'list-endpoints.ts'))).toBe(false);
+    expect(quienCita('list-endpoints')).toEqual([]);
+  });
 });
