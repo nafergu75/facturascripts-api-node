@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, HttpError, notFound, unprocessable } from '../utils/http-errors';
+import { parsePageLimit } from '../utils/skipTake';
 import { aCentimos } from '../utils/money';
 import { hoyEspana, vencimientoPorDefecto } from '../utils/fechas';
 import { PGC_BASE } from '../domain/pgc-model';
@@ -2146,8 +2147,8 @@ const texto = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
  * pago) y totales del conjunto filtrado completo (sin anuladas).
  */
 async function listarGastos(companyId: string, filtros: FiltrosGastos = {}): Promise<ListadoGastos> {
-  const page = Math.max(1, Math.floor(Number(filtros.page) || 1));
-  const limit = Math.min(100, Math.max(1, Math.floor(Number(filtros.limit) || 25)));
+  // CAL-13: limit 1..100 (25 por defecto), page >= 1; un valor que no es numero da 400.
+  const { page, limit } = parsePageLimit(filtros, { takePorDefecto: 25, takeMaximo: 100 });
   const q = texto(filtros.q);
   const estado = texto(filtros.estado);
   const pago = texto(filtros.pago);

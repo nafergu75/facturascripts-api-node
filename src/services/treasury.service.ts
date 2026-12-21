@@ -5,6 +5,7 @@ import { importeConMoneda } from '../domain/divisas';
 import { aCentimos } from '../utils/money';
 import { esClaveRepetida } from '../utils/reintento';
 import { isValidIban } from '../utils/validateIban';
+import { TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { registrarAuditoria } from './auditoria.service';
 import { importarMovimientosDesdeCSV } from './bancos.service';
 import { conciliarMovimientoConFactura } from './conciliacionConfirmar.service';
@@ -247,7 +248,17 @@ export async function listarCuentasBancarias(companyId: string) {
   return cuentas.map((c) => ({ ...aCuenta(c), movimientos: c.movimientos.map(aMovimiento) }));
 }
 
-export async function listarMovimientos(companyId: string, accountId: string, estado?: string) {
+/**
+ * Movimientos de una cuenta, los mas recientes primero. Sigue devolviendo un
+ * array (la pantalla de conciliacion lo espera asi), pero con tope (CAL-13):
+ * sin `pagina`, los TOPE_MOVIMIENTOS mas recientes.
+ */
+export async function listarMovimientos(
+  companyId: string,
+  accountId: string,
+  estado?: string,
+  pagina: { skip: number; take: number } = { skip: 0, take: TOPE_MOVIMIENTOS },
+) {
   await cuentaDeEmpresa(companyId, accountId);
   if (estado && estado !== 'pendiente' && estado !== 'conciliado') {
     throw badRequest("El filtro estado debe ser 'pendiente' o 'conciliado'.");
@@ -258,7 +269,9 @@ export async function listarMovimientos(companyId: string, accountId: string, es
       cuentaBancariaId: accountId,
       ...(estado && { conciliado: estado === 'conciliado' }),
     },
-    orderBy: { fecha: 'desc' },
+    orderBy: [{ fecha: 'desc' }, { id: 'desc' }],
+    skip: pagina.skip,
+    take: pagina.take,
   });
   return movimientos.map(aMovimiento);
 }
