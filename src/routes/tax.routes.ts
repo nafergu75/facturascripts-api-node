@@ -10,8 +10,7 @@
 import { generarTxt303, opcionesBorrador303DeQuery } from '../services/impuestosModulo.service';
 import { Router, Request, Response } from 'express';
 import { taxDocumentsService } from '../services/tax-documents.service';
-import { authMiddleware } from '../middleware/auth.middleware';
-import { HttpError } from '../utils/http-errors';
+import { asyncHandler } from '../utils/async-handler';
 import { authorize } from '../middleware/authorize.middleware';
 
 // mergeParams: hereda :companyId del router padre (/companies/:companyId/tax).
@@ -36,32 +35,24 @@ export const taxRoutes = Router({ mergeParams: true });
 taxRoutes.get(
   '/vat/books/issued',
   authorize('impuestos:read', 'contabilidad:read'),
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId } = req.params;
-      const { period } = req.query;
+  asyncHandler(async (req: Request, res: Response) => {
+    const { companyId } = req.params;
+    const { period } = req.query;
 
-      if (!period) {
-        return res.status(400).json({
-          error:
-            'Parameter "period" required (format: Q1-2026, Q2-2026, Q3-2026, Q4-2026)',
-        });
-      }
-
-      const libro = await taxDocumentsService.obtenerLibroIVAEmitidas(
-        companyId,
-        period as string
-      );
-
-      res.json(libro);
-    } catch (err) {
-      const statusCode =
-        err instanceof HttpError ? err.statusCode : 400;
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(statusCode).json({ error: message });
+    if (!period) {
+      return res.status(400).json({
+        error:
+          'Parameter "period" required (format: Q1-2026, Q2-2026, Q3-2026, Q4-2026)',
+      });
     }
-  }
+
+    const libro = await taxDocumentsService.obtenerLibroIVAEmitidas(
+      companyId,
+      period as string
+    );
+
+    res.json(libro);
+  })
 );
 
 /**
@@ -83,32 +74,24 @@ taxRoutes.get(
 taxRoutes.get(
   '/vat/books/received',
   authorize('impuestos:read', 'contabilidad:read'),
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId } = req.params;
-      const { period } = req.query;
+  asyncHandler(async (req: Request, res: Response) => {
+    const { companyId } = req.params;
+    const { period } = req.query;
 
-      if (!period) {
-        return res.status(400).json({
-          error:
-            'Parameter "period" required (format: Q1-2026, Q2-2026, Q3-2026, Q4-2026)',
-        });
-      }
-
-      const libro = await taxDocumentsService.obtenerLibroIVARecibidas(
-        companyId,
-        period as string
-      );
-
-      res.json(libro);
-    } catch (err) {
-      const statusCode =
-        err instanceof HttpError ? err.statusCode : 400;
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(statusCode).json({ error: message });
+    if (!period) {
+      return res.status(400).json({
+        error:
+          'Parameter "period" required (format: Q1-2026, Q2-2026, Q3-2026, Q4-2026)',
+      });
     }
-  }
+
+    const libro = await taxDocumentsService.obtenerLibroIVARecibidas(
+      companyId,
+      period as string
+    );
+
+    res.json(libro);
+  })
 );
 
 /**
@@ -131,31 +114,23 @@ taxRoutes.get(
 taxRoutes.get(
   '/vat/summary',
   authorize('impuestos:read', 'contabilidad:read'),
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId } = req.params;
-      const { period } = req.query;
+  asyncHandler(async (req: Request, res: Response) => {
+    const { companyId } = req.params;
+    const { period } = req.query;
 
-      if (!period) {
-        return res.status(400).json({
-          error: 'Parameter "period" required (format: Q1-2026, etc.)',
-        });
-      }
-
-      const resumen = await taxDocumentsService.obtenerResumen303(
-        companyId,
-        period as string
-      );
-
-      res.json(resumen);
-    } catch (err) {
-      const statusCode =
-        err instanceof HttpError ? err.statusCode : 400;
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(statusCode).json({ error: message });
+    if (!period) {
+      return res.status(400).json({
+        error: 'Parameter "period" required (format: Q1-2026, etc.)',
+      });
     }
-  }
+
+    const resumen = await taxDocumentsService.obtenerResumen303(
+      companyId,
+      period as string
+    );
+
+    res.json(resumen);
+  })
 );
 
 /**
@@ -177,31 +152,23 @@ taxRoutes.get(
 taxRoutes.get(
   '/retentions/summary',
   authorize('impuestos:read', 'contabilidad:read'),
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId } = req.params;
-      const { year } = req.query;
+  asyncHandler(async (req: Request, res: Response) => {
+    const { companyId } = req.params;
+    const { year } = req.query;
 
-      if (!year) {
-        return res.status(400).json({
-          error: 'Parameter "year" required (e.g. 2026)',
-        });
-      }
-
-      const resumen = await taxDocumentsService.obtenerResumen190(
-        companyId,
-        parseInt(year as string)
-      );
-
-      res.json(resumen);
-    } catch (err) {
-      const statusCode =
-        err instanceof HttpError ? err.statusCode : 400;
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(statusCode).json({ error: message });
+    if (!year) {
+      return res.status(400).json({
+        error: 'Parameter "year" required (e.g. 2026)',
+      });
     }
-  }
+
+    const resumen = await taxDocumentsService.obtenerResumen190(
+      companyId,
+      parseInt(year as string)
+    );
+
+    res.json(resumen);
+  })
 );
 
 /**
@@ -223,53 +190,45 @@ taxRoutes.get(
 taxRoutes.get(
   '/export/modelo-303',
   authorize('impuestos:read', 'contabilidad:read'),
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId } = req.params;
-      const { period, format = 'json' } = req.query;
+  asyncHandler(async (req: Request, res: Response) => {
+    const { companyId } = req.params;
+    const { period, format = 'json' } = req.query;
 
-      if (!period) {
-        return res.status(400).json({
-          error:
-            'Parameter "period" required (format: Q1-2026, Q2-2026, etc.)',
-        });
-      }
-
-      if (
-        format &&
-        !['txt', 'json'].includes(String(format))
-      ) {
-        return res.status(400).json({
-          error: 'Parameter "format" must be txt or json',
-        });
-      }
-
-      if (format === 'txt') {
-        // Fichero OFICIAL para la sede de la AEAT (diseno de registro del 303,
-        // ISO-8859-1). Antes se descargaba un resumen legible que la sede rechaza.
-        const m = /^(?:Q([1-4])|M(0[1-9]|1[0-2]))-(\d{4})$/.exec(String(period));
-        if (!m) {
-          return res.status(400).json({ error: 'El periodo tiene que ser un trimestre (Q1-2026...) o un mes (M01-2026...).' });
-        }
-        const { nombre, contenido } = await generarTxt303(
-          companyId,
-          Number(m[3]),
-          m[1] ? `${m[1]}T` : m[2],
-          opcionesBorrador303DeQuery(req.query as Record<string, unknown>),
-        );
-        res.setHeader('Content-Type', 'text/plain; charset=ISO-8859-1');
-        res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
-        return res.status(200).send(Buffer.from(contenido, 'latin1'));
-      }
-
-      const exportado = await taxDocumentsService.exportarModelo303(companyId, period as string, 'json');
-      res.json(exportado);
-    } catch (err) {
-      const statusCode =
-        err instanceof HttpError ? err.statusCode : 400;
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(statusCode).json({ error: message });
+    if (!period) {
+      return res.status(400).json({
+        error:
+          'Parameter "period" required (format: Q1-2026, Q2-2026, etc.)',
+      });
     }
-  }
+
+    if (
+      format &&
+      !['txt', 'json'].includes(String(format))
+    ) {
+      return res.status(400).json({
+        error: 'Parameter "format" must be txt or json',
+      });
+    }
+
+    if (format === 'txt') {
+      // Fichero OFICIAL para la sede de la AEAT (diseno de registro del 303,
+      // ISO-8859-1). Antes se descargaba un resumen legible que la sede rechaza.
+      const m = /^(?:Q([1-4])|M(0[1-9]|1[0-2]))-(\d{4})$/.exec(String(period));
+      if (!m) {
+        return res.status(400).json({ error: 'El periodo tiene que ser un trimestre (Q1-2026...) o un mes (M01-2026...).' });
+      }
+      const { nombre, contenido } = await generarTxt303(
+        companyId,
+        Number(m[3]),
+        m[1] ? `${m[1]}T` : m[2],
+        opcionesBorrador303DeQuery(req.query as Record<string, unknown>),
+      );
+      res.setHeader('Content-Type', 'text/plain; charset=ISO-8859-1');
+      res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
+      return res.status(200).send(Buffer.from(contenido, 'latin1'));
+    }
+
+    const exportado = await taxDocumentsService.exportarModelo303(companyId, period as string, 'json');
+    res.json(exportado);
+  })
 );

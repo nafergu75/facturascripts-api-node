@@ -11,9 +11,8 @@
 
 import { Router, Request, Response } from 'express';
 import { reportsService } from '../services/reports.service';
-import { authMiddleware } from '../middleware/auth.middleware';
 import { authorize } from '../middleware/authorize.middleware';
-import { HttpError } from '../utils/http-errors';
+import { asyncHandler } from '../utils/async-handler';
 import { reportsController } from '../controllers/reports.controller';
 
 // mergeParams: hereda :companyId del router padre (/companies/:companyId/reports).
@@ -79,35 +78,27 @@ reportsRoutes.get(
  */
 reportsRoutes.get(
   '/ledger',
-  authMiddleware,
   authorize('contabilidad:read'),
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId } = req.params;
-      const { accountCode, from, to } = req.query;
+  asyncHandler(async (req: Request, res: Response) => {
+    const { companyId } = req.params;
+    const { accountCode, from, to } = req.query;
 
-      if (!accountCode || !from || !to) {
-        return res.status(400).json({
-          error:
-            'Parameters "accountCode", "from", "to" required',
-        });
-      }
-
-      const mayor = await reportsService.obtenerMayor(
-        companyId,
-        accountCode as string,
-        from as string,
-        to as string
-      );
-
-      res.json(mayor);
-    } catch (err) {
-      const statusCode =
-        err instanceof HttpError ? err.statusCode : 400;
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(statusCode).json({ error: message });
+    if (!accountCode || !from || !to) {
+      return res.status(400).json({
+        error:
+          'Parameters "accountCode", "from", "to" required',
+      });
     }
-  }
+
+    const mayor = await reportsService.obtenerMayor(
+      companyId,
+      accountCode as string,
+      from as string,
+      to as string
+    );
+
+    res.json(mayor);
+  })
 );
 
 /**
@@ -131,31 +122,23 @@ reportsRoutes.get(
 reportsRoutes.get(
   '/analytics/monthly',
   authorize('contabilidad:read'),
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId } = req.params;
-      const { year } = req.query;
+  asyncHandler(async (req: Request, res: Response) => {
+    const { companyId } = req.params;
+    const { year } = req.query;
 
-      if (!year) {
-        return res
-          .status(400)
-          .json({ error: 'Parameter "year" required (e.g. 2026)' });
-      }
-
-      const evolucion = await reportsService.obtenerEvolucionMensual(
-        companyId,
-        parseInt(year as string)
-      );
-
-      res.json(evolucion);
-    } catch (err) {
-      const statusCode =
-        err instanceof HttpError ? err.statusCode : 400;
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(statusCode).json({ error: message });
+    if (!year) {
+      return res
+        .status(400)
+        .json({ error: 'Parameter "year" required (e.g. 2026)' });
     }
-  }
+
+    const evolucion = await reportsService.obtenerEvolucionMensual(
+      companyId,
+      parseInt(year as string)
+    );
+
+    res.json(evolucion);
+  })
 );
 
 /**
@@ -178,32 +161,24 @@ reportsRoutes.get(
 reportsRoutes.get(
   '/analytics/by-customer',
   authorize('ventas:read', 'contabilidad:read'),
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId } = req.params;
-      const { from, to } = req.query;
+  asyncHandler(async (req: Request, res: Response) => {
+    const { companyId } = req.params;
+    const { from, to } = req.query;
 
-      if (!from || !to) {
-        return res
-          .status(400)
-          .json({ error: 'Parameters "from" and "to" required' });
-      }
-
-      const analisis = await reportsService.obtenerAnalisisPorCliente(
-        companyId,
-        from as string,
-        to as string
-      );
-
-      res.json(analisis);
-    } catch (err) {
-      const statusCode =
-        err instanceof HttpError ? err.statusCode : 400;
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(statusCode).json({ error: message });
+    if (!from || !to) {
+      return res
+        .status(400)
+        .json({ error: 'Parameters "from" and "to" required' });
     }
-  }
+
+    const analisis = await reportsService.obtenerAnalisisPorCliente(
+      companyId,
+      from as string,
+      to as string
+    );
+
+    res.json(analisis);
+  })
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
