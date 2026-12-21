@@ -4,8 +4,8 @@
  * ============================================================================
  *
  * Este es el lector OFICIAL del proyecto y el único que debe usarse para nuevas
- * funcionalidades. Lo consume el frontend Chakra en /lector vía
- * `frontend-chakra/src/api/incomeReaderApi.ts`. El lector antiguo
+ * funcionalidades (su primer cliente, el frontend Chakra de `frontend-chakra/`,
+ * se retiro del repositorio en el bloque 5). El lector antiguo
  * (`lectorFacturas.service.ts`, usado por el frontend vanilla en `frontend/`)
  * está marcado como LEGACY y delega su OCR de PDF/imagen en `procesarOCR` de
  * este archivo: la integración con Claude vive aquí, no duplicada allí.

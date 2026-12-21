@@ -16,9 +16,6 @@ curl -s -H "Token: $FS_API_KEY" http://localhost:8000/api/3 | grep -q "error\|cl
 echo "3️⃣  MySQL..."
 mysql -u root fs_api_node -e "SELECT COUNT(*) FROM \`customer\`;" 2>/dev/null && echo "  ✅ MySQL ok (customers found)" || echo "  ❌ MySQL down"
 
-# 4. Chakra dev
-echo "4️⃣  Chakra dev server..."
-curl -s http://localhost:5174/ | grep -q "<!DOCTYPE\|<html" && echo "  ✅ Chakra ok (localhost:5174)" || echo "  ⚠️  Chakra not running (start with: npm run dev:chakra)"
 
 echo ""
 echo "✨ Smoke test completado"

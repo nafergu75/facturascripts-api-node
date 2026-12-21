@@ -23,4 +23,15 @@ describe('limpieza del repositorio (bloque 5)', () => {
     expect(pkg.scripts.start).toBe('node dist/index.js');
     expect(pkg.scripts.build).toBe('tsc -p tsconfig.json');
   });
+
+  it('no hay frontend-chakra/ ni sus scripts ni sus dependencias de desarrollo', () => {
+    expect(existsSync(join(raiz, 'frontend-chakra'))).toBe(false);
+    expect(Object.keys(pkg.scripts).filter((s) => s.endsWith(':chakra'))).toEqual([]);
+    const deps = Object.keys(pkg.devDependencies);
+    const fuera = deps.filter((d) =>
+      /^(@chakra-ui\/|@emotion\/|@vitejs\/|@types\/react)/.test(d) ||
+      ['react', 'react-dom', 'react-router-dom', 'framer-motion', 'recharts', 'vite'].includes(d),
+    );
+    expect(fuera).toEqual([]);
+  });
 });
