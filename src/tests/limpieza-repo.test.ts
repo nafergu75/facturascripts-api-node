@@ -84,6 +84,15 @@ describe('limpieza del repositorio (bloque 5)', () => {
     expect(pkg.engines?.node).toBe('24.x');
   });
 
+  it('la CI usa Node 24 en todos los setup-node', () => {
+    const dir = join(raiz, '.github', 'workflows');
+    const versiones = readdirSync(dir)
+      .filter((f) => /\.ya?ml$/.test(f))
+      .flatMap((f) => [...readFileSync(join(dir, f), 'utf8').matchAll(/node-version:\s*['"]?([\w.]+)/g)].map((m) => m[1]));
+    expect(versiones.length).toBeGreaterThan(0);
+    expect(versiones.every((v) => v === '24')).toBe(true);
+  });
+
   describe('informes generados en la raiz: fuera del repo y en .gitignore', () => {
     const ignorados = () =>
       readFileSync(join(raiz, '.gitignore'), 'utf8')
