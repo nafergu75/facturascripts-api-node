@@ -397,6 +397,74 @@ function agruparOperadores(movs: Movimiento349[]): Operador349[] {
     .sort((a, b) => a.clave.localeCompare(b.clave) || a.nombre.localeCompare(b.nombre, 'es'));
 }
 
+/**
+ * FIS-08: umbral de la presentación mensual del 349 (art. 81 del Reglamento del
+ * IVA). Si las entregas de bienes y prestaciones de servicios intracomunitarias
+ * (claves E, M, H, T y S), sin IVA, superan 50.000 € en el trimestre o en
+ * alguno de los cuatro anteriores, el 349 se presenta cada mes.
+ */
+export const UMBRAL_349_MENSUAL = 50_000;
+const CLAVES_UMBRAL_349: readonly string[] = ['E', 'M', 'H', 'T', 'S'];
+
+/** Los cuatro trimestres anteriores a uno, del más antiguo al más reciente. */
+function trimestresAnteriores(ejercicio: number, trimestre: number): Array<{ ejercicio: number; periodo: string }> {
+  const out: Array<{ ejercicio: number; periodo: string }> = [];
+  for (let i = 4; i >= 1; i--) {
+    const n = ejercicio * 4 + (trimestre - 1) - i;
+    out.push({ ejercicio: Math.floor(n / 4), periodo: `${(n % 4) + 1}T` });
+  }
+  return out;
+}
+
+/** Suma en céntimos de las claves que cuentan para el umbral (sin las rectificaciones de otros periodos). */
+const centimosUmbral = (movs: Movimiento349[]) =>
+  agruparOperadores(movs)
+    .filter((o) => CLAVES_UMBRAL_349.includes(o.clave))
+    .reduce((s, o) => s + cent(o.base), 0);
+
+/** Primer día con ventas emitidas en la app (por emisión o por fecha de operación). */
+async function primeraVenta(companyId: string): Promise<string | null> {
+  const where = { companyId, estadoDocumento: 'FINAL', estado: { not: 'DRAFT' } };
+  const [porEmision, porOperacion] = await Promise.all([
+    prisma.incomeInvoice.findFirst({ where, orderBy: { fechaEmision: 'asc' }, select: { fechaEmision: true } }),
+    prisma.incomeInvoice.findFirst({ where: { ...where, fechaOperacion: { not: null } }, orderBy: { fechaOperacion: 'asc' }, select: { fechaOperacion: true } }),
+  ]);
+  const fechas = [porEmision?.fechaEmision, porOperacion?.fechaOperacion].filter((f): f is string => !!f);
+  return fechas.length ? fechas.sort()[0] : null;
+}
+
+/**
+ * Aviso del umbral de 50.000 € para un 349 trimestral (solo aviso: no cambia
+ * el borrador). Con los movimientos del propio trimestre ya calculados, mira
+ * los cuatro anteriores con las facturas de la app; si de alguno no hay
+ * ventas en la app, lo dice. null si no hay nada que avisar.
+ */
+export async function avisoUmbral349(companyId: string, p: PeriodoFiscal, movimientos: Movimiento349[]): Promise<string | null> {
+  if (p.tipo !== 'trimestral') return null;
+  const anteriores = trimestresAnteriores(p.ejercicio, Number(p.periodo[0]));
+  const sumas = [
+    ...(await Promise.all(anteriores.map(async (t) => ({ ...t, c: centimosUmbral(await movimientos349(companyId, periodoFiscal(t.ejercicio, t.periodo))) })))),
+    { ejercicio: p.ejercicio, periodo: p.periodo, c: centimosUmbral(movimientos) },
+  ];
+  const superados = sumas.filter((t) => t.c > UMBRAL_349_MENSUAL * 100);
+  const nombre = (t: { ejercicio: number; periodo: string }) => `${t.periodo} de ${t.ejercicio}`;
+  if (superados.length) {
+    const lista = superados.map((t) => `${importeTexto(t.c / 100)} en el ${nombre(t)}`).join(', ');
+    return (
+      `Las entregas de bienes y servicios a otros países de la UE (claves E, M, H, T y S) superan los 50.000 € en un trimestre (${lista}). ` +
+      'Cuando pasa eso en el trimestre o en alguno de los cuatro anteriores, el 349 se presenta cada mes, no cada trimestre (art. 81 del Reglamento del IVA). ' +
+      'Revisa con tu asesor desde qué mes te toca la presentación mensual.'
+    );
+  }
+  const primera = await primeraVenta(companyId);
+  const faltan = anteriores.filter((t) => !primera || periodoFiscal(t.ejercicio, t.periodo).fechaFin < primera);
+  if (!faltan.length) return null;
+  return (
+    `La app no tiene ventas del ${faltan.map(nombre).join(', del ')}, así que no ha podido comprobar en esos trimestres el umbral de 50.000 € de entregas y servicios a otros países de la UE (claves E, M, H, T y S). ` +
+    'Si en alguno de ellos los superaste, el 349 se presenta cada mes, no cada trimestre: compruébalo con las facturas que llevabas fuera de la app.'
+  );
+}
+
 /** Base declarada de un operador y clave en el 349 guardado de un periodo (formato nuevo o el anterior). */
 function baseEnDeclaracion(datos: unknown, clave: string): number | null {
   const d = datos as { entrada?: { operadores?: Operador349[] }; operaciones?: Array<{ cifnif: string; clave: string; base: number }> } | null;
@@ -432,6 +500,8 @@ export async function calcularBorrador349(companyId: string, ejercicio: number, 
   if (conCambio) avisos.push(`Cambio de periodicidad: la declaración de ${p.periodo} recoge también las operaciones del mes anterior.`);
   for (const m of movimientos) if (m.aviso && !avisos.includes(m.aviso)) avisos.push(m.aviso);
   if (movimientos.some((m) => m.recuperadaIso2)) avisos.push(AVISO_349_RECUPERADAS_ISO2);
+  const umbral = await avisoUmbral349(companyId, delPeriodo, movimientos);
+  if (umbral) avisos.push(umbral);
 
   // Rectificaciones: por operador, clave y periodo corregido.
   const grupos = new Map<string, { m: Movimiento349; c: number; ejercicio: number; periodo: string; fuera: boolean }>();
