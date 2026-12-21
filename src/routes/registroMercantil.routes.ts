@@ -1,16 +1,17 @@
-import { RequestParamHandler, Router } from 'express';
+import { RequestHandler, RequestParamHandler, Router } from 'express';
 import multer from 'multer';
 import { fiscalYearsController } from '../controllers/fiscalYears.controller';
 import { booksController } from '../controllers/books.controller';
 import { legalizationPackagesController } from '../controllers/legalizationPackages.controller';
 import { annualAccountsController } from '../controllers/annualAccounts.controller';
 import { authorize } from '../middleware/authorize.middleware';
-import { notFound } from '../utils/http-errors';
+import { conflict, notFound } from '../utils/http-errors';
 import { assertAccesoEmpresa } from '../services/registroMercantil.helpers';
 import { fiscalYearsService } from '../services/fiscalYears.service';
 import { booksService } from '../services/booksService';
 import { legalizationService } from '../services/legalizationService';
 import { annualAccountsService } from '../services/annualAccountsService';
+import { esEmpresaEspanola } from '../services/perfilEmpresa.service';
 
 /**
  * Rutas de NIVEL SUPERIOR del Registro Mercantil (no llevan companyId en la URL;
@@ -41,6 +42,15 @@ router.param('bookId', empresaDelRecurso((id) => booksService.obtener(id)));
 router.param('packageId', empresaDelRecurso((id) => legalizationService.obtener(id)));
 router.param('id', empresaDelRecurso((id) => annualAccountsService.obtener(id)));
 
+// Las escrituras (libros, expedientes, cuentas anuales) solo para sociedades
+// espanolas (ARI-09). Las lecturas no: la misma pantalla muestra los datos de la
+// sociedad y el logo de cualquier empresa. Va tras authorize, con req.companyId.
+const soloSociedadEspanola: RequestHandler = (req, _res, next) => {
+  esEmpresaEspanola(req.companyId as string)
+    .then((es) => next(es ? undefined : conflict('El Registro Mercantil solo aplica a sociedades españolas.')))
+    .catch(next);
+};
+
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
 // --- Ejercicios contables ---
@@ -49,25 +59,25 @@ router.post('/fiscal-years/:fyId/close', authorize('contabilidad:write'), fiscal
 router.get('/fiscal-years/:fyId/deadlines', authorize('contabilidad:read'), fiscalYearsController.deadlines);
 
 // --- Libros contables y societarios ---
-router.post('/fiscal-years/:fyId/books/generate', authorize('contabilidad:write'), booksController.generar);
+router.post('/fiscal-years/:fyId/books/generate', authorize('contabilidad:write'), soloSociedadEspanola, booksController.generar);
 router.get('/fiscal-years/:fyId/books', authorize('contabilidad:read'), booksController.listar);
 router.get('/books/:bookId/download', authorize('contabilidad:read'), booksController.descargar);
 
 // --- Expediente de legalización ---
 router.get('/fiscal-years/:fyId/legalization-packages', authorize('contabilidad:read'), legalizationPackagesController.listar);
-router.post('/fiscal-years/:fyId/legalization-package', authorize('contabilidad:write'), legalizationPackagesController.crear);
+router.post('/fiscal-years/:fyId/legalization-package', authorize('contabilidad:write'), soloSociedadEspanola, legalizationPackagesController.crear);
 router.get('/legalization-packages/:packageId/download', authorize('contabilidad:read'), legalizationPackagesController.descargar);
-router.patch('/legalization-packages/:packageId', authorize('contabilidad:write'), legalizationPackagesController.actualizar);
-router.post('/legalization-packages/:packageId/diligence', authorize('contabilidad:write'), upload.single('archivo'), legalizationPackagesController.diligencia);
+router.patch('/legalization-packages/:packageId', authorize('contabilidad:write'), soloSociedadEspanola, legalizationPackagesController.actualizar);
+router.post('/legalization-packages/:packageId/diligence', authorize('contabilidad:write'), soloSociedadEspanola, upload.single('archivo'), legalizationPackagesController.diligencia);
 
 // --- Depósito de cuentas anuales ---
-router.post('/fiscal-years/:fyId/annual-accounts/generate', authorize('contabilidad:write'), annualAccountsController.generar);
+router.post('/fiscal-years/:fyId/annual-accounts/generate', authorize('contabilidad:write'), soloSociedadEspanola, annualAccountsController.generar);
 router.get('/fiscal-years/:fyId/annual-accounts', authorize('contabilidad:read'), annualAccountsController.listar);
 router.get('/fiscal-years/:fyId/memoria', authorize('contabilidad:read'), annualAccountsController.memoria);
 router.put('/fiscal-years/:fyId/memoria', authorize('contabilidad:write'), annualAccountsController.guardarMemoria);
 router.get('/annual-accounts/:id/download', authorize('contabilidad:read'), annualAccountsController.descargar);
 router.get('/annual-accounts/:id/xbrl', authorize('contabilidad:read'), annualAccountsController.descargarXbrl);
-router.post('/annual-accounts/:id/filing', authorize('contabilidad:write'), annualAccountsController.filing);
-router.post('/annual-accounts/:id/resolution', authorize('contabilidad:write'), annualAccountsController.resolution);
+router.post('/annual-accounts/:id/filing', authorize('contabilidad:write'), soloSociedadEspanola, annualAccountsController.filing);
+router.post('/annual-accounts/:id/resolution', authorize('contabilidad:write'), soloSociedadEspanola, annualAccountsController.resolution);
 
 export default router;
