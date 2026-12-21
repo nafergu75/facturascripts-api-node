@@ -1,6 +1,6 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
-import { forbidden, notFound, notImplemented } from '../utils/http-errors';
+import { forbidden, notFound } from '../utils/http-errors';
 import { listarEmpresasUsuario, obtenerEmpresa } from '../services/companies.service';
 
 export const companiesController = {
@@ -31,22 +31,14 @@ export const companiesController = {
     sendOk(res, empresas || []);
   }),
   // GET /companies/:id -> datos de una empresa a la que el usuario tiene acceso
+  // (el admin global, a cualquiera, como en companyScope)
   getById: asyncHandler(async (req, res) => {
-    if (!(req.user!.companies ?? []).includes(req.params.id)) {
+    if (!req.user!.esAdminGlobal && !(req.user!.companies ?? []).includes(req.params.id)) {
       throw forbidden('No tienes acceso a esta empresa.');
     }
     const empresa = await obtenerEmpresa(req.params.id);
     if (!empresa) throw notFound('Empresa no encontrada.');
     sendOk(res, empresa);
   }),
-  // Alta/baja/edicion de empresas: aprovisionamiento (TODO, fuera de alcance actual)
-  create: asyncHandler(async () => {
-    throw notImplemented('Alta de empresas: pendiente (aprovisionamiento de instancia FS + cifrado de API Key).');
-  }),
-  update: asyncHandler(async () => {
-    throw notImplemented('Edicion de empresas: pendiente.');
-  }),
-  remove: asyncHandler(async () => {
-    throw notImplemented('Baja de empresas: pendiente.');
-  }),
+  // Alta, edicion y baja de empresas: van por /admin/empresas.
 };

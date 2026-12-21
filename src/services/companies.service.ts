@@ -21,11 +21,11 @@ export async function listarEmpresasUsuario(userId: string): Promise<EmpresaUsua
   }));
 }
 
-/** Datos publicos de una empresa (sin exponer la API Key cifrada). */
-export async function obtenerEmpresa(companyId: string): Promise<{ id: string; name: string; fsBaseUrl: string; isActive: boolean } | null> {
+/** Datos publicos de una empresa (sin la API Key cifrada ni la URL heredada de FacturaScripts). */
+export async function obtenerEmpresa(companyId: string): Promise<{ id: string; name: string; isActive: boolean } | null> {
   const c = await prisma.company.findUnique({
     where: { id: companyId },
-    select: { id: true, name: true, fsBaseUrl: true, isActive: true },
+    select: { id: true, name: true, isActive: true },
   });
   return c;
 }
