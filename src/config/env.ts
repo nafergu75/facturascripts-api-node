@@ -63,7 +63,7 @@ const SECRETOS_CONOCIDOS = new Set([
  */
 export function problemaJwtSecret(secreto: string | undefined): 'corto' | 'ejemplo' | null {
   const s = secreto ?? '';
-  if (s.length < JWT_SECRET_MINIMO) return 'corto';
+  if (s.trim().length < JWT_SECRET_MINIMO) return 'corto';
   if (SECRETOS_CONOCIDOS.has(s.trim()) || TEXTO_DE_EJEMPLO.test(s)) return 'ejemplo';
   return null;
 }
@@ -78,12 +78,11 @@ if (!parsed.success) {
 
 const env = parsed.data;
 
-// AUT-12: en desarrollo y en test, un JWT_SECRET corto o de ejemplo impide
-// arrancar. En produccion NO (tumbaria la API si el secreto de Vercel no
-// cumpliera, y alli es "sensitive" y no se puede leer): avisosEntorno() lo
-// avisa en el log, sin el valor ni su longitud, y se cambia en el panel de Vercel.
+// AUT-12: un JWT_SECRET corto o de ejemplo impide arrancar en todos los
+// entornos, produccion incluida (el propietario confirmo el 21-12-2026 que el
+// secreto de Vercel cumple). El error cita el motivo, nunca el valor.
 const problemaJwt = problemaJwtSecret(env.JWT_SECRET);
-if (problemaJwt && env.NODE_ENV !== 'production') {
+if (problemaJwt) {
   const motivo = problemaJwt === 'corto' ? `no cumple el minimo de ${JWT_SECRET_MINIMO} caracteres` : 'es un texto de ejemplo';
   logger.error(`JWT_SECRET ${motivo}. Genera uno nuevo (openssl rand -hex 32).`);
   throw new Error(`Configuracion de entorno invalida: JWT_SECRET ${motivo}. Revisa tu archivo .env (ver .env.example).`);
@@ -119,13 +118,7 @@ export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[]
       'AVISO DE SEGURIDAD: DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (Prisma ignora ssl= y sslmode=).',
     );
   }
-  // AUT-12 / CFG-13: secreto corto o texto de ejemplo. Nunca el valor ni su longitud.
-  const jwt = problemaJwtSecret(fuente.JWT_SECRET);
-  if (jwt === 'corto') {
-    avisos.push(`AVISO DE SEGURIDAD: JWT_SECRET no cumple el minimo de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
-  } else if (jwt === 'ejemplo') {
-    avisos.push('AVISO DE SEGURIDAD: JWT_SECRET parece el texto de ejemplo de .env.example. Genera uno nuevo (openssl rand -hex 32) y cambialo.');
-  }
+  // JWT_SECRET corto o de ejemplo ya no se avisa: impide arrancar (AUT-12).
   if (!fuente.CORS_ORIGIN?.trim()) {
     avisos.push('AVISO DE CONFIGURACION: falta CORS_ORIGIN. La API solo admite los origenes de localhost: pon los dominios del frontend.');
   }

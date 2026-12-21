@@ -90,22 +90,25 @@ describe('AUT-12: arranque segun el entorno', () => {
     expect(log.some((l) => /JWT_SECRET/.test(l))).toBe(false);
   });
 
-  it('en produccion un JWT_SECRET corto NO impide arrancar: avisa sin el valor ni su longitud', () => {
+  it('en produccion un JWT_SECRET corto impide arrancar, sin el valor ni su longitud', () => {
     const corto = 'q7Lw2';
     const { error, log } = arrancar('production', corto);
-    expect(error).toBeUndefined();
-    const avisos = log.filter((l) => /JWT_SECRET/.test(l));
-    expect(avisos).toHaveLength(1);
-    expect(avisos[0]).toMatch(/no cumple el minimo de 32/);
-    expect(avisos[0]).not.toContain(corto);
-    expect(avisos[0]).not.toMatch(new RegExp(`\\b${corto.length}\\b`));
+    expect(error).toBeDefined();
+    expect(String(error)).toMatch(/no cumple el minimo de 32/);
+    for (const t of [String(error), ...log]) {
+      expect(t).not.toContain(corto);
+      expect(t).not.toMatch(new RegExp(`\\b${corto.length}\\b`));
+    }
   });
 
-  it('en produccion el texto de ejemplo NO impide arrancar: avisa sin el valor', () => {
+  it('en produccion el texto de ejemplo impide arrancar, sin el valor', () => {
     const { error, log } = arrancar('production', EJEMPLO);
-    expect(error).toBeUndefined();
-    const avisos = log.filter((l) => /JWT_SECRET/.test(l));
-    expect(avisos).toHaveLength(1);
-    expect(avisos[0]).not.toContain(EJEMPLO);
+    expect(error).toBeDefined();
+    for (const t of [String(error), ...log]) expect(t).not.toContain(EJEMPLO);
+  });
+
+  it('32 espacios no cuentan como secreto valido', () => {
+    const { error } = arrancar('test', ' '.repeat(40));
+    expect(error).toBeDefined();
   });
 });

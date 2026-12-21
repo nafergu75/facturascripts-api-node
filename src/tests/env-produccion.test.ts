@@ -64,14 +64,14 @@ describe('SEG-10: la BD de produccion sin TLS verificado se avisa', () => {
     expect(avisosEntorno({ NODE_ENV: 'development', DATABASE_URL: URL_SIN_TLS })).toEqual([]);
   });
 
-  it('al arrancar en produccion con BD sin TLS y JWT_SECRET corto: avisa en el log y arranca', () => {
+  it('al arrancar en produccion con BD sin TLS: avisa en el log y arranca', () => {
     const errores: string[] = [];
     jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
       errores.push(args.map(String).join(' '));
     });
     process.env.NODE_ENV = 'production';
     process.env.DATABASE_URL = URL_SIN_TLS;
-    process.env.JWT_SECRET = 'a';
+    process.env.JWT_SECRET = 'f'.repeat(64);
     process.env.ENCRYPTION_KEY = 'ab'.repeat(32);
     let config: typeof import('../config/env').config | undefined;
     jest.isolateModules(() => {
@@ -80,7 +80,6 @@ describe('SEG-10: la BD de produccion sin TLS verificado se avisa', () => {
     });
     expect(config?.isProd).toBe(true);
     expect(errores.some((e) => /DATABASE_URL/.test(e) && /sslaccept=strict/.test(e))).toBe(true);
-    expect(errores.some((e) => /JWT_SECRET/.test(e))).toBe(true);
     for (const e of errores) {
       expect(e).not.toContain('contrasenaMuySecreta');
       expect(e).not.toContain('bd.ejemplo.internal');
@@ -101,11 +100,9 @@ describe('CFG-13: variables debiles o ausentes en produccion se avisan, sin tumb
     expect(avisosEntorno(prod(completa))).toEqual([]);
   });
 
-  it('JWT_SECRET con el texto de ejemplo de .env.example: avisa sin escribir el valor', () => {
-    const ejemplo = 'cambia-este-secreto-por-uno-largo-y-aleatorio';
-    const avisos = avisosEntorno(prod({ ...completa, JWT_SECRET: ejemplo }));
-    expect(avisos.filter((a) => /JWT_SECRET/.test(a))).toHaveLength(1);
-    for (const a of avisos) expect(a).not.toContain(ejemplo);
+  it('JWT_SECRET ya no se avisa aqui: un secreto debil impide arrancar (AUT-12)', () => {
+    const avisos = avisosEntorno(prod({ ...completa, JWT_SECRET: 'a' }));
+    expect(avisos.filter((a) => /JWT_SECRET/.test(a))).toHaveLength(0);
   });
 
   it('sin CORS_ORIGIN avisa (la API caeria en los origenes de localhost)', () => {

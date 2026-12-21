@@ -44,7 +44,7 @@ export NODE_ENV=production
 export PRISMA_HIDE_UPDATE_MESSAGE=1
 # El script no firma sesiones ni cifra nada, pero la configuracion de la app
 # exige estas dos variables para arrancar: valores de relleno solo para este proceso.
-export JWT_SECRET="${JWT_SECRET:-solo-para-migrar-subcuentas}"
+export JWT_SECRET="${JWT_SECRET:-$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")}"
 export ENCRYPTION_KEY="${ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}"
 
 echo "SIMULACION (no escribe nada):"
