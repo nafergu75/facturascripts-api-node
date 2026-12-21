@@ -65,6 +65,14 @@ const posiciones390 = (desde: number): Posiciones390 => {
   return p;
 };
 
+/**
+ * Texto que impide el fichero porque la app no aplica la prorrata: el 390 lo
+ * da siempre que hay exentas sin derecho a deducción, y el 303 (FIS-12) cuando
+ * además la prorrata baja del 100 %. Mismo literal en los dos.
+ */
+export const AVISO_PRORRATA_NO_APLICADA =
+  'Hay operaciones exentas sin derecho a deducción, así que habría que aplicar la prorrata. La app no la aplica (ni en los 303 ni en el 390): el IVA deducible de la página 3 va al 100 % y no casaría con la prorrata de la página 7. Revisa con tu asesor si esas operaciones cuentan para la prorrata y, si es así, presenta el 390 desde el formulario de la sede.';
+
 export const TITULOS_390: Record<string, string> = {
   '01000': 'Página 1. Sujeto pasivo, devengo, datos estadísticos y representantes',
   '02000': 'Página 2. IVA devengado (régimen general)',
@@ -458,9 +466,7 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
       // La página 3 deduce el IVA al 100 %, como los 303 (la app no aplica la
       // prorrata en los 303 ni en los asientos): con prorrata no casaría con la
       // página 7, así que no se da el fichero.
-      errores.push(
-        'Hay operaciones exentas sin derecho a deducción, así que habría que aplicar la prorrata. La app no la aplica (ni en los 303 ni en el 390): el IVA deducible de la página 3 va al 100 % y no casaría con la prorrata de la página 7. Revisa con tu asesor si esas operaciones cuentan para la prorrata y, si es así, presenta el 390 desde el formulario de la sede.',
-      );
+      errores.push(AVISO_PRORRATA_NO_APLICADA);
     }
     paginas.push(['07000', p7]);
   }

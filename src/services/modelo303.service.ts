@@ -19,6 +19,7 @@ import {
 } from '../domain/aeat/modelo303-2026';
 import { cabeceraAux, cierreAux, programaAeat, type ProgramaAeat } from '../aeat/common/cabeceraAux';
 import { errorNifDeclarante, ibanAeat, nifAeat, textoAeat } from '../aeat/common/normalizacion';
+import { AVISO_PRORRATA_NO_APLICADA } from '../aeat/oficial/modelo390';
 import { badRequest } from '../utils/http-errors';
 
 /**
@@ -251,6 +252,25 @@ export function aplicarRectificativa303(
 const resultadoParaTipo = (c: Readonly<Record<string, number>> | undefined) => ((Math.round((c?.['71'] ?? 0) * 100) + Math.round((c?.['111'] ?? 0) * 100)) / 100);
 
 /**
+ * Prorrata del periodo (FIS-12), en % entero: operaciones con derecho a
+ * deducción sobre el total, como el 390 [118] ([108] - [105] sobre [108],
+ * redondeado al entero superior). 100 si no hay exentas sin derecho a deducción.
+ */
+export function prorrataDelPeriodo303(datos: DatosModelo303): number {
+  const cent = (n: number | undefined) => Math.round((n ?? 0) * 100);
+  const sinDerecho = cent(datos.exentasSinDeduccion);
+  if (sinDerecho === 0) return 100;
+  const total =
+    cent(datos.totalBaseDevengada) +
+    cent(datos.entregasIntracomunitarias) +
+    cent(datos.exportaciones) +
+    sinDerecho +
+    cent(datos.noSujetasLocalizacion) +
+    cent(datos.inversionSujetoPasivo);
+  return total > 0 ? Math.min(100, Math.ceil(((total - sinDerecho) * 100) / total)) : 0;
+}
+
+/**
  * Monta el borrador: casillas, tipo de declaración (el pedido, si vale para el
  * resultado; si no, 400), indicadores y lo que falta para poder generar el
  * fichero (que la pantalla enseña sin bloquear el cálculo).
@@ -310,6 +330,11 @@ export function montarBorrador303(
       `No se puede generar el fichero del 303: hay ventas al ${sinFila.map((d) => `${d.tipo} %`).join(', ')}, que no tiene fila en el régimen general. Revisa esas facturas.`,
     );
   }
+  // FIS-12: la app deduce el IVA soportado al 100 % (no aplica la prorrata).
+  // Con ventas exentas sin derecho a deducción (E1/E6) se calcula la prorrata
+  // con el volumen del periodo, como el 390 [118] (entero superior): si baja
+  // del 100 %, el 303 no da fichero y dice lo mismo que el 390.
+  if (prorrataDelPeriodo303(datos) < 100) errores.push(AVISO_PRORRATA_NO_APLICADA);
   // Nota 3 de la página DID: en una rectificativa con importe en [111] la
   // cuenta bancaria va siempre (la AEAT devuelve ahí lo ingresado de más con
   // la anterior), aunque el tipo no sea de devolución. La excepción es marcar el
