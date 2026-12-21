@@ -2,28 +2,21 @@ import { PrismaClient } from '@prisma/client';
 import { hashPassword } from '../src/utils/password';
 import { encrypt } from '../src/utils/crypto';
 import { asegurarPlanContableEmpresa } from '../src/services/chart-of-accounts.service';
+import { actualizacionDemo, contrasenaDemo } from '../src/utils/seed-demo';
 
 const prisma = new PrismaClient();
 
 /**
  * Datos semilla de desarrollo:
  *  - Empresa "1" -> apunta al FacturaScripts local (su API Key se guarda CIFRADA).
- *  - Usuario demo@empresa.com. Contrasena: SEED_DEMO_PASSWORD; en local, si no
- *    se define, 'demo1234'. En produccion es obligatoria: 'demo1234' aparece en
- *    la documentacion y daria acceso de admin a la contabilidad.
+ *  - Usuario demo@empresa.com. Contrasena: SEED_DEMO_PASSWORD; solo contra una
+ *    base LOCAL (host de DATABASE_URL), fuera de produccion y de Vercel, si no
+ *    se define, 'demo1234'. En cualquier otro caso es obligatoria: 'demo1234'
+ *    aparece en la documentacion y daria acceso de admin (AUT-08).
+ *  - Si el usuario ya existe no se le toca la contrasena ni se reactiva, salvo
+ *    con SEED_RESET_DEMO=1 (src/utils/seed-demo.ts).
  *  - Membresia admin del usuario sobre la empresa "1".
  */
-function contrasenaDemo(): string {
-  const definida = process.env.SEED_DEMO_PASSWORD;
-  if (definida) {
-    if (definida.length < 12) throw new Error('SEED_DEMO_PASSWORD debe tener al menos 12 caracteres.');
-    return definida;
-  }
-  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
-    throw new Error('En produccion define SEED_DEMO_PASSWORD: la contrasena por defecto es publica.');
-  }
-  return 'demo1234';
-}
 
 async function main(): Promise<void> {
   const password = contrasenaDemo();
@@ -38,8 +31,9 @@ async function main(): Promise<void> {
 
   const user = await prisma.user.upsert({
     where: { email: 'demo@empresa.com' },
-    // update tambien fija la contrasena: re-ejecutar el seed la cambia.
-    update: { isActive: true, passwordHash: hashPassword(password) },
+    // Re-ejecutar el seed no pisa la contrasena ni reactiva la cuenta (AUT-08),
+    // salvo SEED_RESET_DEMO=1.
+    update: actualizacionDemo(process.env, hashPassword(password)),
     create: { email: 'demo@empresa.com', passwordHash: hashPassword(password), isActive: true },
   });
 

@@ -34,7 +34,8 @@ read -rsp "Repitela: " P2; echo
 
 export SEED_DEMO_PASSWORD="$P1"
 unset P1 P2
-NODE_ENV=production npx --yes tsx prisma/seed.ts
+# SEED_RESET_DEMO=1: sin el, el seed ya no cambia la contrasena de un demo que exista (AUT-08).
+SEED_RESET_DEMO=1 NODE_ENV=production npx --yes tsx prisma/seed.ts
 unset SEED_DEMO_PASSWORD
 
 echo "LISTO: entra en https://conta-api-alpha.vercel.app con demo@empresa.com y la contrasena nueva."
