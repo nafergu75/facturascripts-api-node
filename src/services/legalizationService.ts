@@ -77,7 +77,7 @@ export const legalizationService = {
     if (!puedeTransicionarPaquete(p.status as EstadoPaquete, nuevoEstado)) {
       throw badRequest(`Transición de estado no válida: ${p.status} -> ${nuevoEstado}.`);
     }
-    return prisma.legalizationPackage.update({
+    const actualizado = await prisma.legalizationPackage.update({
       where: { id: packageId },
       data: {
         status: nuevoEstado,
@@ -87,6 +87,15 @@ export const legalizationService = {
         csv: datos.csvJustificante,
       },
     });
+    // Los libros del expediente siguen su estado (ARI-04). Sin guardar sus ids en
+    // el paquete, se toman los del ejercicio en el paso anterior.
+    if (nuevoEstado === 'FILED') {
+      await prisma.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'PACKAGE_READY' }, data: { status: 'FILED' } });
+    } else if (nuevoEstado === 'REJECTED') {
+      // Rechazado: vuelven a «Generado» para corregirlos y preparar otro expediente.
+      await prisma.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'FILED' }, data: { status: 'GENERATED' } });
+    }
+    return actualizado;
   },
 
   /** Sube el PDF de la diligencia emitida por el Registro y marca el expediente ACCEPTED. */
@@ -96,9 +105,11 @@ export const legalizationService = {
       throw badRequest(`No se puede aceptar el expediente desde el estado ${p.status} (debe estar FILED).`);
     }
     const diligencePath = await guardarArtefacto(p.companyId, p.fiscalYearId, `diligencia-${packageId}.pdf`, pdf);
-    return prisma.legalizationPackage.update({
+    const actualizado = await prisma.legalizationPackage.update({
       where: { id: packageId },
       data: { diligencePath, status: 'ACCEPTED' },
     });
+    await prisma.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'FILED' }, data: { status: 'ACCEPTED' } });
+    return actualizado;
   },
 };

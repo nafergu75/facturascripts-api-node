@@ -1,5 +1,5 @@
 import { prisma } from '../config/database';
-import { badRequest } from '../utils/http-errors';
+import { badRequest, conflict } from '../utils/http-errors';
 import { generarPdfA, type FilaPdf } from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
 import { guardarArtefacto } from './registroMercantil.helpers';
@@ -199,6 +199,20 @@ export const booksService = {
     const invalidos = tipos.filter((t) => !TIPOS_LIBRO.includes(t));
     if (invalidos.length) throw badRequest(`Tipos de libro no válidos: ${invalidos.join(', ')}.`);
 
+    // Con un expediente presentado o legalizado, sus libros son los que constan en
+    // el Registro: regenerarlos cambiaria el PDF y su huella (ARI-04).
+    const presentado = await prisma.legalizationPackage.findFirst({
+      where: { fiscalYearId: fyId, status: { in: ['FILED', 'ACCEPTED'] } },
+      select: { id: true, status: true },
+    });
+    if (presentado) {
+      throw conflict(
+        presentado.status === 'ACCEPTED'
+          ? 'Los libros de este ejercicio ya están legalizados: no se pueden regenerar.'
+          : 'Los libros de este ejercicio ya se han presentado a legalizar: no se pueden regenerar.',
+      );
+    }
+
     // La identificacion de la sociedad se pide una vez (puede llamar a FacturaScripts).
     let ident: IdentificacionSociedad | undefined;
     if (tipos.some((t) => LIBROS_CON_DATOS.includes(t))) {
@@ -229,7 +243,8 @@ export const booksService = {
       }
       const pdf = await generarPdfA(TITULO_LIBRO[type], contenido);
       const hash = sha256(pdf);
-      const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}.pdf`, pdf);
+      // Nombre nuevo en cada generacion: no se reescribe el PDF anterior.
+      const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}-${Date.now()}.pdf`, pdf);
 
       const existente = await prisma.legalBook.findFirst({ where: { fiscalYearId: fyId, type } });
       const libro = existente
