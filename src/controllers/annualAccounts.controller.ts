@@ -5,6 +5,7 @@ import { fiscalYearsService } from '../services/fiscalYears.service';
 import { assertAccesoEmpresa, leerArtefacto } from '../services/registroMercantil.helpers';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { ModeloCuentas } from '../domain/registroMercantil.model';
+import { comprobarFechaPresentacion, esquemaPresentacionCuentas, leerPresentacion } from '../domain/presentacionRegistro';
 
 export const annualAccountsController = {
   // POST /fiscal-years/:fyId/annual-accounts/generate  body: { modelo?: 'NORMAL'|'ABREVIADO'|'PYME' }
@@ -66,7 +67,9 @@ export const annualAccountsController = {
   filing: asyncHandler(async (req, res) => {
     const c = await annualAccountsService.obtener(req.params.id);
     assertAccesoEmpresa(req.user, c.companyId);
-    const actualizado = await annualAccountsService.registrarPresentacion(c.id, req.body ?? {});
+    const datos = leerPresentacion(esquemaPresentacionCuentas, req.body);
+    comprobarFechaPresentacion(datos.filedAt, await fiscalYearsService.obtener(c.fiscalYearId));
+    const actualizado = await annualAccountsService.registrarPresentacion(c.id, datos);
     await registrarAuditoria({ userId: req.user!.userId, companyId: c.companyId, action: 'FILE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: c.id });
     sendOk(res, actualizado);
   }),

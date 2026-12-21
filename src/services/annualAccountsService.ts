@@ -191,6 +191,18 @@ export const annualAccountsService = {
     if (!puedeTransicionarCuentas(c.status as EstadoCuentas, 'FILED')) {
       throw badRequest(`No se puede presentar desde el estado ${c.status} (debe estar READY o tras DEFECTOS).`);
     }
+    // Solo la ultima version y con el ejercicio cerrado (ARI-07). Cerrado como al
+    // generarlas: con asientos de cierre lo esta aunque fy.estado no diga CLOSED.
+    if (!c.isLatestVersion) {
+      throw conflict(`Esta es la versión ${c.version} y hay una más reciente: presenta la última versión de las cuentas.`);
+    }
+    const fy = await fiscalYearsService.obtener(c.fiscalYearId);
+    const asientosCierre = await prisma.journalEntry.count({
+      where: { companyId: fy.companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: rangoEjercicio(ejercicioDe(fy)) },
+    });
+    if (estadoEfectivoEjercicio(fy.estado, asientosCierre > 0) === 'ABIERTO') {
+      throw conflict('El ejercicio no está cerrado: ciérralo antes de anotar la presentación de las cuentas.');
+    }
     return prisma.annualAccounts.update({
       where: { id },
       data: {
