@@ -46,9 +46,22 @@ describe('IVA del 5 % en ventas (FIS-10)', () => {
     expect(e.message).toContain(MENSAJE_IVA_5);
   });
 
-  it('operación de 2024 (fecha de la operación) al 5 %: se admite', async () => {
+  it('emitida en 2024 al 5 %: se admite', async () => {
     const f = await incomeInvoicesService.crearIngreso({ companyId: E, customer: { id: cliente }, fechaEmision: '2024-10-02', lineas: [linea()], borrador: true });
-    expect(Number(f.lineas?.[0]?.tipoIva ?? 5)).toBe(5);
+    expect(f.lineas).toHaveLength(1);
+    expect(Number(f.lineas?.[0]?.tipoIva)).toBe(5);
+  });
+
+  it('emitida en 2025 con fecha de la operación de 2024 al 5 %: se admite', async () => {
+    const f = await incomeInvoicesService.crearIngreso({ companyId: E, customer: { id: cliente }, fechaEmision: '2025-01-15', fechaOperacion: '2024-12-20', lineas: [linea()], borrador: true });
+    expect(f.lineas).toHaveLength(1);
+    expect(Number(f.lineas?.[0]?.tipoIva)).toBe(5);
+  });
+
+  it('emitida en 2025 con fecha de la operación de 2025 al 5 %: 400', async () => {
+    const e = await error(incomeInvoicesService.crearIngreso({ companyId: E, customer: { id: cliente }, fechaEmision: '2025-01-15', fechaOperacion: '2025-01-10', lineas: [linea()], borrador: true }));
+    expect(e.statusCode).toBe(400);
+    expect(e.message).toContain(MENSAJE_IVA_5);
   });
 
   it('rectificativa de 2026 de una factura de 2024 al 5 %: se admite', async () => {
