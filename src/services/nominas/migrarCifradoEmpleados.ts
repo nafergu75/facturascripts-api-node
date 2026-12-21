@@ -1,0 +1,124 @@
+/**
+ * Migracion de datos de SEG-06: cifra el NAF y la discapacidad que siguen en
+ * claro en Empleado (altas anteriores a SEG-06) y pone a NULL la columna en
+ * claro. La lanza Ignacio con scripts/migrar-cifrado-empleados.ts despues de
+ * aplicar el esquema (prisma/arreglos/2026-12-21-SEG-06.sql).
+ *
+ * Reglas:
+ *   - Idempotente: solo mira las filas con naf o discapacidad en claro; una
+ *     segunda pasada no encuentra nada que hacer.
+ *   - Si la fila ya tiene el valor cifrado (lo escribio la app), el cifrado
+ *     manda: solo se pone a NULL el claro.
+ *   - Cada fila se escribe sola y solo si no ha cambiado mientras tanto.
+ *   - Con --simular no escribe nada: solo cuenta.
+ *   - Nunca imprime valores, ni cifrados ni en claro: solo recuentos e ids.
+ *   - No lee config (como la rotacion de clave): la clave llega como parametro
+ *     (ENCRYPTION_KEY del entorno en el script).
+ */
+import type { PrismaClient } from '@prisma/client';
+import { claveDesdeHex, cifrarV1Con } from '../../utils/cifradoClaves';
+import { contextoEmpleadoRotacion as contexto } from '../rotacionClave.service';
+
+export interface ResultadoMigracionEmpleados {
+  simulado: boolean;
+  /** Filas con algun dato en claro. */
+  revisados: number;
+  /** Con --simular: las que cambiaria. Sin --simular: las que ha cambiado. */
+  registrosCambiados: number;
+  nafCifrados: number;
+  discapacidadesCifradas: number;
+  errores: Array<{ id: string; motivo: string }>;
+}
+
+export async function migrarCifradoEmpleados(
+  prisma: PrismaClient,
+  opciones: { simular: boolean; clave: Buffer; companyIds?: string[] },
+): Promise<ResultadoMigracionEmpleados> {
+  const { simular, clave, companyIds } = opciones;
+  const r: ResultadoMigracionEmpleados = { simulado: simular, revisados: 0, registrosCambiados: 0, nafCifrados: 0, discapacidadesCifradas: 0, errores: [] };
+  const filas = await prisma.empleado.findMany({
+    where: {
+      ...(companyIds ? { companyId: { in: companyIds } } : {}),
+      OR: [{ naf: { not: null } }, { discapacidad: { not: null } }],
+    },
+    select: { id: true, companyId: true, naf: true, nafEnc: true, discapacidad: true, discapacidadEnc: true },
+    orderBy: { id: 'asc' },
+  });
+  for (const e of filas) {
+    r.revisados += 1;
+    const data: { naf?: null; nafEnc?: string; discapacidad?: null; discapacidadEnc?: string } = {};
+    if (e.naf !== null) {
+      data.naf = null;
+      if (!e.nafEnc && e.naf !== '') {
+        data.nafEnc = cifrarV1Con(clave, e.naf, contexto(e.companyId, 'naf'));
+      }
+    }
+    if (e.discapacidad !== null) {
+      if (![0, 1, 2, 3].includes(e.discapacidad)) {
+        r.errores.push({ id: e.id, motivo: 'discapacidad fuera de 0..3: se deja como esta' });
+        continue;
+      }
+      data.discapacidad = null;
+      if (!e.discapacidadEnc) data.discapacidadEnc = cifrarV1Con(clave, String(e.discapacidad), contexto(e.companyId, 'discapacidad'));
+    }
+    if (!simular) {
+      try {
+        const n = await prisma.empleado.updateMany({ where: { id: e.id, naf: e.naf, discapacidad: e.discapacidad, nafEnc: e.nafEnc, discapacidadEnc: e.discapacidadEnc }, data });
+        if (n.count !== 1) {
+          r.errores.push({ id: e.id, motivo: 'cambio mientras se migraba: volver a ejecutar' });
+          continue;
+        }
+      } catch (err) {
+        r.errores.push({ id: e.id, motivo: `no se pudo guardar (${err instanceof Error ? err.name : 'error'})` });
+        continue;
+      }
+    }
+    if (data.nafEnc) r.nafCifrados += 1;
+    if (data.discapacidadEnc) r.discapacidadesCifradas += 1;
+    r.registrosCambiados += 1;
+  }
+  return r;
+}
+
+/** Texto del resumen: recuentos e ids, nunca valores. */
+export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): string {
+  const l: string[] = [];
+  l.push(r.simulado ? 'SIMULACION (no se ha escrito nada).' : 'MIGRACION aplicada.');
+  l.push(`  Trabajadores con datos en claro: ${r.revisados}.`);
+  l.push(`  Trabajadores ${r.simulado ? 'que cambiarian' : 'cambiados'}: ${r.registrosCambiados} (NAF cifrados ${r.nafCifrados}; discapacidades cifradas ${r.discapacidadesCifradas}).`);
+  for (const e of r.errores) l.push(`  ERROR Empleado ${e.id}: ${e.motivo}.`);
+  return l.join('\n') + '\n';
+}
+
+/**
+ * Punto de entrada del script. Devuelve el codigo de salida: 0 si todo bien,
+ * 1 si hay errores, 2 si faltan argumentos o la clave.
+ */
+export async function main(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  crearCliente: () => PrismaClient,
+  escribir: (s: string) => void = (s) => void process.stdout.write(s),
+  opciones: { companyIds?: string[] } = {},
+): Promise<number> {
+  const desconocidos = argv.filter((a) => a !== '--simular');
+  if (desconocidos.length > 0) {
+    escribir(`Argumento desconocido: ${desconocidos.join(' ')}. Uso: migrar-cifrado-empleados.ts [--simular]\n`);
+    return 2;
+  }
+  let clave: Buffer;
+  try {
+    clave = claveDesdeHex(env.ENCRYPTION_KEY, 'ENCRYPTION_KEY');
+  } catch (e) {
+    escribir(`${e instanceof Error ? e.message : 'Clave no valida.'}\n`);
+    return 2;
+  }
+  const prisma = crearCliente();
+  try {
+    const r = await migrarCifradoEmpleados(prisma, { simular: argv.includes('--simular'), clave, companyIds: opciones.companyIds });
+    escribir(resumenMigracionEmpleados(r));
+    return r.errores.length > 0 ? 1 : 0;
+  } finally {
+    await prisma.$disconnect();
+  }
+}

@@ -1416,6 +1416,7 @@ model NominaResumen {
 /// Trabajador de la empresa, para registrar sus nominas. Lo ven y editan solo
 /// los usuarios con nominas:read / nominas:write (admin y contable).
 /// `discapacidad` es un dato de salud (art. 9 RGPD): opcional y solo para el 190.
+/// NAF y discapacidad se guardan cifrados en reposo (SEG-06): ver nafEnc y discapacidadEnc.
 model Empleado {
   id                   String   @id @default(cuid())
   companyId            String
@@ -1425,6 +1426,10 @@ model Empleado {
   apellidos            String   @default("")
   /// Numero de afiliacion a la Seguridad Social (12 digitos, con control).
   naf                  String?
+  /// Numero de afiliacion cifrado (SEG-06): cifrarV1 con contexto empleado:<companyId>:naf.
+  /// Las altas y ediciones escriben solo aqui y dejan `naf` a NULL; se lee esta y, si
+  /// no hay, `naf` (datos anteriores). scripts/migrar-cifrado-empleados.ts pasa lo antiguo.
+  nafEnc               String?  @db.VarChar(255)
   fechaAlta            String? // YYYY-MM-DD
   fechaBaja            String? // YYYY-MM-DD
   /// INDEFINIDO | TEMPORAL | FIJO_DISCONTINUO | FORMACION | OTRO
@@ -1441,6 +1446,9 @@ model Empleado {
   situacionFamiliar    Int? // 1 | 2 | 3
   nifConyuge           String?
   discapacidad         Int? // 0 | 1 | 2 | 3
+  /// Discapacidad cifrada (SEG-06): cifrarV1 de "0".."3" con contexto
+  /// empleado:<companyId>:discapacidad. Igual que nafEnc: `discapacidad` queda a NULL.
+  discapacidadEnc      String?  @db.VarChar(255)
   movilidadGeografica  Boolean?
   /// Subcuenta 465 propia (remuneraciones pendientes de pago). Se crea en el
   /// plan de la empresa al contabilizar su primera nomina.

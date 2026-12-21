@@ -142,6 +142,11 @@ MARCAS=(
   'IP del cliente de la peticion'
   'User-Agent del cliente cortado a 255'
   'Consulta de la auditoria por empresa y fecha'
+  # SEG-06: NAF y discapacidad de los trabajadores cifrados en reposo.
+  # SQL exacto en prisma/arreglos/2026-12-21-SEG-06.sql (aditivo, columnas nullable).
+  # Despues, los datos: scripts/migrar-cifrado-empleados.ts (lo lanza Ignacio).
+  'Numero de afiliacion cifrado (SEG-06)'
+  'Discapacidad cifrada (SEG-06)'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {

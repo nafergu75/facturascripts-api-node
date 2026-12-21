@@ -25,6 +25,7 @@ import {
   resumenPeriodo,
 } from '../services/nominas.service';
 import { borrarEmpleado, crearEmpleado, darDeBajaEmpleado } from '../services/empleados.service';
+import { leerNaf } from '../services/nominas/cifradoEmpleado';
 import { cambiarEstadoPeriodo } from '../services/periodos.service';
 
 const COMPANY_ID = `nominas-test-${Date.now()}`;
@@ -91,8 +92,11 @@ describe('importar el Excel de la gestoria y contabilizar un asiento por trabaja
     expect(r).toMatchObject({ nominasCreadas: 3, nominasSustituidas: 0, empleadosCreados: 3, periodos: [{ ejercicio: 2026, mes: 1 }] });
     const ns = await nominasDe();
     expect(ns.map((n) => n.empleado.nif)).toEqual([NIF_A, NIF_B, NIF_C]);
-    expect(ns[0].empleado).toMatchObject({ nombre: 'Persona Prueba Uno', naf: naf(28, 12345678), activo: true, subcuenta465: null });
-    expect(ns[2].empleado.naf).toBeNull();
+    expect(ns[0].empleado).toMatchObject({ nombre: 'Persona Prueba Uno', activo: true, subcuenta465: null });
+    // SEG-06: el NAF se guarda solo cifrado (la columna en claro, a NULL).
+    expect(ns[0].empleado.naf).toBeNull();
+    expect(leerNaf(ns[0].empleado)).toBe(naf(28, 12345678));
+    expect(leerNaf(ns[2].empleado)).toBeNull();
     for (const n of ns) {
       expect(n).toMatchObject({ estado: 'BORRADOR', origen: 'importacion', loteImportacionId: r.loteImportacionId, fechaDevengo: '2026-01-31', fechaPago: '2026-01-31', tipo: 'ORDINARIA' });
     }

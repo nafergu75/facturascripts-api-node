@@ -1,7 +1,8 @@
 /**
  * Rotacion de ENCRYPTION_KEY (SEG-11): vuelve a cifrar con la clave nueva las
  * claves de FacturaScripts (Company.fsApiKeyEnc) y los certificados de
- * VERI*FACTU (VerifactuCertificado.pfxEnc y passEnc). Procedimiento completo en
+ * VERI*FACTU (VerifactuCertificado.pfxEnc y passEnc) y el NAF y la discapacidad
+ * de los trabajadores (Empleado.nafEnc y discapacidadEnc, SEG-06). Procedimiento completo en
  * docs/SEGURIDAD_Y_SECRETOS.md, «Rotar ENCRYPTION_KEY».
  *
  *   DATABASE_URL=... ENCRYPTION_KEY_ANTERIOR=<vieja> ENCRYPTION_KEY=<nueva> \

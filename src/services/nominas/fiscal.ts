@@ -23,6 +23,7 @@ import { badRequest } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { normalizarNif } from '../../utils/nif';
 import { totales190 } from './modelo190';
+import { descifrarEmpleado } from './cifradoEmpleado';
 import {
   aparicionesRetencionEntre,
   desgloseRetencionGasto,
@@ -890,7 +891,8 @@ export async function calcularModelo190(companyId: string, ejercicio: number): P
   const nominas = await nominasPagadasEntre(companyId, anio.fechaInicio, anio.fechaFin, avisos);
   const ids = [...new Set(nominas.map((n) => n.empleadoId))];
   const fichas = ids.length && tablaLista('empleado') ? await prisma.empleado.findMany({ where: { companyId, id: { in: ids } } }) : [];
-  const empleados = new Map<string, EmpleadoFiscal>(fichas.map((e) => [e.id, e as unknown as EmpleadoFiscal]));
+  // SEG-06: la discapacidad va cifrada en reposo (o en claro si es anterior).
+  const empleados = new Map<string, EmpleadoFiscal>(fichas.map((e) => [e.id, descifrarEmpleado(e) as unknown as EmpleadoFiscal]));
   const borradores = nominas.filter((n) => n.estado === 'BORRADOR').length;
   if (borradores) avisos.push(`${borradores} nómina(s) pagadas en ${ejercicio} siguen en borrador: entran en el 190, pero contabilízalas antes de presentarlo.`);
   const atrasosSinAnio = nominas.filter((n) => n.tipo === 'ATRASOS' && n.ejercicioDevengo === null).length;

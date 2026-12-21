@@ -5,6 +5,8 @@
  *   - Company.fsApiKeyEnc              (v0, sin contexto)
  *   - VerifactuCertificado.pfxEnc      (v1, contexto «verifactu:<companyId>:pfx»)
  *   - VerifactuCertificado.passEnc     (v1, contexto «verifactu:<companyId>:pass»)
+ *   - Empleado.nafEnc                  (v1, contexto «empleado:<companyId>:naf», SEG-06)
+ *   - Empleado.discapacidadEnc         (v1, contexto «empleado:<companyId>:discapacidad», SEG-06)
  *
  * Son todos los campos *Enc del esquema (git grep, 21-12-2026). Si se anade
  * otro, hay que sumarlo a CAMPOS de este fichero.
@@ -28,6 +30,8 @@ import { claveDesdeHex, cifrarV0Con, cifrarV1Con, descifrarV0Con, descifrarV1Con
 /** Los mismos contextos que certificado.service.ts (lo comprueba el test de la rotacion). */
 export const contextoPfxRotacion = (companyId: string) => `verifactu:${companyId}:pfx`;
 export const contextoPassRotacion = (companyId: string) => `verifactu:${companyId}:pass`;
+/** El mismo que nominas/cifradoEmpleado.ts (SEG-06; lo comprueba empleados-cifrado.db.test). Sin importarlo: ese lee config. */
+export const contextoEmpleadoRotacion = (companyId: string, campo: 'naf' | 'discapacidad') => `empleado:${companyId}:${campo}`;
 
 export const VARIABLE_CLAVE_ANTERIOR = 'ENCRYPTION_KEY_ANTERIOR';
 export const VARIABLE_CLAVE_NUEVA = 'ENCRYPTION_KEY';
@@ -108,7 +112,9 @@ export async function rotarClave(prisma: PrismaClient, claves: Claves, opciones:
   const rFs = recuentoVacio('Company.fsApiKeyEnc');
   const rPfx = recuentoVacio('VerifactuCertificado.pfxEnc');
   const rPass = recuentoVacio('VerifactuCertificado.passEnc');
-  const resultado: ResultadoRotacion = { simulado: simular, campos: [rFs, rPfx, rPass], registrosCambiados: 0, errores: [] };
+  const rNaf = recuentoVacio('Empleado.nafEnc');
+  const rDisc = recuentoVacio('Empleado.discapacidadEnc');
+  const resultado: ResultadoRotacion = { simulado: simular, campos: [rFs, rPfx, rPass, rNaf, rDisc], registrosCambiados: 0, errores: [] };
 
   // ---- Claves de FacturaScripts (v0) ----
   const empresas = await prisma.company.findMany({ select: { id: true, fsApiKeyEnc: true }, orderBy: { id: 'asc' } });
@@ -188,6 +194,53 @@ export async function rotarClave(prisma: PrismaClient, claves: Claves, opciones:
     }
     contar(rPfx, pfx.estado);
     contar(rPass, pass.estado);
+    resultado.registrosCambiados += 1;
+  }
+
+  // ---- NAF y discapacidad de los trabajadores (v1, SEG-06; los dos campos de un registro juntos) ----
+  const empleados = await prisma.empleado.findMany({
+    where: { OR: [{ nafEnc: { not: null } }, { discapacidadEnc: { not: null } }] },
+    select: { id: true, companyId: true, nafEnc: true, discapacidadEnc: true },
+    orderBy: { id: 'asc' },
+  });
+  for (const e of empleados) {
+    const naf = revisar(e.nafEnc, claves, contextoEmpleadoRotacion(e.companyId, 'naf'));
+    const disc = revisar(e.discapacidadEnc, claves, contextoEmpleadoRotacion(e.companyId, 'discapacidad'));
+    if (naf.estado === 'error' || disc.estado === 'error') {
+      const retenido = (x: Estado): Estado => (x === 'recifrar' ? 'error' : x);
+      contar(rNaf, retenido(naf.estado));
+      contar(rDisc, retenido(disc.estado));
+      resultado.errores.push({ modelo: 'Empleado', id: e.id, motivo: 'nafEnc o discapacidadEnc no se descifra con ninguna de las dos claves' });
+      continue;
+    }
+    if (naf.estado !== 'recifrar' && disc.estado !== 'recifrar') {
+      contar(rNaf, naf.estado);
+      contar(rDisc, disc.estado);
+      continue;
+    }
+    const data: { nafEnc?: string; discapacidadEnc?: string } = {};
+    if (naf.estado === 'recifrar') data.nafEnc = naf.nuevo!;
+    if (disc.estado === 'recifrar') data.discapacidadEnc = disc.nuevo!;
+    if (!simular) {
+      try {
+        const n = await prisma.$transaction(async (tx) =>
+          tx.empleado.updateMany({ where: { id: e.id, nafEnc: e.nafEnc, discapacidadEnc: e.discapacidadEnc }, data }),
+        );
+        if (n.count !== 1) {
+          contar(rNaf, 'error');
+          contar(rDisc, 'error');
+          resultado.errores.push({ modelo: 'Empleado', id: e.id, motivo: 'cambio mientras se rotaba: volver a ejecutar' });
+          continue;
+        }
+      } catch (err) {
+        contar(rNaf, 'error');
+        contar(rDisc, 'error');
+        resultado.errores.push({ modelo: 'Empleado', id: e.id, motivo: `no se pudo guardar (${err instanceof Error ? err.name : 'error'})` });
+        continue;
+      }
+    }
+    contar(rNaf, naf.estado);
+    contar(rDisc, disc.estado);
     resultado.registrosCambiados += 1;
   }
 
