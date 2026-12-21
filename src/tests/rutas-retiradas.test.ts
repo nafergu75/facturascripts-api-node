@@ -91,6 +91,9 @@ const RETIRADAS: Array<[Metodo, string]> = [
   ['get', '/companies/A/tax/vat/books/received?period=Q1-2026'],
   ['get', '/companies/A/tax/vat/summary?period=Q1-2026'],
   ['get', '/companies/A/tax/retentions/summary?year=2026'],
+  // Sugerencias de subcuenta (la web no las pide: el alta asigna la subcuenta).
+  ['post', '/companies/A/sugerencias/subcuenta-tercero'],
+  ['post', '/companies/A/sugerencias/subcuenta-familia'],
 ];
 
 describe('rutas retiradas: 404 aunque entre un administrador', () => {
@@ -109,6 +112,8 @@ describe('rutas que se quedan', () => {
 const FICHEROS_RETIRADOS = [
   // Solo lo usaban las rutas /reports.
   'services/reports.service.ts',
+  // Solo lo usaban las rutas /sugerencias.
+  'services/sugerenciasContables.service.ts',
 ];
 
 /** Todos los .ts de src/, para buscar importaciones. */
