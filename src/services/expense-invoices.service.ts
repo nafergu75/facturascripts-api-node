@@ -61,6 +61,7 @@ import { esSubcuentaGenerica } from './terceros/numeracion';
 import { nombresDeCuentas, problemaCuentasLinea } from './cuentasLinea.service';
 import { logger } from '../config/logger';
 import { errorFalloBD, QUE_HACER_GASTO_YA_REGISTRADO } from '../utils/errores-bd';
+import { avisoMonedaGasto } from '../domain/divisas';
 
 /**
  * DTOs para creación y manipulación de facturas de gasto
@@ -1315,7 +1316,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
 
   const prov = await prepararProveedor(companyId, bruto.proveedor);
   // Empresa no establecida en Espana: sin IVA español ni retenciones (como en ventas).
-  const { espanola } = await perfilEmpresa(companyId);
+  const { espanola, monedaCuenta } = await perfilEmpresa(companyId);
   const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: true, empresaEspanola: espanola, altaNueva: true });
   // Abono o rectificativa: enlaces con lo que rectifica y herencia de la original (puede cambiar las lineas y el tipo de gasto).
   const rect = v.rectificativa ? await prepararRectificativa(companyId, v, prov.existente?.id ?? null) : null;
@@ -1449,7 +1450,12 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   const factura = await obtenerDetalle(companyId, grabada.id).catch((e: unknown) => {
     throw errorFalloBD(e, QUE_HACER_GASTO_YA_REGISTRADO, `leer la factura de gasto ${grabada.id} recién registrada`, { facturaYaRegistradaId: grabada.id }) ?? e;
   });
-  const avisos = [...(rect?.avisos ?? v.avisos ?? []), ...(confirmado303 ? [avisoRectificar303(confirmado303)] : []), ...avisoInmovilizado(!!rect, lineas)];
+  const avisos = [
+    ...(rect?.avisos ?? v.avisos ?? []),
+    ...(confirmado303 ? [avisoRectificar303(confirmado303)] : []),
+    ...avisoInmovilizado(!!rect, lineas),
+    ...avisoMonedaGasto(v.moneda, monedaCuenta),
+  ];
   return { factura: avisos.length ? { ...factura, avisos } : factura, asientoId: resultado.asientoId, proveedorCreado };
 }
 
@@ -1640,7 +1646,7 @@ export async function editarGasto(
   }
   if (esDua) await comprobarDuaSinDiferimiento(companyId);
   const prov = await prepararProveedor(companyId, bruto.proveedor);
-  const { espanola } = await perfilEmpresa(companyId);
+  const { espanola, monedaCuenta } = await perfilEmpresa(companyId);
   const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: false, empresaEspanola: espanola });
   const rect = v.rectificativa ? await prepararRectificativa(companyId, v, prov.existente?.id ?? null, { excluirId: id }) : null;
   const { lineas, baseTotal, ivaTotal, retencionTotal, totalFactura, cabecera } = lineasParaGuardar(v);
@@ -1817,7 +1823,12 @@ export async function editarGasto(
   const nuevaMarca = confirmado303 && marca303 !== actual.rectificar303ConfirmadoEn ? confirmado303 : null;
   if (nuevaMarca) await marcarRectificar303(companyId, id, nuevaMarca, ivaTotal, ctx.userId);
   const detalle = await obtenerDetalle(companyId, id);
-  const avisos = [...(rect?.avisos ?? v.avisos ?? []), ...(nuevaMarca ? [avisoRectificar303(nuevaMarca)] : []), ...avisoInmovilizado(!!rect, lineas)];
+  const avisos = [
+    ...(rect?.avisos ?? v.avisos ?? []),
+    ...(nuevaMarca ? [avisoRectificar303(nuevaMarca)] : []),
+    ...avisoInmovilizado(!!rect, lineas),
+    ...avisoMonedaGasto(v.moneda, monedaCuenta),
+  ];
   return avisos.length ? { ...detalle, avisos } : detalle;
 }
 

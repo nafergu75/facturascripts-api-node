@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { importeConMoneda } from '../domain/divisas';
+import { avisoMonedaCuentaBancaria, importeConMoneda, monedaOpcional } from '../domain/divisas';
 import { aCentimos } from '../utils/money';
 import { esClaveRepetida } from '../utils/reintento';
 import { isValidIban } from '../utils/validateIban';
@@ -130,11 +130,15 @@ async function cuentaDeEmpresa(companyId: string, accountId: string) {
  */
 export async function crearCuentaBancaria(
   companyId: string,
-  datos: { iban?: string; bic?: string; bancoNombre?: string; subcuentaCodigo?: string; saldoInicial?: number },
+  datos: { iban?: string; bic?: string; bancoNombre?: string; subcuentaCodigo?: string; saldoInicial?: number; moneda?: string | null },
 ) {
   const iban = normalizarIban(String(datos.iban ?? ''));
   if (!iban) throw badRequest('Escribe el IBAN de la cuenta.', { campo: 'iban' });
+  // MC-11: la moneda que indica el usuario no cambia la de la cuenta (la de la contabilidad); si es otra, aviso.
+  const monedaIndicada = monedaOpcional(datos.moneda);
   const perfil = await perfilEmpresa(companyId);
+  const avisos = avisoMonedaCuentaBancaria(monedaIndicada, perfil.monedaCuenta);
+  const conAvisos = <T extends object>(c: T): T & { avisos?: string[] } => (avisos.length ? { ...c, avisos } : c);
   const pareceIban = /^[A-Z]{2}\d{2}/.test(iban);
   if ((pareceIban || perfil.espanola) && !isValidIban(iban)) {
     throw badRequest(
@@ -168,10 +172,10 @@ export async function crearCuentaBancaria(
       if (existe?.activa) throw badRequest(`Ya tienes dada de alta una cuenta con el IBAN ${iban}.`, { campo: 'iban' });
       if (existe) {
         const reactivada = await tx.bankAccount.update({ where: { id: existe.id }, data: { activa: true } });
-        return { ...aCuenta(reactivada), reactivada: true };
+        return conAvisos({ ...aCuenta(reactivada), reactivada: true });
       }
       const subcuentaCodigo = escrita ? await usarSubcuentaBanco(tx, companyId, escrita, nombre) : await asignarSubcuentaBanco(tx, companyId, nombre);
-      return aCuenta(await tx.bankAccount.create({ data: { ...datosCuenta, subcuentaCodigo } }));
+      return conAvisos(aCuenta(await tx.bankAccount.create({ data: { ...datosCuenta, subcuentaCodigo } })));
     }),
   );
 }

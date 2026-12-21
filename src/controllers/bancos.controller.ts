@@ -17,8 +17,8 @@ export const bancosController = {
   // Mismo alta que Tesoreria > Cuentas bancarias (POST /treasury/bank-accounts): IBAN
   // comprobado, sin repetidos y con su subcuenta 572 (la indicada o la siguiente libre).
   crearCuenta: asyncHandler(async (req, res) => {
-    const { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial } = req.body ?? {};
-    sendOk(res, await treasuryService.crearCuentaBancaria(req.companyId!, { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial }), undefined, 201);
+    const { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial, moneda } = req.body ?? {};
+    sendOk(res, await treasuryService.crearCuentaBancaria(req.companyId!, { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial, moneda }), undefined, 201);
   }),
   importarCsv: asyncHandler(async (req, res) => {
     const csv = typeof req.body === 'string' ? req.body : (req.body?.csv as string);

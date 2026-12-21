@@ -81,6 +81,40 @@ export function nombreMoneda(codigo: string, idioma: 'es' | 'en' = 'es'): string
   return MONEDAS_FACTURA[codigo]?.nombre[idioma] ?? codigo;
 }
 
+/**
+ * MC-11: la app contabiliza las facturas de gasto y las cuentas bancarias en la
+ * moneda de la contabilidad y no calcula diferencias de cambio. Si se indica
+ * otra moneda se registran igual (aviso, no bloqueo). Sin moneda o con la de la
+ * contabilidad, ningun aviso. La moneda ya viene validada (tres letras).
+ */
+export function avisoMonedaGasto(moneda: string | null | undefined, monedaCuenta: string): string[] {
+  const m = normalizarMoneda(moneda);
+  if (!m || m === monedaCuenta) return [];
+  return [
+    `La factura está en ${m} y tu contabilidad va en ${monedaCuenta}: la app la registra con los importes tal como los escribes y no calcula diferencias de cambio. ` +
+      `Escribe los importes ya pasados a ${monedaCuenta} al cambio de la fecha de la factura. Si al pagarla el cambio es otro, apunta la diferencia con un asiento manual (668 si pierdes, 768 si ganas).`,
+  ];
+}
+
+/** MC-11: aviso al dar de alta una cuenta bancaria en otra moneda (la cuenta se lleva en la de la contabilidad). */
+export function avisoMonedaCuentaBancaria(moneda: string | null | undefined, monedaCuenta: string): string[] {
+  const m = normalizarMoneda(moneda);
+  if (!m || m === monedaCuenta) return [];
+  return [
+    `Has indicado que la cuenta está en ${m}, pero la app lleva las cuentas bancarias en ${monedaCuenta}: su saldo y sus movimientos se apuntan en ${monedaCuenta} y no calcula diferencias de cambio. ` +
+      `Apunta los movimientos ya pasados a ${monedaCuenta} y las diferencias de cambio con un asiento manual (668 si pierdes, 768 si ganas).`,
+  ];
+}
+
+/** Moneda opcional de un formulario (MC-11): '' o null = sin moneda; si no, tres letras (400 con campo 'moneda'). */
+export function monedaOpcional(valor: unknown): string | undefined {
+  if (valor === undefined || valor === null) return undefined;
+  const codigo = normalizarMoneda(valor);
+  if (!codigo) return undefined;
+  if (!/^[A-Z]{3}$/.test(codigo)) throw badRequest('La moneda tiene que ser un código ISO de tres letras (EUR, USD, GBP...).', { campo: 'moneda' });
+  return codigo;
+}
+
 /** Valida y normaliza una moneda contra la lista permitida (400 si no esta). */
 export function validarMoneda(valor: unknown, permitidas: readonly string[] = MONEDAS_FACTURA_ACTIVAS): string {
   const codigo = normalizarMoneda(valor);
