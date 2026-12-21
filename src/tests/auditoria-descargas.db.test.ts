@@ -13,6 +13,7 @@ import { prisma } from '../config/database';
 import { informesContablesRoutes } from '../routes/informesContables.routes';
 import borradoresAeatRoutes from '../routes/borradores-aeat.routes';
 import impuestosModuloRoutes from '../routes/impuestosModulo.routes';
+import { taxRoutes } from '../routes/tax.routes';
 import { errorMiddleware } from '../middleware/error.middleware';
 import * as taxModels from '../services/tax-models.service';
 import * as borrador349 from '../services/borradoresAeat/borrador349.service';
@@ -39,6 +40,7 @@ function app() {
   a.use('/informes-contables', informesContablesRoutes);
   a.use('/tax-models', borradoresAeatRoutes);
   a.use('/impuestos', impuestosModuloRoutes);
+  a.use('/companies/:companyId/tax', taxRoutes);
   a.use(errorMiddleware);
   return a;
 }
@@ -103,5 +105,14 @@ describe('ARI-19: auditoría de descargas', () => {
     const r = await filas('DOWNLOAD_MODELO_AEAT');
     expect(r.map((x) => x.resourceId).sort()).toEqual(['303.pdf', '303.txt']);
     expect(r.every((x) => (x.meta as { modeloId: string }).modeloId === 'm1')).toBe(true);
+  });
+
+  it('el TXT oficial del 303 de /tax/export/modelo-303 deja su fila', async () => {
+    jest.spyOn(impuestosModulo, 'generarTxt303').mockResolvedValue({ nombre: '303_2026_1T.txt', contenido: 'X' } as never);
+    expect((await request(app()).get(`/companies/${E}/tax/export/modelo-303?period=Q1-2026&format=txt`)).status).toBe(200);
+    const r = await filas('DOWNLOAD_MODELO_AEAT');
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ userId: U, resourceType: 'MODELO_AEAT', resourceId: '303_2026_1T.txt' });
+    expect(r[0].meta).toMatchObject({ modelo: '303', ejercicio: 2026, periodo: '1T' });
   });
 });

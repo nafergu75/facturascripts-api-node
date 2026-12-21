@@ -13,6 +13,7 @@ import { taxDocumentsService } from '../services/tax-documents.service';
 import { asyncHandler } from '../utils/async-handler';
 import { validarEjercicio } from '../utils/anios';
 import { authorize } from '../middleware/authorize.middleware';
+import { auditarDescarga } from '../services/auditoria.service';
 
 // mergeParams: hereda :companyId del router padre (/companies/:companyId/tax).
 export const taxRoutes = Router({ mergeParams: true });
@@ -218,12 +219,16 @@ taxRoutes.get(
       if (!m) {
         return res.status(400).json({ error: 'El periodo tiene que ser un trimestre (Q1-2026...) o un mes (M01-2026...).' });
       }
+      const ejercicio = Number(m[3]);
+      const periodo = m[1] ? `${m[1]}T` : m[2];
       const { nombre, contenido } = await generarTxt303(
         companyId,
-        Number(m[3]),
-        m[1] ? `${m[1]}T` : m[2],
+        ejercicio,
+        periodo,
         opcionesBorrador303DeQuery(req.query as Record<string, unknown>),
       );
+      // ARI-19: la descarga del fichero oficial queda en la auditoria.
+      await auditarDescarga(req, { action: 'DOWNLOAD_MODELO_AEAT', resourceType: 'MODELO_AEAT', resourceId: nombre, meta: { modelo: '303', ejercicio, periodo } });
       res.setHeader('Content-Type', 'text/plain; charset=ISO-8859-1');
       res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
       return res.status(200).send(Buffer.from(contenido, 'latin1'));
