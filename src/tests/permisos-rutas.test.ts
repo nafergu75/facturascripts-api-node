@@ -208,6 +208,26 @@ describe('reglas de permisos del propietario', () => {
     expect(permisosDeRuta('legalConfig.routes.ts', 'GET', '/')).toEqual([]);
   });
 
+  // authorize() con varios permisos deja pasar a quien tenga UNO. Mezclar 'admin:global'
+  // con otro haria que el comodin '*' del perfil Administrador de empresa lo cubriera
+  // (la exclusividad solo se aplica con 'admin:global' pedido solo); mezclar
+  // 'admin:empresa' con un permiso de area dejaria entrar a quien tenga esa area.
+  it('ningun authorize() mezcla admin:global ni admin:empresa con otros permisos', () => {
+    const porRuta = new Map<string, Set<string>>();
+    for (const fichero of readdirSync(DIR_RUTAS).filter((f) => f.endsWith('.ts'))) {
+      const codigo = readFileSync(join(DIR_RUTAS, fichero), 'utf-8');
+      for (const m of codigo.matchAll(/authorize\(([^)]*)\)/g)) {
+        const permisos = [...m[1].matchAll(/'([^']+)'/g)].map((p) => p[1]);
+        if (permisos.length > 1) porRuta.set(`${fichero}: ${permisos.join(', ')}`, new Set(permisos));
+      }
+    }
+    const mezclas = [...porRuta].filter(([, p]) => p.has('admin:global') || p.has('admin:empresa')).map(([k]) => k);
+    expect(mezclas).toEqual([]);
+    // Por que importa: el Administrador de empresa ('*') no pasa 'admin:global' solo, pero si mezclado.
+    expect(cubrePermisos(['*'], ['admin:global'])).toBe(false);
+    expect(cubrePermisos(['*'], ['admin:global', 'contabilidad:read'])).toBe(true);
+  });
+
   it('el alta de cuentas bancarias no se puede dar en un acceso a medida', () => {
     expect(PERMISOS_PERSONALIZABLES.has('admin:empresa')).toBe(false);
   });
