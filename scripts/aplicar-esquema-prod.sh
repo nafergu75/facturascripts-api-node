@@ -137,6 +137,11 @@ MARCAS=(
   #   ALTER TABLE `LegalConfig` ADD COLUMN `difiereIvaImportacion` BOOLEAN NOT NULL DEFAULT false;
   # Idempotente: si la columna ya existe, la vista previa no lo vuelve a proponer.
   'difiereIvaImportacion'
+  # SEG-14: IP y User-Agent en la auditoria y su indice por empresa y fecha.
+  # SQL exacto en prisma/arreglos/2026-12-21-SEG-14.sql (aditivo, columnas nullable).
+  'IP del cliente de la peticion'
+  'User-Agent del cliente cortado a 255'
+  'Consulta de la auditoria por empresa y fecha'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {

@@ -14,6 +14,7 @@ import { chatAssistantController } from './controllers/chatAssistant.controller'
 import { verifactuController } from './controllers/verifactu.controller';
 import { estadoOcr } from './config/azure';
 import { prisma } from './config/database';
+import { contextoPeticion } from './config/contextoPeticion';
 
 /** Rutas de Carmen (POST /companies/:companyId/chat-assistant...). */
 const RUTA_CARMEN = /^\/companies\/[^/]+\/chat-assistant(?:\/|$)/;
@@ -85,6 +86,9 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   // pase de ahi es un 413 en castellano (error.middleware).
   app.use(express.json({ limit: LIMITE_CUERPO }));
   app.use(express.urlencoded({ extended: true, limit: LIMITE_CUERPO }));
+  // IP y User-Agent de la peticion para la auditoria (SEG-14). Despues de los
+  // parsers: su callback llega desde el stream, fuera de cualquier contexto.
+  app.use(contextoPeticion);
 
   // Logger de requests para detección de endpoints muertos
   // Guarda en logs/requests.jsonl: timestamp, method, path, statusCode, duration.

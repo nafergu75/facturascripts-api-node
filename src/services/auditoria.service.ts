@@ -1,38 +1,37 @@
-import { randomUUID } from 'crypto';
 import { prisma } from '../config/database';
 import { Prisma } from '@prisma/client';
 import { AuditLog } from '../domain/auditoria.model';
 import { logger } from '../config/logger';
+import { contextoActual } from '../config/contextoPeticion';
 
 /**
- * Auditoria PERSISTIDA en Prisma (tabla AuditLog). Fallback en memoria si la BD
- * no esta disponible. La escritura NUNCA debe romper la operacion auditada: los
- * errores de auditoria se registran en el logger y se continua.
+ * Auditoria PERSISTIDA en Prisma (tabla AuditLog), con la IP y el User-Agent de
+ * la peticion en curso (config/contextoPeticion, SEG-14). La escritura NUNCA
+ * debe romper la operacion auditada: si falla, logger.error y se continua.
+ * Sin reserva en memoria (SEG-14): se perdia con cada instancia y nadie la leia.
  */
-const memoria: AuditLog[] = [];
-const dbOk = (): boolean => typeof (prisma as { auditLog?: { create?: unknown } }).auditLog?.create === 'function';
-
 export async function registrarAuditoria(log: Omit<AuditLog, 'id' | 'timestamp'>): Promise<void> {
-  const entry: AuditLog = { ...log, id: randomUUID(), timestamp: new Date().toISOString() };
-  logger.info(`AUDIT ${entry.action} ${entry.resourceType}${entry.resourceId ? '#' + entry.resourceId : ''} by ${entry.userId}`);
+  logger.info(`AUDIT ${log.action} ${log.resourceType}${log.resourceId ? '#' + log.resourceId : ''} by ${log.userId}`);
+  const peticion = contextoActual();
   try {
-    if (dbOk()) {
-      await prisma.auditLog.create({
-        data: {
-          userId: entry.userId,
-          companyId: entry.companyId ?? null,
-          action: entry.action,
-          resourceType: entry.resourceType,
-          resourceId: entry.resourceId ?? null,
-          meta: (entry.meta ?? entry.after ?? entry.before ?? undefined) as Prisma.InputJsonValue | undefined,
-        },
-      });
-      return;
-    }
+    await prisma.auditLog.create({
+      data: {
+        userId: log.userId,
+        companyId: log.companyId ?? null,
+        action: log.action,
+        resourceType: log.resourceType,
+        resourceId: log.resourceId ?? null,
+        meta: (log.meta ?? log.after ?? log.before ?? undefined) as Prisma.InputJsonValue | undefined,
+        ip: peticion?.ip ?? null,
+        userAgent: peticion?.userAgent ?? null,
+      },
+    });
   } catch (err) {
-    logger.warn(`AUDIT no persistido (${err instanceof Error ? err.message : 'error'}); usando memoria.`);
+    // Solo la accion y el tipo de error: ni el usuario, ni el meta, ni el
+    // mensaje de Prisma (puede llevar los valores de la fila).
+    const e = err as { name?: string; code?: string };
+    logger.error(`AUDIT no persistido: ${log.action} ${log.resourceType}`, { error: e?.name ?? 'Error', code: e?.code });
   }
-  memoria.push(entry);
 }
 
 /**
@@ -47,27 +46,45 @@ export async function auditarDescarga(
   await registrarAuditoria({ userId: req.user?.userId ?? 'desconocido', companyId: req.companyId, ...d });
 }
 
-export async function listarAuditoria(companyId?: string): Promise<AuditLog[]> {
-  if (dbOk()) {
-    try {
-      const rows = await prisma.auditLog.findMany({
-        where: companyId ? { companyId } : {},
-        orderBy: { timestamp: 'desc' },
-        take: 500,
-      });
-      return rows.map((r) => ({
-        id: r.id,
-        timestamp: r.timestamp.toISOString(),
-        userId: r.userId,
-        companyId: r.companyId ?? undefined,
-        action: r.action,
-        resourceType: r.resourceType,
-        resourceId: r.resourceId ?? undefined,
-        meta: (r.meta as Record<string, unknown> | null) ?? undefined,
-      }));
-    } catch {
-      /* fallback abajo */
-    }
-  }
-  return companyId ? memoria.filter((l) => l.companyId === companyId) : [...memoria];
+/** Fila de la consulta del administrador: sin el meta (puede llevar datos personales). */
+export interface FilaAuditoria {
+  id: string;
+  timestamp: string;
+  userId: string;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  ip: string | null;
+  userAgent: string | null;
+}
+
+/** Tope de filas por pagina de GET /companies/:companyId/auditoria. */
+export const MAX_FILAS_AUDITORIA = 100;
+
+/**
+ * Auditoria de UNA empresa, de la mas reciente a la mas antigua (indice
+ * [companyId, timestamp], SEG-14). take 1..MAX_FILAS_AUDITORIA y skip >= 0
+ * ya validados por la ruta.
+ */
+export async function listarAuditoria(
+  companyId: string,
+  pagina: { take: number; skip: number },
+): Promise<{ filas: FilaAuditoria[]; total: number; take: number; skip: number }> {
+  const where = { companyId };
+  const [rows, total] = await Promise.all([
+    prisma.auditLog.findMany({
+      where,
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      take: pagina.take,
+      skip: pagina.skip,
+      select: { id: true, timestamp: true, userId: true, action: true, resourceType: true, resourceId: true, ip: true, userAgent: true },
+    }),
+    prisma.auditLog.count({ where }),
+  ]);
+  return {
+    filas: rows.map((r) => ({ ...r, timestamp: r.timestamp.toISOString() })),
+    total,
+    take: pagina.take,
+    skip: pagina.skip,
+  };
 }

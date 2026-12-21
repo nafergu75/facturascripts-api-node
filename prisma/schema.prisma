@@ -125,8 +125,14 @@ model AuditLog {
   resourceType String
   resourceId   String?
   meta         Json?
+  /// IP del cliente de la peticion (req.ip con trust proxy; SEG-14)
+  ip           String?  @db.VarChar(45)
+  /// User-Agent del cliente cortado a 255 (SEG-14)
+  userAgent    String?  @db.VarChar(255)
 
   @@index([companyId, action])
+  // Consulta de la auditoria por empresa y fecha (SEG-14)
+  @@index([companyId, timestamp])
 }
 
 /// Modelo tributario del calendario fiscal (estilo Quipu: vigente/expirado/
