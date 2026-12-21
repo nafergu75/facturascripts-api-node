@@ -90,5 +90,9 @@ describe('limpieza del repositorio (bloque 5)', () => {
       expect(existsSync(join(raiz, 'dead-endpoints-report.json'))).toBe(false);
       expect(ignorados()).toEqual(expect.arrayContaining(['/dead-endpoints.*', '/dead-endpoints-report.json']));
     });
-  });
+
+    it('openapi-audit-report.json', () => {
+      expect(existsSync(join(raiz, 'openapi-audit-report.json'))).toBe(false);
+      expect(ignorados()).toContain('/openapi-audit-report.json');
+    });  });
 });
