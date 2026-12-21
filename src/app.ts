@@ -73,8 +73,10 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
   // Logger de requests para detección de endpoints muertos
-  // Guarda en logs/requests.jsonl: timestamp, method, path, statusCode, duration
-  if (config.nodeEnv === 'development' || config.nodeEnv === 'production') {
+  // Guarda en logs/requests.jsonl: timestamp, method, path, statusCode, duration.
+  // Solo en desarrollo o con REQUEST_LOG=1 (SOB-12): en produccion sacaba a los
+  // logs de Vercel una linea por peticion con userId y companyId.
+  if (config.nodeEnv === 'development' || process.env.REQUEST_LOG === '1') {
     app.use(requestLoggerMiddleware);
   }
 
