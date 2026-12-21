@@ -115,18 +115,4 @@ router.post('/:id/cobros/:cobroId/anular', authorize('ventas:write', 'contabilid
  */
 router.post('/:id/credit-note', authorize('ventas:write'), incomeInvoicesController.crearRectificativa);
 
-/**
- * Enviar factura por email.
- * POST /api/invoices/income/:id/send-email
- * (TODO: requiere SMTP + render PDF)
- */
-router.post('/:id/send-email', authorize('ventas:write'), incomeInvoicesController.enviarEmail);
-
-/**
- * Crear factura periódica/recurrente.
- * POST /api/invoices/income/:id/make-recurring
- * (TODO: requiere job de recurrencia)
- */
-router.post('/:id/make-recurring', authorize('ventas:write'), incomeInvoicesController.hacerRecurrente);
-
 export default router;

@@ -76,21 +76,20 @@ describe('PUBLIC: Auth & Health', () => {
   });
 });
 
-describe('PUBLIC: Plan Contable Base (sin auth)', () => {
-  it('GET /plan-contable/base/cuentas → listar cuentas PGC', async () => {
+describe('Plan Contable Base (pide sesion)', () => {
+  it('GET /plan-contable/base/cuentas sin token → 401', async () => {
     const res = await request(app).get('/plan-contable/base/cuentas');
-    // Público, sin auth
-    expect([200, 400]).toContain(res.status);
+    expect(res.status).toBe(401);
   });
 
-  it('GET /plan-contable/base/grupos → listar grupos', async () => {
+  it('GET /plan-contable/base/grupos sin token → 401', async () => {
     const res = await request(app).get('/plan-contable/base/grupos');
-    expect([200, 400]).toContain(res.status);
+    expect(res.status).toBe(401);
   });
 
-  it('GET /plan-contable/base/subgrupos → listar subgrupos', async () => {
+  it('GET /plan-contable/base/subgrupos sin token → 401', async () => {
     const res = await request(app).get('/plan-contable/base/subgrupos');
-    expect([200, 400]).toContain(res.status);
+    expect(res.status).toBe(401);
   });
 });
 
@@ -295,38 +294,6 @@ describe('SCOPED: Impuestos', () => {
   });
 });
 
-describe('SCOPED: Reports', () => {
-  const companyId = 'test-company-1';
-
-  it('GET /companies/:companyId/reports/balance', async () => {
-    const res = await request(app)
-      .get(`/companies/${companyId}/reports/balance`)
-      .query({ from: '2026-01-01', to: '2026-12-31' });
-    expect([401, 403, 404]).toContain(res.status);
-  });
-
-  it('GET /companies/:companyId/reports/profit-and-loss', async () => {
-    const res = await request(app)
-      .get(`/companies/${companyId}/reports/profit-and-loss`)
-      .query({ from: '2026-01-01', to: '2026-12-31' });
-    expect([401, 403, 404]).toContain(res.status);
-  });
-
-  it('GET /companies/:companyId/reports/income', async () => {
-    const res = await request(app).get(
-      `/companies/${companyId}/reports/income`
-    );
-    expect([401, 403, 404]).toContain(res.status);
-  });
-
-  it('GET /companies/:companyId/reports/expenses', async () => {
-    const res = await request(app).get(
-      `/companies/${companyId}/reports/expenses`
-    );
-    expect([401, 403, 404]).toContain(res.status);
-  });
-});
-
 describe('SCOPED: Chart of Accounts', () => {
   const companyId = 'test-company-1';
 
@@ -348,24 +315,6 @@ describe('SCOPED: Chart of Accounts', () => {
     const res = await request(app).get(
       `/companies/${companyId}/accounting/chart-of-accounts/700`
     );
-    expect([401, 403, 404]).toContain(res.status);
-  });
-});
-
-describe('SCOPED: Tax', () => {
-  const companyId = 'test-company-1';
-
-  it('GET /companies/:companyId/tax/vat/books/issued', async () => {
-    const res = await request(app)
-      .get(`/companies/${companyId}/tax/vat/books/issued`)
-      .query({ period: 'Q1-2026' });
-    expect([401, 403, 404]).toContain(res.status);
-  });
-
-  it('GET /companies/:companyId/tax/vat/summary', async () => {
-    const res = await request(app)
-      .get(`/companies/${companyId}/tax/vat/summary`)
-      .query({ period: 'Q1-2026' });
     expect([401, 403, 404]).toContain(res.status);
   });
 });

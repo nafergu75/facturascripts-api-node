@@ -19,7 +19,6 @@ import { avisoFueraUeSinCuota, calcularModelo303, calcularModelo347, obtenerFact
 import { entrada390Desde } from '../services/borradoresAeat.service';
 import { movimientos349 } from '../services/borradoresAeat/borrador349.service';
 import { periodoPanel, resumenPanel } from '../services/panel.service';
-import { financialReportsService } from '../services/reports.service';
 import { periodoFiscal } from '../services/nominas/fiscal';
 import { controlCif } from '../utils/nif';
 
@@ -148,13 +147,9 @@ describe('DUA de importación (VFIS-N1): alta, modelos e informes', () => {
     expect(m.operaciones.some((o) => o.nombre === 'Tránsitos SL')).toBe(false);
   });
 
-  it('el panel y los informes de gastos y de resultado no cuentan la base del DUA', async () => {
+  it('el panel no cuenta la base del DUA', async () => {
     const p = await resumenPanel(E, periodoPanel({ anio: 2027, trimestre: 1 }), { incluirNominas: false });
     expect(p.gastoFacturas).toBe(1000);
-    const desde = new Date('2027-01-01T00:00:00Z');
-    const hasta = new Date('2027-03-31T23:59:59Z');
-    expect((await financialReportsService.getExpensesReport(E, desde, hasta)).summary.totalExpenses).toBe(1000);
-    expect((await financialReportsService.getResultReport(E, desde, hasta)).summary.totalExpenses).toBe(1000);
   });
 
   it('con el proveedor de EE. UU. como acreedor también se registra', async () => {

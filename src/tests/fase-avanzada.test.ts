@@ -7,7 +7,9 @@ describe('RBAC', () => {
   it('admin tiene cualquier permiso; contable solo los suyos', () => {
     expect(usuarioTienePermiso(permisosDeRoles(['admin']), 'tesoreria:write')).toBe(true);
     expect(usuarioTienePermiso(permisosDeRoles(['contable']), 'contabilidad:write')).toBe(true);
-    expect(usuarioTienePermiso(permisosDeRoles(['contable']), 'tesoreria:write')).toBe(false);
+    // El contable importa extractos y concilia (tesoreria:write), pero no administra la empresa.
+    expect(usuarioTienePermiso(permisosDeRoles(['contable']), 'tesoreria:write')).toBe(true);
+    expect(usuarioTienePermiso(permisosDeRoles(['contable']), 'admin:empresa')).toBe(false);
   });
   it('solo-lectura solo permisos :read', () => {
     const p = permisosDeRoles(['solo-lectura']);

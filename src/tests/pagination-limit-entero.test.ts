@@ -1,6 +1,6 @@
 /**
  * AUTZB-07 (revision): limit=10.5 pasaba tal cual a Prisma (take: 10.5), que lo
- * rechaza con un 500 en /ocr/sessions, /ocr/status y /movements.
+ * rechaza con un 500 en /ocr/sessions y /movements.
  */
 import { parsePagination } from '../utils/pagination';
 

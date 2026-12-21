@@ -259,42 +259,6 @@ accountingEngineRoutes.post(
 );
 
 /**
- * POST /api/companies/:companyId/accounting/journal-entries/:journalEntryId/recalculate
- *
- * Recalcular un asiento (si factura fue modificada)
- *
- * Crea:
- * - Asiento de reversión (líneas opuestas, POSTED)
- * - Nuevo asiento (PENDING_REVIEW) con valores corregidos
- *
- * Auth: Requiere role 'contable' o 'admin'
- *
- * Response:
- *   { asientoReversado, asientoNuevo, estado: 'PENDING_REVIEW' }
- */
-accountingEngineRoutes.post(
-  '/journal-entries/:journalEntryId/recalculate',
-  authMiddleware,
-  authorize('contabilidad:write'),
-  async (req: Request, res: Response) => {
-    try {
-      const { companyId, journalEntryId } = req.params;
-      const userId = req.user?.userId ?? 'unknown';
-
-      const resultado = await accountingEngineController.recalcularAsiento(
-        companyId,
-        journalEntryId,
-        userId
-      );
-
-      res.json(resultado);
-    } catch (err) {
-      responderError(req, res, err);
-    }
-  }
-);
-
-/**
  * PATCH /api/companies/:companyId/accounting/journal-entries/:journalEntryId/lines/:lineId
  *
  * Ajustar línea de asiento (cambiar cuenta, debe/haber)

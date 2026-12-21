@@ -1,6 +1,6 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk, sendMessage } from '../utils/response';
-import { badRequest, notImplemented } from '../utils/http-errors';
+import { badRequest } from '../utils/http-errors';
 import { incomeInvoicesService, CrearFacturaIngresoDTO, ESTADOS_COBRO } from '../services/income-invoices.service';
 import { avisosFactura, pdfParaDescargar } from '../services/facturaPdf.service';
 import { registrarAuditoria } from '../services/auditoria.service';
@@ -336,24 +336,6 @@ export const incomeInvoicesController = {
     });
 
     sendOk(res, { invoice: contable ? conContabilidad(factura, contable) : factura }, undefined, 201);
-  }),
-
-  /**
-   * POST /api/invoices/income/:id/send-email
-   * TODO: Enviar factura por email (requiere configuración SMTP + render PDF).
-   */
-  enviarEmail: asyncHandler(async (req) => {
-    void req;
-    throw notImplemented('Envío de email pendiente. Requiere configurar SMTP + render PDF (plantilla de factura).');
-  }),
-
-  /**
-   * POST /api/invoices/income/:id/make-recurring
-   * TODO: Crear factura periódica (requiere configuración de recurrencia + job).
-   */
-  hacerRecurrente: asyncHandler(async (req) => {
-    void req;
-    throw notImplemented('Facturas periódicas pendientes. Requiere job scheduler + persistencia de patrón de recurrencia.');
   }),
 
   /** GET /tipos-operacion?customerId= — contexto fiscal del formulario de factura. */

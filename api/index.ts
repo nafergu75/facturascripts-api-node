@@ -5,7 +5,7 @@
  * rewrites: usa el preset "express" (framework: express, outputDirectory dist),
  * que toma dist/app.js, el src/app.ts compilado (el log de build dice
  * «Multiple entrypoints found: app.js, src/app.js. Using app.js.»). El arranque
- * local es src/index.ts (npm run dev) y server.ts solo sirve para npm start.
+ * local es src/index.ts (npm run dev; npm start ejecuta su compilado dist/index.js).
  * No se borra sin comprobarlo antes en un despliegue de vista previa.
  *
  * Limitaciones conocidas en serverless (ver docs/ADR / respuesta de despliegue):

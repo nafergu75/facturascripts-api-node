@@ -12,12 +12,10 @@ import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 // El cliente de la app (importes Decimal leidos como number), no uno propio.
 import { prisma } from '../config/database';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
-import { ReportsService } from '../services/reports.service';
 import { TaxDocumentsService } from '../services/tax-documents.service';
 import { inicializarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 
 const accountingEngine = new AccountingEngineController();
-const reportsService = new ReportsService();
 const taxService = new TaxDocumentsService();
 
 describe('Motor Contable - Casos Realistas', () => {
@@ -207,36 +205,6 @@ describe('Motor Contable - Casos Realistas', () => {
       expect(asiento?.estado).toBe('POSTED');
     });
 
-    it('debería aparecer en Balance', async () => {
-      if (!journalEntryId) throw new Error('No hay asiento');
-
-      const hoy = new Date().toISOString().split('T')[0];
-      const balance = await reportsService.obtenerBalance(
-        companyId,
-        '2020-01-01',
-        hoy
-      );
-
-      expect(balance).toBeDefined();
-      expect(balance.activo).toBeDefined();
-      expect(balance.pasivo).toBeDefined();
-    });
-
-    it('debería aparecer en P&L', async () => {
-      if (!journalEntryId) throw new Error('No hay asiento');
-
-      const hoy = new Date().toISOString().split('T')[0];
-      const pyg = await reportsService.obtenerPyG(
-        companyId,
-        '2020-01-01',
-        hoy
-      );
-
-      expect(pyg).toBeDefined();
-      expect(pyg.ingresos).toBeGreaterThanOrEqual(1000); // Base de venta
-      expect(pyg.resultadoExplotacion).toBeDefined();
-    });
-
     it('debería registrar en libro IVA emitidas', async () => {
       if (!invoiceId) throw new Error('No hay factura');
 
@@ -359,33 +327,6 @@ describe('Motor Contable - Casos Realistas', () => {
       } catch (err) {
         expect(err).toBeDefined();
       }
-    });
-  });
-
-  describe('Informes - Agregaciones', () => {
-    it('debería agrupar por cliente correctamente', async () => {
-      const hoy = new Date().toISOString().split('T')[0];
-      const resultado = await reportsService.obtenerAnalisisPorCliente(
-        companyId,
-        '2020-01-01',
-        hoy
-      );
-
-      expect(resultado).toBeDefined();
-      expect(resultado.clientes).toBeDefined();
-      // Puede estar vacío si no hay facturas PENDING/PAID
-    });
-
-    it('debería calcular evolución mensual', async () => {
-      const hoy = new Date();
-      const resultado = await reportsService.obtenerEvolucionMensual(
-        companyId,
-        hoy.getFullYear()
-      );
-
-      expect(resultado).toBeDefined();
-      expect(resultado.meses).toBeDefined();
-      expect(Object.keys(resultado.meses).length).toBe(12);
     });
   });
 

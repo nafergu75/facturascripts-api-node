@@ -26,7 +26,6 @@ import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import OCRPersistenceService from '../services/ocr-persistence.service';
 import ILovePDFService from '../services/ilovepdf.service';
-import ILovePDFConfig from '../config/ilovepdf.config';
 import * as pdfTextExtractor from '../utils/pdfTextExtractor';
 import { incomeReaderService } from '../services/income-reader.service';
 
@@ -163,16 +162,6 @@ describeBd('OCR por empresa (app entera, BD real)', () => {
     const res = await como('a').get(`/companies/${EMPRESA_A}/ocr/stats`);
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ total: 2, completed: 1, failed: 1, pending: 0 });
-  });
-
-  it('estado del servicio: estadisticas e historial solo de la empresa de la ruta', async () => {
-    jest.spyOn(ILovePDFConfig, 'validate').mockImplementation(() => undefined);
-    jest.spyOn(ILovePDFService, 'getAccountInfo').mockResolvedValue({});
-    const res = await como('a').get(`/companies/${EMPRESA_A}/ocr/status`);
-    expect(res.status).toBe(200);
-    expect(res.body.data.companyId).toBe(EMPRESA_A);
-    expect(res.body.data.stats.total).toBe(2);
-    expect(res.body.data.recentSessions.map((s: { id: string }) => s.id).sort()).toEqual([ses.aOk, ses.aFallo].sort());
   });
 
   it('analytics: KPIs, distribucion y evolucion solo de la empresa de la ruta', async () => {

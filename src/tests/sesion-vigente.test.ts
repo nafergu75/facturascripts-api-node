@@ -4,7 +4,7 @@
 // modo administrador guardados en el token. Quitar un acceso, desactivar a un
 // usuario o quitarle el modo administrador no surtia efecto hasta que el token
 // caducaba; dar un acceso nuevo no servia hasta volver a entrar; las rutas
-// antiguas /users se saltaban las protecciones del panel, y restablecer la
+// antiguas /users (ya retiradas) se saltaban las protecciones del panel, y restablecer la
 // contrasena no echaba a quien ya hubiera entrado con ella.
 jest.mock('../config/database', () => ({
   prisma: {
@@ -70,6 +70,7 @@ const como = (t: string) => ({
   get: (ruta: string) => request(app).get(ruta).set('Authorization', `Bearer ${t}`),
   post: (ruta: string, body: object = {}) => request(app).post(ruta).set('Authorization', `Bearer ${t}`).send(body),
   put: (ruta: string, body: object = {}) => request(app).put(ruta).set('Authorization', `Bearer ${t}`).send(body),
+  patch: (ruta: string, body: object = {}) => request(app).patch(ruta).set('Authorization', `Bearer ${t}`).send(body),
   delete: (ruta: string) => request(app).delete(ruta).set('Authorization', `Bearer ${t}`),
 });
 
@@ -153,38 +154,41 @@ describe('usuario desactivado o borrado', () => {
 });
 
 describe('modo administrador global', () => {
-  it('quitarlo cierra /users, /admin y el acceso a todas las empresas al momento', async () => {
+  it('quitarlo cierra /admin y el acceso a todas las empresas al momento', async () => {
     enBd({ isGlobalAdmin: false });
     const t = token({ esAdminGlobal: true });
-    expect((await como(t).get('/users')).status).toBe(403);
-    expect((await como(t).put('/users/u2', { isActive: true })).status).toBe(403);
-    expect((await como(t).delete('/users/u2')).status).toBe(403);
     expect((await como(t).get('/admin/usuarios')).status).toBe(403);
+    expect((await como(t).patch('/admin/usuarios/u2', { activo: true })).status).toBe(403);
     expect((await como(t).get('/companies/Z/clientes')).status).toBe(403);
   });
 
   it('darlo sirve en la siguiente peticion, sin volver a entrar', async () => {
     enBd({ isGlobalAdmin: true });
-    expect((await como(token()).get('/users')).status).toBe(200);
+    expect((await como(token()).get('/admin/usuarios')).status).not.toBe(403);
   });
 });
 
-describe('/users aplica las mismas reglas que el panel', () => {
+// La API antigua /users ya no existe (bloque 5): sus reglas viven en /admin/usuarios.
+describe('/admin/usuarios aplica las reglas del panel', () => {
   beforeEach(() => enBd({ isGlobalAdmin: true }));
   const admin = () => como(token({ esAdminGlobal: true }));
 
   it('nadie se desactiva a si mismo', async () => {
-    expect((await admin().put('/users/u1', { isActive: false })).status).toBe(400);
-    expect((await admin().delete('/users/u1')).status).toBe(400);
+    expect((await admin().patch('/admin/usuarios/u1', { activo: false })).status).toBe(400);
   });
 
   it(`contrasena de al menos 12 caracteres, al crear y al cambiarla`, async () => {
-    expect((await admin().put('/users/u2', { password: 'x' })).status).toBe(400);
-    expect((await admin().post('/users', { email: 'nuevo@test.local', password: 'corta' })).status).toBe(400);
+    expect((await admin().patch('/admin/usuarios/u2', { nuevaContrasena: 'x' })).status).toBe(400);
+    expect((await admin().post('/admin/usuarios', { email: 'nuevo@test.local', password: 'corta' })).status).toBe(400);
   });
 
-  it('isActive tiene que ser true o false', async () => {
-    expect((await admin().put('/users/u2', { isActive: 'no' })).status).toBe(400);
+  it('activo tiene que ser true o false', async () => {
+    expect((await admin().patch('/admin/usuarios/u2', { activo: 'no' })).status).toBe(400);
+  });
+
+  it('/users ya no existe', async () => {
+    expect((await admin().get('/users')).status).toBe(404);
+    expect((await admin().post('/users', { email: 'nuevo@test.local', password: 'x'.repeat(12) })).status).toBe(404);
   });
 });
 

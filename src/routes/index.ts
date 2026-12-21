@@ -4,21 +4,18 @@ import { companyScope } from '../middleware/companyScope.middleware';
 
 import authRoutes from './auth.routes';
 import companiesRoutes from './companies.routes';
-import usersRoutes from './users.routes';
 import clientesRoutes from './clientes.routes';
 import proveedoresRoutes from './proveedores.routes';
 import comprasRoutes from './compras.routes';
 import productosRoutes from './productos.routes';
 import impuestosModuloRoutes from './impuestosModulo.routes';
 import reglasContablesRoutes from './reglasContables.routes';
-import plantillasRoutes from './plantillasDocumento.routes';
 import planContableRoutes from './planContable.routes';
 import cuentasLineaRoutes from './cuentasLinea.routes';
 import planContableBaseRoutes from './planContableBase.routes';
 import conciliacionRoutes from './conciliacion.routes';
 import periodosRoutes from './periodos.routes';
 import complianceRoutes from './compliance.routes';
-import sugerenciasRoutes from './sugerenciasContables.routes';
 import bancosRoutes from './bancos.routes';
 import seriesRoutes from './series.routes';
 import extractosRoutes from './extractos.routes';
@@ -35,7 +32,6 @@ import ingresosExtractorRoutes from './ingresos-extractor.routes';
 import chartOfAccountsRoutes from './chart-of-accounts.routes';
 import accountingClosureRoutes from './accounting-closure.routes';
 import { accountingEngineRoutes } from './accounting-engine.routes';
-import { reportsRoutes } from './reports.routes';
 import { informesContablesRoutes } from './informesContables.routes';
 import { taxRoutes } from './tax.routes';
 import chatAssistantRoutes from './chatAssistant.routes';
@@ -67,14 +63,15 @@ const router = Router();
 
 // --- Publico ---
 router.use('/auth', authRoutes);
-router.use('/plan-contable/base', planContableBaseRoutes); // plan base PGC-PYME (lectura)
 
 // --- A partir de aqui, todo requiere JWT valido ---
 router.use(authMiddleware);
 
-// Gestion de empresas y usuarios (no acotada a una empresa concreta)
+// Plan base PGC-PYME (lectura): cualquier usuario con sesion, no acotado a empresa.
+router.use('/plan-contable/base', planContableBaseRoutes);
+
+// Gestion de empresas (no acotada a una empresa concreta). Los usuarios, en /admin/usuarios.
 router.use('/companies', companiesRoutes);
-router.use('/users', usersRoutes);
 
 // Administracion de plataforma (superadmin), no acotada a empresa
 router.use('/admin', adminRoutes);
@@ -97,7 +94,6 @@ scoped.use('/impuestos', avisoModelosGestoria);
 scoped.use('/tax-models', avisoModelosGestoria);
 scoped.use('/impuestos', impuestosModuloRoutes);
 scoped.use('/reglas-contables', reglasContablesRoutes);
-scoped.use('/plantillas', plantillasRoutes);
 scoped.use('/plan-contable', planContableRoutes);
 scoped.use('/cuentas-linea', cuentasLineaRoutes);
 scoped.use('/conciliacion', conciliacionRoutes);
@@ -107,7 +103,6 @@ scoped.use('/puesta-en-marcha', puestaEnMarchaRoutes);
 scoped.use('/arranque', arranqueRoutes);
 scoped.use('/inmovilizado', inmovilizadoRoutes);
 scoped.use('/compliance', complianceRoutes);
-scoped.use('/sugerencias', sugerenciasRoutes);
 scoped.use('/bancos', bancosRoutes);
 scoped.use('/series', seriesRoutes);
 scoped.use('/extractos', extractosRoutes);
@@ -123,7 +118,6 @@ scoped.use('/ingresos-extractor', ingresosExtractorRoutes);
 scoped.use('/accounting/chart-of-accounts', chartOfAccountsRoutes);
 scoped.use('/accounting/closures', accountingClosureRoutes);
 scoped.use('/accounting', accountingEngineRoutes);
-scoped.use('/reports', reportsRoutes);
 scoped.use('/informes-contables', informesContablesRoutes);
 scoped.use('/tax', taxRoutes);
 // Historial de declaraciones (presentar, complementarias, numero): antes que las de cada modelo.

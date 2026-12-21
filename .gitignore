@@ -12,7 +12,6 @@ frontend/node_modules/
 # Builds / artefactos
 dist/
 frontend/dist/
-frontend-chakra/dist/
 *.tsbuildinfo
 
 # Indice RAG de Carmen (regenerable con `npm run carmen:index`)
@@ -69,3 +68,9 @@ ifeval sport/
 
 # Informe de cobertura (npm run test:coverage, CAL-16)
 coverage/
+
+# Informes generados en la raiz por scripts de auditoria (bloque 5): no se versionan
+/endpoints.json
+/dead-endpoints.*
+/dead-endpoints-report.json
+/openapi-audit-report.json

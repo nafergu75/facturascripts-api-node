@@ -24,7 +24,6 @@ import {
   informeSumasYSaldos,
 } from '../services/informesContables.service';
 import { tablaAPdf, tablaAXlsx } from '../services/informesContables.documentos';
-import { reportsService } from '../services/reports.service';
 
 const COMPANY_ID = `informes-test-${Date.now()}`;
 let cliA: string;
@@ -158,14 +157,6 @@ describe('informes contables con BD', () => {
     expect(r2026.cuentas[0]).toMatchObject({ saldoInicial: 4200, saldoFinal: 3837 });
     const pdf = await tablaAPdf(r2026.tabla);
     expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
-  });
-
-  it('el mayor antiguo (/reports/ledger) ordena por fecha del asiento y excluye el cierre', async () => {
-    const r = await reportsService.obtenerMayor(COMPANY_ID, '572', '2025-01-01', '2025-12-31');
-    expect(r.movimientos.map((m) => new Date(m.fecha).toISOString().slice(0, 10))).toEqual(['2025-01-01', '2025-02-01', '2025-03-20']);
-    expect(r.saldoFinal).toBe(4200);
-    const pyg = await reportsService.obtenerPyG(COMPANY_ID, '2025-01-01', '2025-12-31');
-    expect(pyg.ingresos).toBe(1500);
   });
 
   it('balance y PyG del ejercicio cerrado, con columna del anterior', async () => {

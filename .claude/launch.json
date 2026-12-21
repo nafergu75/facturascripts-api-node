@@ -1,11 +1,4 @@
 {
   "version": "0.0.1",
-  "configurations": [
-    {
-      "name": "frontend-chakra",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev:chakra"],
-      "port": 5174
-    }
-  ]
+  "configurations": []
 }

@@ -24,7 +24,7 @@ const sinCache = (res: Response) => res.setHeader('Cache-Control', 'no-store');
 
 /**
  * Auditoria del alta de un usuario. Nunca la contrasena: solo que es
- * provisional y si la genero el servidor. (La usa tambien POST /users.)
+ * provisional y si la genero el servidor.
  */
 export async function auditarAltaUsuario(actorId: string, usuario: UsuarioConContrasena): Promise<void> {
   await registrarAuditoria({
@@ -44,8 +44,8 @@ export async function auditarAltaUsuario(actorId: string, usuario: UsuarioConCon
 }
 
 /**
- * Auditoria de un cambio de usuario, si lo hubo. (La usan tambien PUT/DELETE
- * /users y Configuracion > Usuarios, que indica la empresa desde la que se hizo.)
+ * Auditoria de un cambio de usuario, si lo hubo. (La usa tambien Configuracion >
+ * Usuarios, que indica la empresa desde la que se hizo.)
  */
 export async function auditarCambioUsuario(
   actorId: string,

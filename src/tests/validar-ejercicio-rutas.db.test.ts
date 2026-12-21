@@ -45,7 +45,6 @@ describe('ejercicio fuera de rango: 400 con el mismo texto en todas las rutas', 
     '/compliance/alertas?ejercicio=',
     '/cuadre-bancos?ejercicio=',
     '/tax-models/349?ejercicio=',
-    '/reports/income?year=',
     '/movements/stats/fiscal?anio=',
   ];
 

@@ -158,20 +158,20 @@ export async function aceptarAviso(companyId: string, ejercicioRaw: unknown, cla
 }
 
 /** Saldos de los extractos a 31-12 despues de traer la carga. */
-export async function guardarBancos(companyId: string, ejercicioRaw: unknown, raw: unknown, userId: string, puedeTesoreria = true) {
+export async function guardarBancos(companyId: string, ejercicioRaw: unknown, raw: unknown, userId: string, puedeCuentas = true) {
   const ejercicio = validarEjercicio(ejercicioRaw);
   const bancos = limpiarBancos(raw);
   const c0 = await exigirVigente(companyId, ejercicio);
-  if (!puedeTesoreria) {
-    // Con Contabilidad se escribe el saldo del extracto; dar de alta una cuenta bancaria o
-    // cambiar a cual va un banco es de Tesoreria (como en Bancos).
+  if (!puedeCuentas) {
+    // Con Contabilidad o Tesoreria se escribe el saldo del extracto; dar de alta una cuenta
+    // bancaria o cambiar a cual va un banco es del administrador de la empresa (como en Bancos).
     const enlazadas = await prisma.bankAccount.findMany({ where: { companyId, activa: true }, select: { id: true, subcuentaCodigo: true } });
     const guardados = resumenDe(c0).bancos ?? {};
     for (const [codigo, b] of Object.entries(bancos)) {
       const habitual = enlazadas.find((x) => x.subcuentaCodigo === codigo)?.id;
       const cambiaCuenta = !!b.bankAccountId && b.bankAccountId !== habitual && b.bankAccountId !== guardados[codigo]?.bankAccountId;
       if (b.nueva || cambiaCuenta) {
-        throw forbidden('Para dar de alta una cuenta bancaria o cambiar a qué cuenta va un banco hace falta el permiso de Tesorería. Escribe solo el saldo del extracto o pide a quien lo tenga que lo haga.');
+        throw forbidden('Dar de alta una cuenta bancaria o cambiar a qué cuenta va un banco lo hace el administrador de la empresa. Escribe solo el saldo del extracto o pídeselo al administrador.');
       }
     }
   }

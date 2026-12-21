@@ -115,24 +115,6 @@ router.post(
 );
 
 /**
- * GET /companies/ocr/status
- * Obtiene información sobre el estado del servicio OCR
- *
- * Response:
- * {
- *   "ok": true,
- *   "data": {
- *     "service": "iLovePDF",
- *     "status": "operational",
- *     "limits": { ... },
- *     "account": { ... },
- *     "diskUsage": { ... }
- *   }
- * }
- */
-router.get('/ocr/status', authorize('compras:read', 'ventas:read', 'contabilidad:read'), ocrController.getOCRStatus.bind(ocrController));
-
-/**
  * POST /companies/ocr/cleanup
  * Limpia archivos temporales antiguos
  * Requiere autenticación de admin
