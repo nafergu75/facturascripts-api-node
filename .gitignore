@@ -66,3 +66,6 @@ ifeval sport/
 
 # Ruta creada con un nombre corrupto ('"docs' con comilla). Revisar y mover.
 /?docs/
+
+# Informe de cobertura (npm run test:coverage, CAL-16)
+coverage/

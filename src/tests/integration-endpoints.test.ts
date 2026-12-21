@@ -438,17 +438,3 @@ describe('SCOPED: Carmen Chat Assistant', () => {
     expect([401, 403, 404]).toContain(res.status);
   });
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// RESUMEN
-// ─────────────────────────────────────────────────────────────────────────────
-
-describe('RESUMEN: Integración de endpoints', () => {
-  it('Debería haber generado logs en logs/requests.jsonl', () => {
-    // Este test es informativo
-    console.log('✅ Suite de integración completada');
-    console.log('   Revisa logs/requests.jsonl para ver las peticiones registradas');
-    console.log('   Luego ejecuta: npm run script:find-dead-endpoints');
-    expect(true).toBe(true);
-  });
-});
