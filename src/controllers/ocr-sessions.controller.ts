@@ -10,6 +10,7 @@ import { prisma } from '../config/database';
 import { logger } from '../config/logger';
 import { empresaDeLaRuta } from '../utils/empresa-de-la-ruta';
 import { parsePagination } from '../utils/pagination';
+import { autorizado } from '../services/rbac.service';
 
 /**
  * Campos de la sesion que no salen por la API: errorMessage puede llevar el
@@ -23,6 +24,19 @@ function sinDatosInternos<T extends object>(sesion: T): Omit<T, (typeof CAMPOS_I
   const copia = { ...sesion } as Record<string, unknown>;
   for (const campo of CAMPOS_INTERNOS) delete copia[campo];
   return copia as Omit<T, (typeof CAMPOS_INTERNOS)[number]>;
+}
+
+/**
+ * AUTZB-04: tipos de sesion que puede leer quien pregunta. Compras ve las de
+ * gasto (expense), Ventas las de ingreso (income) y Contabilidad las dos.
+ */
+function tiposVisibles(req: Request, companyId: string): string[] {
+  const user = req.user;
+  if (!user) return [];
+  const tipos: string[] = [];
+  if (autorizado(user, companyId, ['compras:read', 'contabilidad:read'])) tipos.push('expense');
+  if (autorizado(user, companyId, ['ventas:read', 'contabilidad:read'])) tipos.push('income');
+  return tipos;
 }
 
 class OcrSessionsController {
@@ -47,9 +61,8 @@ class OcrSessionsController {
         where.status = status;
       }
 
-      if (invoiceType && invoiceType !== 'all') {
-        where.invoiceType = invoiceType;
-      }
+      const tipos = tiposVisibles(req, companyId);
+      where.invoiceType = { in: invoiceType && invoiceType !== 'all' ? tipos.filter((t) => t === invoiceType) : tipos };
 
       if (dateRange && dateRange !== 'all') {
         const days = dateRange === '1d' ? 1 : dateRange === '7d' ? 7 : dateRange === '30d' ? 30 : null;
@@ -98,7 +111,7 @@ class OcrSessionsController {
       const { sessionId } = req.params;
 
       const session = await prisma.oCRSession.findFirst({
-        where: { id: sessionId, companyId },
+        where: { id: sessionId, companyId, invoiceType: { in: tiposVisibles(req, companyId) } },
         include: { documents: true },
       });
 
@@ -130,17 +143,18 @@ class OcrSessionsController {
   async getStats(req: Request, res: Response) {
     try {
       const companyId = empresaDeLaRuta(req);
+      const invoiceType = { in: tiposVisibles(req, companyId) };
 
-      const total = await prisma.oCRSession.count({ where: { companyId } });
+      const total = await prisma.oCRSession.count({ where: { companyId, invoiceType } });
       const completed = await prisma.oCRSession.count({
-        where: { companyId, status: 'COMPLETED' },
+        where: { companyId, invoiceType, status: 'COMPLETED' },
       });
       const failed = await prisma.oCRSession.count({
-        where: { companyId, status: 'FAILED' },
+        where: { companyId, invoiceType, status: 'FAILED' },
       });
 
       const avgTime = await prisma.oCRSession.aggregate({
-        where: { companyId, status: 'COMPLETED' },
+        where: { companyId, invoiceType, status: 'COMPLETED' },
         _avg: { processingTimeSeconds: true },
       });
 
@@ -148,7 +162,7 @@ class OcrSessionsController {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       const processedToday = await prisma.oCRSession.count({
-        where: { companyId, createdAt: { gte: today } },
+        where: { companyId, invoiceType, createdAt: { gte: today } },
       });
 
       const errorRate = total > 0 ? ((failed / total) * 100).toFixed(2) : '0';

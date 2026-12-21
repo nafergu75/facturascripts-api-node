@@ -107,4 +107,12 @@ describe('OCR iLovePDF: subida y estado', () => {
     const con = await request(appCon(['admin'])).get(`/companies/${EMPRESA}/ocr/status`);
     expect(con.status).toBe(200);
   });
+
+  it('AUTZB-04: /ocr/status no devuelve la cuenta de iLovePDF ni el disco del servidor', async () => {
+    jest.spyOn(ILovePDFConfig, 'validate').mockImplementation(() => undefined);
+    const r = await request(appCon(['admin'])).get(`/companies/${EMPRESA}/ocr/status`);
+    expect(r.status).toBe(200);
+    expect(r.body.data).not.toHaveProperty('account');
+    expect(r.body.data).not.toHaveProperty('diskUsage');
+  });
 });

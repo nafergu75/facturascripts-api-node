@@ -51,7 +51,9 @@ describe('AUTZB-07: listados con tope y filtros normalizados', () => {
     expect(r.status).toBe(200);
     const { where, take, skip } = argsDe(ocrFindMany);
     expect(Array.isArray(where.status)).toBe(false);
-    expect(JSON.stringify(where)).not.toContain('[');
+    // invoiceType[] no cuenta como filtro: quedan los tipos visibles (AUTZB-04).
+    expect(where.status).toBeUndefined();
+    expect(where.invoiceType).toEqual({ in: ['expense', 'income'] });
     expect(Number.isInteger(take)).toBe(true);
     expect(skip).toBe(0);
   });

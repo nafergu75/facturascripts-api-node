@@ -5,7 +5,6 @@
 
 import { Request, Response } from 'express';
 import * as fs from 'fs';
-import * as path from 'path';
 import { z } from 'zod';
 import ILovePDFService from '../services/ilovepdf.service';
 import { extractTextFromPdf, validatePdfFile } from '../utils/pdfTextExtractor';
@@ -272,19 +271,8 @@ class OCRController {
         });
       }
 
-      // Obtener información de la cuenta
-      const accountInfo = await ILovePDFService.getAccountInfo();
-
-      // Verificar espacio en directorio temporal
-      const tempDirs = {
-        uploads: ILovePDFConfig.paths.tempUpload,
-        ocr: ILovePDFConfig.paths.tempOcr,
-      };
-
-      const diskSpace = {
-        uploads: this.getDirSize(tempDirs.uploads),
-        ocr: this.getDirSize(tempDirs.ocr),
-      };
+      // AUTZB-04: sin la cuenta de iLovePDF ni el disco del servidor, que son
+      // de la plataforma y no de la empresa.
 
       // Obtener estadísticas de OCR
       const stats = await OCRPersistenceService.getOCRStats(companyId);
@@ -308,8 +296,6 @@ class OCRController {
             maxFileSize: `${ILovePDFConfig.limits.maxFileSizeBytes / (1024 * 1024)}MB`,
             maxPages: ILovePDFConfig.limits.maxPages,
           },
-          account: accountInfo,
-          diskUsage: diskSpace,
           stats,
           recentSessions: recentSessions.map((s) => ({
             id: s.id,
@@ -377,43 +363,6 @@ class OCRController {
         logger.warn(`Failed to cleanup temp file: ${tempUploadPath}`);
       }
     }
-  }
-
-  /**
-   * Calcula el tamaño de un directorio
-   */
-  private getDirSize(dirPath: string): string {
-    if (!fs.existsSync(dirPath)) {
-      return '0 B';
-    }
-
-    try {
-      let size = 0;
-      const files = fs.readdirSync(dirPath);
-
-      for (const file of files) {
-        const filePath = path.join(dirPath, file);
-        const stats = fs.statSync(filePath);
-        size += stats.size;
-      }
-
-      return this.formatBytes(size);
-    } catch {
-      return 'unknown';
-    }
-  }
-
-  /**
-   * Formatea bytes a unidad legible
-   */
-  private formatBytes(bytes: number): string {
-    if (bytes === 0) return '0 B';
-
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-
-    return Math.round((bytes / Math.pow(k, i)) * 100) / 100 + ' ' + sizes[i];
   }
 
   /**
