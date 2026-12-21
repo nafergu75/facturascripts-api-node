@@ -1,12 +1,12 @@
 /**
- * Entrypoint serverless para Vercel (@vercel/node).
+ * Funcion serverless de Vercel en /api que reexporta la app Express de src/app.ts.
  *
- * Reutiliza la app Express de src/app.ts SIN llamar a listen: Vercel envuelve
- * este `app` como función serverless. El arranque local sigue usando
- * src/index.ts (npm run dev), que sí hace app.listen.
- *
- * vercel.json reescribe todas las rutas a /api, así que esta función atiende
- * /auth/login, /companies/:id/..., /health, etc.
+ * OJO (CFG-18): NO es el punto de entrada de la API. vercel.json ya no tiene
+ * rewrites: usa el preset "express" (framework: express, outputDirectory dist),
+ * que toma dist/app.js, el src/app.ts compilado (el log de build dice
+ * «Multiple entrypoints found: app.js, src/app.js. Using app.js.»). El arranque
+ * local es src/index.ts (npm run dev) y server.ts solo sirve para npm start.
+ * No se borra sin comprobarlo antes en un despliegue de vista previa.
  *
  * Limitaciones conocidas en serverless (ver docs/ADR / respuesta de despliegue):
  *  - El estado en memoria no persiste entre invocaciones.
