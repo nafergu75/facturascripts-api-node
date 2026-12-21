@@ -20,7 +20,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
     notasConfiguracion: [
       'NIF e IBAN se toman de la configuracion de la empresa (FacturaScripts + cuentas bancarias).',
       'Recargo de equivalencia: configura las subcuentas 4775xx en reglas contables.',
-      'OSS/ventanilla unica: TODO, no soportado en el autorrelleno actual.',
+      'OSS/ventanilla unica: pendiente en la app, el autorrelleno actual no lo incluye.',
     ],
     recomendaciones: [
       'Antes de presentar, exporta el Excel de ingresos y gastos del trimestre y revisa que no falte ni sobre ninguna factura.',
@@ -33,7 +33,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
     textoExplicativo:
       'Resumen informativo anual de todas las autoliquidaciones de IVA (303) del ejercicio. No se ingresa nada: debe cuadrar con la suma de los cuatro trimestres.',
     advertencias: ['Si rectificaste algun 303, el 390 debe reflejar los importes definitivos.'],
-    notasConfiguracion: ['Exonerados de 390 (SII, arrendadores...) deben marcar la casilla correspondiente en el 4T del 303 (TODO).'],
+    notasConfiguracion: ['Exonerados de 390 (SII, arrendadores...) deben marcar la casilla correspondiente en el 4T del 303 (pendiente en la app).'],
     recomendaciones: ['Genera primero los cuatro 303 y comprueba que la suma coincide con el resumen anual.'],
   },
   '347': {
@@ -41,7 +41,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
     titulo: 'Modelo 347 — Operaciones con terceros',
     textoExplicativo:
       'Declaracion informativa anual de clientes y proveedores con los que superaste 3.005,06 EUR (IVA incluido) durante el ejercicio. Se presenta en febrero.',
-    advertencias: ['Los importes se declaran desglosados por trimestre ante discrepancias con la otra parte (TODO: desglose trimestral).'],
+    advertencias: ['Los importes se declaran desglosados por trimestre ante discrepancias con la otra parte (el desglose trimestral esta pendiente en la app).'],
     notasConfiguracion: ['Los terceros se identifican por NIF: revisa que las fichas de cliente/proveedor tengan cifnif correcto.'],
     recomendaciones: ['Cruza los importes con tus clientes/proveedores antes de presentar para evitar requerimientos.'],
   },
@@ -137,8 +137,8 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
     titulo: 'Modelo 200 — Impuesto sobre Sociedades',
     textoExplicativo:
       'Liquidacion anual del IS sobre el resultado contable ajustado. Se presenta en los 25 dias siguientes a los 6 meses del cierre (25 de julio para cierre 31/12).',
-    advertencias: ['El TXT actual cubre la pagina de identificacion; las paginas de liquidacion completas son TODO.'],
-    notasConfiguracion: ['Tipo aplicado: 25% (TODO: tipo reducido microempresas/startups, ajustes extracontables, BINs).'],
+    advertencias: ['El TXT actual cubre la pagina de identificacion; las paginas de liquidacion completas estan pendientes de implementar.'],
+    notasConfiguracion: ['Tipo aplicado: 25%. Pendiente de implementar: tipo reducido de microempresas y startups, ajustes extracontables y compensacion de bases imponibles negativas.'],
     recomendaciones: ['Cierra el ejercicio (regularizacion) antes de autorrellenar para que el resultado sea definitivo.'],
   },
 };
