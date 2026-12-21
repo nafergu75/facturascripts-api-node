@@ -34,7 +34,7 @@ Documentación interactiva (Swagger UI), solo fuera de producción: http://local
 |-----------------|------------------------------------------|
 | `npm run dev`   | Arranque en caliente con ts-node-dev     |
 | `npm run build` | Compila TypeScript a `dist/`             |
-| `npm start`     | Ejecuta `dist/server.js`                 |
+| `npm start`     | Ejecuta `dist/index.js` (src/index.ts)   |
 | `npm test`      | Tests con Jest + Supertest               |
 | `npm run typecheck` | Chequeo de tipos sin emitir          |
 
