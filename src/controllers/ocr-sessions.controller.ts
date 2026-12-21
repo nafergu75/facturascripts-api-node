@@ -9,6 +9,7 @@ import { Request, Response } from 'express';
 import { prisma } from '../config/database';
 import { logger } from '../config/logger';
 import { empresaDeLaRuta } from '../utils/empresa-de-la-ruta';
+import { parsePagination } from '../utils/pagination';
 
 /**
  * Campos de la sesion que no salen por la API: errorMessage puede llevar el
@@ -32,7 +33,12 @@ class OcrSessionsController {
   async getSessions(req: Request, res: Response) {
     try {
       const companyId = empresaDeLaRuta(req);
-      const { status, invoiceType, dateRange, limit = '50', offset = '0' } = req.query;
+      // AUTZB-07: limit con tope (200) y filtros solo como texto (status[]=x llegaba como array a Prisma).
+      const { limit, offset } = parsePagination(req.query);
+      const texto = (v: unknown) => (typeof v === 'string' ? v : undefined);
+      const status = texto(req.query.status);
+      const invoiceType = texto(req.query.invoiceType);
+      const dateRange = texto(req.query.dateRange);
 
       // Construir where clause con filtros
       const where: any = { companyId };
@@ -57,8 +63,8 @@ class OcrSessionsController {
       const sessions = await prisma.oCRSession.findMany({
         where,
         orderBy: { createdAt: 'desc' },
-        take: Number(limit),
-        skip: Number(offset),
+        take: limit,
+        skip: offset,
       });
 
       const total = await prisma.oCRSession.count({ where });
@@ -68,8 +74,8 @@ class OcrSessionsController {
         data: sessions.map(sinDatosInternos),
         pagination: {
           total,
-          limit: Number(limit),
-          offset: Number(offset),
+          limit,
+          offset,
         },
       });
     } catch (error) {

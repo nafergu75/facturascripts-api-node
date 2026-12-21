@@ -65,3 +65,39 @@ describe('Reglas contables por empresa', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('AUTZB-07: PUT /reglas-contables solo admite las claves conocidas', () => {
+  it('una clave desconocida responde 400 y no se guarda', async () => {
+    findUnique.mockResolvedValue(null);
+    const res = await request(app).put('/companies/1/reglas-contables').set(auth).send({ cuentaVentasPorDefecto: '705000', loQueSea: { a: 1 } });
+    expect(res.status).toBe(400);
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it('una subcuenta que no es de cifras responde 400 y no se guarda', async () => {
+    findUnique.mockResolvedValue(null);
+    const res = await request(app).put('/companies/1/reglas-contables').set(auth).send({ cuentasIvaRepercutidoPorTipo: { 21: 'abc' } });
+    expect(res.status).toBe(400);
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it('una clave de nominas que no existe responde 400', async () => {
+    findUnique.mockResolvedValue(null);
+    const res = await request(app).put('/companies/1/reglas-contables').set(auth).send({ nominas: { sueldos: '640000', otra: '1' } });
+    expect(res.status).toBe(400);
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it('las claves conocidas (mapas por tipo y nominas parciales) se guardan', async () => {
+    findUnique.mockResolvedValue(null);
+    upsert.mockResolvedValue({});
+    const res = await request(app).put('/companies/1/reglas-contables').set(auth).send({
+      cuentasIvaRepercutidoPorTipo: { 21: '477000', 5.2: '477005' },
+      cuentasTesoreriaPorFormaPago: { CONTADO: '570001' },
+      nominas: { sueldos: '640000' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.data.nominas).toEqual({ sueldos: '640000' });
+    expect(upsert).toHaveBeenCalledTimes(1);
+  });
+});

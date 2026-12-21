@@ -1,6 +1,7 @@
 import { asyncHandler } from '../utils/async-handler';
 import { HttpError } from '../utils/http-errors';
 import { sendOk } from '../utils/response';
+import { parsePagination } from '../utils/pagination';
 import { prisma } from '../config/database';
 import { perfilEmpresa } from '../services/perfilEmpresa.service';
 import { resumenFiscalPeriodo } from '../services/resumenFiscal.service';
@@ -45,9 +46,9 @@ export const movementsController = {
   // GET /companies/:companyId/movements: los movimientos anotados a mano antes (solo consulta).
   list: asyncHandler(async (req, res) => {
     const companyId = req.companyId ?? req.params.companyId;
-    const { limit = 50, page = 1, type, category } = req.query;
-
-    const skip = (Number(page) - 1) * Number(limit);
+    const { type, category } = req.query;
+    // AUTZB-07: limit con tope (200); antes take: Number(limit) sin limite.
+    const { limit, offset: skip } = parsePagination(req.query);
 
     const where: any = { companyId };
     if (type) where.type = String(type);
@@ -55,7 +56,7 @@ export const movementsController = {
 
     const movements = await prisma.movement.findMany({
       where,
-      take: Number(limit),
+      take: limit,
       skip,
       orderBy: { date: 'desc' },
     });
