@@ -44,10 +44,6 @@ beforeEach(() => jest.resetAllMocks());
 
 describe('CAL-11: /tax deja los errores al middleware global', () => {
   const casosTax: Array<[string, unknown]> = [
-    ['/tax/vat/books/issued?period=Q1-2026', taxDocumentsService.obtenerLibroIVAEmitidas],
-    ['/tax/vat/books/received?period=Q1-2026', taxDocumentsService.obtenerLibroIVARecibidas],
-    ['/tax/vat/summary?period=Q1-2026', taxDocumentsService.obtenerResumen303],
-    ['/tax/retentions/summary?year=2026', taxDocumentsService.obtenerResumen190],
     ['/tax/export/modelo-303?period=Q1-2026&format=json', taxDocumentsService.exportarModelo303],
   ];
 
@@ -64,16 +60,5 @@ describe('CAL-11: /tax deja los errores al middleware global', () => {
     const r = await request(app()).get(`/companies/${EMPRESA}${ruta}`);
     expect(r.status).toBe(400);
     expect(r.body.message).toBe('Periodo no valido');
-  });
-});
-
-describe('AUTZB-05: las rutas heredadas validan fechas, cuenta y año antes de consultar', () => {
-  it.each([
-    ['/tax/retentions/summary?year=20270', taxDocumentsService.obtenerResumen190],
-  ])('%s responde 400 con texto propio y no consulta', async (ruta, fn) => {
-    const r = await request(app()).get(`/companies/${EMPRESA}${ruta}`);
-    expect(r.status).toBe(400);
-    expect(typeof r.body.message).toBe('string');
-    expect(fn as jest.Mock).not.toHaveBeenCalled();
   });
 });

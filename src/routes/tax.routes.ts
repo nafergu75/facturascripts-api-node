@@ -1,177 +1,20 @@
 /**
  * RUTAS DE HACIENDA - /api/tax/*
  *
- * Endpoints para:
- * - Libros de IVA (emitidas/recibidas)
- * - Resúmenes fiscales (303, 190)
- * - Exportación de modelos
+ * Solo la exportacion del modelo 303 (la usa la pantalla del 303). Los libros
+ * de IVA y los resumenes /tax/vat y /tax/retentions se retiraron: la web los
+ * lee de /tax-models e /informes-contables.
  */
 
 import { generarTxt303, opcionesBorrador303DeQuery } from '../services/impuestosModulo.service';
 import { Router, Request, Response } from 'express';
 import { taxDocumentsService } from '../services/tax-documents.service';
 import { asyncHandler } from '../utils/async-handler';
-import { validarEjercicio } from '../utils/anios';
 import { authorize } from '../middleware/authorize.middleware';
 import { auditarDescarga } from '../services/auditoria.service';
 
 // mergeParams: hereda :companyId del router padre (/companies/:companyId/tax).
 export const taxRoutes = Router({ mergeParams: true });
-
-/**
- * GET /api/companies/:companyId/tax/vat/books/issued
- *
- * Libro de Facturas Emitidas (IVA Repercutido)
- *
- * Query params:
- *   - period: string (REQUERIDO) - Formato Q1-2026, Q2-2026, etc.
- *
- * Response:
- *   {
- *     periodo,
- *     facturas: [ { fecha, numero, nif, nombre, base, tipoIva, cuota } ],
- *     totalBases,
- *     totalCuotas
- *   }
- */
-taxRoutes.get(
-  '/vat/books/issued',
-  authorize('impuestos:read', 'contabilidad:read'),
-  asyncHandler(async (req: Request, res: Response) => {
-    const { companyId } = req.params;
-    const { period } = req.query;
-
-    if (!period) {
-      return res.status(400).json({
-        error:
-          'Parameter "period" required (format: Q1-2026, Q2-2026, Q3-2026, Q4-2026)',
-      });
-    }
-
-    const libro = await taxDocumentsService.obtenerLibroIVAEmitidas(
-      companyId,
-      period as string
-    );
-
-    res.json(libro);
-  })
-);
-
-/**
- * GET /api/companies/:companyId/tax/vat/books/received
- *
- * Libro de Facturas Recibidas (IVA Soportado)
- *
- * Query params:
- *   - period: string (REQUERIDO) - Formato Q1-2026, Q2-2026, etc.
- *
- * Response:
- *   {
- *     periodo,
- *     facturas: [ { fecha, numero, nif, nombre, base, tipoIva, cuota } ],
- *     totalBases,
- *     totalCuotas
- *   }
- */
-taxRoutes.get(
-  '/vat/books/received',
-  authorize('impuestos:read', 'contabilidad:read'),
-  asyncHandler(async (req: Request, res: Response) => {
-    const { companyId } = req.params;
-    const { period } = req.query;
-
-    if (!period) {
-      return res.status(400).json({
-        error:
-          'Parameter "period" required (format: Q1-2026, Q2-2026, Q3-2026, Q4-2026)',
-      });
-    }
-
-    const libro = await taxDocumentsService.obtenerLibroIVARecibidas(
-      companyId,
-      period as string
-    );
-
-    res.json(libro);
-  })
-);
-
-/**
- * GET /api/companies/:companyId/tax/vat/summary
- *
- * Resumen 303 (IVA Trimestral)
- *
- * Query params:
- *   - period: string (REQUERIDO) - Q1-2026, Q2-2026, etc.
- *
- * Response:
- *   {
- *     periodo,
- *     emitidas: { totalBases, totalCuotas },
- *     recibidas: { totalBases, totalCuotas },
- *     cuotaAIngresar,
- *     deuda: boolean
- *   }
- */
-taxRoutes.get(
-  '/vat/summary',
-  authorize('impuestos:read', 'contabilidad:read'),
-  asyncHandler(async (req: Request, res: Response) => {
-    const { companyId } = req.params;
-    const { period } = req.query;
-
-    if (!period) {
-      return res.status(400).json({
-        error: 'Parameter "period" required (format: Q1-2026, etc.)',
-      });
-    }
-
-    const resumen = await taxDocumentsService.obtenerResumen303(
-      companyId,
-      period as string
-    );
-
-    res.json(resumen);
-  })
-);
-
-/**
- * GET /api/companies/:companyId/tax/retentions/summary
- *
- * Resumen 190 (Retenciones)
- *
- * Query params:
- *   - year: number (REQUERIDO) - Año fiscal
- *
- * Response:
- *   {
- *     ano,
- *     retenciones: [ { nif, nombre, tipo, porcentaje, base, cuota } ],
- *     totalBases,
- *     totalRetenciones
- *   }
- */
-taxRoutes.get(
-  '/retentions/summary',
-  authorize('impuestos:read', 'contabilidad:read'),
-  asyncHandler(async (req: Request, res: Response) => {
-    const { companyId } = req.params;
-    const { year } = req.query;
-
-    if (!year) {
-      return res.status(400).json({
-        error: 'Parameter "year" required (e.g. 2026)',
-      });
-    }
-
-    const resumen = await taxDocumentsService.obtenerResumen190(
-      companyId,
-      validarEjercicio(year, { campo: 'year' })
-    );
-
-    res.json(resumen);
-  })
-);
 
 /**
  * GET /api/companies/:companyId/tax/export/modelo-303

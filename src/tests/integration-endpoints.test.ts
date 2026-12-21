@@ -320,24 +320,6 @@ describe('SCOPED: Chart of Accounts', () => {
   });
 });
 
-describe('SCOPED: Tax', () => {
-  const companyId = 'test-company-1';
-
-  it('GET /companies/:companyId/tax/vat/books/issued', async () => {
-    const res = await request(app)
-      .get(`/companies/${companyId}/tax/vat/books/issued`)
-      .query({ period: 'Q1-2026' });
-    expect([401, 403, 404]).toContain(res.status);
-  });
-
-  it('GET /companies/:companyId/tax/vat/summary', async () => {
-    const res = await request(app)
-      .get(`/companies/${companyId}/tax/vat/summary`)
-      .query({ period: 'Q1-2026' });
-    expect([401, 403, 404]).toContain(res.status);
-  });
-});
-
 describe('SCOPED: Bancos', () => {
   const companyId = 'test-company-1';
 

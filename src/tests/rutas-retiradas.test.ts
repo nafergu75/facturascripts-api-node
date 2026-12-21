@@ -86,11 +86,22 @@ const RETIRADAS: Array<[Metodo, string]> = [
   ['get', '/companies/A/reports/vat'],
   ['get', '/companies/A/reports/retentions'],
   ['get', '/companies/A/reports/treasury'],
+  // /tax/vat y /tax/retentions (se queda /tax/export/modelo-303).
+  ['get', '/companies/A/tax/vat/books/issued?period=Q1-2026'],
+  ['get', '/companies/A/tax/vat/books/received?period=Q1-2026'],
+  ['get', '/companies/A/tax/vat/summary?period=Q1-2026'],
+  ['get', '/companies/A/tax/retentions/summary?year=2026'],
 ];
 
 describe('rutas retiradas: 404 aunque entre un administrador', () => {
   it.each(RETIRADAS)('%s %s', async (metodo, ruta) => {
     expect(await estado(metodo, ruta)).toBe(404);
+  });
+});
+
+describe('rutas que se quedan', () => {
+  it('GET /tax/export/modelo-303 sigue existiendo (sin periodo: 400, no 404)', async () => {
+    expect(await estado('get', '/companies/A/tax/export/modelo-303')).toBe(400);
   });
 });
 
