@@ -191,7 +191,7 @@ export async function anularTraspaso4709(
   codigo: CodigoRetenciones,
   ejercicio: number,
   periodoEntrada: string,
-  opciones: { fecha?: string | null; userId?: string } = {},
+  opciones: { fecha?: string | null; userId?: string; motivo?: string | null } = {},
 ): Promise<{ revertido: string | null; contraasiento: { id: string; numero: string } | null }> {
   const periodo = periodoRetenciones(periodoEntrada);
   const t = await traspaso4709De(companyId, codigo, ejercicio, periodo);
@@ -205,6 +205,8 @@ export async function anularTraspaso4709(
         origen: 'AJUSTE_MANUAL',
         invoiceType: TIPO_ANULADO,
         invoiceId: clave(codigo, ejercicio, periodo),
+        userId: opciones.userId ?? 'SYSTEM',
+        motivo: opciones.motivo?.trim() || `Anulación del traspaso a la 4709 del ${codigo} ${delPeriodo(ejercicio, periodo)}`,
       });
       // Con contraasiento el original sigue POSTED: deja de contar como traspaso del periodo.
       if (rev.contraasiento) await tx.journalEntry.update({ where: { id: t.asientoId }, data: { invoiceType: TIPO_ANULADO } });

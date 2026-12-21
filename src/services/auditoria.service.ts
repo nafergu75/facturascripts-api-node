@@ -1,4 +1,4 @@
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import { Prisma } from '@prisma/client';
 import { AuditLog } from '../domain/auditoria.model';
 import { logger } from '../config/logger';
@@ -37,6 +37,29 @@ export async function registrarAuditoria(log: Omit<AuditLog, 'id' | 'timestamp'>
     const e = err as { name?: string; code?: string };
     logger.error(`AUDIT no persistido: ${log.action} ${log.resourceType}`, { error: e?.name ?? 'Error', code: e?.code });
   }
+}
+
+/**
+ * MC-07: entrada de auditoria DENTRO de la transaccion de quien llama: queda
+ * grabada solo si la operacion se confirma y, si no se puede grabar, la
+ * operacion se deshace (para cambios de los libros que no pueden quedar sin
+ * rastro, como anular un asiento).
+ */
+export async function registrarAuditoriaEnTransaccion(tx: TransaccionBD, log: Omit<AuditLog, 'id' | 'timestamp'>): Promise<void> {
+  logger.info(`AUDIT ${log.action} ${log.resourceType}${log.resourceId ? '#' + log.resourceId : ''} by ${log.userId}`);
+  const actual = contextoActual();
+  await tx.auditLog.create({
+    data: {
+      userId: log.userId,
+      companyId: log.companyId ?? null,
+      action: log.action,
+      resourceType: log.resourceType,
+      resourceId: log.resourceId ?? null,
+      meta: (log.meta ?? undefined) as Prisma.InputJsonValue | undefined,
+      ip: actual?.ip?.slice(0, MAX_IP) ?? null,
+      userAgent: actual?.userAgent?.slice(0, MAX_USER_AGENT) ?? null,
+    },
+  });
 }
 
 /**

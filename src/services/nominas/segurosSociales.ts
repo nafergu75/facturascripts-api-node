@@ -387,7 +387,12 @@ export async function pagarSegurosSociales(
 }
 
 /** Anula el pago de los seguros sociales de un mes (vuelven a PENDIENTE). */
-export async function anularPagoSegurosSociales(companyId: string, ejercicio: number, mes: number, opciones: { tipo?: string; fecha?: string } = {}) {
+export async function anularPagoSegurosSociales(
+  companyId: string,
+  ejercicio: number,
+  mes: number,
+  opciones: { tipo?: string; fecha?: string; userId?: string; motivo?: string | null } = {},
+) {
   const tipo = tipoValido(opciones.tipo);
   const fila = await prisma.liquidacionSS.findUnique({ where: { companyId_ejercicio_mes_tipo: { companyId, ejercicio, mes, tipo } } });
   if (!fila || fila.estado !== 'PAGADA') throw conflict(`Los seguros sociales de ${periodoTexto(ejercicio, mes)} no están pagados.`);
@@ -403,6 +408,8 @@ export async function anularPagoSegurosSociales(companyId: string, ejercicio: nu
             origen: 'SEG_SOCIAL',
             invoiceType: 'SEG_SOCIAL',
             invoiceId: `${ejercicio}-${mm(mes)}-${tipo}`,
+            userId: opciones.userId ?? 'SYSTEM',
+            motivo: opciones.motivo?.trim() || `Anulación del pago de los seguros sociales de ${periodoTexto(ejercicio, mes)}`,
           })
         : { revertido: null, contraasiento: null };
       const movimientos = original ? await desconciliarMovimiento(tx, companyId, refPagoSS(original.id)) : 0;

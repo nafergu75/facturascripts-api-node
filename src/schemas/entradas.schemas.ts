@@ -248,7 +248,8 @@ export const asientoManualSchema = z
   .strict();
 
 /** POST /accounting/journal-entries/:id/anular (el motivo, 500 como el servicio). */
-export const anularAsientoManualSchema = z.object({ fecha: texto(10), motivo: texto(500) }).strict();
+/** MC-07: el motivo de la anulacion es obligatorio (no vacio, hasta 500 caracteres). */
+export const anularAsientoManualSchema = z.object({ fecha: texto(10), motivo: z.string().trim().min(1, 'Indica el motivo de la anulación.').max(500) }).strict();
 
 // ---------------------------------------------------------------------------
 // Datos de la empresa (legal-config)

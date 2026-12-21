@@ -272,12 +272,16 @@ describe('asiento manual: editar, anular, detalle, permisos y empresa', () => {
 
   it('anular un borrador: REVERSED; dos veces, 409', async () => {
     const id = await crear('2027-03-12', [L('600', 7, 0), L('572', 0, 7)]);
-    const r = await request(api).post(`${url()}/${id}/anular`).send({});
+    // MC-07: sin motivo (o en blanco), 400 y nada cambia.
+    expect((await request(api).post(`${url()}/${id}/anular`).send({})).status).toBe(400);
+    expect((await request(api).post(`${url()}/${id}/anular`).send({ motivo: '   ' })).status).toBe(400);
+    expect((await prisma.journalEntry.findUniqueOrThrow({ where: { id } })).estado).toBe('DRAFT');
+    const r = await request(api).post(`${url()}/${id}/anular`).send({ motivo: 'Borrador de prueba' });
     expect(r.status).toBe(200);
     expect(r.body.contraasiento).toBeNull();
     expect(r.body.revertido).toMatch(/^AJUSTE-/);
     expect((await prisma.journalEntry.findUniqueOrThrow({ where: { id } })).estado).toBe('REVERSED');
-    const otra = await request(api).post(`${url()}/${id}/anular`).send({});
+    const otra = await request(api).post(`${url()}/${id}/anular`).send({ motivo: 'Otra vez' });
     expect(otra.status).toBe(409);
     expect(otra.body.error).toMatch(/ya está anulado/);
   });
@@ -298,7 +302,7 @@ describe('asiento manual: editar, anular, detalle, permisos y empresa', () => {
     const id = await crear('2027-06-10', [L('629', 300, 0), L('572', 0, 300)]);
     await contabilizar(id);
     await cambiarEstadoPeriodo(E, 2027, 6, 'bloqueado');
-    const enBloqueado = await request(api).post(`${url()}/${id}/anular`).send({ fecha: '2027-06-20' });
+    const enBloqueado = await request(api).post(`${url()}/${id}/anular`).send({ fecha: '2027-06-20', motivo: 'error' });
     expect(enBloqueado.status).toBe(400);
     expect((await prisma.journalEntry.findUniqueOrThrow({ where: { id } })).invoiceType).toBe('MANUAL');
 
@@ -312,8 +316,11 @@ describe('asiento manual: editar, anular, detalle, permisos y empresa', () => {
     expect(contra.lineas.find((l) => l.accountCode === '629')).toMatchObject({ haber: 300 });
     expect(contra.lineas.find((l) => l.accountCode === '572')).toMatchObject({ debe: 300 });
     expect(await saldo(E, '629')).toBe(0);
-    expect((await request(api).post(`${url()}/${id}/anular`).send({ fecha: '2027-08-01' })).status).toBe(409);
-    expect((await request(api).post(`${url()}/${contra.id}/anular`).send({ fecha: '2027-08-01' })).status).toBe(409);
+    // MC-07: la reversion deja quien, el motivo, el original y el contraasiento.
+    const rev = await prisma.auditLog.findFirstOrThrow({ where: { companyId: E, action: 'REVERTIR_ASIENTO', resourceId: id } });
+    expect(rev.meta).toMatchObject({ motivo: 'error', original: { id }, contraasiento: { id: contra.id } });
+    expect((await request(api).post(`${url()}/${id}/anular`).send({ fecha: '2027-08-01', motivo: 'otra' })).status).toBe(409);
+    expect((await request(api).post(`${url()}/${contra.id}/anular`).send({ fecha: '2027-08-01', motivo: 'otra' })).status).toBe(409);
 
     // Detalle: el contraasiento no busca factura y el original dice quién lo anuló.
     const dContra = await request(api).get(`${url()}/${contra.id}`);
@@ -347,7 +354,7 @@ describe('asiento manual: editar, anular, detalle, permisos y empresa', () => {
     const deB = (await request(app(B)).post(`/companies/${B}/accounting/journal-entries`).send(cuerpo('2027-03-12', [L('600', 4, 0), L('572', 0, 4)]))).body.journalEntryId;
     const c = cuerpo('2027-03-12', [L('600', 8, 0), L('572', 0, 8)]);
     expect((await request(api).put(`${url()}/${deB}`).send(c)).status).toBe(404);
-    expect((await request(api).post(`${url()}/${deB}/anular`).send({})).status).toBe(404);
+    expect((await request(api).post(`${url()}/${deB}/anular`).send({ motivo: 'ajeno' })).status).toBe(404);
     expect((await request(api).post(`${url()}/${deB}/approve`).send({})).status).toBe(404);
     expect((await prisma.journalEntry.findUniqueOrThrow({ where: { id: deB } })).estado).toBe('DRAFT');
   });

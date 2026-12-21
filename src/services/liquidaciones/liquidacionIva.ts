@@ -261,7 +261,7 @@ export async function liquidarIva(
 }
 
 /** Anula la liquidación de un periodo (REVERSED, o contraasiento si su periodo ya no está abierto). */
-export async function anularLiquidacionIva(companyId: string, ejercicio: number, periodoEntrada: unknown, opciones: { fecha?: string | null; userId?: string } = {}) {
+export async function anularLiquidacionIva(companyId: string, ejercicio: number, periodoEntrada: unknown, opciones: { fecha?: string | null; userId?: string; motivo?: string | null } = {}) {
   const periodo = periodo303De(periodoEntrada);
   const a = await asientoVinculado(prisma, companyId, TIPO_LIQUIDACION_IVA, [clave(ejercicio, periodo)]);
   if (!a) throw conflict(`El IVA ${delPeriodo(ejercicio, periodo)} no está liquidado.`, { motivo: 'sin_liquidacion' });
@@ -274,6 +274,8 @@ export async function anularLiquidacionIva(companyId: string, ejercicio: number,
         origen: 'AJUSTE_MANUAL',
         invoiceType: TIPO_LIQUIDACION_IVA_ANULADA,
         invoiceId: clave(ejercicio, periodo),
+        userId: opciones.userId ?? 'SYSTEM',
+        motivo: opciones.motivo?.trim() || `Anulación de la liquidación del IVA ${delPeriodo(ejercicio, periodo)}`,
       });
       // Con contraasiento el original sigue POSTED: deja de contar como liquidación del periodo.
       if (rev.contraasiento) await tx.journalEntry.update({ where: { id: a.asientoId }, data: { invoiceType: TIPO_LIQUIDACION_IVA_ANULADA } });

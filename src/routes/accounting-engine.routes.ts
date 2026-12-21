@@ -167,7 +167,8 @@ accountingEngineRoutes.put('/journal-entries/:journalEntryId', authMiddleware, a
 /**
  * POST /api/companies/:companyId/accounting/journal-entries/:journalEntryId/anular
  *
- * Anula un asiento manual. Body: { fecha?, motivo? } (fecha del contraasiento si su periodo no esta abierto).
+ * Anula un asiento manual. Body: { fecha?, motivo } (fecha del contraasiento si su periodo no esta abierto;
+ * motivo obligatorio, MC-07: sin el, 400).
  * Response: { revertido, contraasiento }
  */
 accountingEngineRoutes.post('/journal-entries/:journalEntryId/anular', authMiddleware, authorize('contabilidad:write'), validarCuerpo(anularAsientoManualSchema), async (req: Request, res: Response) => {

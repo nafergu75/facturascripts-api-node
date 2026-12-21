@@ -38,6 +38,7 @@ import { NOMBRES_CUENTAS, conceptoSubcuenta465, etiquetaTrabajador, fmtEuros } f
 import { asegurarCuentas, cuentasNominasEmpresa, prepararPlanEmpresa } from './plan';
 import { periodoFiscal } from './fiscal';
 import { exigirSubcuentaDeBanco } from '../subcuentaBanco.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 
 export const OPCIONES_TX = { timeout: 120_000, maxWait: 15_000 };
 const mm = (n: number) => String(n).padStart(2, '0');
@@ -171,35 +172,90 @@ export interface Reversion {
   contraasiento: { id: string; numero: string } | null;
 }
 
+/** Tope del motivo de una anulacion (el mismo que el de la ruta del asiento manual). */
+export const MAX_MOTIVO_ANULACION = 500;
+
+/** Quien anula y por que (MC-07): obligatorio en toda anulacion de un asiento. */
+export interface DatosAnulacion {
+  userId: string;
+  motivo: string;
+}
+
+/** Comprueba quien y el motivo de una anulacion; devuelve el motivo recortado. 400 si falta o es enorme. */
+export function validarDatosAnulacion(d: { userId?: string | null; motivo?: string | null }): DatosAnulacion {
+  const userId = String(d.userId ?? '').trim();
+  const motivo = String(d.motivo ?? '').trim();
+  if (!userId) throw badRequest('Falta quién anula el asiento.');
+  if (!motivo) throw badRequest('Indica el motivo de la anulación.');
+  if (motivo.length > MAX_MOTIVO_ANULACION) throw badRequest(`El motivo de la anulación no puede pasar de ${MAX_MOTIVO_ANULACION} caracteres.`);
+  return { userId, motivo };
+}
+
 /**
  * Anula un asiento de pago: REVERSED si su periodo esta abierto; si no,
  * contraasiento (debe y haber cambiados) con la fecha de anulacion.
+ *
+ * MC-07: exige quien y el motivo (400 sin ellos). El cambio del original va
+ * con una actualizacion condicionada al estado leido (y, con contraasiento, a
+ * su updatedAt, que se adelanta como marca): dos anulaciones a la vez no hacen
+ * dos REVERSED ni dos contraasientos; la segunda recibe 409. La entrada de
+ * auditoria (quien, motivo, original y contraasiento) va en la misma
+ * transaccion.
  */
 export async function revertirAsiento(
   tx: TransaccionBD,
   companyId: string,
   asientoId: string,
-  p: { abierto: boolean; fechaAnulacion: string; origen: string; invoiceType: string; invoiceId: string },
+  p: { abierto: boolean; fechaAnulacion: string; origen: string; invoiceType: string; invoiceId: string } & DatosAnulacion,
 ): Promise<Reversion> {
+  const { userId, motivo } = validarDatosAnulacion(p);
   const original = await tx.journalEntry.findFirst({ where: { id: asientoId, companyId }, include: { lineas: true } });
   if (!original || original.estado === 'REVERSED') return { revertido: null, contraasiento: null };
+  const enCarrera = () => conflict('El asiento se ha anulado o ha cambiado mientras tanto: vuelve a cargarlo.');
+  let resultado: Reversion;
   if (p.abierto) {
-    await tx.journalEntry.update({ where: { id: original.id }, data: { estado: 'REVERSED' } });
-    return { revertido: original.numeroAsiento, contraasiento: null };
+    const { count } = await tx.journalEntry.updateMany({
+      where: { id: original.id, companyId, estado: original.estado },
+      data: { estado: 'REVERSED' },
+    });
+    if (count !== 1) throw enCarrera();
+    resultado = { revertido: original.numeroAsiento, contraasiento: null };
+  } else {
+    // Primero la marca (el original sigue en su estado): la segunda anulacion
+    // espera al bloqueo de la fila y, al ver otro updatedAt, no cuenta nada.
+    const { count } = await tx.journalEntry.updateMany({
+      where: { id: original.id, companyId, estado: original.estado, updatedAt: original.updatedAt },
+      data: { updatedAt: new Date(original.updatedAt.getTime() + 1) },
+    });
+    if (count !== 1) throw enCarrera();
+    const contra = await crearAsientoConApuntes(companyId, {
+      tx,
+      fecha: p.fechaAnulacion,
+      concepto: `Anulación ${original.descripcion} (${original.numeroAsiento})`.slice(0, 190),
+      apuntes: original.lineas.map((l) => ({ subcuenta: l.accountCode, concepto: l.accountName, debe: Number(l.haber), haber: Number(l.debe) })),
+      origen: p.origen,
+      invoiceId: p.invoiceId,
+      invoiceType: p.invoiceType,
+      referencia: `REV ${original.numeroAsiento}`,
+      exigirCuadre: true,
+      permitirInactivas: true,
+    });
+    resultado = { revertido: null, contraasiento: { id: String(contra.asiento.idasiento), numero: String(contra.asiento.numero) } };
   }
-  const contra = await crearAsientoConApuntes(companyId, {
-    tx,
-    fecha: p.fechaAnulacion,
-    concepto: `Anulación ${original.descripcion} (${original.numeroAsiento})`.slice(0, 190),
-    apuntes: original.lineas.map((l) => ({ subcuenta: l.accountCode, concepto: l.accountName, debe: Number(l.haber), haber: Number(l.debe) })),
-    origen: p.origen,
-    invoiceId: p.invoiceId,
-    invoiceType: p.invoiceType,
-    referencia: `REV ${original.numeroAsiento}`,
-    exigirCuadre: true,
-    permitirInactivas: true,
+  await registrarAuditoriaEnTransaccion(tx, {
+    userId,
+    companyId,
+    action: 'REVERTIR_ASIENTO',
+    resourceType: 'JournalEntry',
+    resourceId: original.id,
+    meta: {
+      motivo,
+      original: { id: original.id, numero: original.numeroAsiento, estadoAnterior: original.estado },
+      contraasiento: resultado.contraasiento,
+      fechaAnulacion: resultado.contraasiento ? p.fechaAnulacion : null,
+    },
   });
-  return { revertido: null, contraasiento: { id: String(contra.asiento.idasiento), numero: String(contra.asiento.numero) } };
+  return resultado;
 }
 
 // ---------------------------------------------------------------------------
@@ -442,7 +498,7 @@ export async function anularPagoNominas(
   companyId: string,
   ejercicio: number,
   mes: number,
-  opciones: { nominaIds?: string[]; fecha?: string } = {},
+  opciones: { nominaIds?: string[]; fecha?: string; userId?: string; motivo?: string | null } = {},
 ): Promise<ResultadoAnulacionPago> {
   const ids = opciones.nominaIds?.length ? [...new Set(opciones.nominaIds)] : undefined;
   const seleccion = await prisma.nomina.findMany({
@@ -500,6 +556,8 @@ export async function anularPagoNominas(
           origen: 'NOMINA_PAGO',
           invoiceType: 'NOMINA_PAGO',
           invoiceId: `${ejercicio}-${mm(mes)}`,
+          userId: opciones.userId ?? 'SYSTEM',
+          motivo: opciones.motivo?.trim() || `Anulación del pago de las nóminas de ${periodoTexto(ejercicio, mes)}`,
         });
         if (r.revertido) asientosRevertidos.push(r.revertido);
         if (r.contraasiento) contraasientos.push(r.contraasiento);
@@ -724,7 +782,12 @@ export async function pagarModelo111(
 }
 
 /** Anula el pago del 111 de un periodo (REVERSED o contraasiento). */
-export async function anularPagoModelo111(companyId: string, ejercicio: number, periodoTxt: string, opciones: { fecha?: string } = {}) {
+export async function anularPagoModelo111(
+  companyId: string,
+  ejercicio: number,
+  periodoTxt: string,
+  opciones: { fecha?: string; userId?: string; motivo?: string | null } = {},
+) {
   const periodo = periodoFiscal(ejercicio, periodoTxt);
   const pago = await pagoModelo111(companyId, ejercicio, periodo.periodo);
   if (!pago) throw conflict(`El 111 de ${periodo.periodo}/${ejercicio} no está pagado.`);
@@ -738,6 +801,8 @@ export async function anularPagoModelo111(companyId: string, ejercicio: number, 
         origen: 'TESORERIA',
         invoiceType: TIPO_PAGO_111_ANULADO,
         invoiceId: `${ejercicio}-${periodo.periodo}`,
+        userId: opciones.userId ?? 'SYSTEM',
+        motivo: opciones.motivo?.trim() || `Anulación del pago del 111 de ${periodo.periodo}/${ejercicio}`,
       });
       // Con contraasiento el original sigue POSTED: deja de contar como pago del periodo.
       if (r.contraasiento) await tx.journalEntry.update({ where: { id: pago.id }, data: { invoiceType: TIPO_PAGO_111_ANULADO } });
