@@ -41,6 +41,7 @@ import { subirArchivoCierre } from '../services/accounting-closure.service';
 import { subirDocumentoNominas } from '../services/nominas/documentos';
 import archivoRoutes from '../routes/archivo.routes';
 import { errorMiddleware } from '../middleware/error.middleware';
+import { detectarTipo } from '../utils/archivo-subido';
 import type { AuthUser } from '../types/express';
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
@@ -136,5 +137,50 @@ describe('archivo documental: tipo por contenido', () => {
 
   it('un HTML declarado como texto plano responde 400', async () => {
     expect((await subir(HTML, 'notas.txt', 'text/plain')).status).toBe(400);
+  });
+});
+
+describe('detector de tipo: %PDF dentro de un HTML', () => {
+  const HTML_CON_PDF = Buffer.from('<html><!--%PDF--><script>alert(1)</script></html>');
+
+  it('un HTML con «%PDF» en un comentario no se toma como PDF', () => {
+    expect(detectarTipo(HTML_CON_PDF)).toBeNull();
+    expect(detectarTipo(Buffer.from('  \ufeff<!DOCTYPE html>%PDF-1.4'))).toBeNull();
+  });
+
+  it('un PDF con algo de basura binaria delante se sigue aceptando', () => {
+    expect(detectarTipo(Buffer.concat([Buffer.from([0x00, 0x01, 0x02, 0x0d, 0x0a]), PDF]))).toBe('application/pdf');
+  });
+
+  it('un JPEG o un PNG con «%PDF» en sus metadatos siguen siendo imagen', () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1]), Buffer.from('Exif..%PDF-1.4..')]);
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('tEXt%PDF-1.4')]);
+    expect(detectarTipo(jpeg)).toBe('image/jpeg');
+    expect(detectarTipo(png)).toBe('image/png');
+  });
+
+  it('el archivo documental rechaza el HTML con «%PDF» declarado como PDF', async () => {
+    const app = express();
+    app.use('/companies/:companyId/archivo', (req, _res, next) => {
+      req.user = { userId: 'u1', roles: ['admin'], rolesPorEmpresa: { e1: ['admin'] }, companies: ['e1'] } as AuthUser;
+      req.companyId = 'e1';
+      next();
+    }, archivoRoutes);
+    app.use(errorMiddleware);
+    const r = await request(app)
+      .post('/companies/e1/archivo')
+      .field('tipo', 'gasto')
+      .field('fecha', '2026-03-15')
+      .field('numeroFactura', 'F1')
+      .attach('archivo', HTML_CON_PDF, { filename: 'factura.pdf', contentType: 'application/pdf' });
+    expect(r.status).toBe(400);
+    expect(mockPut).not.toHaveBeenCalled();
+  });
+
+  it('el cierre rechaza el HTML con «%PDF» declarado como PDF', async () => {
+    await expect(
+      subirArchivoCierre('e1', 2025, { buffer: HTML_CON_PDF, originalname: 'balance.pdf', mimetype: 'application/pdf' }, 'BALANCE_GENERAL'),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(mockPut).not.toHaveBeenCalled();
   });
 });

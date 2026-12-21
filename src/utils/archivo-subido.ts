@@ -29,13 +29,14 @@ export const EXTENSION_DE_TIPO: Record<string, string> = {
 
 /**
  * Tipo real de un fichero por la firma de sus primeros bytes (null si no se
- * reconoce): el tipo que declara el cliente no cuenta. Un PDF puede llevar
- * algo de basura antes de %PDF (los visores lo admiten en el primer KB). Un
- * ZIP con la carpeta xl/ es un XLSX; la firma OLE se toma como XLS.
+ * reconoce): el tipo que declara el cliente no cuenta. Primero las firmas
+ * fijas del inicio. Un PDF puede llevar algo de basura antes de %PDF (los
+ * visores lo admiten en el primer KB), pero solo si esa basura no tiene '<':
+ * asi un HTML con %PDF dentro no pasa por PDF. Un ZIP con la carpeta xl/ es
+ * un XLSX; la firma OLE se toma como XLS.
  */
 export function detectarTipo(buffer: Buffer): string | null {
   const b = buffer.subarray(0, 12);
-  if (buffer.subarray(0, 1024).includes('%PDF', 0, 'latin1')) return 'application/pdf';
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
   if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
   if (b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
@@ -43,6 +44,8 @@ export function detectarTipo(buffer: Buffer): string | null {
   if (b.subarray(0, 4).equals(Buffer.from([0x49, 0x49, 0x2a, 0x00])) || b.subarray(0, 4).equals(Buffer.from([0x4d, 0x4d, 0x00, 0x2a]))) return 'image/tiff';
   if (b.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) return buffer.includes('xl/', 0, 'latin1') ? MIME_XLSX : 'application/zip';
   if (b.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))) return MIME_XLS;
+  const pdf = buffer.subarray(0, 1024).indexOf('%PDF', 0, 'latin1');
+  if (pdf === 0 || (pdf > 0 && !buffer.subarray(0, pdf).includes(0x3c))) return 'application/pdf';
   return null;
 }
 
