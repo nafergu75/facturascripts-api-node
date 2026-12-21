@@ -413,9 +413,11 @@ export class AccountingEngineController {
       }
       // Un fallo de la base de datos (transaccion caducada, conexion...) no se
       // ensena tal cual: la causa en castellano y el detalle, al log.
+      // Un error no previsto sigue tal cual (sin envolverlo en un 400 con su
+      // texto): la ruta responde 500 generico y deja el detalle en el log (AUTZA-10).
       throw (
         errorFalloBD(err, QUE_HACER_CONTABILIZAR, `contabilizar la factura de venta ${invoiceId}`) ??
-        badRequest(`Error contabilizando factura: ${err instanceof Error ? err.message : 'desconocido'}`)
+        err
       );
     }
   }
@@ -541,7 +543,7 @@ export class AccountingEngineController {
       if (err instanceof Error && 'statusCode' in err) throw err;
       throw (
         errorFalloBD(err, QUE_HACER_CONTABILIZAR, `contabilizar la factura de gasto ${invoiceId}`) ??
-        badRequest(`Error contabilizando gasto: ${err instanceof Error ? err.message : 'desconocido'}`)
+        err
       );
     }
   }
@@ -755,7 +757,7 @@ export class AccountingEngineController {
       }
       throw (
         errorFalloBD(err, QUE_HACER_APROBAR, `aprobar el asiento ${journalEntryId}`) ??
-        badRequest(`Error aprobando asiento: ${err instanceof Error ? err.message : ''}`)
+        err
       );
     }
   }
@@ -893,7 +895,7 @@ export class AccountingEngineController {
       // Un fallo de la base de datos, con la causa en castellano (503), no con el texto de Prisma.
       throw (
         errorFalloBD(err, QUE_HACER_VER_ASIENTO, `abrir el asiento ${journalEntryId}`) ??
-        badRequest(`Error obteniendo asiento: ${err instanceof Error ? err.message : ''}`)
+        err
       );
     }
   }
@@ -933,7 +935,7 @@ export class AccountingEngineController {
     } catch (err) {
       throw (
         errorFalloBD(err, QUE_HACER_LISTAR_ASIENTOS, 'listar los asientos') ??
-        badRequest(`Error listando asientos: ${err instanceof Error ? err.message : ''}`)
+        err
       );
     }
   }
@@ -962,7 +964,7 @@ export class AccountingEngineController {
     } catch (err) {
       throw (
         errorFalloBD(err, QUE_HACER_LISTAR_ASIENTOS, 'listar los asientos') ??
-        badRequest(`Error listando asientos: ${err instanceof Error ? err.message : ''}`)
+        err
       );
     }
   }
@@ -1073,7 +1075,7 @@ export class AccountingEngineController {
       }
       throw (
         errorFalloBD(err, QUE_HACER_AJUSTAR_LINEA, `ajustar la línea ${lineId} del asiento ${journalEntryId}`) ??
-        badRequest(`Error ajustando línea: ${err instanceof Error ? err.message : ''}`)
+        err
       );
     }
   }

@@ -1,14 +1,21 @@
 // AUTZA-10: las rutas del motor contable devolvian el texto interno de cualquier
 // error no previsto con un 400. Ahora: HttpError con su codigo y sus details;
 // cualquier otro error, 500 con un texto generico y el detalle solo en el log.
+// Se recorre el controlador REAL (sus catch envolvian el error en un 400 con
+// err.message antes de llegar a responderError); solo se simula prisma.
 import express from 'express';
 import request from 'supertest';
-import { unprocessable } from '../utils/http-errors';
 
-const obtenerAsientoDetallado = jest.fn();
-jest.mock('../controllers/accounting-engine.controller', () => ({
-  accountingEngineController: { obtenerAsientoDetallado: (...a: unknown[]) => obtenerAsientoDetallado(...a) },
-}));
+const fallo = jest.fn();
+const prismaFalso = {
+  company: { findUnique: (...a: unknown[]) => fallo(...a) },
+  journalEntry: {
+    findFirst: (...a: unknown[]) => fallo(...a),
+    findMany: (...a: unknown[]) => fallo(...a),
+    count: (...a: unknown[]) => fallo(...a),
+  },
+};
+jest.mock('../config/database', () => ({ prisma: prismaFalso, default: prismaFalso }));
 jest.mock('../middleware/auth.middleware', () => ({
   authMiddleware: (req: { user?: unknown }, _res: unknown, next: () => void) => {
     req.user = { userId: 'u', roles: ['admin'], companies: ['E'], rolesPorEmpresa: { E: ['admin'] } };
@@ -28,25 +35,35 @@ app.use('/companies/:companyId/accounting', (req, _res, next) => {
 }, accountingEngineRoutes);
 
 beforeEach(() => {
-  obtenerAsientoDetallado.mockReset();
+  fallo.mockReset();
   logError.mockReset();
 });
 
-describe('errores de las rutas del motor contable', () => {
-  it('un Error no previsto da 500 sin el detalle interno, y el detalle va al log', async () => {
-    obtenerAsientoDetallado.mockRejectedValue(new Error('detalle interno de la tabla X'));
-    const r = await request(app).get('/companies/E/accounting/journal-entries/A1');
+const base = '/companies/E/accounting';
+const rutas: Array<[string, () => request.Test]> = [
+  ['contabilizar ingreso', () => request(app).post(`${base}/contabilizar/F1?tipo=INGRESO`)],
+  ['contabilizar gasto', () => request(app).post(`${base}/contabilizar/F1?tipo=GASTO`)],
+  ['listado sin paginar', () => request(app).get(`${base}/journal-entries`)],
+  ['listado paginado', () => request(app).get(`${base}/journal-entries?page=1`)],
+  ['detalle de asiento', () => request(app).get(`${base}/journal-entries/A1`)],
+  ['aprobar asiento', () => request(app).post(`${base}/journal-entries/A1/approve`).send({})],
+  ['ajustar linea', () => request(app).patch(`${base}/journal-entries/A1/lines/L1`).send({ debe: 1 })],
+];
+
+describe('errores de las rutas del motor contable (controlador real)', () => {
+  it.each(rutas)('%s: un TypeError no previsto da 500 sin el detalle interno, y el detalle va al log', async (_n, pedir) => {
+    fallo.mockRejectedValue(new TypeError('detalle interno de la tabla X'));
+    const r = await pedir();
     expect(r.status).toBe(500);
     expect(JSON.stringify(r.body)).not.toContain('detalle interno');
     expect(r.body.error).toEqual(expect.any(String));
-    expect(logError).toHaveBeenCalled();
     expect(JSON.stringify(logError.mock.calls)).toContain('detalle interno de la tabla X');
   });
 
-  it('un HttpError conserva su codigo, su mensaje y sus details', async () => {
-    obtenerAsientoDetallado.mockRejectedValue(unprocessable('El asiento no cuadra.', { motivo: 'descuadre' }));
-    const r = await request(app).get('/companies/E/accounting/journal-entries/A1');
-    expect(r.status).toBe(422);
-    expect(r.body).toEqual({ error: 'El asiento no cuadra.', details: { motivo: 'descuadre' } });
+  it('un HttpError del controlador conserva su codigo y su mensaje', async () => {
+    fallo.mockResolvedValue(null);
+    const r = await request(app).get(`${base}/journal-entries/A1`);
+    expect(r.status).toBe(404);
+    expect(r.body.error).toBe('Asiento A1 no encontrado.');
   });
 });
