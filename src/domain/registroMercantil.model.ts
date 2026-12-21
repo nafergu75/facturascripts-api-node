@@ -11,8 +11,9 @@ export const TIPOS_LIBRO: TipoLibro[] = ['DIARIO', 'INVENTARIOS_CUENTAS_ANUALES'
 /**
  * SIN_DATOS: la aplicacion no lleva ese libro (Actas, Socios, Contratos); ERROR:
  * fallo al cargar sus datos. Ninguno de los dos tiene PDF ni entra en el ZIP.
+ * OBSOLETO: generado antes de deshacer el cierre; hay que regenerarlo.
  */
-export type EstadoLibro = 'PENDING' | 'GENERATED' | 'PACKAGE_READY' | 'FILED' | 'ACCEPTED' | 'REJECTED' | 'SIN_DATOS' | 'ERROR';
+export type EstadoLibro = 'PENDING' | 'GENERATED' | 'PACKAGE_READY' | 'FILED' | 'ACCEPTED' | 'REJECTED' | 'SIN_DATOS' | 'ERROR' | 'OBSOLETO';
 /** Libros que la aplicacion genera con sus datos contables. */
 export const LIBROS_CON_DATOS: TipoLibro[] = ['DIARIO', 'INVENTARIOS_CUENTAS_ANUALES'];
 export type EstadoPaquete = 'CREATED' | 'FILED' | 'ACCEPTED' | 'REJECTED';

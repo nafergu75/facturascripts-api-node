@@ -530,6 +530,9 @@ export async function deshacerCierreEjercicio(companyId: string, ejercicio: numb
         data: { estado: 'OPEN', closingDate: null, legalizationDeadline: null, accountsDepositDeadline: null, asientosBloqueados: false },
       });
       await tx.legalBook.deleteMany({ where: { fiscalYearId: fy.id, status: { in: ['PENDING', 'SIN_DATOS', 'ERROR'] }, filePath: '' } });
+      // Los libros ya generados reflejan el cierre deshecho: quedan OBSOLETO y no se
+      // empaquetan hasta regenerarlos (ARI-V1). Los presentados o legalizados no se tocan.
+      await tx.legalBook.updateMany({ where: { fiscalYearId: fy.id, status: { in: ['GENERATED', 'PACKAGE_READY'] } }, data: { status: 'OBSOLETO' } });
     }
     return { anulados };
   }, OPCIONES_TX);

@@ -25,9 +25,11 @@ export const legalizationService = {
    */
   async crearPaquete(fyId: string, bookIds?: string[]) {
     const fy = await fiscalYearsService.obtener(fyId);
+    if (fy.estado !== 'CLOSED') throw badRequest('No se puede preparar el expediente: el ejercicio no está cerrado.');
 
+    // Los OBSOLETO (de antes de deshacer el cierre) no entran ni pidiendolos por id (ARI-V1).
     const where = bookIds && bookIds.length
-      ? { id: { in: bookIds }, fiscalYearId: fyId }
+      ? { id: { in: bookIds }, fiscalYearId: fyId, status: { not: 'OBSOLETO' } }
       : { fiscalYearId: fyId, status: { in: ['GENERATED', 'PACKAGE_READY'] } };
     const libros = await prisma.legalBook.findMany({ where });
 
