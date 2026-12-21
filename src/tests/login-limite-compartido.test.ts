@@ -79,12 +79,16 @@ const CLAVE = 'Demo-1234-larga';
 const demoUser = {
   id: 'u1',
   email: 'demo@empresa.com',
-  passwordHash: hashPassword(CLAVE),
+  passwordHash: '',
   isActive: true,
   isGlobalAdmin: false,
   debeCambiarContrasena: false,
   memberships: [{ companyId: '1', role: 'admin', company: { id: '1', codigo: 'DEMO', name: 'Empresa Demo', isActive: true } }],
 };
+
+beforeAll(async () => {
+  demoUser.passwordHash = await hashPassword(CLAVE);
+});
 
 function cargarApp(): Express {
   let app: Express | undefined;

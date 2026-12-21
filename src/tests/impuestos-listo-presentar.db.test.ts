@@ -13,7 +13,10 @@ import { prisma } from '../config/database';
 import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 
-const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
+let HASH_PRUEBA = '';
+beforeAll(async () => {
+  HASH_PRUEBA = await hashPassword(randomBytes(18).toString('base64url'));
+});
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const EMPRESA = `ilp-${SUFIJO}`;
 const EMAIL = `ilp-${SUFIJO}@test.local`;

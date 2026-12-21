@@ -18,7 +18,10 @@ import { hashPassword } from '../utils/password';
 import { relojEn, relojReal } from './reloj-falso';
 
 /** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
-const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
+let HASH_PRUEBA = '';
+beforeAll(async () => {
+  HASH_PRUEBA = await hashPassword(randomBytes(18).toString('base64url'));
+});
 
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const NUEVA = `iap-a-${SUFIJO}`; // arranca en la app el 1-1-2027

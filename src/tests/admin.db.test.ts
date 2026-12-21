@@ -69,7 +69,7 @@ const como = (token: string) => ({
 describeBd('modo administrador global (BD real)', () => {
   beforeAll(async () => {
     adminA = await prisma.user.create({
-      data: { email: `admin-a-${SUFIJO}@test.local`, passwordHash: hashPassword(CONTRASENA), isGlobalAdmin: true },
+      data: { email: `admin-a-${SUFIJO}@test.local`, passwordHash: await hashPassword(CONTRASENA), isGlobalAdmin: true },
       select: { id: true, email: true },
     });
     usuariosCreados.push(adminA.id);
@@ -449,7 +449,7 @@ describeBd('modo administrador global (BD real)', () => {
     it('dar el modo administrador global restablece la contraseña en el mismo acto (AUT-02)', async () => {
       // La cuenta la «creó otro»: su contraseña la conoce quien la dio de alta.
       const conocida = `Conocida-${randomBytes(9).toString('base64url')}1a`;
-      const c = await prisma.user.create({ data: { email: `ascendido-${SUFIJO}@test.local`, passwordHash: hashPassword(conocida) }, select: { id: true, email: true } });
+      const c = await prisma.user.create({ data: { email: `ascendido-${SUFIJO}@test.local`, passwordHash: await hashPassword(conocida) }, select: { id: true, email: true } });
       const res = await como(tokenA).patch(`/admin/usuarios/${c.id}`, { esAdminGlobal: true });
       expect(res.status).toBe(200);
       expect(res.body.data).toMatchObject({ esAdminGlobal: true, debeCambiarContrasena: true });

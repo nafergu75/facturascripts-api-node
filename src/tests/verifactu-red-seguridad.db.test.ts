@@ -22,7 +22,10 @@ import { CLAVE_RED_SEGURIDAD, CODIGO_VERIFACTU_INACTIVO } from '../services/veri
 import { hoyEspana } from '../utils/fechas';
 
 /** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
-const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
+let HASH_PRUEBA = '';
+beforeAll(async () => {
+  HASH_PRUEBA = await hashPassword(randomBytes(18).toString('base64url'));
+});
 
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const ES = `vfred-es-${SUFIJO}`;

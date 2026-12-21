@@ -4,7 +4,7 @@ jest.mock('../config/database', () => {
   const revokedStore = new Map<string, { jti: string; userId: string; expiresAt: Date }>();
   return {
     prisma: {
-      user: { findUnique: jest.fn() },
+      user: { findUnique: jest.fn(), updateMany: jest.fn() },
       // AUT-14: busqueda del correo sin distinguir mayusculas (usuarios antiguos).
       $queryRaw: jest.fn(() => Promise.resolve([])),
       revokedToken: {
@@ -31,18 +31,23 @@ import { app } from '../app';
 import { config } from '../config/env';
 import { prisma } from '../config/database';
 import { hashPassword } from '../utils/password';
-import { authService } from '../services/auth.service';
+import { authService, huellaContrasena } from '../services/auth.service';
 
 const findUnique = prisma.user.findUnique as jest.Mock;
+const updateMany = prisma.user.updateMany as jest.Mock;
 
 const demoUser = {
   id: 'u1',
   email: 'demo@empresa.com',
-  passwordHash: hashPassword('demo1234'),
+  passwordHash: '',
   isActive: true,
   isGlobalAdmin: false,
   memberships: [{ companyId: '1', role: 'admin', company: { id: '1', codigo: 'DEMO', name: 'Empresa Demo' } }],
 };
+
+beforeAll(async () => {
+  demoUser.passwordHash = await hashPassword('demo1234');
+});
 
 beforeEach(() => {
   findUnique.mockReset();
@@ -98,7 +103,7 @@ describe('Auth / login (BD via Prisma)', () => {
   it('usuario inexistente o desactivado: se calcula scrypt igual (sin pista por el tiempo)', async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const crypto = require('crypto') as typeof import('crypto');
-    const espia = jest.spyOn(crypto, 'scryptSync');
+    const espia = jest.spyOn(crypto, 'scrypt');
     try {
       for (const usuario of [null, { ...demoUser, isActive: false }, demoUser]) {
         findUnique.mockResolvedValue(usuario);
@@ -109,6 +114,63 @@ describe('Auth / login (BD via Prisma)', () => {
     } finally {
       espia.mockRestore();
     }
+  });
+
+  // AUT-10: los hashes del formato antiguo (sal:hash, parametros por defecto de
+  // Node) siguen entrando y se rehacen con los parametros vigentes al entrar.
+  describe('AUT-10 · migracion del hash antiguo al entrar', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const crypto = require('crypto') as typeof import('crypto');
+    const hashAntiguo = (plain: string) => {
+      const sal = crypto.randomBytes(16).toString('hex');
+      return `${sal}:${crypto.scryptSync(plain, sal, 64).toString('hex')}`;
+    };
+
+    it('contrasena buena: entra, guarda el hash nuevo solo si sigue el antiguo y el token lleva la huella del nuevo', async () => {
+      const antiguo = hashAntiguo('demo1234');
+      findUnique.mockResolvedValue({ ...demoUser, passwordHash: antiguo });
+      updateMany.mockResolvedValue({ count: 1 });
+      const r = await authService.login({ email: 'demo@empresa.com', password: 'demo1234' });
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      const { where, data } = updateMany.mock.calls[0][0];
+      expect(where).toEqual({ id: 'u1', passwordHash: antiguo });
+      expect(data.passwordHash).toMatch(/^scrypt\$131072\$8\$1\$/);
+      const pwd = (jwt.decode(r.token) as { pwd?: string }).pwd;
+      expect(pwd).toBe(huellaContrasena(data.passwordHash));
+    });
+
+    it('si otro login ya lo migro (count 0), no se pisa y el token usa el hash que hay en la BD', async () => {
+      const antiguo = hashAntiguo('demo1234');
+      const yaMigrado = await hashPassword('demo1234');
+      findUnique.mockImplementation((args: { select?: unknown }) =>
+        Promise.resolve(args.select ? { passwordHash: yaMigrado } : { ...demoUser, passwordHash: antiguo }),
+      );
+      updateMany.mockResolvedValue({ count: 0 });
+      const r = await authService.login({ email: 'demo@empresa.com', password: 'demo1234' });
+      expect((jwt.decode(r.token) as { pwd?: string }).pwd).toBe(huellaContrasena(yaMigrado));
+    });
+
+    it('si falla guardar el hash nuevo, entra igual con el antiguo', async () => {
+      const antiguo = hashAntiguo('demo1234');
+      findUnique.mockResolvedValue({ ...demoUser, passwordHash: antiguo });
+      updateMany.mockRejectedValue(new Error('bd caida'));
+      const r = await authService.login({ email: 'demo@empresa.com', password: 'demo1234' });
+      expect((jwt.decode(r.token) as { pwd?: string }).pwd).toBe(huellaContrasena(antiguo));
+    });
+
+    it('contrasena mala con hash antiguo: 401, no se toca el hash y se hace el trabajo de un hash vigente', async () => {
+      findUnique.mockResolvedValue({ ...demoUser, passwordHash: hashAntiguo('demo1234') });
+      updateMany.mockReset();
+      const espia = jest.spyOn(crypto, 'scrypt');
+      try {
+        await expect(authService.login({ email: 'demo@empresa.com', password: 'mala' })).rejects.toMatchObject({ statusCode: 401 });
+        expect(updateMany).not.toHaveBeenCalled();
+        // El antiguo (N=16384) y el ficticio con los parametros vigentes.
+        expect(espia.mock.calls.map((c) => (c[3] as { N: number }).N)).toEqual([16384, 2 ** 17]);
+      } finally {
+        espia.mockRestore();
+      }
+    });
   });
 
   // AUT-14: el alta guarda el correo en minusculas; el login tiene que

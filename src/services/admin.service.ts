@@ -667,6 +667,8 @@ export async function crearUsuario(
   }
   if (empresaElegida?.pruebasVerifactuDe && !esAdminGlobal) throw errorEmpresaPruebasSoloAdmin();
 
+  // Se hashea fuera de la transaccion (scrypt tarda): no la retiene abierta.
+  const passwordHash = await hashPassword(password);
   try {
     const u = await prisma.$transaction(async (tx) => {
       const creado = await tx.user.create({
@@ -674,7 +676,7 @@ export async function crearUsuario(
           email,
           nombre,
           telefono,
-          passwordHash: hashPassword(password),
+          passwordHash,
           isActive: true,
           isGlobalAdmin: esAdminGlobal,
           debeCambiarContrasena: true,
@@ -881,7 +883,7 @@ export async function actualizarUsuario(
   // Se genera, se valida y se hashea fuera de la transaccion (scrypt tarda): no retiene el bloqueo.
   const generada = restablecer ? generarContrasenaProvisional() : null;
   const nuevaContrasena = hayContrasena ? validarContrasena(datos.nuevaContrasena) : generada;
-  const nuevoHash = nuevaContrasena ? hashPassword(nuevaContrasena) : null;
+  const nuevoHash = nuevaContrasena ? await hashPassword(nuevaContrasena) : null;
 
   return prisma.$transaction(async (tx) => {
     const objetivo = await tx.user.findUnique({

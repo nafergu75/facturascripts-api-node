@@ -190,7 +190,7 @@ async function datosDeEmpresa(companyId: string, n: number, almacen: string, fic
 export async function crearDatosVaciado(almacen: string): Promise<DatosVaciado> {
   const adminEmail = 'admin.global@vaciado.test';
   const adminClave = `Clave-${randomUUID()}`;
-  const admin = await prisma.user.create({ data: { email: adminEmail, passwordHash: hashPassword(adminClave), isGlobalAdmin: true, nombre: 'Administrador' } });
+  const admin = await prisma.user.create({ data: { email: adminEmail, passwordHash: await hashPassword(adminClave), isGlobalAdmin: true, nombre: 'Administrador' } });
 
   // La empresa 1 y demo@empresa.com vienen del seed (prisma/seed.ts).
   const empresas = ['1'];
