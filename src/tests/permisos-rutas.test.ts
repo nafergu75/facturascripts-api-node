@@ -199,6 +199,15 @@ describe('reglas de permisos del propietario', () => {
     expect(permisosDeRuta('periodos.routes.ts', 'GET', '/cierre')).toEqual(['contabilidad:read']);
   });
 
+  // Datos de la empresa (legal-config): los cambia solo el administrador; leerlos, cualquiera con acceso.
+  it('legalConfig.routes.ts PUT /: solo el administrador de la empresa', () => {
+    const permisos = permisosDeRuta('legalConfig.routes.ts', 'PUT', '/');
+    expect(permisos).toEqual(['admin:empresa']);
+    expect(rolPasa('admin', permisos!)).toBe(true);
+    for (const rol of ['contable', 'ventas', 'solo-lectura']) expect(rolPasa(rol, permisos!)).toBe(false);
+    expect(permisosDeRuta('legalConfig.routes.ts', 'GET', '/')).toEqual([]);
+  });
+
   it('el alta de cuentas bancarias no se puede dar en un acceso a medida', () => {
     expect(PERMISOS_PERSONALIZABLES.has('admin:empresa')).toBe(false);
   });

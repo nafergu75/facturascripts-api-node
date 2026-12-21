@@ -8,7 +8,8 @@ import { authorize } from '../middleware/authorize.middleware';
 const router = Router({ mergeParams: true });
 
 router.get('/', legalConfigController.obtener);
-router.put('/', authorize('contabilidad:write'), legalConfigController.actualizar);
+// Los datos de la empresa (NIF, razon social, domicilio, registro...) los cambia solo el administrador.
+router.put('/', authorize('admin:empresa'), legalConfigController.actualizar);
 
 // Logo de la empresa para las facturas (en memoria; el servicio comprueba tipo y tamano).
 const subidaLogo = multer({ storage: multer.memoryStorage(), limits: { fileSize: 1024 * 1024 } });
