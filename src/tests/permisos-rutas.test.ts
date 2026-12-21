@@ -6,7 +6,7 @@
 // contable recibia 403 en modelos fiscales, cierre contable y plan contable.
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { PERMISOS, PERMISOS_PERSONALIZABLES, cubrePermisos, permisosDeRoles, usuarioTienePermiso } from '../services/rbac.service';
+import { PERMISOS, PERMISOS_PERSONALIZABLES, areasDePerfil, cubrePermisos, permisosDeRoles, usuarioTienePermiso } from '../services/rbac.service';
 
 const DIR_RUTAS = join(__dirname, '..', 'routes');
 
@@ -162,6 +162,29 @@ describe('reglas de permisos del propietario', () => {
     expect(permisos).toEqual(['admin:empresa']);
     expect(rolPasa('admin', permisos!)).toBe(true);
     for (const rol of ['contable', 'ventas', 'solo-lectura']) expect(rolPasa(rol, permisos!)).toBe(false);
+  });
+
+  // El contable importa extractos y concilia (tesoreria:write), pero no da de alta cuentas.
+  const EXTRACTOS_Y_CONCILIACION: Array<[string, string, string]> = [
+    ['treasury.routes.ts', 'POST', '/bank-accounts/:accountId/statements'],
+    ['treasury.routes.ts', 'POST', '/bank-accounts/:accountId/statements/archivo'],
+    ['treasury.routes.ts', 'POST', '/movements/:movementId/reconcile'],
+    ['bancos.routes.ts', 'POST', '/cuentas/:cuentaId/importar-csv'],
+    ['bancos.routes.ts', 'POST', '/movimientos/:movId/conciliar-factura'],
+    ['bancos.routes.ts', 'POST', '/movimientos/:movId/conciliar-cuenta'],
+    ['bancos.routes.ts', 'POST', '/movimientos/:movId/desconciliar-cuenta'],
+    ['conciliacion.routes.ts', 'POST', '/proponer'],
+  ];
+
+  it.each(EXTRACTOS_Y_CONCILIACION)('%s %s %s: el contable puede (tesoreria:write)', (fichero, metodo, ruta) => {
+    const permisos = permisosDeRuta(fichero, metodo, ruta);
+    expect(permisos).toEqual(['tesoreria:write']);
+    expect(rolPasa('contable', permisos!)).toBe(true);
+    for (const rol of ['ventas', 'solo-lectura']) expect(rolPasa(rol, permisos!)).toBe(false);
+  });
+
+  it('el perfil contable sale con Tesorería en «Modificar»', () => {
+    expect(areasDePerfil('contable')?.tesoreria).toBe('modificar');
   });
 
   it('el alta de cuentas bancarias no se puede dar en un acceso a medida', () => {

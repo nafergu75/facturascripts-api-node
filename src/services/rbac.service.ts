@@ -30,7 +30,9 @@ export const PERMISOS: Permiso[] = [
 /** Permisos por rol (admin = comodin total). */
 const ROL_PERMISOS: Record<NombreRol, string[]> = {
   admin: ['*'],
-  contable: ['contabilidad:read', 'contabilidad:write', 'aeat:read', 'tesoreria:read', 'impuestos:read', 'impuestos:write', 'compras:read', 'compras:write', 'nominas:read', 'nominas:write'],
+  // Tesoreria en escritura para importar extractos y conciliar; el alta y el cambio de
+  // cuentas bancarias piden admin:empresa (solo el perfil Administrador).
+  contable: ['contabilidad:read', 'contabilidad:write', 'aeat:read', 'tesoreria:read', 'tesoreria:write', 'impuestos:read', 'impuestos:write', 'compras:read', 'compras:write', 'nominas:read', 'nominas:write'],
   ventas: ['ventas:read', 'ventas:write', 'contabilidad:read'],
   'solo-lectura': ['contabilidad:read', 'tesoreria:read', 'aeat:read', 'ventas:read', 'impuestos:read', 'compras:read'],
 };
