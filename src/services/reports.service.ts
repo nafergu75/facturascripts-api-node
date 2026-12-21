@@ -13,6 +13,7 @@
 import { prisma } from '../config/database';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
+import { informeBalance } from './informesContables.service';
 
 /**
  * Filtro Prisma (sobre JournalEntry) que deja fuera los asientos de
@@ -26,13 +27,14 @@ export const SIN_REGULARIZACION_NI_CIERRE = { NOT: FILTRO_ASIENTOS_CIERRE };
 
 export class ReportsService {
   /**
-   * Obtener Balance General (grupos 1-5)
+   * Balance de situacion a la fecha `to` (API heredada /reports/balance).
    *
-   * Agrupa saldos por grupo contable:
-   * - Grupo 1: Patrimonio Neto
-   * - Grupo 2: Inmovilizado (no circulante)
-   * - Grupo 3-5: Activo circulante
-   * - Grupo 4: Pasivos
+   * MC-10: delega en informeBalance, el del informe oficial (/informes): saldos
+   * acumulados desde la apertura (tambien los anteriores a `from`), pasivo y
+   * patrimonio neto en positivo y el resultado del ejercicio dentro del PN, asi
+   * que activo = pasivo + PN. `from` se conserva por contrato, pero un balance
+   * es a una fecha y no lo usa. Antes sumaba debe - haber de [from, to] por
+   * grupo: pasivo en negativo, sin resultado y sin los saldos anteriores.
    */
   async obtenerBalance(
     companyId: string,
@@ -44,65 +46,16 @@ export class ReportsService {
     pasivo: { noCirculante: number; circulante: number };
     patrimonioNeto: number;
   }> {
-    const fromDate = new Date(from);
-    const toDate = new Date(to);
-
-    // Agregar por accountCode, filtrando solo POSTED
-    const saldos = await prisma.journalEntryLine.groupBy({
-      by: ['accountCode'],
-      where: {
-        companyId,
-        entry: {
-          companyId,
-          estado: 'POSTED',
-          fecha: { gte: fromDate, lte: toDate },
-          ...SIN_REGULARIZACION_NI_CIERRE,
-        },
-      },
-      _sum: { debe: true, haber: true },
-    });
-
-    const balance = {
+    void from;
+    const anio = to.slice(0, 4);
+    const r = await informeBalance(companyId, { ejercicio: Number(anio), desde: `${anio}-01-01`, hasta: to });
+    const suma = (ps: Array<{ importe: number }>) => Math.round(ps.reduce((t, p) => t + p.importe, 0) * 100) / 100;
+    return {
       fecha: to,
-      activo: { noCirculante: 0, circulante: 0 },
-      pasivo: { noCirculante: 0, circulante: 0 },
-      patrimonioNeto: 0,
+      activo: { noCirculante: suma(r.balance.activoNoCorriente), circulante: suma(r.balance.activoCorriente) },
+      pasivo: { noCirculante: suma(r.balance.pasivoNoCorriente), circulante: suma(r.balance.pasivoCorriente) },
+      patrimonioNeto: suma(r.balance.patrimonioNeto),
     };
-
-    for (const saldo of saldos) {
-      if (!saldo.accountCode) continue;
-
-      const neto = Number(saldo._sum.debe ?? 0) - Number(saldo._sum.haber ?? 0);
-      const grupo = parseInt(saldo.accountCode.charAt(0));
-
-      if (grupo === 1) {
-        balance.patrimonioNeto += neto;
-      } else if (grupo === 2) {
-        balance.activo.noCirculante += neto;
-      } else if (grupo === 3) {
-        balance.activo.circulante += neto;
-      } else if (grupo === 4) {
-        // PGC grupo 4: mapeo a nivel de subcuenta (no todo el grupo es pasivo)
-        // 43x Clientes, 44x Deudores varios → activo circulante
-        // 472 IVA soportado, 473 HP retenciones → activo circulante
-        // 40x Proveedores, 41x Acreedores, 42x Personal, 475/476/477/4751 → pasivo circulante
-        const code = saldo.accountCode;
-        if (
-          code.startsWith('43') ||
-          code.startsWith('44') ||
-          code.startsWith('472') ||
-          code.startsWith('473')
-        ) {
-          balance.activo.circulante += neto;
-        } else {
-          balance.pasivo.circulante += neto;
-        }
-      } else if (grupo === 5) {
-        balance.activo.circulante += neto;
-      }
-    }
-
-    return balance;
   }
 
   /**

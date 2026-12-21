@@ -3,6 +3,7 @@ import { sendOk } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { financialReportsService, reportsService } from '../services/reports.service';
 import { validarEjercicio } from '../utils/anios';
+import { diaCompleto } from '../utils/listadoAsientos';
 
 /**
  * Parsea los query params de periodo en { fromDate, toDate }.
@@ -61,6 +62,10 @@ export const reportsController = {
   balance: asyncHandler(async (req, res) => {
     const { from, to } = req.query;
     if (!from || !to) throw badRequest('Parámetros "from" y "to" son requeridos (formato: YYYY-MM-DD).');
+    // MC-10: el balance sale de informeBalance, que necesita fechas reales.
+    for (const [campo, v] of [['from', from], ['to', to]] as const) {
+      if (typeof v !== 'string' || !diaCompleto(v)) throw badRequest(`Fecha no válida en «${campo}»: usa AAAA-MM-DD.`, { campo });
+    }
 
     const balance = await reportsService.obtenerBalance(
       req.companyId!,
