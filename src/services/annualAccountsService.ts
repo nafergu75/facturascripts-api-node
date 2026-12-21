@@ -13,12 +13,48 @@ import { EstadoCuentas, ModeloCuentas, puedeTransicionarCuentas, RESOLUCIONES_CU
 import { anioEspana } from '../utils/fechas';
 import { validarCuentasAnuales } from '../domain/validacionCuentasAnuales';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
-import { rangoEjercicio } from './puestaEnMarcha/asientosEnBloque';
 
 function ejercicioDe(fy: { label: string; fechaFin: string }): number {
   const n = Number(fy.label);
   if (Number.isFinite(n) && n > 1900) return n;
   return Number(fy.fechaFin.slice(0, 4)) || anioEspana();
+}
+
+type EjercicioFechas = { companyId: string; label: string; fechaInicio?: string | null; fechaFin: string; estado: string };
+const FECHA_ISO = /^\d{4}-\d{2}-\d{2}$/;
+const MM_DD = /^\d{2}-\d{2}$/;
+const diaSiguiente = (iso: string) => new Date(Date.parse(`${iso}T00:00:00Z`) + 86_400_000);
+
+/**
+ * Fechas del ejercicio tal como esta configurado en la app: las suyas
+ * (fechaInicio/fechaFin) o, si faltan, las de la configuracion legal
+ * (ejercicioInicio/ejercicioFin, MM-DD) con el año de cierre del ejercicio.
+ * Antes se usaba el año natural del label y un ejercicio partido (01-07 a 30-06)
+ * contaba los asientos de cierre de otro ejercicio (ARI-05).
+ */
+export async function rangoFechasEjercicio(fy: EjercicioFechas): Promise<{ gte: Date; lt: Date }> {
+  if (fy.fechaInicio && fy.fechaFin && FECHA_ISO.test(fy.fechaInicio) && FECHA_ISO.test(fy.fechaFin)) {
+    return { gte: new Date(`${fy.fechaInicio}T00:00:00Z`), lt: diaSiguiente(fy.fechaFin) };
+  }
+  const legal = await prisma.legalConfig.findUnique({ where: { companyId: fy.companyId }, select: { ejercicioInicio: true, ejercicioFin: true } });
+  const ini = legal?.ejercicioInicio && MM_DD.test(legal.ejercicioInicio) ? legal.ejercicioInicio : '01-01';
+  const fin = legal?.ejercicioFin && MM_DD.test(legal.ejercicioFin) ? legal.ejercicioFin : '12-31';
+  const anioFin = FECHA_ISO.test(fy.fechaFin ?? '') ? Number(fy.fechaFin.slice(0, 4)) : ejercicioDe(fy);
+  // Si empieza despues de terminar en el calendario (07-01 > 06-30), empezo el año anterior.
+  const anioIni = ini > fin ? anioFin - 1 : anioFin;
+  return { gte: new Date(`${anioIni}-${ini}T00:00:00Z`), lt: diaSiguiente(`${anioFin}-${fin}`) };
+}
+
+/**
+ * Estado del ejercicio para las cuentas anuales: como en la pantalla de
+ * ejercicios, con asientos de cierre DENTRO de sus fechas esta CERRADO aunque
+ * fy.estado no diga CLOSED (mismos filtros que cierreEjercicio).
+ */
+export async function estadoEjercicioCuentas(fy: EjercicioFechas) {
+  const asientosCierre = await prisma.journalEntry.count({
+    where: { companyId: fy.companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: await rangoFechasEjercicio(fy) },
+  });
+  return estadoEfectivoEjercicio(fy.estado, asientosCierre > 0);
 }
 
 export const annualAccountsService = {
@@ -48,16 +84,12 @@ export const annualAccountsService = {
       asientos: detalle.asientos,
     });
 
-    // Antes de darlas por «Lista para presentar» (ARI-05). El ejercicio se mira
-    // como en la pantalla de ejercicios: con asientos de cierre esta CERRADO
-    // aunque fy.estado no diga CLOSED (mismos filtros que cierreEjercicio).
-    const asientosCierre = await prisma.journalEntry.count({
-      where: { companyId: fy.companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: rangoEjercicio(ejercicio) },
-    });
+    // Antes de darlas por «Lista para presentar» (ARI-05), con las fechas del
+    // ejercicio configurado (no el año natural).
     const v = validarCuentasAnuales({
       modelo,
       ejercicio,
-      estadoEjercicio: estadoEfectivoEjercicio(fy.estado, asientosCierre > 0),
+      estadoEjercicio: await estadoEjercicioCuentas(fy),
       descuadre: estados.balance.descuadre ?? 0,
       descuadreAnterior: estados.anterior?.balance.descuadre ?? 0,
       nif: estados.sociedad.nif,
@@ -197,10 +229,7 @@ export const annualAccountsService = {
       throw conflict(`Esta es la versión ${c.version} y hay una más reciente: presenta la última versión de las cuentas.`);
     }
     const fy = await fiscalYearsService.obtener(c.fiscalYearId);
-    const asientosCierre = await prisma.journalEntry.count({
-      where: { companyId: fy.companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: rangoEjercicio(ejercicioDe(fy)) },
-    });
-    if (estadoEfectivoEjercicio(fy.estado, asientosCierre > 0) === 'ABIERTO') {
+    if ((await estadoEjercicioCuentas(fy)) === 'ABIERTO') {
       throw conflict('El ejercicio no está cerrado: ciérralo antes de anotar la presentación de las cuentas.');
     }
     return prisma.annualAccounts.update({

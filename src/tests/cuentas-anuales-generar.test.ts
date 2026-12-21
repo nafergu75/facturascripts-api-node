@@ -105,7 +105,7 @@ const count = prisma.journalEntry.count as unknown as jest.Mock;
 const pdf = generarPdfA as unknown as jest.Mock;
 
 function preparar({ estado = 'CLOSED', notas = NOTAS_OK, asientosCierre = 0, ...d }: { estado?: string; notas?: object; asientosCierre?: number; nif?: string; descuadre?: number; asientos?: AsientoSimple[] } = {}) {
-  (fiscalYearsService.obtener as jest.Mock).mockResolvedValue({ id: 'fy1', companyId: 'c1', label: '2026', fechaFin: '2026-12-31', estado, memoriaNotas: notas });
+  (fiscalYearsService.obtener as jest.Mock).mockResolvedValue({ id: 'fy1', companyId: 'c1', label: '2026', fechaInicio: '2026-01-01', fechaFin: '2026-12-31', estado, memoriaNotas: notas });
   (generarCuentasAnualesDetalle as jest.Mock).mockResolvedValue(detalle(d));
   count.mockResolvedValue(asientosCierre);
 }
