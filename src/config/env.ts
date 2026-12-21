@@ -21,7 +21,7 @@ const envSchema = z.object({
   // Clave de cifrado AES-256-GCM: 32 bytes en hex (64 caracteres)
   ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY debe ser 64 caracteres hex (32 bytes)'),
 
-  // Secreto JWT de la capa Node
+  // Secreto JWT de la capa Node. Longitud y texto de ejemplo: problemaJwtSecret (AUT-12).
   JWT_SECRET: z.string().min(1),
 
   // FacturaScripts por defecto (solo lo usa el seed; en runtime cada empresa trae los suyos)
@@ -42,6 +42,32 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().optional(),
 });
 
+/** Longitud minima de JWT_SECRET (32 bytes de azar: 64 caracteres hexadecimales o 43 en base64). */
+export const JWT_SECRET_MINIMO = 32;
+
+/** Textos de relleno tipicos de un .env de ejemplo. */
+const TEXTO_DE_EJEMPLO = /cambia|change[-_ ]?me|ejemplo|example|placeholder|x{6,}/i;
+
+/** Valores de JWT_SECRET publicados en el repo (ejemplos y valores por defecto de scripts y tests). */
+const SECRETOS_CONOCIDOS = new Set([
+  'cambia-esto-por-un-secreto-largo-y-aleatorio', // .env.example
+  'test-secret', // antiguo jest.setup
+  'solo-para-migrar-subcuentas', // scripts/migrar-subcuentas-terceros.sh
+  'no-se-usa',
+]);
+
+/**
+ * AUT-12 / SEG-10. 'corto' si JWT_SECRET mide menos de 32 caracteres, 'ejemplo'
+ * si es un texto de ejemplo o un valor publicado, null si vale. Un secreto corto
+ * o conocido deja fabricar tokens de cualquiera (con su huella `pwd` aparte).
+ */
+export function problemaJwtSecret(secreto: string | undefined): 'corto' | 'ejemplo' | null {
+  const s = secreto ?? '';
+  if (s.length < JWT_SECRET_MINIMO) return 'corto';
+  if (SECRETOS_CONOCIDOS.has(s.trim()) || TEXTO_DE_EJEMPLO.test(s)) return 'ejemplo';
+  return null;
+}
+
 const parsed = envSchema.safeParse(process.env);
 
 if (!parsed.success) {
@@ -52,17 +78,16 @@ if (!parsed.success) {
 
 const env = parsed.data;
 
-/** Longitud minima recomendada de JWT_SECRET (32 bytes de azar: 64 caracteres hexadecimales o 43 en base64). */
-export const JWT_SECRET_MINIMO = 32;
-// Un secreto corto se puede adivinar por fuerza bruta con un solo token. No se
-// rechaza al arrancar (tumbaria la API si el de produccion fuera corto): se
-// avisa en el log, sin escribir el valor, y se cambia en el panel de Vercel.
-if (env.NODE_ENV === 'production' && env.JWT_SECRET.length < JWT_SECRET_MINIMO) {
-  logger.error(`AVISO DE SEGURIDAD: JWT_SECRET tiene menos de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
+// AUT-12: en desarrollo y en test, un JWT_SECRET corto o de ejemplo impide
+// arrancar. En produccion NO (tumbaria la API si el secreto de Vercel no
+// cumpliera, y alli es "sensitive" y no se puede leer): avisosEntorno() lo
+// avisa en el log, sin el valor ni su longitud, y se cambia en el panel de Vercel.
+const problemaJwt = problemaJwtSecret(env.JWT_SECRET);
+if (problemaJwt && env.NODE_ENV !== 'production') {
+  const motivo = problemaJwt === 'corto' ? `no cumple el minimo de ${JWT_SECRET_MINIMO} caracteres` : 'es un texto de ejemplo';
+  logger.error(`JWT_SECRET ${motivo}. Genera uno nuevo (openssl rand -hex 32).`);
+  throw new Error(`Configuracion de entorno invalida: JWT_SECRET ${motivo}. Revisa tu archivo .env (ver .env.example).`);
 }
-
-/** Textos de relleno tipicos de un .env de ejemplo. */
-const TEXTO_DE_EJEMPLO = /cambia|change[-_ ]?me|ejemplo|example|placeholder|x{6,}/i;
 
 /**
  * true si la URL de la BD exige TLS con el certificado verificado. Con Prisma 5 y
@@ -94,8 +119,11 @@ export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[]
       'AVISO DE SEGURIDAD: DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (Prisma ignora ssl= y sslmode=).',
     );
   }
-  // CFG-13: el texto de ejemplo de .env.example, o una variable que falta.
-  if (TEXTO_DE_EJEMPLO.test(fuente.JWT_SECRET ?? '')) {
+  // AUT-12 / CFG-13: secreto corto o texto de ejemplo. Nunca el valor ni su longitud.
+  const jwt = problemaJwtSecret(fuente.JWT_SECRET);
+  if (jwt === 'corto') {
+    avisos.push(`AVISO DE SEGURIDAD: JWT_SECRET no cumple el minimo de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
+  } else if (jwt === 'ejemplo') {
     avisos.push('AVISO DE SEGURIDAD: JWT_SECRET parece el texto de ejemplo de .env.example. Genera uno nuevo (openssl rand -hex 32) y cambialo.');
   }
   if (!fuente.CORS_ORIGIN?.trim()) {
