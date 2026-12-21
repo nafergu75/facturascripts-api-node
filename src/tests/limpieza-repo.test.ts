@@ -74,6 +74,12 @@ describe('limpieza del repositorio (bloque 5)', () => {
     expect(quienCita('list-endpoints')).toEqual([]);
   });
 
+  it('no hay registro-mercantil.service.ts (sin uso; la logica vive en helpers/documento y registroMercantil.*)', () => {
+    expect(existsSync(join(raiz, 'src', 'services', 'registro-mercantil.service.ts'))).toBe(false);
+    expect(existsSync(join(raiz, 'src', 'tests', 'registro-mercantil-versioning.test.ts'))).toBe(false);
+    expect(quienCita('registro-mercantil.service')).toEqual([]);
+  });
+
   describe('informes generados en la raiz: fuera del repo y en .gitignore', () => {
     const ignorados = () =>
       readFileSync(join(raiz, '.gitignore'), 'utf8')
