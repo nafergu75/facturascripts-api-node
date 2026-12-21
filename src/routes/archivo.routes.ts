@@ -2,6 +2,8 @@ import { Router } from 'express';
 import multer from 'multer';
 import { documentoArchivoController } from '../controllers/documentoArchivo.controller';
 import { authorize } from '../middleware/authorize.middleware';
+import { validarCuerpo } from '../middleware/validation.middleware';
+import { documentoArchivoSchema, estadoDocumentoSchema, regenerarArchivoSchema } from '../schemas/entradas.schemas';
 
 const router = Router({ mergeParams: true });
 
@@ -17,7 +19,8 @@ const upload = multer({
 
 // POST /companies/:companyId/archivo
 // Crear nuevo documento en el archivo
-router.post('/', authorize('contabilidad:write'), upload.single('archivo'), documentoArchivoController.crear);
+// Los campos del formulario se validan despues de multer, que es quien los lee (SEG-07).
+router.post('/', authorize('contabilidad:write'), upload.single('archivo'), validarCuerpo(documentoArchivoSchema), documentoArchivoController.crear);
 
 // GET /companies/:companyId/archivo
 // Listar documentos por período (con filtros)
@@ -44,7 +47,7 @@ router.get('/ventas/:facturaId/pdf', authorize('contabilidad:read'), documentoAr
 
 // POST /companies/:companyId/archivo/regenerar
 // Archiva las facturas antiguas que aún no tienen documento
-router.post('/regenerar', authorize('contabilidad:write'), documentoArchivoController.regenerar);
+router.post('/regenerar', authorize('contabilidad:write'), validarCuerpo(regenerarArchivoSchema), documentoArchivoController.regenerar);
 
 // GET /companies/:companyId/archivo/estadisticas/periodo
 // Obtener estadísticas de un período
@@ -66,7 +69,7 @@ router.get('/:id/descargar', authorize('contabilidad:read'), documentoArchivoCon
 
 // PATCH /companies/:companyId/archivo/:id/estado
 // Actualizar estado de un documento
-router.patch('/:id/estado', authorize('contabilidad:write'), documentoArchivoController.actualizarEstado);
+router.patch('/:id/estado', authorize('contabilidad:write'), validarCuerpo(estadoDocumentoSchema), documentoArchivoController.actualizarEstado);
 
 // DELETE /companies/:companyId/archivo/:id
 // Eliminar/anular un documento

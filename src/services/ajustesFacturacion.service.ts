@@ -165,7 +165,8 @@ const esquema = z
     formaPago: z.enum(FORMAS_PAGO),
     diasVencimiento: z.number().int().min(0).max(DIAS_VENCIMIENTO_MAX),
     irpfDefecto: z.number().refine((v) => (IRPF_PERMITIDOS as readonly number[]).includes(v)),
-    cuentaBancariaId: z.string().trim().min(1).nullable(),
+    // Id de la cuenta (cuid): con tope, como el resto de textos (SEG-07).
+    cuentaBancariaId: z.string().trim().min(1).max(64).nullable(),
     mostrarIban: z.boolean(),
     textoPie: z.string().max(TEXTO_PIE_MAX).nullable(),
     ieepnrRepercute: z.boolean(),

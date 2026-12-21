@@ -3,6 +3,8 @@ import { incomeInvoicesController } from '../controllers/income-invoices.control
 import { authorize } from '../middleware/authorize.middleware';
 import { exigirPlanAnterior } from '../middleware/planAnterior.middleware';
 import { cobrosController } from '../controllers/cobrosPagos.controller';
+import { validarCuerpo } from '../middleware/validation.middleware';
+import { anularCobroPagoSchema, cobroPagoSchema } from '../schemas/entradas.schemas';
 
 const router = Router({ mergeParams: true });
 
@@ -104,8 +106,8 @@ router.patch('/:id/status', authorize('ventas:write'), incomeInvoicesController.
  * POST /:id/cobros/:cobroId/anular { fecha? } (solo si el periodo del cobro esta cerrado)
  */
 router.get('/:id/cobros', authorize('ventas:read', 'contabilidad:read'), cobrosController.listar);
-router.post('/:id/cobros', authorize('ventas:write', 'contabilidad:write'), cobrosController.registrar);
-router.post('/:id/cobros/:cobroId/anular', authorize('ventas:write', 'contabilidad:write'), cobrosController.anular);
+router.post('/:id/cobros', authorize('ventas:write', 'contabilidad:write'), validarCuerpo(cobroPagoSchema), cobrosController.registrar);
+router.post('/:id/cobros/:cobroId/anular', authorize('ventas:write', 'contabilidad:write'), validarCuerpo(anularCobroPagoSchema), cobrosController.anular);
 
 /**
  * Crear factura rectificativa (abono) con el cuerpo de antes (frontend

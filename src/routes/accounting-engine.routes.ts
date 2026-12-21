@@ -16,8 +16,9 @@ import { Router, Request, Response } from 'express';
 import { accountingEngineController } from '../controllers/accounting-engine.controller';
 import { authorize } from '../middleware/authorize.middleware';
 import { authMiddleware } from '../middleware/auth.middleware';
-import { validate } from '../middleware/validation.middleware';
+import { validarCuerpo, validate } from '../middleware/validation.middleware';
 import { contabilizarQuerySchema } from '../schemas/accounting-engine.schemas';
+import { anularAsientoManualSchema, asientoManualSchema } from '../schemas/entradas.schemas';
 import { HttpError } from '../utils/http-errors';
 import { logger } from '../config/logger';
 import { anularAsientoManual, crearAsientoManual, editarAsientoManual } from '../services/asientosManuales.service';
@@ -142,7 +143,7 @@ accountingEngineRoutes.get(
  * Body: { fecha, descripcion, lineas: [{ cuenta, debe, haber, concepto? }] }
  * Response 201: { journalEntryId, numeroAsiento, estado: 'DRAFT', avisos }
  */
-accountingEngineRoutes.post('/journal-entries', authMiddleware, authorize('contabilidad:write'), async (req: Request, res: Response) => {
+accountingEngineRoutes.post('/journal-entries', authMiddleware, authorize('contabilidad:write'), validarCuerpo(asientoManualSchema), async (req: Request, res: Response) => {
   try {
     res.status(201).json(await crearAsientoManual(req.params.companyId, req.body, req.user?.userId ?? 'unknown'));
   } catch (err) {
@@ -155,7 +156,7 @@ accountingEngineRoutes.post('/journal-entries', authMiddleware, authorize('conta
  *
  * Cambia un borrador de asiento manual entero (mismo cuerpo que el alta).
  */
-accountingEngineRoutes.put('/journal-entries/:journalEntryId', authMiddleware, authorize('contabilidad:write'), async (req: Request, res: Response) => {
+accountingEngineRoutes.put('/journal-entries/:journalEntryId', authMiddleware, authorize('contabilidad:write'), validarCuerpo(asientoManualSchema), async (req: Request, res: Response) => {
   try {
     res.json(await editarAsientoManual(req.params.companyId, req.params.journalEntryId, req.body, req.user?.userId ?? 'unknown'));
   } catch (err) {
@@ -169,7 +170,7 @@ accountingEngineRoutes.put('/journal-entries/:journalEntryId', authMiddleware, a
  * Anula un asiento manual. Body: { fecha?, motivo? } (fecha del contraasiento si su periodo no esta abierto).
  * Response: { revertido, contraasiento }
  */
-accountingEngineRoutes.post('/journal-entries/:journalEntryId/anular', authMiddleware, authorize('contabilidad:write'), async (req: Request, res: Response) => {
+accountingEngineRoutes.post('/journal-entries/:journalEntryId/anular', authMiddleware, authorize('contabilidad:write'), validarCuerpo(anularAsientoManualSchema), async (req: Request, res: Response) => {
   try {
     const { fecha, motivo } = (req.body ?? {}) as { fecha?: unknown; motivo?: unknown };
     res.json(
