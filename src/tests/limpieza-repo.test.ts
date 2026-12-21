@@ -2,10 +2,33 @@
  * Bloque 5 (borrados): ficheros y scripts retirados del repositorio no vuelven.
  * Cada caso falla si el fichero reaparece o si algo sigue apuntando a el.
  */
-import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
+import { join, relative } from 'path';
 
 const raiz = join(__dirname, '..', '..');
+
+/** Ficheros de codigo y configuracion del repo (sin node_modules, dist ni docs/). */
+function ficherosDelRepo(): string[] {
+  const salida: string[] = [join(raiz, 'package.json'), join(raiz, '.gitignore'), join(raiz, 'vercel.json')];
+  const recorrer = (dir: string) => {
+    for (const nombre of readdirSync(dir)) {
+      const ruta = join(dir, nombre);
+      if (statSync(ruta).isDirectory()) recorrer(ruta);
+      else if (/\.(ts|js|mjs|json|sh|yml)$/.test(nombre)) salida.push(ruta);
+    }
+  };
+  for (const dir of ['src', 'scripts', 'api', 'prisma', '.github']) {
+    if (existsSync(join(raiz, dir))) recorrer(join(raiz, dir));
+  }
+  return salida.filter((f) => f !== __filename);
+}
+
+/** Ficheros que mencionan el texto dado (rutas relativas a la raiz). */
+function quienCita(texto: string): string[] {
+  return ficherosDelRepo()
+    .filter((f) => readFileSync(f, 'utf8').includes(texto))
+    .map((f) => relative(raiz, f).replace(/\\/g, '/'));
+}
 const pkg = JSON.parse(readFileSync(join(raiz, 'package.json'), 'utf8')) as {
   main?: string;
   scripts: Record<string, string>;
@@ -33,5 +56,10 @@ describe('limpieza del repositorio (bloque 5)', () => {
       ['react', 'react-dom', 'react-router-dom', 'framer-motion', 'recharts', 'vite'].includes(d),
     );
     expect(fuera).toEqual([]);
+  });
+
+  it('no hay scripts/reconcile-clientes.ts y nadie lo cita', () => {
+    expect(existsSync(join(raiz, 'scripts', 'reconcile-clientes.ts'))).toBe(false);
+    expect(quienCita('reconcile-clientes')).toEqual([]);
   });
 });
