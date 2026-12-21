@@ -6,7 +6,9 @@ node_modules
 dist
 frontend
 frontend-chakra
-data
+# Solo la carpeta data/ de la raiz (datos personales). Sin la barra tapaba tambien src/data
+# y el build de Vercel fallo el 21-12-2026.
+/data
 *.log
 /logs
 .git
