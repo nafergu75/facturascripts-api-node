@@ -14,7 +14,7 @@ export function parsePagination(
 ): PaginationParams {
   const rawLimit = Number(query.limit ?? defaults.limit);
   const limit = Number.isFinite(rawLimit)
-    ? Math.min(Math.max(1, rawLimit), defaults.maxLimit)
+    ? Math.min(Math.max(1, Math.floor(rawLimit)), defaults.maxLimit)
     : defaults.limit;
 
   const rawPage = Number(query.page ?? 1);
