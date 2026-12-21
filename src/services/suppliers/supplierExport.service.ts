@@ -6,6 +6,10 @@
 import { prisma } from '../../config/database';
 import { notFound } from '../../utils/http-errors';
 import { formatearHusoMadrid, hoyEspana } from '../../utils/fechas';
+import { celdaCsv } from '../../utils/csv';
+
+/** SEG-08: celda con separador ',', comillas duplicadas y fórmulas neutralizadas. */
+const celda = (v: unknown): string => celdaCsv(v ?? '', ',');
 
 export interface ExportOptions {
   formato: 'csv' | 'json'; // Formato de exportación
@@ -106,14 +110,15 @@ function exportToCSV(data: SupplierExportData, supplier: any): string {
 
   // Datos del proveedor
   lines.push('=== DATOS DEL PROVEEDOR ===');
-  lines.push(`Nombre: ${supplier.nombreFiscal}`);
-  lines.push(`NIF/CIF: ${supplier.nifCif}`);
-  lines.push(`Email: ${supplier.email || '-'}`);
-  lines.push(`Teléfono: ${supplier.telefono || '-'}`);
-  lines.push(`Web: ${supplier.web || '-'}`);
-  lines.push(`Dirección: ${supplier.direccion || '-'}`);
-  lines.push(`Provincia: ${supplier.provincia || '-'}`);
-  lines.push(`País: ${supplier.pais}`);
+  // SEG-08: cada línea es una celda; una coma o unas comillas en el dato no abren columnas nuevas.
+  lines.push(celda(`Nombre: ${supplier.nombreFiscal}`));
+  lines.push(celda(`NIF/CIF: ${supplier.nifCif}`));
+  lines.push(celda(`Email: ${supplier.email || '-'}`));
+  lines.push(celda(`Teléfono: ${supplier.telefono || '-'}`));
+  lines.push(celda(`Web: ${supplier.web || '-'}`));
+  lines.push(celda(`Dirección: ${supplier.direccion || '-'}`));
+  lines.push(celda(`Provincia: ${supplier.provincia || '-'}`));
+  lines.push(celda(`País: ${supplier.pais}`));
   lines.push(`Activo: ${supplier.activo ? 'Sí' : 'No'}`);
   lines.push('');
 
@@ -122,7 +127,7 @@ function exportToCSV(data: SupplierExportData, supplier: any): string {
     lines.push('=== CONTACTOS ===');
     lines.push('Nombre,Apellido,Email,Teléfono,Rol,Principal');
     data.contactos.forEach((c: any) => {
-      lines.push(`"${c.nombre}","${c.apellido || ''}","${c.email || ''}","${c.telefono || ''}","${c.rol}","${c.esPrincipal ? 'Sí' : 'No'}"`);
+      lines.push([c.nombre, c.apellido || '', c.email || '', c.telefono || '', c.rol, c.esPrincipal ? 'Sí' : 'No'].map(celda).join(','));
     });
     lines.push('');
   }
@@ -132,7 +137,7 @@ function exportToCSV(data: SupplierExportData, supplier: any): string {
     lines.push('=== CUENTAS BANCARIAS ===');
     lines.push('IBAN,BIC,Banco,Alias,Forma de Pago,Principal');
     data.cuentasBancarias.forEach((c: any) => {
-      lines.push(`"${c.iban}","${c.bic || ''}","${c.banco || ''}","${c.alias}","${c.formaPagoPorDefecto}","${c.esPrincipal ? 'Sí' : 'No'}"`);
+      lines.push([c.iban, c.bic || '', c.banco || '', c.alias, c.formaPagoPorDefecto, c.esPrincipal ? 'Sí' : 'No'].map(celda).join(','));
     });
     lines.push('');
   }
@@ -148,8 +153,17 @@ function exportToCSV(data: SupplierExportData, supplier: any): string {
 
     lines.push('Nº Factura,Fecha,Base,IVA,Total,Tipo,Estado');
     data.facturas.forEach((f: any) => {
+      // Los importes llevan el € delante y no pasan por celda().
       lines.push(
-        `"${f.numeroCompleto}","${f.fechaEmision}","€${(f.baseTotal || 0).toFixed(2)}","€${(f.ivaTotal || 0).toFixed(2)}","€${(f.totalFactura || 0).toFixed(2)}","${f.tipoGasto}","${f.estado}"`,
+        [
+          celda(f.numeroCompleto),
+          celda(f.fechaEmision),
+          `"€${(f.baseTotal || 0).toFixed(2)}"`,
+          `"€${(f.ivaTotal || 0).toFixed(2)}"`,
+          `"€${(f.totalFactura || 0).toFixed(2)}"`,
+          celda(f.tipoGasto),
+          celda(f.estado),
+        ].join(','),
       );
     });
   }

@@ -26,6 +26,7 @@ import { perfilEmpresa } from './perfilEmpresa.service';
 import { GASTO_VIGENTE } from '../domain/factura-gasto.model';
 import { validarEjercicio } from '../utils/anios';
 import { anioEspana } from '../utils/fechas';
+import { celdaCsv } from '../utils/csv';
 
 export type CarpetaArchivo = 'ventas' | 'gastos';
 
@@ -694,9 +695,9 @@ export async function pdfFacturaVenta(companyId: string, incomeInvoiceId: string
 /** Importe con coma decimal (Excel en español). */
 const importeCsv = (n: number): string => n.toFixed(2).replace('.', ',');
 
+/** SEG-08: celda de texto con las fórmulas neutralizadas (los importes no pasan por aquí). */
 function campoCsv(v: string | null | undefined): string {
-  const s = String(v ?? '');
-  return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return celdaCsv(v, ';');
 }
 
 /**
@@ -711,16 +712,23 @@ export function resumenCsv(filas: Array<ElementoTrimestre & { tipo: 'Venta' | 'G
   if (conDivisa) cabecera.push('Moneda', 'Total divisa', 'Tipo de cambio');
   const lineas = [cabecera.join(';')];
   for (const f of filas) {
-    const celdas = [f.tipo, f.fecha, f.numero, f.tercero, f.nif, importeCsv(f.base), importeCsv(f.iva), importeCsv(f.total), f.archivo];
+    // Los importes van ya formateados y sin pasar por campoCsv: un -12,50 sigue siendo número.
+    const celdas = [
+      ...[f.tipo, f.fecha, f.numero, f.tercero, f.nif].map((c) => campoCsv(c)),
+      importeCsv(f.base),
+      importeCsv(f.iva),
+      importeCsv(f.total),
+      campoCsv(f.archivo),
+    ];
     if (conDivisa) {
       const enDivisa = f.totalDivisa !== null && f.totalDivisa !== undefined;
       celdas.push(
-        f.moneda ?? '',
+        campoCsv(f.moneda ?? ''),
         enDivisa ? importeCsv(f.totalDivisa as number) : '',
         enDivisa && f.tipoCambio ? String(f.tipoCambio).replace('.', ',') : '',
       );
     }
-    lineas.push(celdas.map((c) => campoCsv(c)).join(';'));
+    lineas.push(celdas.join(';'));
   }
   return Buffer.from('﻿' + lineas.join('\r\n') + '\r\n', 'utf8');
 }

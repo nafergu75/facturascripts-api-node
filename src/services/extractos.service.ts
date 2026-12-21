@@ -3,6 +3,7 @@ import { obtenerAsientosEjercicio, calcularSaldosPorSubcuenta } from './contabil
 import { ExtractoBancario, LineaExtracto, RevisionExtractoContable } from '../domain/extractos.model';
 import { notFound } from '../utils/http-errors';
 import { prisma } from '../config/database';
+import { celdaCsv } from '../utils/csv';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -83,7 +84,8 @@ export async function generarExtractoBancario(
  * importes y las tildes al abrirlo con doble clic.
  */
 export function exportarExtractoCSV(extracto: ExtractoBancario): string {
-  const esc = (v: string) => (/[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  // SEG-08: comillas y fórmulas neutralizadas; los importes van aparte (son números).
+  const esc = (v: string) => celdaCsv(v, ';');
   const imp = (n: number) => n.toFixed(2).replace('.', ',');
   const cab = 'fecha;concepto;referencia;cargo;abono;saldo';
   const filas = extracto.lineas.map((l) =>

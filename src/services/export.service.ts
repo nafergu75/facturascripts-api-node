@@ -1,13 +1,13 @@
 import { generarLibroDiario } from './cuentasAnuales.service';
 import { obtenerAsientosEjercicio } from './contabilidadDatos.service';
 import { ReporteMargen } from '../domain/reportes.model';
+import { celdaCsv } from '../utils/csv';
 
 const SEP = ';';
 
-/** Escapa un campo CSV (separador ';'). */
+/** Escapa un campo CSV (separador ';'); SEG-08: neutraliza las fórmulas en los textos. */
 function campo(v: unknown): string {
-  const s = String(v ?? '');
-  return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return celdaCsv(v, SEP);
 }
 
 function fila(valores: unknown[]): string {
