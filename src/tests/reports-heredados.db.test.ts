@@ -118,6 +118,23 @@ describe('ARI-15: el resto de /reports cuadra con la contabilidad', () => {
 
   it('tesorería de enero del año siguiente: arranca del saldo y la apertura no se duplica', async () => {
     const r = await financialReportsService.getTreasuryReport(C, new Date('2027-01-01T00:00:00.000Z'), new Date('2027-01-31T23:59:59.999Z'));
+    expect(r.summary.openingBalance).toBe(9000);
+    expect(r.summary.totalIn).toBe(0);
+    expect(r.summary.totalOut).toBe(0);
+    expect(r.summary.closingBalance).toBe(9000);
+  });
+
+  it('tesorería del año 2027 entero: la apertura es el saldo inicial, no un cobro', async () => {
+    const r = await financialReportsService.getTreasuryReport(C, new Date('2027-01-01T00:00:00.000Z'), new Date('2027-12-31T23:59:59.999Z'));
+    expect(r.summary.openingBalance).toBe(9000);
+    expect(r.summary.totalIn).toBe(0);
+    expect(r.summary.closingBalance).toBe(9000);
+  });
+
+  it('tesorería de 2028: el saldo anterior no suma el cierre ni la apertura', async () => {
+    const r = await financialReportsService.getTreasuryReport(C, new Date('2028-01-01T00:00:00.000Z'), new Date('2028-12-31T23:59:59.999Z'));
+    expect(r.summary.openingBalance).toBe(9000);
+    expect(r.summary.totalIn).toBe(0);
     expect(r.summary.closingBalance).toBe(9000);
   });
 

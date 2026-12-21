@@ -10,6 +10,7 @@
  * - Análisis por cliente
  */
 
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import { FILTRO_ASIENTOS_APERTURA, FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
@@ -426,7 +427,8 @@ export class FinancialReportsService {
         tipoLibro: 'RECIBIDAS',
         fechaFactura: { gte: fromDate, lte: toDate },
         asientoId: { in: postedIds },
-        // Las filas sin asiento (si las hay) siguen contando: notIn solo no las cogeria.
+        // Las filas sin asiento ya quedan fuera por el `in` de arriba; aqui solo se
+        // quitan las de los asientos de DUA.
         ...(deDua.length > 0 && { OR: [{ asientoId: null }, { asientoId: { notIn: deDua } }] }),
       },
       orderBy: { fechaFactura: 'asc' },
@@ -622,28 +624,32 @@ export class FinancialReportsService {
   // DEBE = entrada de dinero, HABER = salida.
   async getTreasuryReport(companyId: string, fromDate: Date, toDate: Date) {
     const moneda = await this.monedaCuenta(companyId);
-    // Saldo de apertura: todo lo POSTED en 57x antes del periodo
+    // ARI-15: el cierre deja la 57x a cero y la apertura siguiente la repone;
+    // ninguno de los dos es un cobro o un pago. No cuentan ni en el saldo
+    // anterior ni en el periodo los asientos de cierre ni las aperturas
+    // posteriores al primer cierre de la empresa. La apertura sin cierre
+    // delante (la del primer ejercicio) si cuenta: es el saldo de partida.
+    const primerCierre = await prisma.journalEntry.findFirst({
+      where: { companyId, estado: 'POSTED', fecha: { lte: toDate }, ...FILTRO_ASIENTOS_CIERRE },
+      orderBy: { fecha: 'asc' },
+      select: { fecha: true },
+    });
+    const sinCierreNiReapertura: Prisma.JournalEntryWhereInput[] = [
+      { NOT: FILTRO_ASIENTOS_CIERRE },
+      ...(primerCierre ? [{ NOT: { AND: [FILTRO_ASIENTOS_APERTURA, { fecha: { gt: primerCierre.fecha } }] } }] : []),
+    ];
+
+    // Saldo de apertura: lo POSTED en 57x antes del periodo
     const beforeLines = await prisma.journalEntryLine.findMany({
       where: {
         companyId,
         accountCode: { startsWith: '57' },
-        entry: { estado: 'POSTED', fecha: { lt: fromDate } },
+        entry: { estado: 'POSTED', fecha: { lt: fromDate }, AND: sinCierreNiReapertura },
       },
     });
     const openingBalance = r2(
       beforeLines.reduce((s, l) => s + (l.debe || 0) - (l.haber || 0), 0),
     );
-
-    // ARI-15: el cierre deja la 57x a cero y la apertura siguiente la repone;
-    // ninguno de los dos es un cobro o un pago. En el periodo no cuentan los
-    // asientos de cierre ni las aperturas posteriores al primer cierre del
-    // periodo (las anteriores, o sin cierre delante, si: son el saldo de partida).
-    // En el saldo anterior cierre y apertura se compensan y se dejan.
-    const primerCierre = await prisma.journalEntry.findFirst({
-      where: { companyId, estado: 'POSTED', fecha: { gte: fromDate, lte: toDate }, ...FILTRO_ASIENTOS_CIERRE },
-      orderBy: { fecha: 'asc' },
-      select: { fecha: true },
-    });
 
     // Movimientos del periodo
     const periodLines = await prisma.journalEntryLine.findMany({
@@ -653,10 +659,7 @@ export class FinancialReportsService {
         entry: {
           estado: 'POSTED',
           fecha: { gte: fromDate, lte: toDate },
-          AND: [
-            { NOT: FILTRO_ASIENTOS_CIERRE },
-            ...(primerCierre ? [{ NOT: { AND: [FILTRO_ASIENTOS_APERTURA, { fecha: { gt: primerCierre.fecha } }] } }] : []),
-          ],
+          AND: sinCierreNiReapertura,
         },
       },
       include: {
