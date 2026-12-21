@@ -1,7 +1,6 @@
 import express, { Express, RequestHandler } from 'express';
 import cors from 'cors';
 import routes from './routes';
-import docsRouter from './routes/docs';
 import { config } from './config/env';
 import { logger } from './config/logger';
 import { setupSwagger } from './docs/swagger';
@@ -126,15 +125,15 @@ export function createApp(opciones: OpcionesApp = {}): Express {
     }
   });
 
-  // Documentacion (Swagger UI)
-  try {
-    setupSwagger(app, '/docs');
-  } catch (err) {
-    console.warn('Swagger setup failed (non-critical):', (err as Error).message);
+  // Documentacion (Swagger UI): solo fuera de produccion. En produccion seria
+  // publica, sin autenticacion, y describe la API entera (CFG-12).
+  if (!config.isProd) {
+    try {
+      setupSwagger(app, '/docs');
+    } catch (err) {
+      console.warn('Swagger setup failed (non-critical):', (err as Error).message);
+    }
   }
-
-  // Documentación interactiva (OpenAPI spec y módulos)
-  app.use('/api', docsRouter);
 
   // Tareas programadas (Vercel Cron, ver vercel.json). Se protegen con CRON_SECRET.
   app.get('/cron/carmen-purga', chatAssistantController.cronPurga);
