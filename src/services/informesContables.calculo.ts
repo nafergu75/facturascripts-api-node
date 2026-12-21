@@ -37,6 +37,8 @@ export interface AsientoInforme {
   invoiceType: string | null;
   /** Origen del asiento (FACTURA_INGRESO, TESORERIA...): solo cuenta para el orden dentro del dia. */
   origen?: string | null;
+  /** Fecha de creacion (ISO): desempata el orden dentro del dia y turno (MC-06). */
+  creado?: string;
   lineas: LineaInforme[];
 }
 
@@ -49,6 +51,7 @@ export interface AsientoPrisma {
   origen: string | null;
   invoiceId: string | null;
   invoiceType: string | null;
+  createdAt?: Date | null;
   lineas: Array<{ accountCode: string; accountName: string; debe: unknown; haber: unknown; referencia: string | null }>;
 }
 
@@ -62,6 +65,7 @@ export function aAsientoInforme(a: AsientoPrisma): AsientoInforme {
     invoiceId: a.invoiceId,
     invoiceType: a.invoiceType,
     origen: a.origen,
+    ...(a.createdAt ? { creado: a.createdAt.toISOString() } : {}),
     lineas: a.lineas.map((l) => ({
       cuenta: l.accountCode,
       nombre: l.accountName,
@@ -86,12 +90,36 @@ const turnoEnElDia = (a: { origen?: string | null; tipo?: TipoAsiento }) =>
  * La apertura va la primera de su dia, y la regularizacion antes que el cierre
  * (por el numero, «CIERRE-…» iria antes que «REGUL-…»).
  */
-export function ordenarAsientos<T extends { fecha: string; numero: string; origen?: string | null; tipo?: TipoAsiento }>(asientos: T[]): T[] {
+export function ordenarAsientos<T extends { fecha: string; numero: string; origen?: string | null; tipo?: TipoAsiento; creado?: string }>(asientos: T[]): T[] {
   return [...asientos].sort((a, b) =>
     a.fecha !== b.fecha
       ? a.fecha.localeCompare(b.fecha)
-      : turnoEnElDia(a) - turnoEnElDia(b) || a.numero.localeCompare(b.numero, 'es', { numeric: true }),
+      : turnoEnElDia(a) - turnoEnElDia(b) ||
+        // MC-06: dentro del dia y del turno, el orden de creacion (si se conoce).
+        (a.creado && b.creado ? a.creado.localeCompare(b.creado) : 0) ||
+        a.numero.localeCompare(b.numero, 'es', { numeric: true }),
   );
+}
+
+/**
+ * MC-06: numero de asiento «Nº» correlativo, 1..N en cada ejercicio (año
+ * natural de la fecha), en el orden del diario (ordenarAsientos). Se calcula
+ * al vuelo sobre los asientos contabilizados que se le pasan, que tienen que
+ * ser TODOS los del ejercicio para que el numero no dependa del filtro. Clave:
+ * id del asiento. La referencia de siempre (numeroAsiento) no cambia.
+ */
+export function numerarEjercicio<T extends { id: string; fecha: string; numero: string; origen?: string | null; tipo?: TipoAsiento; creado?: string }>(
+  asientos: T[],
+): Map<string, number> {
+  const contador = new Map<string, number>();
+  const ordenes = new Map<string, number>();
+  for (const a of ordenarAsientos(asientos)) {
+    const ejercicio = a.fecha.slice(0, 4);
+    const n = (contador.get(ejercicio) ?? 0) + 1;
+    contador.set(ejercicio, n);
+    ordenes.set(a.id, n);
+  }
+  return ordenes;
 }
 
 // ---------------------------------------------------------------------------
@@ -409,6 +437,9 @@ export function calcularMayor(mov: MovimientosPeriodo, filtro: FiltroCuentas, no
 export interface AsientoDiario {
   id: string;
   fecha: string;
+  /** Nº correlativo del asiento en su ejercicio (MC-06). */
+  orden: number | null;
+  /** Referencia del asiento (FAC-ING-..., COBRO-...). */
   numero: string;
   concepto: string;
   tipo: TipoAsiento;
@@ -417,7 +448,11 @@ export interface AsientoDiario {
   haber: number;
 }
 
-export function calcularDiario(asientos: AsientoInforme[], nombre: (cuenta: string) => string) {
+/**
+ * `ordenes`: Nº de cada asiento en su ejercicio (numerarEjercicio sobre el
+ * ejercicio completo). Sin el, se numeran los asientos que se pasan.
+ */
+export function calcularDiario(asientos: AsientoInforme[], nombre: (cuenta: string) => string, ordenes: Map<string, number> = numerarEjercicio(asientos)) {
   let totalDebe = 0;
   let totalHaber = 0;
   const lista: AsientoDiario[] = ordenarAsientos(asientos).map((a) => {
@@ -428,6 +463,7 @@ export function calcularDiario(asientos: AsientoInforme[], nombre: (cuenta: stri
     return {
       id: a.id,
       fecha: a.fecha,
+      orden: ordenes.get(a.id) ?? null,
       numero: a.numero,
       concepto: a.concepto,
       tipo: a.tipo,

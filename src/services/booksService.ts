@@ -74,7 +74,7 @@ async function contenidoDiario(companyId: string, ejercicio: number): Promise<Ar
 
   const out: Array<string | FilaPdf> = [{ texto: 'Cuenta', sangria: 2, columnas: ['Debe', 'Haber'] }];
   ld.asientos.forEach((a, i) => {
-    out.push(`Asiento nº ${i + 1}   ${fechaEs(a.fecha)}   ${a.concepto}   (ref. ${a.numero})`);
+    out.push(`Asiento nº ${a.orden ?? i + 1}   ${fechaEs(a.fecha)}   ${a.concepto}   (ref. ${a.numero})`);
     for (const l of a.lineas) {
       out.push({
         texto: `${l.subcuenta}  ${l.nombre ?? ''}`.trimEnd(),

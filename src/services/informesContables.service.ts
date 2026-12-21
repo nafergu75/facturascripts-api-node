@@ -42,6 +42,7 @@ import {
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { GASTO_VIGENTE, fechaContableGasto } from '../domain/factura-gasto.model';
 import { partidasPendientesA } from './arranque/partidas.service';
+import { ordenesDeAsientos } from './numeroAsiento.service';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -550,17 +551,18 @@ export async function informeDiario(companyId: string, periodo: Periodo, incluir
   const todos = await cargarAsientos(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde));
   const nombre = await nombrador(companyId, todos);
   const { asientos } = movimientosDelPeriodo(todos, periodo, { incluirCierre });
-  const diario = calcularDiario(asientos, nombre);
+  // MC-06: el Nº es el del ejercicio completo, aunque se pida un periodo.
+  const diario = calcularDiario(asientos, nombre, await ordenesDeAsientos(companyId, [periodo.ejercicio]));
 
   const filas: FilaInforme[] = [];
   for (const a of diario.asientos) {
     const concepto = NOMBRE_TIPO[a.tipo] && !a.concepto.toLowerCase().startsWith(NOMBRE_TIPO[a.tipo].toLowerCase().slice(0, 6))
       ? `${NOMBRE_TIPO[a.tipo]}: ${a.concepto}`
       : a.concepto;
-    filas.push({ celdas: [a.fecha, a.numero, concepto, null, null], estilo: 'seccion' });
-    for (const l of a.lineas) filas.push({ celdas: [null, l.cuenta, l.nombre, l.debe, l.haber], sangria: 1 });
+    filas.push({ celdas: [a.fecha, a.orden === null ? null : String(a.orden), a.numero, concepto, null, null], estilo: 'seccion' });
+    for (const l of a.lineas) filas.push({ celdas: [null, null, l.cuenta, l.nombre, l.debe, l.haber], sangria: 1 });
   }
-  filas.push({ celdas: [null, null, `Total (${diario.asientos.length} asientos)`, diario.totalDebe, diario.totalHaber], estilo: 'total' });
+  filas.push({ celdas: [null, null, null, `Total (${diario.asientos.length} asientos)`, diario.totalDebe, diario.totalHaber], estilo: 'total' });
 
   const tabla: TablaInforme = {
     titulo: 'Libro diario',
@@ -568,13 +570,17 @@ export async function informeDiario(companyId: string, periodo: Periodo, incluir
     empresa: await datosEmpresa(companyId),
     columnas: [
       { titulo: 'Fecha', tipo: 'fecha', ancho: 1.6 },
-      { titulo: 'Asiento / cuenta', tipo: 'codigo', ancho: 2.6 },
+      { titulo: 'Nº', tipo: 'codigo', ancho: 0.9 },
+      { titulo: 'Referencia / cuenta', tipo: 'codigo', ancho: 2.6 },
       { titulo: 'Concepto / nombre de la cuenta', tipo: 'texto', ancho: 6.5 },
       { titulo: 'Debe', tipo: 'importe', ancho: 2 },
       { titulo: 'Haber', tipo: 'importe', ancho: 2 },
     ],
     filas,
-    notas: [incluirCierre ? 'Incluye los asientos de regularización y de cierre.' : 'Sin asientos de regularización ni de cierre.'],
+    notas: [
+      incluirCierre ? 'Incluye los asientos de regularización y de cierre.' : 'Sin asientos de regularización ni de cierre.',
+      'Nº: número correlativo del asiento en el ejercicio, por fecha y orden de creación. Referencia: el identificador del asiento en la aplicación.',
+    ],
     fichero: `libro_diario_${periodo.desde}_${periodo.hasta}`,
   };
   return { periodo, incluirCierre, ...diario, tabla };

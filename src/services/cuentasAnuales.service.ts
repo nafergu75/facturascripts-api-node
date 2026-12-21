@@ -153,7 +153,9 @@ export async function generarLibroDiario(companyId: string, ejercicio: number): 
 
   return {
     ejercicio,
-    asientos: asientos.map((a) => ({
+    // MC-06: son todos los asientos POSTED del ejercicio, ya en orden: Nº = posicion.
+    asientos: asientos.map((a, i) => ({
+      orden: i + 1,
       numero: a.numero,
       fecha: a.fecha,
       concepto: a.concepto,

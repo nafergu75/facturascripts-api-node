@@ -19,6 +19,9 @@ export interface LineaLibroDiario {
   haber: number;
 }
 export interface AsientoLibroDiario {
+  /** Nº correlativo del asiento en el ejercicio, 1..N en el orden del libro (MC-06). */
+  orden: number;
+  /** Referencia del asiento en la aplicacion (FAC-ING-..., COBRO-...). */
   numero: string | number;
   fecha: string;
   concepto: string;
