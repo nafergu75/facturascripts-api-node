@@ -1,7 +1,7 @@
 /**
  * AUT-13: /auth/dev-login tenia un solo candado (NODE_ENV=development) y la
  * ruta existia siempre, tambien en produccion. Ahora hacen falta los dos
- * candados de config.allowInsecureDevAuth (NODE_ENV=development y
+ * candados de config.devLoginPermitido (NODE_ENV=development y
  * ALLOW_INSECURE_DEV_AUTH=1) y no estar en Vercel; si no, la ruta no existe
  * y el servicio tambien se niega (401). Una ruta que no existe bajo /auth la
  * para authMiddleware (401 sin token) o el 404: nunca llega a devLogin, cuyo
@@ -86,7 +86,7 @@ describe('sin atajo de tokens sin firma (SOB-06)', () => {
   const falso = jwt.sign({ sub: 'intruso', companies: ['1'], roles: ['admin'] }, 'otro-secreto-que-no-es-el-de-la-api');
 
   for (const NODE_ENV of ['development', 'production']) {
-    it(`NODE_ENV=${NODE_ENV} con ALLOW_INSECURE_DEV_AUTH=1: token sin firma valida -> 401, tambien en otra empresa`, async () => {
+    it(`NODE_ENV=${NODE_ENV} con ALLOW_INSECURE_DEV_AUTH=1: token sin firma valida -> 401 (en /auth/me y en una ruta de empresa)`, async () => {
       const { app } = cargar({ ALLOW_INSECURE_DEV_AUTH: '1', NODE_ENV });
       const me = await request(app).get('/auth/me').set('Authorization', `Bearer ${falso}`);
       expect(me.status).toBe(401);
