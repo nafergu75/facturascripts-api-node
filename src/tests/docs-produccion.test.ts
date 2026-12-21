@@ -41,6 +41,21 @@ describe('documentacion de la API segun el entorno', () => {
     }
   });
 
+  it('en produccion /docs, /api/docs, /swagger.html y /openapi.json dan 401/404 sin informacion de la API', async () => {
+    const app = appCon(true);
+    // El 401 lo pone authMiddleware (routes/index.ts), que atiende cualquier ruta
+    // desconocida: asi no se distingue una ruta existente de una inventada.
+    for (const ruta of ['/docs', '/docs/', '/api/docs', '/swagger.html', '/openapi.json', '/docs/swagger-ui-init.js']) {
+      const r = await request(app).get(ruta);
+      expect([401, 404]).toContain(r.status);
+      expect(r.headers['content-type'] ?? '').not.toMatch(/text\/html|javascript/);
+      // Solo un mensaje y el codigo: ni stack, ni rutas, ni la especificacion.
+      expect(Object.keys(r.body).sort()).toEqual(['message', 'statusCode']);
+      expect(r.text).not.toMatch(/openapi|swagger|paths|stack|at \w+ \(|\/companies|\/auth|dev-login/i);
+      expect(r.text.length).toBeLessThan(200);
+    }
+  });
+
   it('fuera de produccion /docs/ sigue sirviendo Swagger UI', async () => {
     const app = appCon(false);
     const r = await request(app).get('/docs/');
