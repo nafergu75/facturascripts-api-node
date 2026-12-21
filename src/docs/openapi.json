@@ -3171,14 +3171,51 @@
           "Impuestos"
         ],
         "summary": "Marcar listo para presentar (pestana presentados)",
+        "description": "Marca el modelo como presentado. El justificante de la sede (numero y fecha) es obligatorio, como en POST /presentado (ARI-10); en el 130 queda en la auditoria.",
         "security": [
           {
             "bearerAuth": []
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "justificante"
+                ],
+                "properties": {
+                  "justificante": {
+                    "type": "object",
+                    "required": [
+                      "numero",
+                      "fecha"
+                    ],
+                    "properties": {
+                      "numero": {
+                        "type": "string",
+                        "description": "Numero de justificante de la sede (6 a 20 letras o cifras)"
+                      },
+                      "fecha": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "Fecha de presentacion (AAAA-MM-DD)"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "Falta el justificante o no tiene forma"
           }
         },
         "parameters": [
