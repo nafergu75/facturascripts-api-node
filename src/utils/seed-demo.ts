@@ -37,6 +37,21 @@ export function contrasenaDemo(env: Entorno = process.env): string {
 }
 
 /**
+ * Guarda de los scripts de datos de prueba (scripts/seed-demo-data.ts borra las
+ * facturas de 'Empresa Demo'; scripts/seed-test-data.ts crea una empresa):
+ * abortan en produccion, en Vercel o si DATABASE_URL no es una base local
+ * (SOB-01).
+ */
+export function exigirBaseDeDesarrollo(env: Entorno = process.env): void {
+  if (env.NODE_ENV === 'production' || env.VERCEL) {
+    throw new Error('Script de datos de prueba: no se ejecuta en produccion ni en Vercel.');
+  }
+  if (!esBaseDeDatosLocal(env.DATABASE_URL)) {
+    throw new Error('Script de datos de prueba: DATABASE_URL debe apuntar a una base local (localhost o 127.0.0.1).');
+  }
+}
+
+/**
  * Lo que el seed cambia en demo@empresa.com si ya existe. Por defecto nada: re-
  * ejecutarlo no le pisa la contrasena ni reactiva la cuenta si el propietario
  * la desactivo. Con SEED_RESET_DEMO=1 se repone a proposito.

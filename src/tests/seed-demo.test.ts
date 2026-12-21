@@ -4,7 +4,7 @@
  * contra una base REMOTA (produccion) ponia 'demo1234', que es publica, y el
  * update del upsert reescribia la contrasena y reactivaba la cuenta.
  */
-import { actualizacionDemo, contrasenaDemo, esBaseDeDatosLocal } from '../utils/seed-demo';
+import { actualizacionDemo, contrasenaDemo, esBaseDeDatosLocal, exigirBaseDeDesarrollo } from '../utils/seed-demo';
 
 const REMOTA = 'mysql://usuario:clave@db.ejemplo-remoto.com:3306/conta';
 const LOCAL = 'mysql://root@127.0.0.1:3306/conta';
@@ -36,6 +36,22 @@ describe('seed: contrasena del usuario demo', () => {
     for (const u of [REMOTA, undefined, '', 'no-es-una-url', 'mysql://root@127.0.0.1.ejemplo.com/x']) {
       expect(`${u} ${esBaseDeDatosLocal(u)}`).toBe(`${u} false`);
     }
+  });
+});
+
+describe('scripts de datos demo: solo contra una base local de desarrollo (SOB-01)', () => {
+  // scripts/seed-demo-data.ts borra las facturas de 'Empresa Demo' y
+  // seed-test-data.ts crea una empresa: nunca en produccion.
+  it('aborta con NODE_ENV=production, en Vercel o con una base remota', () => {
+    expect(() => exigirBaseDeDesarrollo({ NODE_ENV: 'production', DATABASE_URL: LOCAL })).toThrow(/produccion/);
+    expect(() => exigirBaseDeDesarrollo({ VERCEL: '1', DATABASE_URL: LOCAL })).toThrow(/produccion/);
+    expect(() => exigirBaseDeDesarrollo({ NODE_ENV: 'development', DATABASE_URL: REMOTA })).toThrow(/local/);
+    expect(() => exigirBaseDeDesarrollo({})).toThrow(/local/);
+  });
+
+  it('deja seguir en desarrollo contra una base local', () => {
+    expect(() => exigirBaseDeDesarrollo({ NODE_ENV: 'development', DATABASE_URL: LOCAL })).not.toThrow();
+    expect(() => exigirBaseDeDesarrollo({ DATABASE_URL: 'mysql://root@localhost:3397/x' })).not.toThrow();
   });
 });
 

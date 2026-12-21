@@ -1,5 +1,9 @@
 import { prisma } from '../src/config/database';
 import { fechaHaceMeses } from '../src/utils/fechas';
+import { exigirBaseDeDesarrollo } from '../src/utils/seed-demo';
+
+// Crea una empresa y movimientos de prueba: nunca en produccion ni contra una base remota (SOB-01).
+exigirBaseDeDesarrollo();
 
 async function seedTestData() {
   console.log('🌱 Seeding test data...');

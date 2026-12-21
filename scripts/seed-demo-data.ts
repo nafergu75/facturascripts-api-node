@@ -13,6 +13,10 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { fechaHaceMeses } from '../src/utils/fechas';
+import { exigirBaseDeDesarrollo } from '../src/utils/seed-demo';
+
+// Borra las facturas de 'Empresa Demo': nunca en produccion ni contra una base remota (SOB-01).
+exigirBaseDeDesarrollo();
 
 const prisma = new PrismaClient();
 

@@ -4,11 +4,12 @@ import { encrypt } from '../src/utils/crypto';
 import { asegurarPlanContableEmpresa } from '../src/services/chart-of-accounts.service';
 import { actualizacionDemo, contrasenaDemo } from '../src/utils/seed-demo';
 
-const prisma = new PrismaClient();
+export const prisma = new PrismaClient();
 
 /**
  * Datos semilla de desarrollo:
  *  - Empresa "1" -> apunta al FacturaScripts local (su API Key se guarda CIFRADA).
+ *    Solo al crearla: si ya existe, el seed no le cambia nombre ni conexion.
  *  - Usuario demo@empresa.com. Contrasena: SEED_DEMO_PASSWORD; solo contra una
  *    base LOCAL (host de DATABASE_URL), fuera de produccion y de Vercel, si no
  *    se define, 'demo1234'. En cualquier otro caso es obligatoria: 'demo1234'
@@ -18,14 +19,16 @@ const prisma = new PrismaClient();
  *  - Membresia admin del usuario sobre la empresa "1".
  */
 
-async function main(): Promise<void> {
+export async function main(): Promise<void> {
   const password = contrasenaDemo();
   const fsBaseUrl = process.env.FS_API_URL ?? 'http://localhost:8000/api/3';
   const fsApiKey = process.env.FS_API_KEY ?? '';
 
   const company = await prisma.company.upsert({
     where: { id: '1' },
-    update: { name: 'Empresa Demo', fsBaseUrl, fsApiKeyEnc: encrypt(fsApiKey), isActive: true },
+    // Si la empresa 1 ya existe (la real, en produccion) no se le toca el nombre
+    // ni la conexion a FacturaScripts (SOB-01).
+    update: { isActive: true },
     create: { id: '1', name: 'Empresa Demo', fsBaseUrl, fsApiKeyEnc: encrypt(fsApiKey), isActive: true },
   });
 
@@ -50,10 +53,14 @@ async function main(): Promise<void> {
   console.log(`Seed OK -> empresa ${company.id}, usuario ${user.email}, plan +${plan.creadas} cuentas`);
 }
 
-main()
-  .catch((e) => {
-    // eslint-disable-next-line no-console
-    console.error('Seed error:', e);
-    process.exit(1);
-  })
-  .finally(() => prisma.$disconnect());
+// Solo al lanzarlo como script (npm run seed, tsx prisma/seed.ts); importado
+// desde un test no se ejecuta solo (SOB-01).
+if (require.main === module) {
+  main()
+    .catch((e) => {
+      // eslint-disable-next-line no-console
+      console.error('Seed error:', e);
+      process.exit(1);
+    })
+    .finally(() => prisma.$disconnect());
+}
