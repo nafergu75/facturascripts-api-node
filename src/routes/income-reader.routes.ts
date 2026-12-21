@@ -41,9 +41,9 @@ router.post(
 /**
  * Webhook para recibir facturas por email.
  * POST /api/income-reader/email-hook
- * (Generalmente sin auth, o con auth de sistema)
+ * Exige sesion, companyScope y ventas:write (crea documentos como /mobile-upload).
  */
-router.post('/email-hook', raw({ type: ['application/json', 'text/plain'], limit: '10mb' }), incomeReaderController.procesarDesdeEmail);
+router.post('/email-hook', authorize('ventas:write'), raw({ type: ['application/json', 'text/plain'], limit: '10mb' }), incomeReaderController.procesarDesdeEmail);
 
 /**
  * Listar documentos pendientes de verificar.

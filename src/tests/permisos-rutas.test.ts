@@ -35,7 +35,6 @@ const ESCRITURA_SIN_PERMISO: Record<string, string> = {
   'chatAssistant.routes.ts POST /': 'consulta al asistente; el permiso se comprueba por intencion',
   'chatAssistant.routes.ts POST /mensajes/:id/valoracion': 'valora una respuesta propia (empresa + usuario)',
   'chatAssistant.routes.ts DELETE /:sessionId': 'borra una conversacion propia (empresa + usuario)',
-  'income-reader.routes.ts POST /email-hook': 'entrada de correo; acotada por companyScope',
 };
 
 function rutasEscrituraSinAuthorize(): string[] {
