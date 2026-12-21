@@ -3,26 +3,29 @@
  * Rutas para procesamiento de OCR de facturas con iLovePDF
  */
 
-import express, { Router } from 'express';
+import { RequestHandler, Router } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import ocrController from '../controllers/ocr.controller';
 import ILovePDFConfig from '../config/ilovepdf.config';
 import { authorize } from '../middleware/authorize.middleware';
+import { detectarTipo } from '../utils/archivo-subido';
+import { badRequest, HttpError } from '../utils/http-errors';
 
 // mergeParams: sin el, req.params.companyId llega undefined (montado bajo /companies/:companyId).
 const router = Router({ mergeParams: true });
 
-// Configurar multer para uploads de PDFs
+// Configurar multer para uploads de PDFs. La carpeta se crea en la primera
+// subida, no al cargar el modulo (en serverless el disco es de solo lectura).
 const uploadsDir = ILovePDFConfig.paths.tempUpload;
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
+
+/** Tamano maximo de un PDF de factura (SEG-12; antes 150 MB a disco). */
+const TAMANO_MAXIMO_PDF = 15 * 1024 * 1024;
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, uploadsDir);
+    fs.mkdir(uploadsDir, { recursive: true }, (err) => cb(err ?? null, uploadsDir));
   },
   filename: (req, file, cb) => {
     const timestamp = Date.now();
@@ -36,17 +39,47 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage,
   limits: {
-    fileSize: ILovePDFConfig.limits.maxFileSizeBytes,
+    fileSize: TAMANO_MAXIMO_PDF,
   },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     if (['.pdf'].includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Only PDF files are allowed'));
+      cb(badRequest('Solo se admiten ficheros PDF.'));
     }
   },
 });
+
+/**
+ * Sube el PDF y comprueba su contenido (bytes %PDF) antes de crear nada: la
+ * extension la elige el cliente. Si no es un PDF, se borra y responde 400.
+ */
+const subirPdf: RequestHandler = (req, res, next) => {
+  upload.single('file')(req, res, (err?: unknown) => {
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      return next(new HttpError(413, 'El PDF no puede pasar de 15 MB.'));
+    }
+    if (err) return next(err);
+    if (!req.file) return next();
+    const cabecera = Buffer.alloc(8);
+    try {
+      const fd = fs.openSync(req.file.path, 'r');
+      try {
+        fs.readSync(fd, cabecera, 0, cabecera.length, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (e) {
+      return next(e);
+    }
+    if (detectarTipo(cabecera) !== 'application/pdf') {
+      fs.rmSync(req.file.path, { force: true });
+      return next(badRequest('El fichero no es un PDF válido.'));
+    }
+    return next();
+  });
+};
 
 /**
  * POST /companies/ocr/invoices
@@ -63,7 +96,6 @@ const upload = multer({
  *   "ok": true,
  *   "data": {
  *     "ocrText": "texto extraído del PDF",
- *     "ocrPdfPath": "/tmp/ocr/processed/...",
  *     "pages": 1,
  *     "originalFileName": "factura_123.pdf",
  *     "processingTime": 5,
@@ -75,7 +107,7 @@ const upload = multer({
 router.post(
   '/ocr/invoices',
   authorize('compras:write', 'ventas:write'),
-  upload.single('file'),
+  subirPdf,
   ocrController.processInvoiceOcr.bind(ocrController)
 );
 
@@ -95,7 +127,7 @@ router.post(
  *   }
  * }
  */
-router.get('/ocr/status', ocrController.getOCRStatus.bind(ocrController));
+router.get('/ocr/status', authorize('compras:read', 'ventas:read', 'contabilidad:read'), ocrController.getOCRStatus.bind(ocrController));
 
 /**
  * POST /companies/ocr/cleanup

@@ -39,7 +39,6 @@ interface OCRResponse {
   ok: boolean;
   data?: {
     ocrText: string;
-    ocrPdfPath: string;
     pages: number;
     originalFileName: string;
     processingTime: number;
@@ -81,7 +80,7 @@ class OCRController {
       const userId = req.user?.userId;
 
       logger.info(
-        `[OCR] Iniciando OCR para: ${fileName} (Empresa: ${companyId}, Tipo: ${bodyParsed.invoiceType})`
+        `[OCR] Iniciando OCR (Empresa: ${companyId}, Tipo: ${bodyParsed.invoiceType}, ${req.file.size} bytes)`
       );
 
       // STEP 1: Crear sesión en BD
@@ -171,7 +170,6 @@ class OCRController {
         ok: true,
         data: {
           ocrText: textExtraction.text,
-          ocrPdfPath: ocrResult.ocrPdfPath,
           pages: ocrResult.pages,
           originalFileName: fileName,
           processingTime,

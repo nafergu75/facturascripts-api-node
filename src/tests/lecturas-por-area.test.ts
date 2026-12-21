@@ -36,7 +36,6 @@ const LECTURAS_ABIERTAS: Record<string, string> = {
   'plantillasDocumento.routes.ts GET /:plantillaId': 'plantilla de factura',
   'bancos.routes.ts GET /cuentas': 'cuentas del banco (sin saldos) del formulario de cobros de una factura',
   'reglasContables.routes.ts GET /': 'reglas de contabilizacion que aplican los formularios',
-  'ocr.routes.ts GET /ocr/status': 'si el lector esta disponible',
   'anios.routes.ts GET /': 'solo los años de la empresa para los desplegables, sin importes (spec arranque-2027, A.2.1)',
   'chatAssistant.routes.ts GET /estado': 'Carmen comprueba el permiso en cada intencion',
   'chatAssistant.routes.ts GET /catalogo': 'Carmen comprueba el permiso en cada intencion',
@@ -87,6 +86,7 @@ const LECTURAS_POR_AREA: Record<string, string[]> = {
   'ocr-sessions.routes.ts GET /ocr/sessions': O,
   'ocr-sessions.routes.ts GET /ocr/sessions/:sessionId': O,
   'ocr-sessions.routes.ts GET /ocr/stats': O,
+  'ocr.routes.ts GET /ocr/status': O, // SEG-12: lleva estadisticas e historial de sesiones OCR
   'ocr-analytics.routes.ts GET /analytics/kpis': O,
   'ocr-analytics.routes.ts GET /analytics/timeline': O,
   'ocr-analytics.routes.ts GET /analytics/distribution': O,

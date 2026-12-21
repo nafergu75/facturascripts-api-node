@@ -10,8 +10,11 @@ export interface ArchivoSubido {
 /** Tipos que leen los extractores de facturas (Claude vision): PDF e imagenes. */
 const TIPOS_FACTURA = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
-/** Firma de los primeros bytes: el tipo declarado tiene que coincidir con el contenido. */
-function tipoReal(buffer: Buffer): string | null {
+/**
+ * Tipo real de un fichero por la firma de sus primeros bytes (null si no se
+ * reconoce): el tipo que declara el cliente no cuenta.
+ */
+export function detectarTipo(buffer: Buffer): string | null {
   const b = buffer.subarray(0, 12);
   if (b.subarray(0, 4).toString('latin1') === '%PDF') return 'application/pdf';
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
@@ -48,7 +51,7 @@ export function leerFacturaSubida(req: Request): ArchivoSubido {
     throw badRequest("No se recibio archivo: usa multipart (campo 'archivo') o JSON { archivoBase64, nombre, mimeType }.");
   }
 
-  const real = tipoReal(archivo.buffer);
+  const real = detectarTipo(archivo.buffer);
   if (!real || !TIPOS_FACTURA.has(real)) throw badRequest('Solo se admiten facturas en PDF o imagen (JPG, PNG, WEBP).');
   // Se usa el tipo detectado: el declarado por el cliente puede no coincidir.
   return { ...archivo, mimetype: real };
