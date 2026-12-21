@@ -80,6 +80,56 @@ añadirlas hay que hacer un redeploy para que surtan efecto.
 
 ---
 
+## Rotar ENCRYPTION_KEY
+
+`ENCRYPTION_KEY` cifra en la base las claves de FacturaScripts
+(`Company.fsApiKeyEnc`, formato v0) y el certificado de VERI*FACTU con su
+contraseña (`VerifactuCertificado.pfxEnc` y `passEnc`, formato v1 ligado a la
+empresa). Si se cambia la variable sin más, todo eso deja de abrirse. El script
+`scripts/rotar-encryption-key.ts` lo vuelve a cifrar con la clave nueva (SEG-11).
+
+Qué hace el script:
+
+- Lee la clave vieja de `ENCRYPTION_KEY_ANTERIOR` y la nueva de `ENCRYPTION_KEY`
+  (64 caracteres hex cada una; si son iguales, no hace nada).
+- Salta los valores vacíos o nulos (empresas sin FacturaScripts).
+- Es idempotente: lo que ya se abre con la clave nueva lo deja como está. Se
+  puede repetir sin miedo si se corta a medias.
+- Cada registro va en su propia transacción y solo se escribe si el valor no ha
+  cambiado mientras tanto. El certificado se descifra fuera de la transacción.
+- Si un campo no se abre con ninguna de las dos claves, ese registro entero se
+  queda como está y sale como `ERROR` con su id (código de salida 1).
+- Nunca imprime valores, ni cifrados ni en claro: solo recuentos e ids.
+
+Procedimiento:
+
+1. Genera la clave nueva (`openssl rand -hex 32`) y guárdala donde guardes los
+   secretos. No la pegues en tickets, chats ni commits.
+2. Haz una copia de la base (al menos de `Company` y `VerifactuCertificado`).
+3. Simula. No escribe nada y dice cuántos registros cambiaría:
+
+   ```bash
+   DATABASE_URL=... ENCRYPTION_KEY_ANTERIOR=<vieja> ENCRYPTION_KEY=<nueva> \
+     npx ts-node scripts/rotar-encryption-key.ts --simular
+   ```
+
+   Si sale «ningún valor se descifra con estas claves», la clave vieja no es la
+   buena: para aquí.
+4. Ejecuta sin `--simular`. Desde aquí la API desplegada (que sigue con la
+   clave vieja) no podrá abrir lo ya rotado hasta el paso 5: hazlo en un
+   momento sin uso o con la API parada, y sin subir certificados entre medias.
+5. Cambia `ENCRYPTION_KEY` en Vercel por la nueva y vuelve a desplegar (Vercel
+   no aplica variables nuevas a despliegues ya construidos).
+6. Repite el paso 3: debe decir 0 que cambiaría y 0 errores. Si alguien guardó
+   algo con la clave vieja entre los pasos 4 y 5, el script lo recoge ahora.
+7. Comprueba una empresa con FacturaScripts y la prueba de conexión de
+   VERI*FACTU. Después borra la clave vieja de todas partes.
+
+Si se añade otro campo cifrado (`*Enc`) al esquema, hay que sumarlo al script
+(`src/services/rotacionClave.service.ts`).
+
+---
+
 ## Reglas para no repetirlo
 
 **Nunca `git add .` en este repositorio.** Su raíz comparte carpeta en disco con
