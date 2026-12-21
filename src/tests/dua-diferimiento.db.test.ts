@@ -37,11 +37,11 @@ async function nuevaEmpresa(nombre: string, difiere: boolean): Promise<string> {
 
 const transitario = async (E: string) => (await prisma.supplier.create({ data: { companyId: E, nombreFiscal: 'Tránsitos SL', nifCif: cif(), pais: 'ES' } })).id;
 
-function app(companyId: string) {
+function app(companyId: string, rol: 'contable' | 'admin' = 'contable') {
   const a = express();
   a.use(express.json());
   a.use((req, _res, next) => {
-    req.user = { userId: 'u-duadif', email: 'contable@test.local', roles: ['contable'], companies: [companyId], rolesPorEmpresa: { [companyId]: ['contable'] } } as never;
+    req.user = { userId: 'u-duadif', email: `${rol}@test.local`, roles: [rol], companies: [companyId], rolesPorEmpresa: { [companyId]: [rol] } } as never;
     req.companyId = companyId;
     next();
   });
@@ -112,7 +112,10 @@ describe('DUA con diferimiento del IVA de importación (VFIS-N1)', () => {
     const g = await request(app(E)).get('/legal-config');
     expect(g.status).toBe(200);
     expect(g.body.data.difiereIvaImportacion).toBe(false);
-    const p = await request(app(E)).put('/legal-config').send({ difiereIvaImportacion: true });
+    // Los datos de la empresa solo los edita el Administrador (bloque 5, 3924bb6).
+    const c = await request(app(E)).put('/legal-config').send({ difiereIvaImportacion: true });
+    expect(c.status).toBe(403);
+    const p = await request(app(E, 'admin')).put('/legal-config').send({ difiereIvaImportacion: true });
     expect(p.status).toBe(200);
     expect((await prisma.legalConfig.findUniqueOrThrow({ where: { companyId: E } })).difiereIvaImportacion).toBe(true);
   });
