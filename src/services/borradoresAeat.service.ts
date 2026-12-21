@@ -156,14 +156,16 @@ async function ficheroCongelado(companyId: string, codigo: string, ejercicio: nu
  * que el 303 (cuotaAutoliquidadaCentimos: la cuota de la factura o, si no la
  * trae, al tipo de la linea o al 21 %). Así el 390 cuadra con los cuatro 303.
  */
-function autoliquidadas(compras: FacturaFiscal[]): DesgloseIva[] {
+function autoliquidadas(compras: FacturaFiscal[], opciones: { yaAutoliquidada?: boolean } = {}): DesgloseIva[] {
   const mapa = new Map<number, { base: number; cuota: number }>();
   for (const f of compras) {
     for (const l of f.lineas) {
       const tipo = tipoAutoliquidado(l);
       const a = mapa.get(tipo) ?? { base: 0, cuota: 0 };
       a.base += aCentimos(l.base);
-      a.cuota += cuotaAutoliquidadaCentimos(l);
+      // yaAutoliquidada: lineas de soloParteDeducibleAutoliquidada, con la cuota deducible ya
+      // autoliquidada y escalada; recalcularla daria la cuota entera si se redondeo a 0 (rev:FIS-04).
+      a.cuota += opciones.yaAutoliquidada ? aCentimos(l.cuota) : cuotaAutoliquidadaCentimos(l);
       mapa.set(tipo, a);
     }
   }
@@ -235,7 +237,8 @@ export function entrada390Desde(
   const modIntra = totalLineas(comprasRectificativas.filter((f) => f.operacion === 'intracomunitaria' || f.isp), cuotaCompra);
   const modificaciones = { base: (aCentimos(modVentas.base) + aCentimos(modIntra.base)) / 100, cuota: (aCentimos(modVentas.cuota) + aCentimos(modIntra.cuota)) / 100 };
   const modificacionesConcurso = totalLineas(ventasConcurso, (_f, l) => aCentimos(l.cuota));
-  const rectificacionDeducciones = totalLineas(soloParteDeducibleAutoliquidada(comprasRectificativas), cuotaCompra);
+  // Sus lineas ya traen la cuota deducible (la intracomunitaria, autoliquidada y escalada): se lee tal cual.
+  const rectificacionDeducciones = totalLineas(soloParteDeducibleAutoliquidada(comprasRectificativas), (_f, l) => aCentimos(l.cuota));
   // Autoliquidadas: todas al devengado (también las de IVA no deducible, como en
   // el 303 [10]/[11]); al deducible, solo las deducibles.
   const intraTodas = compras.filter((f) => f.operacion === 'intracomunitaria');
@@ -257,9 +260,13 @@ export function entrada390Desde(
     .filter((l) => aCentimos(l.cuota) === 0 && !l.tipoAutoliquidacion)
     .reduce((a, l) => a + aCentimos(l.base), 0);
   if (intraSinCuota !== 0) advertencias.push(avisoIntraSinCuota(intraSinCuota));
-  const importaciones = deducibles
-    .filter((f) => f.operacion === 'exportacion' && !f.isp)
-    .map((f) => ({ ...f, lineas: f.lineas.filter((l) => aCentimos(l.cuota) !== 0) }));
+  // Como [32]-[35] del 303: el filtro de las lineas con cuota mira la cuota de la factura, ANTES de
+  // escalarla (un DUA con % bajo cuya parte deducible se redondea a 0 sigue con su base).
+  const importaciones = soloParteDeducibleAutoliquidada(
+    compras
+      .filter((f) => f.operacion === 'exportacion' && !f.isp)
+      .map((f) => ({ ...f, lineas: f.lineas.filter((l) => aCentimos(l.cuota) !== 0) })),
+  );
   // Mismo aviso que el 303: compras de fuera de la UE sin cuota ni inversion del sujeto pasivo.
   const fueraUeSinCuota = compras
     .filter((f) => f.operacion === 'exportacion' && !f.isp)
@@ -278,7 +285,7 @@ export function entrada390Desde(
   const interiores = deducibles.filter((f) => f.operacion === 'interior' || f.isp);
   const deducibleInteriorInversion = porTipo(conLineas(interiores, inv));
   const importacionesInversion = porTipo(conLineas(importaciones, inv));
-  const deducibleIntraBienesInversion = autoliquidadas(conLineas(intraBienes, inv));
+  const deducibleIntraBienesInversion = autoliquidadas(conLineas(intraBienes, inv), { yaAutoliquidada: true });
   // FIS-05: compras a fichas de la UE en ISO-2 que los 303 presentados de este año no llevan.
   if (todasCompras.some((f) => f.recuperadaIso2)) advertencias.push(AVISO_390_RECUPERADAS_ISO2);
   return {
@@ -293,9 +300,9 @@ export function entrada390Desde(
       ...(ispTodas.length ? { inversionSujetoPasivo: totalLineas(ispTodas, (_f, l) => aCentimos(l.cuota)) } : {}),
       adquisicionesIntraBienes: autoliquidadas(intraTodas.filter((f) => !esServicio(f))),
       adquisicionesIntraServicios: autoliquidadas(intraTodas.filter(esServicio)),
-      deducibleIntraBienes: autoliquidadas(conLineas(intraBienes, corr)),
+      deducibleIntraBienes: autoliquidadas(conLineas(intraBienes, corr), { yaAutoliquidada: true }),
       ...(deducibleIntraBienesInversion.length ? { deducibleIntraBienesInversion } : {}),
-      deducibleIntraServicios: autoliquidadas(intra.filter(esServicio)),
+      deducibleIntraServicios: autoliquidadas(intra.filter(esServicio), { yaAutoliquidada: true }),
       // Inversion del sujeto pasivo: su IVA se deduce como el interior ([190]/[191], [603]-[606]), tambien la de fuera de la UE.
       deducibleInterior: porTipo(conLineas(interiores, corr)),
       ...(deducibleInteriorInversion.length ? { deducibleInteriorInversion } : {}),

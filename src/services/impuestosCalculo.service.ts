@@ -119,7 +119,10 @@ export const soloParteDeducible = (facturas: FacturaFiscal[]): FacturaFiscal[] =
  * AUTOLIQUIDADA (cuotaAutoliquidadaCentimos) ya escalada y su tipo
  * (tipoAutoliquidado), con la base entera: es lo que el 390 oficial deduce en sus casillas de adquisiciones
  * intracomunitarias (entrada390Desde), igual que [36]/[37] del 303 y la 472 del
- * asiento. Solo para entrada390Desde.
+ * asiento. Las lineas intracomunitarias salen SIEMPRE con la cuota autoliquidada
+ * en `cuota` (tambien al 100 %): quien las use debe leer `cuota` tal cual y no
+ * volver a llamar a cuotaAutoliquidadaCentimos (con la parte deducible
+ * redondeada a 0 la recalcularia entera desde la base). Solo para entrada390Desde.
  */
 export const soloParteDeducibleAutoliquidada = (facturas: FacturaFiscal[]): FacturaFiscal[] =>
   facturas.map(({ deducible: _d, ...f }) => ({
@@ -127,9 +130,12 @@ export const soloParteDeducibleAutoliquidada = (facturas: FacturaFiscal[]): Fact
     lineas: f.lineas.flatMap((l) => {
       const pct = porcentajeDeducibleDe({ deducible: _d }, l);
       if (pct <= 0) return [];
+      // Intracomunitaria: siempre con la cuota autoliquidada ya calculada (y escalada), tambien al 100 %,
+      // para que el 390 lea `cuota` tal cual y no la recalcule desde la base entera cuando la parte
+      // deducible se redondea a 0 (rev:FIS-04).
+      if (f.operacion === 'intracomunitaria') return [lineaDeducible(l, pct, tipoAutoliquidado(l), cuotaAutoliquidadaCentimos(l))];
       if (pct >= 100) return [l];
-      const intra = f.operacion === 'intracomunitaria';
-      return [lineaDeducible(l, pct, intra ? tipoAutoliquidado(l) : l.tipoIva, intra ? cuotaAutoliquidadaCentimos(l) : aCentimos(l.cuota))];
+      return [lineaDeducible(l, pct, l.tipoIva, aCentimos(l.cuota))];
     }),
   }));
 

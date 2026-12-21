@@ -186,6 +186,50 @@ describe('base entera y cuota deducible en el resto de casillas (FIS-04)', () =>
     const d = construirModelo390(entrada390Desde([T1], 2027, ID).entrada);
     expect([d.casillas['605'], d.casillas['606']]).toEqual([1300, 168]);
   });
+
+  // rev:FIS-04 (591ef54): con la base entera, una cuota autoliquidada cuya parte deducible se redondea a 0
+  // no debe volver a calcularse desde la base (el 390 deducia 0,21 que ni el 303 ni la 472 deducen).
+  const intraUe = { operacion: 'intracomunitaria' as const, cifnif: 'DE123456789', paisTercero: 'DE' };
+  const intraMinima = compra('IM', [{ tipoIva: 0, base: 1, cuota: 0, porcentajeDeducible: 1 }], intraUe);
+
+  it('rev: intracomunitaria con la parte deducible redondeada a 0: 390 base 1 y cuota 0, igual que [36]/[37]', () => {
+    const c = casillas([intraMinima]);
+    expect([k(c, '10'), k(c, '11'), k(c, '36'), k(c, '37')]).toEqual([1, 0.21, 1, 0]);
+    const { entrada } = entrada390Desde([intraMinima], 2027, ID);
+    expect(entrada.adquisicionesIntraBienes).toEqual([{ tipo: 21, base: 1, cuota: 0.21 }]);
+    expect(entrada.deducibleIntraBienes).toEqual([{ tipo: 21, base: 1, cuota: 0 }]);
+  });
+
+  it('rev: lo mismo en bienes de inversión [58]/[59] y en servicios intracomunitarios', () => {
+    const inv = compra('IMI', [{ tipoIva: 0, base: 1, cuota: 0, porcentajeDeducible: 1, inversion: true }], intraUe);
+    const serv = compra('IMS', [{ tipoIva: 0, base: 1, cuota: 0, porcentajeDeducible: 1 }], { ...intraUe, tipoGasto: 'SERVICIOS' });
+    const c = casillas([inv]);
+    expect([k(c, '38'), k(c, '39')]).toEqual([1, 0]);
+    const { entrada } = entrada390Desde([inv, serv], 2027, ID);
+    expect(entrada.deducibleIntraBienesInversion).toEqual([{ tipo: 21, base: 1, cuota: 0 }]);
+    expect(entrada.deducibleIntraServicios).toEqual([{ tipo: 21, base: 1, cuota: 0 }]);
+  });
+
+  it('rev: abono intracomunitario con la parte deducible redondeada a 0: rectificación de deducciones con cuota 0', () => {
+    const abonoIntra = compra('AIM', [{ tipoIva: 0, base: -1, cuota: 0, porcentajeDeducible: 1 }], { ...intraUe, rectificativa: true });
+    const c = casillas([abonoIntra]);
+    expect([k(c, '40'), k(c, '41')]).toEqual([-1, 0]);
+    const { entrada } = entrada390Desde([abonoIntra], 2027, ID);
+    expect(entrada.rectificacionDeducciones).toEqual({ base: -1, cuota: 0 });
+  });
+
+  it('rev: la intracomunitaria al 100 % y al 50 % siguen igual (cuota autoliquidada entera o a la mitad)', () => {
+    const al100 = compra('I100', [{ tipoIva: 0, base: 1000, cuota: 0 }], intraUe);
+    expect(entrada390Desde([al100], 2027, ID).entrada.deducibleIntraBienes).toEqual([{ tipo: 21, base: 1000, cuota: 210 }]);
+    expect(entrada390Desde([T5], 2027, ID).entrada.deducibleIntraBienes).toEqual([{ tipo: 21, base: 1000, cuota: 105 }]);
+  });
+
+  it('rev (nit): un DUA cuya cuota deducible se redondea a 0 sigue en el 390 con su base, como en [32]/[33]', () => {
+    const duaMinimo = compra('DM', [{ tipoIva: 21, base: 1, cuota: 0.21, porcentajeDeducible: 1 }], { operacion: 'exportacion', cifnif: 'US123', paisTercero: 'US' });
+    const c = casillas([duaMinimo]);
+    expect([k(c, '32'), k(c, '33')]).toEqual([1, 0]);
+    expect(entrada390Desde([duaMinimo], 2027, ID).entrada.importaciones).toEqual([{ tipo: 21, base: 1, cuota: 0 }]);
+  });
 });
 
 // ---------------------------------------------------------------------------
