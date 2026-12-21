@@ -2,6 +2,7 @@
  * Bloque 5 (borrados): ficheros y scripts retirados del repositorio no vuelven.
  * Cada caso falla si el fichero reaparece o si algo sigue apuntando a el.
  */
+import { execFileSync } from 'child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { join, relative } from 'path';
 
@@ -118,4 +119,54 @@ describe('limpieza del repositorio (bloque 5)', () => {
     it('RECONCILE.md (documentaba el script reconcile-clientes ya borrado)', () => {
       expect(existsSync(join(raiz, 'RECONCILE.md'))).toBe(false);
     });  });
+
+  describe('SOB-15 / CAL-21: la raiz versionada solo tiene producto, config y carpetas conocidas', () => {
+    // Ficheros versionados en la raiz (sin subcarpetas), segun git.
+    const versionadosEnRaiz = () =>
+      execFileSync('git', ['ls-files', '--cached'], { cwd: raiz, encoding: 'utf8' })
+        .split(/\r?\n/)
+        .filter((f) => f && !f.includes('/'));
+    // Primer nivel de las rutas versionadas que estan dentro de una carpeta.
+    const carpetasVersionadas = () =>
+      [
+        ...new Set(
+          execFileSync('git', ['ls-files', '--cached'], { cwd: raiz, encoding: 'utf8' })
+            .split(/\r?\n/)
+            .filter((f) => f.includes('/'))
+            .map((f) => f.split('/')[0]),
+        ),
+      ].sort();
+
+    const PERMITIDOS = [
+      '.env.example',
+      '.gitattributes',
+      '.gitignore',
+      '.vercelignore',
+      'LICENSE',
+      'MIGRATION.md', // guia del script migrate:fs (package.json)
+      'README-DEPLOY.md', // enlazado desde README.md
+      'README.md',
+      'jest.config.js',
+      'package-lock.json',
+      'package.json',
+      'tsconfig.json',
+      'vercel.json',
+    ];
+    const CARPETAS = ['.claude', '.github', 'api', 'docs', 'prisma', 'scripts', 'src'];
+    // Nombres tipicos de informes de fase o de auditoria que no deben volver a la raiz.
+    const INFORME_DE_FASE =
+      /^(BLOQUE|FASE|RESUMEN|AUDITORIA|AUDIT|INFORME|REPORT|STATUS|ESTADO|PLAN_|VALIDACION|VERIFICACION|CHECKLIST|IMPLEMENTATION|SUMMARY)|_(REPORT|RESUMEN|SUMMARY|STATUS|COMPLETE|COMPLETADO)\b|(report|audit|auditoria)[^/]*\.(json|html|csv|txt)$/i;
+
+    it('ningun fichero versionado en la raiz parece un informe de fase o de auditoria', () => {
+      expect(versionadosEnRaiz().filter((f) => INFORME_DE_FASE.test(f))).toEqual([]);
+    });
+
+    it('los ficheros versionados en la raiz son solo los permitidos', () => {
+      expect(versionadosEnRaiz().filter((f) => !PERMITIDOS.includes(f))).toEqual([]);
+    });
+
+    it('las carpetas versionadas de primer nivel son solo las conocidas (sin _archive ni frontend-chakra)', () => {
+      expect(carpetasVersionadas().filter((d) => !CARPETAS.includes(d))).toEqual([]);
+    });
+  });
 });
