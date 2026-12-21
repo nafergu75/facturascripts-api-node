@@ -11,6 +11,7 @@ jest.mock('@vercel/blob', () => ({ put, get }));
 
 process.env.BLOB_READ_WRITE_TOKEN = 'token-de-prueba';
 
+import { promises as fsp } from 'fs';
 import { getObject, putObject } from '../utils/storage';
 
 function streamDe(texto: string): ReadableStream<Uint8Array> {
@@ -53,5 +54,53 @@ describe('storage en Vercel Blob', () => {
   it('si el blob no existe, lanza un error claro', async () => {
     get.mockResolvedValue(null);
     await expect(getObject('https://store.private.blob.vercel-storage.com/no/existe.pdf')).rejects.toThrow(/no existe/);
+  });
+});
+
+// SEG-16: getObject descargaba cualquier URL http(s) (SSRF) y leia cualquier
+// ruta relativa al directorio del proceso (.env, codigo...). Solo debe leer
+// blobs propios y ficheros dentro de storage/, como ya hacia deleteObject.
+describe('getObject solo lee referencias propias', () => {
+  it.each([
+    '../.env',
+    '.env',
+    'src/app.ts',
+    'storage/../.env',
+    'storage/../../fuera.txt',
+    'storage\\..\\.env',
+    '/etc/passwd',
+    'C:/Windows/win.ini',
+  ])('rechaza la ruta %s sin leer el disco', async (ref) => {
+    const leer = jest.spyOn(fsp, 'readFile');
+    await expect(getObject(ref)).rejects.toThrow(/no válida/);
+    expect(leer).not.toHaveBeenCalled();
+    leer.mockRestore();
+  });
+
+  it.each([
+    'http://169.254.169.254/latest/meta-data/',
+    'https://ejemplo.com/factura.pdf',
+    'http://store.private.blob.vercel-storage.com/a.pdf',
+    'https://blob.vercel-storage.com.ejemplo.com/a.pdf',
+  ])('rechaza la URL %s sin llamar a fetch ni al Blob', async (ref) => {
+    const fetchEspia = jest.spyOn(global, 'fetch');
+    await expect(getObject(ref)).rejects.toThrow(/no válida/);
+    expect(fetchEspia).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    fetchEspia.mockRestore();
+  });
+
+  it('el mensaje de error no repite la referencia', async () => {
+    const err = await getObject('../secreto-xyz').catch((e: Error) => e);
+    expect((err as Error).message).toMatch(/no válida/);
+    expect((err as Error).message).not.toContain('secreto-xyz');
+  });
+
+  it('sigue leyendo una ruta local storage/... como la que devuelve putObject', async () => {
+    const leer = jest.spyOn(fsp, 'readFile').mockResolvedValue(Buffer.from('local'));
+    const buf = await getObject('storage/registro-mercantil/1/fy/libro.pdf');
+    expect(buf.toString()).toBe('local');
+    expect(String(leer.mock.calls[0][0]).replace(/\\/g, '/')).toMatch(/\/storage\/registro-mercantil\/1\/fy\/libro\.pdf$/);
+    leer.mockRestore();
   });
 });
