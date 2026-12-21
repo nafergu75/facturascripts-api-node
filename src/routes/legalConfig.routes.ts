@@ -1,5 +1,6 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import multer from 'multer';
+import { badRequest } from '../utils/http-errors';
 import { legalConfigController } from '../controllers/legalConfig.controller';
 import { authorize } from '../middleware/authorize.middleware';
 
@@ -11,8 +12,13 @@ router.put('/', authorize('contabilidad:write'), legalConfigController.actualiza
 
 // Logo de la empresa para las facturas (en memoria; el servicio comprueba tipo y tamano).
 const subidaLogo = multer({ storage: multer.memoryStorage(), limits: { fileSize: 1024 * 1024 } });
+/** Un logo de mas de 1 MB da un 400 con su limite (el 413 general anuncia los 4 MB de los documentos). */
+const subirLogo: RequestHandler = (req, res, next) =>
+  subidaLogo.single('logo')(req, res, (err?: unknown) =>
+    next(err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE' ? badRequest('El logo no puede pasar de 1 MB.', { campo: 'logo' }) : err),
+  );
 router.get('/logo', legalConfigController.obtenerLogo);
-router.put('/logo', authorize('contabilidad:write', 'ventas:write'), subidaLogo.single('logo'), legalConfigController.guardarLogo);
+router.put('/logo', authorize('contabilidad:write', 'ventas:write'), subirLogo, legalConfigController.guardarLogo);
 router.delete('/logo', authorize('contabilidad:write', 'ventas:write'), legalConfigController.borrarLogo);
 
 export default router;
