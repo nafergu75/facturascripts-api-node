@@ -1121,7 +1121,9 @@ export function periodoAnteriorOtraPeriodicidad303(periodo: Pick<PeriodoFiscal, 
  * Cuotas a compensar [110] del periodo: lo que dejo pendiente el 303 del
  * periodo anterior guardado (su [87]) mas su resultado negativo, salvo que se
  * pidiera la devolucion (tipo D). Sin 303 anterior guardado, 0: la pantalla
- * deja ponerlo a mano.
+ * deja ponerlo a mano. Si ese 303 anterior, calculado al vuelo, sale a
+ * compensar, va como propuesta con aviso ('calculado-sin-guardar'), nunca
+ * sumada a [110]: pudo presentarse fuera de la app (FIS-11).
  *
  * Si la empresa cambio de periodicidad (trimestral <-> mensual), el periodo
  * anterior es el de la otra: se mira el de la misma periodicidad y el de la
@@ -1132,7 +1134,7 @@ export function periodoAnteriorOtraPeriodicidad303(periodo: Pick<PeriodoFiscal, 
 export async function cuotasACompensar303(
   companyId: string,
   periodo: Pick<PeriodoFiscal, 'ejercicio' | 'periodo'>,
-): Promise<{ importe: number; origen: 'periodo-anterior' | 'arranque' | 'sin-dato'; periodo?: string; estado?: string }> {
+): Promise<ACompensar303> {
   const candidatos = [periodoAnterior303(periodo), periodoAnteriorOtraPeriodicidad303(periodo)].filter((p): p is { ejercicio: number; periodo: string } => p !== null);
   const filas: Array<{ anterior: { ejercicio: number; periodo: string }; fila: FilaModelo }> = [];
   for (const anterior of candidatos) {
@@ -1148,7 +1150,7 @@ export async function cuotasACompensar303(
       const fiscales = await datosFiscalesArrastrados(companyId, periodo.ejercicio);
       if (fiscales?.cuotasIvaACompensar) return { importe: fiscales.cuotasIvaACompensar, origen: 'arranque', periodo: `4T de ${periodo.ejercicio - 1}` };
     }
-    return { importe: 0, origen: 'sin-dato' };
+    return (await propuestaSinGuardar303(companyId, periodo)) ?? { importe: 0, origen: 'sin-dato' };
   }
   const { anterior, fila } = elegida;
   const datos = (fila.datos ?? {}) as Partial<DatosModelo303> & { tipoDeclaracion?: string };
@@ -1165,6 +1167,40 @@ export async function cuotasACompensar303(
   const compensa = resultado < 0 && datos.tipoDeclaracion !== 'D';
   const centimos = Math.round(pendiente * 100) + (compensa ? Math.round(-resultado * 100) : 0);
   return { importe: Math.max(centimos, 0) / 100, origen: 'periodo-anterior', periodo: `${anterior.periodo} de ${anterior.ejercicio}`, estado: fila.estado };
+}
+
+/** Cuotas a compensar [110] y de dónde salen. `propuesta` y `aviso`, solo con 'calculado-sin-guardar' (importe 0). */
+export interface ACompensar303 {
+  importe: number;
+  origen: 'periodo-anterior' | 'arranque' | 'calculado-sin-guardar' | 'sin-dato';
+  periodo?: string;
+  estado?: string;
+  propuesta?: number;
+  aviso?: string;
+}
+
+/**
+ * FIS-11: el 303 anterior (misma periodicidad) sin guardar, calculado al
+ * vuelo. Si sale a compensar, propuesta con aviso e importe 0; si no, o si
+ * ese periodo es de antes de llevar la empresa en la app, null.
+ */
+async function propuestaSinGuardar303(companyId: string, periodo: Pick<PeriodoFiscal, 'ejercicio' | 'periodo'>): Promise<ACompensar303 | null> {
+  const anterior = periodoAnterior303(periodo);
+  if (!anterior) return null;
+  const { inicioEnApp } = await datosCalendarioEmpresa(companyId);
+  if (antesDelInicio(anterior.ejercicio, anterior.periodo, inicioEnApp)) return null;
+  const d = await calcularModelo303(companyId, periodoFiscalDe(anterior), 0);
+  const resultado = Number(d.casillasOficiales?.['71'] ?? d.resultadoFinal ?? d.resultado ?? 0) || 0;
+  if (resultado >= 0) return null;
+  const propuesta = Math.round(-resultado * 100) / 100;
+  const etiqueta = `${anterior.periodo} de ${anterior.ejercicio}`;
+  return {
+    importe: 0,
+    origen: 'calculado-sin-guardar',
+    periodo: etiqueta,
+    propuesta,
+    aviso: `El 303 del ${etiqueta} sale a compensar ${eurosTexto(propuesta)} y no consta guardado ni presentado. Si se presentó así y no se pidió la devolución, escribe ese importe en [110].`,
+  };
 }
 
 /** Cuenta bancaria de la empresa para la pantalla (IBAN tapado). */
@@ -1232,7 +1268,7 @@ async function contextoEmpresa303(
 
 export interface ResultadoBorrador303 {
   borrador: Borrador303;
-  aCompensar: { importe: number; origen: 'manual' | 'periodo-anterior' | 'arranque' | 'sin-dato' | 'presentado'; periodo?: string; estado?: string };
+  aCompensar: Omit<ACompensar303, 'origen'> & { origen: ACompensar303['origen'] | 'manual' | 'presentado' };
   cuentas: CuentaBorrador303[];
   cuentaBancariaId: string | null;
   /** El borrador es el del 303 presentado (casillas guardadas), no un calculo de hoy. */
