@@ -130,7 +130,7 @@ export const FICHAS: FichaFAQ[] = [
     pregunta: '¿Cómo importo el extracto del banco?',
     variantes: ['subir extracto bancario', 'cargar movimientos del banco', 'importar norma 43', 'meter el csv del banco', 'como paso los movimientos del banco a la app', 'extracto del banco donde se sube'],
     respuesta:
-      'En Tesorería → Extractos eliges la cuenta y subes el fichero que te da el banco (CSV o Norma 43). Los movimientos aparecen en Tesorería → Cobros y pagos, donde les pones categoría. Después, en Tesorería → Conciliación, cruzas cada cobro con su factura. Si la cuenta no existe todavía, créala antes en Tesorería → Cuentas bancarias.',
+      'En Tesorería → Extractos eliges la cuenta y subes el fichero que te da el banco (CSV o Norma 43). Los movimientos aparecen en Tesorería → Cobros y pagos, donde les pones categoría. Después, en Tesorería → Conciliación, cruzas cada cobro con su factura. Si la cuenta no existe todavía, la da de alta antes el administrador de la empresa en Tesorería → Cuentas bancarias.',
     fuente: APP('/dashboard/tesoreria/extractos', 'Extractos'),
     ...VERIFICADA,
     enlaceApp: { texto: 'Ir a Extractos', href: '/dashboard/tesoreria/extractos' },

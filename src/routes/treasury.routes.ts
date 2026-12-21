@@ -21,8 +21,10 @@ const router = Router({ mergeParams: true });
 router.get('/summary', authorize('tesoreria:read'), treasuryController.resumen);
 router.get('/bank-accounts', authorize('tesoreria:read'), treasuryController.listarCuentas);
 router.get('/bank-accounts/subcuenta-propuesta', authorize('tesoreria:read'), treasuryController.subcuentaPropuesta);
-router.post('/bank-accounts', authorize('tesoreria:write'), treasuryController.crearCuenta);
-router.put('/bank-accounts/:accountId/subcuenta', authorize('tesoreria:write'), treasuryController.cambiarSubcuenta);
+// Dar de alta una cuenta bancaria o cambiar su subcuenta 572: solo el administrador de la empresa.
+// Importar extractos y conciliar sigue siendo tesoreria:write (tambien el contable).
+router.post('/bank-accounts', authorize('admin:empresa'), treasuryController.crearCuenta);
+router.put('/bank-accounts/:accountId/subcuenta', authorize('admin:empresa'), treasuryController.cambiarSubcuenta);
 router.get('/bank-accounts/:accountId/movements', authorize('tesoreria:read'), treasuryController.listarMovimientos);
 router.post('/bank-accounts/:accountId/statements', authorize('tesoreria:write'), treasuryController.subirExtracto);
 // Extracto en Excel (.xlsx/.xls) o CSV, como fichero (campo "archivo").

@@ -6,7 +6,7 @@
 // contable recibia 403 en modelos fiscales, cierre contable y plan contable.
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { PERMISOS, permisosDeRoles, usuarioTienePermiso } from '../services/rbac.service';
+import { PERMISOS, PERMISOS_PERSONALIZABLES, cubrePermisos, permisosDeRoles, usuarioTienePermiso } from '../services/rbac.service';
 
 const DIR_RUTAS = join(__dirname, '..', 'routes');
 
@@ -130,5 +130,41 @@ describe('permisos que exigen las rutas', () => {
     const lectura = permisosDeRoles(['solo-lectura']);
     expect(usuarioTienePermiso(lectura, 'compras:read')).toBe(true);
     expect(usuarioTienePermiso(lectura, 'compras:write')).toBe(false);
+  });
+});
+
+// --- Decisiones del propietario sobre quien hace que (bloque 5) ---
+
+/** Permisos que pide authorize() en la ruta `METODO /ruta` del fichero (null si la ruta no existe). */
+function permisosDeRuta(fichero: string, metodo: string, ruta: string): string[] | null {
+  const codigo = readFileSync(join(DIR_RUTAS, fichero), 'utf-8');
+  for (const m of codigo.matchAll(/\brouter\.(get|post|put|patch|delete)\(\s*'([^']*)'([\s\S]*?)\);/g)) {
+    if (m[1] !== metodo.toLowerCase() || m[2] !== ruta) continue;
+    const a = /authorize\(([^)]*)\)/.exec(m[3]);
+    return a ? [...a[1].matchAll(/'([^']+)'/g)].map((p) => p[1]) : [];
+  }
+  return null;
+}
+
+/** ¿Pasa authorize() con estos permisos un usuario con ese rol fijo de empresa? */
+const rolPasa = (rol: string, necesarios: string[]) => cubrePermisos(permisosDeRoles([rol]), necesarios);
+
+describe('reglas de permisos del propietario', () => {
+  // Dar de alta o cambiar una cuenta bancaria (y la subcuenta 572 a la que va) es del administrador.
+  const CUENTAS_BANCARIAS: Array<[string, string, string]> = [
+    ['treasury.routes.ts', 'POST', '/bank-accounts'],
+    ['treasury.routes.ts', 'PUT', '/bank-accounts/:accountId/subcuenta'],
+    ['bancos.routes.ts', 'POST', '/cuentas'],
+  ];
+
+  it.each(CUENTAS_BANCARIAS)('%s %s %s: solo el administrador de la empresa', (fichero, metodo, ruta) => {
+    const permisos = permisosDeRuta(fichero, metodo, ruta);
+    expect(permisos).toEqual(['admin:empresa']);
+    expect(rolPasa('admin', permisos!)).toBe(true);
+    for (const rol of ['contable', 'ventas', 'solo-lectura']) expect(rolPasa(rol, permisos!)).toBe(false);
+  });
+
+  it('el alta de cuentas bancarias no se puede dar en un acceso a medida', () => {
+    expect(PERMISOS_PERSONALIZABLES.has('admin:empresa')).toBe(false);
   });
 });
