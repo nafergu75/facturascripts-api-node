@@ -13,6 +13,7 @@ import { condicionBorrado, id, MARCAS_AUDITORIA, ordenDeBorrado, TEXTO_DESTINO, 
 import { comprobarEsquema, contar, contarPorEmpresa, esquemaCorrecto, motivosEsquema, num, plural, type EstadoBase } from './bd';
 import { carpetaDe, contarReferencias, empresaDeClave, esDeLaApp, type Almacen, type Objeto, type ReferenciasBd } from './almacen';
 import { huella, type Manifiesto } from './copia';
+import { INICIO_LLEVANZA_APP } from '../../domain/calendarioFiscal';
 
 /** Lotes de borrado: cada DELETE es su propia transaccion, pequena (TiDB limita su tamano). */
 export const LOTE_BORRADO = 500;
@@ -131,6 +132,8 @@ export async function simular(ctx: Contexto, conservar?: readonly string[]): Pro
 
   // VERI*FACTU: un registro ya enviado a la AEAT no se borra.
   paradas.push(...(await comprobarVerifactu(db, tablas)));
+  // Facturas emitidas en empresas reales: se conservan 4 anos.
+  paradas.push(...(await comprobarFacturasReales(db, tablas)));
 
   const empresas = await leerEmpresas(db);
   const idsConservados = conservados.map((a) => a.id);
@@ -216,6 +219,31 @@ export async function comprobarVerifactu(db: Pick<PrismaClient, '$queryRawUnsafe
     }
   }
   return paradas;
+}
+
+/**
+ * Facturas emitidas (FINAL) desde el inicio de la llevanza en la app
+ * (INICIO_LLEVANZA_APP) en empresas reales (no de pruebas de VERI*FACTU). Hay
+ * que conservarlas 4 anos (art. 66 LGT y art. 19 del Reglamento de
+ * facturacion): el vaciado se para si hay alguna.
+ */
+export async function contarFacturasConservables(db: Pick<PrismaClient, '$queryRawUnsafe'>, tablas: readonly Pick<Tabla, 'nombre'>[]): Promise<number> {
+  if (!tablas.some((t) => t.nombre === 'IncomeInvoice') || !tablas.some((t) => t.nombre === 'Company')) return 0;
+  const [f] = await db.$queryRawUnsafe<Array<{ n: unknown }>>(
+    `SELECT COUNT(*) AS n FROM ${id('IncomeInvoice')} i JOIN ${id('Company')} c ON c.${id('id')} = i.${id('companyId')}
+     WHERE i.${id('estadoDocumento')} = 'FINAL' AND i.${id('fechaEmision')} >= ? AND c.${id('pruebasVerifactuDe')} IS NULL`,
+    INICIO_LLEVANZA_APP,
+  );
+  return num(f?.n);
+}
+
+export async function comprobarFacturasReales(db: Pick<PrismaClient, '$queryRawUnsafe'>, tablas: readonly Pick<Tabla, 'nombre'>[]): Promise<string[]> {
+  const n = await contarFacturasConservables(db, tablas);
+  if (!n) return [];
+  const [a, m, d] = INICIO_LLEVANZA_APP.split('-').map(Number);
+  return [
+    `${n === 1 ? 'Hay 1 factura emitida' : `Hay ${fmt(n)} facturas emitidas`} desde el ${d}-${m}-${a} en empresas reales: hay que conservarlas 4 años y no se borran con este script. Consúltalo con la gestoría.`,
+  ];
 }
 
 // ---------------- Informe de la simulacion ----------------
