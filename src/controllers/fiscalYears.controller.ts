@@ -10,7 +10,7 @@ import { conflict } from '../utils/http-errors';
 export const MENSAJE_CIERRE_EN_OTRA_PANTALLA =
   'El ejercicio ya no se cierra desde aquí. Ciérralo en Contabilidad > Cierre y traspaso de saldos: allí se hacen la regularización, el cierre y la apertura del año siguiente, y se puede deshacer.';
 
-const ESTADOS_LIBRO = ['PENDING', 'GENERATED', 'PACKAGE_READY', 'FILED', 'ACCEPTED', 'REJECTED', 'SIN_DATOS', 'ERROR'];
+const ESTADOS_LIBRO = ['PENDING', 'GENERATED', 'PACKAGE_READY', 'FILED', 'ACCEPTED', 'REJECTED', 'SIN_DATOS', 'ERROR', 'OBSOLETO'];
 const ESTADOS_CUENTAS = ['DRAFT', 'READY', 'FILED', 'APROBADO', 'DEFECTOS', 'RECHAZADO'];
 
 export const fiscalYearsController = {
