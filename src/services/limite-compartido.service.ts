@@ -24,8 +24,24 @@ export interface DefinicionLimite {
   max: number;
 }
 
-/** Fallos de inicio de sesion por cuenta: 10 en 15 minutos (los mismos numeros de antes). */
-export const LOGIN_CUENTA: DefinicionLimite = { ambito: 'login-cuenta', ventanaMs: 15 * 60_000, max: 10 };
+/**
+ * Fallos de inicio de sesion por correo + IP: 10 en 15 minutos (AUT-06). Es el
+ * corte duro: quien prueba contrasenas desde una IP queda fuera, pero el
+ * titular sigue entrando desde la suya.
+ */
+export const LOGIN_CUENTA_IP: DefinicionLimite = { ambito: 'login-cuenta-ip', ventanaMs: 15 * 60_000, max: 10 };
+/**
+ * Fallos de inicio de sesion por correo, vengan de donde vengan: 50 en 15
+ * minutos (AUT-06). Frena el ataque repartido entre muchas IP sin que diez
+ * fallos de un tercero bloqueen al titular. Precio aceptado: con muchas IP se
+ * pasa de 10 a 50 intentos por ventana contra una cuenta.
+ */
+export const LOGIN_CUENTA: DefinicionLimite = { ambito: 'login-cuenta', ventanaMs: 15 * 60_000, max: 50 };
+
+/** Sujeto de LOGIN_CUENTA_IP. La ruta y el servicio tienen que usar el mismo. */
+export function sujetoCuentaIp(email: string, ip: string | undefined): string {
+  return `${email}|${ip ?? ''}`;
+}
 /** Contrasena actual erronea al cambiarla, por usuario: 10 en 15 minutos. */
 export const CAMBIO_USUARIO: DefinicionLimite = { ambito: 'cambio-contrasena', ventanaMs: 15 * 60_000, max: 10 };
 /** comprobar-correo y alta de usuarios, por usuario: 60 en 10 minutos. */

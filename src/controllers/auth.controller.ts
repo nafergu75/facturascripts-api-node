@@ -3,7 +3,7 @@ import { authService } from '../services/auth.service';
 import { sendOk } from '../utils/response';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { reservaDe } from '../middleware/rate-limit.middleware';
-import { CAMBIO_USUARIO, LOGIN_CUENTA } from '../services/limite-compartido.service';
+import { CAMBIO_USUARIO, LOGIN_CUENTA, LOGIN_CUENTA_IP } from '../services/limite-compartido.service';
 
 export const authController = {
   health: asyncHandler(async (_req, res) => {
@@ -13,7 +13,11 @@ export const authController = {
   login: asyncHandler(async (req, res) => {
     // ip y reserva del limite por cuenta: el servicio registra los fallos y
     // devuelve la reserva si la contrasena es buena (CFG-09, AUT-03).
-    const tokens = await authService.login(req.body, { ip: req.ip, reserva: reservaDe(res, LOGIN_CUENTA.ambito) });
+    const tokens = await authService.login(req.body, {
+      ip: req.ip,
+      reserva: reservaDe(res, LOGIN_CUENTA.ambito),
+      reservaIp: reservaDe(res, LOGIN_CUENTA_IP.ambito),
+    });
     // Auditoria de acceso (Seccion 6): LOGIN.
     await registrarAuditoria({
       userId: tokens.user.id,

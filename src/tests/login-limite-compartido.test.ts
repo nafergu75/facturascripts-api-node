@@ -120,18 +120,20 @@ beforeEach(() => {
 });
 
 describe('login: bloqueo por cuenta compartido entre instancias (PoC 6)', () => {
-  it('10 fallos repartidos en A y B: el 11.º da 429 y la contrasena buena tambien', async () => {
+  // AUT-06: el corte en 10 es por correo + IP; por el correo solo, el umbral es 50.
+  it('10 fallos desde una IP repartidos en A y B: el 11.º da 429 y la contrasena buena desde esa IP tambien', async () => {
     const mala = { email: 'demo@empresa.com', password: 'mala-123' };
+    const atacante = '198.51.100.66';
     for (let i = 0; i < 10; i++) {
-      const res = await login(i % 2 === 0 ? A : B, mala);
+      const res = await login(i % 2 === 0 ? A : B, mala, atacante);
       expect(`${i} ${res.status}`).toBe(`${i} 401`);
     }
-    const once = await login(B, mala);
+    const once = await login(B, mala, atacante);
     expect(once.status).toBe(429);
     expect(once.body.message).toBe('Demasiados intentos fallidos para esta cuenta, intentalo mas tarde.');
     expect(Number(once.headers['retry-after'])).toBeGreaterThan(0);
 
-    const buena = await login(B, { email: 'demo@empresa.com', password: CLAVE });
+    const buena = await login(B, { email: 'demo@empresa.com', password: CLAVE }, atacante);
     expect(buena.status).toBe(429);
 
     // 10 LOGIN_FALLIDO y un solo LOGIN_BLOQUEADO; los 429 no anaden filas.
@@ -143,12 +145,37 @@ describe('login: bloqueo por cuenta compartido entre instancias (PoC 6)', () => 
     expect(typeof (bloqueo.meta as { hasta?: unknown }).hasta).toBe('string');
   });
 
-  it('20 intentos a la vez (10 en A y 10 en B): como mucho 10 llegan a comprobar la contrasena', async () => {
+  it('20 intentos a la vez desde una IP (10 en A y 10 en B): como mucho 10 llegan a comprobar la contrasena', async () => {
     const mala = { email: 'demo@empresa.com', password: 'mala-123' };
-    const res = await Promise.all(Array.from({ length: 20 }, (_, i) => login(i % 2 === 0 ? A : B, mala)));
+    const desde = '198.51.100.67';
+    const res = await Promise.all(Array.from({ length: 20 }, (_, i) => login(i % 2 === 0 ? A : B, mala, desde)));
     const estados = res.map((r) => r.status);
     expect(estados.filter((s) => s === 401).length).toBeLessThanOrEqual(10);
     expect(estados.filter((s) => s !== 401).every((s) => s === 429)).toBe(true);
+  });
+
+  it('AUT-06: 10 fallos de un tercero desde su IP no dejan fuera al titular desde otra IP', async () => {
+    const mala = { email: 'demo@empresa.com', password: 'mala-123' };
+    for (let i = 0; i < 10; i++) expect((await login(i % 2 === 0 ? A : B, mala, '198.51.100.70')).status).toBe(401);
+    expect((await login(A, mala, '198.51.100.70')).status).toBe(429);
+    const titular = await login(B, { email: 'demo@empresa.com', password: CLAVE }, '192.0.2.10');
+    expect(titular.status).toBe(200);
+  });
+
+  it('AUT-06: por el correo solo (muchas IP) el corte es 50; el 51.º da 429 aunque la contrasena sea buena', async () => {
+    const mala = { email: 'demo@empresa.com', password: 'mala-123' };
+    for (let i = 0; i < 50; i++) {
+      const res = await login(i % 2 === 0 ? A : B, mala);
+      expect(`${i} ${res.status}`).toBe(`${i} 401`);
+    }
+    expect((await login(A, { email: 'demo@empresa.com', password: CLAVE })).status).toBe(429);
+    expect(acciones().filter((a) => a === 'LOGIN_BLOQUEADO')).toHaveLength(1);
+  });
+
+  it('AUT-06: el login correcto devuelve las dos reservas (correo+IP y correo)', async () => {
+    const desde = '198.51.100.71';
+    expect((await login(A, { email: 'demo@empresa.com', password: CLAVE }, desde)).status).toBe(200);
+    expect([...mockFilas.values()].map((f) => f.intentos)).toEqual([0, 0]);
   });
 });
 

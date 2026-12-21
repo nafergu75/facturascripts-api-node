@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { authController } from '../controllers/auth.controller';
 import { validate } from '../middleware/validation.middleware';
 import { limiteCompartido, rateLimit } from '../middleware/rate-limit.middleware';
-import { CAMBIO_USUARIO, LOGIN_CUENTA } from '../services/limite-compartido.service';
+import { CAMBIO_USUARIO, LOGIN_CUENTA, LOGIN_CUENTA_IP, sujetoCuentaIp } from '../services/limite-compartido.service';
 import { authMiddlewarePermitiendoProvisional } from '../middleware/auth.middleware';
 
 const router = Router();
@@ -22,9 +22,19 @@ const loginPorIp = rateLimit({ ventanaMs: 60_000, max: 10 });
 // limite por IP no frena el brute-force distribuido (N IPs contra un mismo
 // email). Cada intento reserva uno; si la contrasena es buena, el servicio lo
 // devuelve (auth.service, login): asi solo quedan los fallos.
+// AUT-06: dos cuentas. Por correo + IP, corte en 10 (el que frena a quien
+// prueba); por correo solo, umbral alto (50), para que diez fallos de un
+// tercero no dejen fuera al titular. Va primero la de correo + IP: lo que esa
+// corta no gasta la cuenta del correo.
+const emailDe = (req: { body?: unknown }) => String((req.body as { email?: unknown } | undefined)?.email ?? '');
+const loginPorCuentaIp = limiteCompartido({
+  ...LOGIN_CUENTA_IP,
+  sujeto: (req) => sujetoCuentaIp(emailDe(req), req.ip),
+  mensaje: 'Demasiados intentos fallidos para esta cuenta, intentalo mas tarde.',
+});
 const loginPorCuenta = limiteCompartido({
   ...LOGIN_CUENTA,
-  sujeto: (req) => String((req.body as { email?: unknown } | undefined)?.email ?? ''),
+  sujeto: emailDe,
   mensaje: 'Demasiados intentos fallidos para esta cuenta, intentalo mas tarde.',
 });
 
@@ -40,7 +50,7 @@ const loginSchema = z.object({
 router.get('/health', authController.health);
 // loginPorCuenta va DESPUES de validate: asi la clave se construye sobre un
 // email ya validado y los payloads malformados no comparten un mismo cubo.
-router.post('/login', loginPorIp, validate(loginSchema), loginPorCuenta, authController.login);
+router.post('/login', loginPorIp, validate(loginSchema), loginPorCuentaIp, loginPorCuenta, authController.login);
 router.post('/dev-login', authLimit, authController.devLogin);
 router.post('/refresh', authLimit, authController.refresh);
 router.post('/logout', authLimit, authController.logout);

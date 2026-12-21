@@ -7,7 +7,17 @@ import { badRequest, conflict, unauthorized } from '../utils/http-errors';
 import { permisosPorEmpresaDe, personalizadoPorEmpresaDe } from './rbac.service';
 import { conCampo, validarContrasena } from './admin.service';
 import { registrarAuditoria } from './auditoria.service';
-import { CAMBIO_USUARIO, devolverIntento, LOGIN_CUENTA, normalizarSujeto, Reserva, sumarIntento } from './limite-compartido.service';
+import {
+  CAMBIO_USUARIO,
+  DefinicionLimite,
+  devolverIntento,
+  LOGIN_CUENTA,
+  LOGIN_CUENTA_IP,
+  normalizarSujeto,
+  Reserva,
+  sujetoCuentaIp,
+  sumarIntento,
+} from './limite-compartido.service';
 import { logger } from '../config/logger';
 
 /** Agrupa las membresias del usuario: { companyId: [roles] }. */
@@ -124,6 +134,8 @@ export interface ContextoLogin {
   ip?: string;
   /** Intento ya reservado por el limite por cuenta (limiteCompartido, LOGIN_CUENTA). */
   reserva?: Reserva & { intentos: number };
+  /** Intento ya reservado por el limite por correo + IP (LOGIN_CUENTA_IP, AUT-06). */
+  reservaIp?: Reserva & { intentos: number };
 }
 
 /** userId de AuditLog (NOT NULL) cuando el correo no tiene usuario. */
@@ -137,10 +149,12 @@ export type MotivoFalloLogin = 'credenciales' | 'provisional_caducada' | 'empres
  * Nunca la contrasena. Con un correo sin usuario se guarda solo el dominio y
  * una huella corta, no el correo en claro (minimizacion, decision D2).
  *
- * `cuenta`: el fallo suma al limite por cuenta (solo la contrasena erronea).
- * Por HTTP el intento ya esta reservado (ctx.reserva) y se deja contado; en
- * una llamada directa al servicio se cuenta aqui. En el fallo numero max
- * exacto se anota ademas LOGIN_BLOQUEADO, una vez por ventana.
+ * `cuenta`: el fallo suma a los limites por cuenta (solo la contrasena
+ * erronea): por correo + IP (LOGIN_CUENTA_IP) y por correo (LOGIN_CUENTA).
+ * Por HTTP los intentos ya estan reservados (ctx.reservaIp, ctx.reserva) y se
+ * dejan contados; en una llamada directa al servicio se cuentan aqui. En el
+ * fallo numero max exacto de cada uno se anota ademas LOGIN_BLOQUEADO, una vez
+ * por ventana y ambito.
  *
  * Si el registro falla, el login sigue respondiendo el 401 de siempre.
  */
@@ -156,19 +170,25 @@ async function registrarFalloLogin(p: {
     const quien: Record<string, string> = p.userId
       ? { email }
       : { dominio: email.split('@')[1] ?? '', emailHash: createHash('sha256').update(email).digest('hex').slice(0, 16) };
-    let bloqueadoHasta: Date | undefined;
+    const bloqueos: Array<{ ambito: string; hasta: Date }> = [];
     if (p.cuenta) {
-      let r = p.ctx.reserva;
-      if (!r) {
-        const s = await sumarIntento(LOGIN_CUENTA.ambito, email, LOGIN_CUENTA.ventanaMs);
-        r = { ...s.reserva, intentos: s.intentos };
+      const limites: Array<[DefinicionLimite, string, (Reserva & { intentos: number }) | undefined]> = [
+        [LOGIN_CUENTA_IP, sujetoCuentaIp(email, p.ctx.ip), p.ctx.reservaIp],
+        [LOGIN_CUENTA, email, p.ctx.reserva],
+      ];
+      for (const [def, sujeto, reservada] of limites) {
+        let r = reservada;
+        if (!r) {
+          const s = await sumarIntento(def.ambito, sujeto, def.ventanaMs);
+          r = { ...s.reserva, intentos: s.intentos };
+        }
+        if (r.intentos === def.max) bloqueos.push({ ambito: def.ambito, hasta: r.caducaEn });
       }
-      if (r.intentos === LOGIN_CUENTA.max) bloqueadoHasta = r.caducaEn;
     }
     const base = { userId: p.userId ?? USUARIO_DESCONOCIDO, companyId: undefined, resourceType: 'AUTH', resourceId: p.userId };
     await registrarAuditoria({ ...base, action: 'LOGIN_FALLIDO', meta: { motivo: p.motivo, ip: p.ctx.ip, ...quien } });
-    if (bloqueadoHasta) {
-      await registrarAuditoria({ ...base, action: 'LOGIN_BLOQUEADO', meta: { ip: p.ctx.ip, hasta: bloqueadoHasta.toISOString(), ...quien } });
+    for (const b of bloqueos) {
+      await registrarAuditoria({ ...base, action: 'LOGIN_BLOQUEADO', meta: { ip: p.ctx.ip, ambito: b.ambito, hasta: b.hasta.toISOString(), ...quien } });
     }
   } catch (err) {
     logger.warn('[auth] no se ha podido registrar un inicio de sesion fallido', { error: (err as { name?: string })?.name ?? 'Error' });
@@ -319,8 +339,9 @@ export const authService = {
       await fallo('credenciales', true);
       throw unauthorized('Credenciales invalidas.');
     }
-    // La contrasena es buena: el intento reservado por el limite por cuenta se
-    // devuelve ya, asi los fallos de mas abajo no suman (solo cuenta probar contrasenas).
+    // La contrasena es buena: los intentos reservados por los limites por cuenta
+    // se devuelven ya, asi los fallos de mas abajo no suman (solo cuenta probar contrasenas).
+    await devolverIntento(ctx.reservaIp);
     await devolverIntento(ctx.reserva);
     // Despues de comprobar la contrasena: solo quien la sabe se entera de que caduco.
     if (contrasenaProvisionalCaducada(user)) {
