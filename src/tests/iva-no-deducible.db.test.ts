@@ -1,9 +1,10 @@
 /**
  * FIS-04 con la BD: una factura de gasto con lineas al 50 % de IVA deducible se
  * guarda con su porcentaje, el asiento lleva a la 472 solo la parte deducible
- * (la otra es gasto), el 303 deduce lo mismo al centimo con la base entera y el
- * libro de recibidas (base y cuota enteras) avisa del IVA no deducible que
- * llevan sus cuotas. Un abono por
+ * (la otra es gasto), el 303 deduce lo mismo al centimo con la base de la parte
+ * deducible (manual de IVA 2026 de la AEAT; el resto de la base va en la [232]
+ * del 390) y el libro de recibidas (base y cuota enteras) avisa del IVA no
+ * deducible que llevan sus cuotas. Un abono por
  * diferencias sin porcentaje hereda el de la original.
  *
  * Necesita MySQL (en GitHub Actions lo levanta el workflow de tests).
@@ -63,7 +64,7 @@ describe('IVA no deducible por línea con la BD (FIS-04)', () => {
     nacional = (await proveedoresService.create(E, { nombreFiscal: 'Renting Turia SL', nifCif: cif() })).id;
   });
 
-  it('se guarda el %, el asiento y el 303 deducen lo mismo (base entera en [28]), el libro lleva base y cuota enteras y lo avisa', async () => {
+  it('se guarda el %, el asiento y el 303 deducen lo mismo (base deducible en [28]), el libro lleva base y cuota enteras y lo avisa', async () => {
     const r = await registrarGasto(
       E,
       {
@@ -81,7 +82,7 @@ describe('IVA no deducible por línea con la BD (FIS-04)', () => {
     expect(r.factura.lineas.map((l: { porcentajeDeducible: number }) => l.porcentajeDeducible)).toEqual([50, 100]);
     expect(await lados(r.asientoId)).toEqual({ '600': [1405, 0], '472': [168, 0], '400': [0, 1573] });
     const m = await calcularModelo303(E, periodoFiscal(2027, '1T'));
-    expect([m.casillasOficiales?.['28'], m.casillasOficiales?.['29']]).toEqual([1300, 168]);
+    expect([m.casillasOficiales?.['28'], m.casillasOficiales?.['29']]).toEqual([800, 168]);
     expect(await saldo472(E)).toBe(168);
     const libro = await taxDocumentsService.obtenerLibroIVARecibidas(E, 'Q1-2027');
     expect(libro).toMatchObject({ totalBases: 1300, totalCuotas: 273, noDeducible: 105 });
@@ -131,10 +132,10 @@ describe('IVA no deducible por línea con la BD (FIS-04)', () => {
     expect(abono.factura.lineas[0].porcentajeDeducible).toBe(50);
     // -10,05 y -2,11 de cuota: a la 472 solo -1,06; el gasto, -10,05 - 1,05.
     expect(await lados(abono.asientoId)).toEqual({ '400': [12.16, 0], '472': [0, 1.06], '600': [0, 11.1] });
-    // En el 303, [40] con la base entera y [41] con la cuota deducible: este abono (-10,05 / -1,06)
+    // En el 303, [40] con la base deducible y [41] con la cuota deducible: este abono (-5,03 / -1,06)
     // más el de la prueba anterior (-100 / -21, al 100 %).
     const m = await calcularModelo303(E, periodoFiscal(2027, '1T'));
-    expect([m.casillasOficiales?.['40'], m.casillasOficiales?.['41']]).toEqual([-110.05, -22.06]);
+    expect([m.casillasOficiales?.['40'], m.casillasOficiales?.['41']]).toEqual([-105.03, -22.06]);
   });
 
   it('rev:FIS-04 (3): por sustitución con la original en la app, una corregida con % mezclados con la original da 400', async () => {
@@ -218,7 +219,7 @@ describe('IVA no deducible por línea con la BD (FIS-04)', () => {
     );
     expect(await lados(r.asientoId)).toEqual({ '600': [1105, 0], '472': [105, 0], '477': [0, 210], '400': [0, 1000] });
     const m = await calcularModelo303(E2, periodoFiscal(2027, '1T'));
-    expect([m.casillasOficiales?.['10'], m.casillasOficiales?.['11'], m.casillasOficiales?.['36'], m.casillasOficiales?.['37']]).toEqual([1000, 210, 1000, 105]);
+    expect([m.casillasOficiales?.['10'], m.casillasOficiales?.['11'], m.casillasOficiales?.['36'], m.casillasOficiales?.['37']]).toEqual([1000, 210, 500, 105]);
     const libro = await taxDocumentsService.obtenerLibroIVARecibidas(E2, 'Q1-2027');
     expect(libro.nota).toBe(
       'Las cuotas no incluyen 210,00 € de IVA autoliquidado (adquisiciones intracomunitarias e inversión del sujeto pasivo): está en la 477 y en el IVA devengado del 303; en la 472 y en el IVA deducible del 303, solo la parte deducible (105,00 € no lo son).',

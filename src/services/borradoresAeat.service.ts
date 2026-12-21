@@ -229,7 +229,8 @@ export function entrada390Desde(
   const todasCompras = delAno.filter((f) => f.tipo === 'compra');
   const comprasRectificativas = todasCompras.filter((f) => f.rectificativa);
   const compras = todasCompras.filter((f) => !f.rectificativa);
-  // FIS-04: la base entera y solo la cuota deducible de cada linea (las intracomunitarias, con la cuota autoliquidada ya escalada).
+  // FIS-04: la base y la cuota deducibles de cada linea (las intracomunitarias, con la cuota autoliquidada ya escalada);
+  // la base de la parte no deducible va en la [232] (noDeducible, mas abajo).
   const deducibles = soloParteDeducibleAutoliquidada(compras);
   const cuotaCompra = (f: FacturaFiscal, l: FacturaFiscal['lineas'][number]) => (f.operacion === 'intracomunitaria' ? cuotaAutoliquidadaCentimos(l) : aCentimos(l.cuota));
   const modVentas = totalLineas(ventasRectificativas, (_f, l) => aCentimos(l.cuota));
@@ -245,7 +246,8 @@ export function entrada390Desde(
   const ispTodas = compras.filter((f) => f.isp);
   const intra = deducibles.filter((f) => f.operacion === 'intracomunitaria');
   const esServicio = (f: FacturaFiscal) => !!f.tipoGasto && f.tipoGasto !== 'COMPRA';
-  // [232]: la base que no se deduce (la de las lineas menos su parte deducible; con deducible:false, toda).
+  // [232]: la base de la parte no deducible por los arts. 95 y 96 LIVA (la de las lineas menos su parte
+  // deducible, que va en las casillas de deduccion; con deducible:false, toda). Manual de IVA 2026 de la AEAT.
   // Una linea sin IVA que no se autoliquida no cuenta aunque traiga % (rev:FIS-04).
   const noDeducible = compras.reduce(
     (a, f) => a + f.lineas.reduce((x, l) => x + aCentimos(l.base) - parteDeducibleCentimos(aCentimos(l.base), porcentajeDeducibleConIvaDe(f, l)), 0),
@@ -275,8 +277,8 @@ export function entrada390Desde(
     .reduce((a, l) => a + aCentimos(l.base), 0);
   if (fueraUeSinCuota > 0) advertencias.push(avisoFueraUeSinCuota(fueraUeSinCuota));
   // FIS-07: las lineas de bienes de inversion (marca `inversion`, art. 108 LIVA) van a sus casillas
-  // propias ([50]/[51], [54]/[55] y [58]/[59]); el resto, a las de bienes corrientes. Con la base entera
-  // y la cuota deducible ya escalada (FIS-04) y la lista de importaciones de VFIS-N1 (un DUA no lleva la marca).
+  // propias ([50]/[51], [54]/[55] y [58]/[59]); el resto, a las de bienes corrientes. Sobre la parte
+  // deducible ya escalada (FIS-04) y la lista de importaciones de VFIS-N1 (un DUA no lleva la marca).
   const conLineas = (fs: FacturaFiscal[], p: (l: FacturaFiscal['lineas'][number]) => boolean) =>
     fs.map((f) => ({ ...f, lineas: f.lineas.filter(p) })).filter((f) => f.lineas.length);
   const inv = (l: FacturaFiscal['lineas'][number]) => !!l.inversion;

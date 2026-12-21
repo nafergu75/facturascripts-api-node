@@ -94,8 +94,8 @@ export interface FacturaFiscal {
    * `tipoAutoliquidacion`: adquisicion intracomunitaria, tipo de
    * ExpenseInvoice.tipoIvaIntra (FIS-06); la linea sigue al 0 % y sin cuota.
    * `porcentajeDeducible`: % del IVA de la linea que se deduce (FIS-04; sin el,
-   * 100). El 303 y el 390 solo deducen esa parte de la cuota
-   * (parteDeducibleCentimos); la base va entera.
+   * 100). El 303 y el 390 solo deducen esa parte, de la base y de la cuota
+   * (parteDeducibleCentimos); la base del resto va en la [232] del 390.
    */
   lineas: Array<{ tipoIva: number; base: number; cuota: number; conRetencion?: boolean; inversion?: boolean; tipoAutoliquidacion?: number; porcentajeDeducible?: number }>;
 }
