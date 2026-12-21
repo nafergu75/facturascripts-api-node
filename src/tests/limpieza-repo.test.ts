@@ -80,6 +80,10 @@ describe('limpieza del repositorio (bloque 5)', () => {
     expect(quienCita('registro-mercantil.service')).toEqual([]);
   });
 
+  it('package.json fija Node 24 (engines 24.x)', () => {
+    expect(pkg.engines?.node).toBe('24.x');
+  });
+
   describe('informes generados en la raiz: fuera del repo y en .gitignore', () => {
     const ignorados = () =>
       readFileSync(join(raiz, '.gitignore'), 'utf8')
