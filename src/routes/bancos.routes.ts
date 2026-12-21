@@ -6,7 +6,8 @@ import { authorize } from '../middleware/authorize.middleware';
 
 const router = Router({ mergeParams: true });
 
-router.get('/cuentas', bancosController.listarCuentas);
+// Lista los IBAN de la empresa: la usan nominas (pago de nominas) y cobros de factura.
+router.get('/cuentas', authorize('tesoreria:read', 'ventas:read', 'compras:read', 'contabilidad:read', 'nominas:read'), bancosController.listarCuentas);
 router.post('/cuentas', authorize('tesoreria:write'), bancosController.crearCuenta);
 router.get('/movimientos', authorize('tesoreria:read', 'contabilidad:read'), bancosController.listarMovs);
 // Importacion CSV: acepta text/plain (cuerpo crudo) o JSON { csv }
