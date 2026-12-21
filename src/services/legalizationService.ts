@@ -1,5 +1,5 @@
 import { prisma } from '../config/database';
-import { badRequest, notFound } from '../utils/http-errors';
+import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { crearZip, sha256, ZipEntry } from '../utils/zip';
 import { guardarArtefacto, leerArtefacto } from './registroMercantil.helpers';
 import { fiscalYearsService } from './fiscalYears.service';
@@ -78,6 +78,21 @@ export const legalizationService = {
     const nuevoEstado = (datos.status as EstadoPaquete) ?? 'FILED';
     if (!puedeTransicionarPaquete(p.status as EstadoPaquete, nuevoEstado)) {
       throw badRequest(`Transición de estado no válida: ${p.status} -> ${nuevoEstado}.`);
+    }
+    if (nuevoEstado === 'FILED') {
+      // Solo se presenta un ZIP que sigue siendo el de los libros actuales: si se
+      // deshizo el cierre o se regeneraron los libros, ya no hay ninguno en el
+      // expediente (PACKAGE_READY) y los presentados quedarian sin poder regenerarse.
+      const fy = await fiscalYearsService.obtener(p.fiscalYearId);
+      if (fy.estado !== 'CLOSED') {
+        throw conflict('No se puede anotar la presentación: el ejercicio no está cerrado. Ciérralo y prepara un expediente nuevo.');
+      }
+      const enExpediente = await prisma.legalBook.findFirst({ where: { fiscalYearId: p.fiscalYearId, status: 'PACKAGE_READY' }, select: { id: true } });
+      // Un expediente preparado despues sustituye a este (sus libros son los del ZIP nuevo).
+      const posterior = await prisma.legalizationPackage.findFirst({ where: { fiscalYearId: p.fiscalYearId, createdAt: { gt: p.createdAt } }, select: { id: true } });
+      if (!enExpediente || posterior) {
+        throw conflict('El ZIP de este expediente ya no corresponde a los libros actuales: prepara uno nuevo.');
+      }
     }
     const actualizado = await prisma.legalizationPackage.update({
       where: { id: packageId },

@@ -69,6 +69,7 @@ describe('ARI-04 libros de un expediente presentado', () => {
 
   it('E3 al presentar el expediente, sus libros PACKAGE_READY pasan a FILED', async () => {
     db.legalizationPackage.findUnique.mockResolvedValue({ id: 'p1', companyId: 'c1', fiscalYearId: 'fy1', status: 'CREATED' });
+    db.legalBook.findFirst.mockResolvedValueOnce({ id: 'b1' }); // hay libros en el expediente
     await legalizationService.actualizarPresentacion('p1', { status: 'FILED', filedAt: '2027-01-15' });
     expect(db.legalBook.updateMany).toHaveBeenCalledWith({ where: { fiscalYearId: 'fy1', status: 'PACKAGE_READY' }, data: { status: 'FILED' } });
   });
