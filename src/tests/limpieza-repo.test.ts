@@ -94,5 +94,9 @@ describe('limpieza del repositorio (bloque 5)', () => {
     it('openapi-audit-report.json', () => {
       expect(existsSync(join(raiz, 'openapi-audit-report.json'))).toBe(false);
       expect(ignorados()).toContain('/openapi-audit-report.json');
+    });
+
+    it('RECONCILE.md (documentaba el script reconcile-clientes ya borrado)', () => {
+      expect(existsSync(join(raiz, 'RECONCILE.md'))).toBe(false);
     });  });
 });
