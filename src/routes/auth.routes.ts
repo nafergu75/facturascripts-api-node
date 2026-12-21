@@ -40,7 +40,9 @@ const loginPorCuenta = limiteCompartido({
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  // AUT-14: en minusculas y sin espacios, como lo guarda el alta (y asi los
+  // limites por cuenta cuentan igual ' Ana@x.com' que 'ana@x.com').
+  email: z.string().trim().toLowerCase().email(),
   password: z.string().min(1),
   // Opcional: "codigo de acceso" de empresa. Si no se envia, el front elige
   // luego entre la lista de empresas devuelta en la respuesta del login.

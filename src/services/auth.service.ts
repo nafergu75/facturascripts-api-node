@@ -326,19 +326,38 @@ function resultadoDeSesion(usuario: UsuarioConAccesos, empresaSeleccionada?: str
   };
 }
 
+/**
+ * Usuario del login por su correo (AUT-14). El alta guarda el correo en
+ * minusculas y sin espacios, asi que se busca asi. Si no aparece, se busca sin
+ * distinguir mayusculas, para que un usuario antiguo guardado con mayusculas no
+ * se quede fuera con una colacion binaria (TiDB utf8mb4_bin). Solo vale si hay
+ * una unica coincidencia: con dos que solo cambian en mayusculas no se elige.
+ */
+async function usuarioDelLogin(email: string) {
+  const incluir = { memberships: { include: { company: true } } } as const;
+  const directo = await prisma.user.findUnique({ where: { email }, include: incluir });
+  if (directo) return directo;
+  let filas: Array<{ id: string }> = [];
+  try {
+    filas = await prisma.$queryRaw<Array<{ id: string }>>`SELECT id FROM \`User\` WHERE LOWER(email) = ${email} LIMIT 2`;
+  } catch {
+    // Busqueda de respaldo: si falla, es como no encontrarlo (401 de credenciales).
+    return null;
+  }
+  if (filas.length !== 1) return null;
+  return prisma.user.findUnique({ where: { id: String(filas[0].id) }, include: incluir });
+}
+
 export const authService = {
   async login(input: LoginInput, ctx: ContextoLogin = {}): Promise<LoginResult> {
-    const user = input?.email
-      ? await prisma.user.findUnique({
-          where: { email: input.email },
-          include: { memberships: { include: { company: true } } },
-        })
-      : null;
+    // AUT-14: correo en minusculas y sin espacios, como lo guarda el alta.
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const user = email ? await usuarioDelLogin(email) : null;
 
     // Cada fallo deja rastro (registrarFalloLogin) con await y ANTES del throw:
     // el texto y el codigo de los errores no cambian.
     const fallo = (motivo: MotivoFalloLogin, cuenta: boolean) =>
-      registrarFalloLogin({ email: input?.email ?? '', userId: user?.id, motivo, ctx, cuenta });
+      registrarFalloLogin({ email, userId: user?.id, motivo, ctx, cuenta });
 
     // TODO: passwords hasheadas con scrypt (utils/password). Migrable a bcrypt.
     // Sin usuario o desactivado se calcula scrypt igual (AUT-07): el tiempo de

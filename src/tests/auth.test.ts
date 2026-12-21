@@ -5,6 +5,8 @@ jest.mock('../config/database', () => {
   return {
     prisma: {
       user: { findUnique: jest.fn() },
+      // AUT-14: busqueda del correo sin distinguir mayusculas (usuarios antiguos).
+      $queryRaw: jest.fn(() => Promise.resolve([])),
       revokedToken: {
         findUnique: jest.fn(({ where: { jti } }) => Promise.resolve(revokedStore.get(jti) ?? null)),
         create: jest.fn(({ data }) => {
@@ -107,6 +109,43 @@ describe('Auth / login (BD via Prisma)', () => {
     } finally {
       espia.mockRestore();
     }
+  });
+
+  // AUT-14: el alta guarda el correo en minusculas; el login tiene que
+  // buscarlo igual aunque se escriba con mayusculas o espacios.
+  it('login con el correo en mayusculas y con espacios entra (se busca en minusculas)', async () => {
+    findUnique.mockImplementation(({ where }: { where: { email?: string } }) =>
+      Promise.resolve(where.email === 'demo@empresa.com' ? demoUser : null),
+    );
+    const res = await request(app)
+      .post('/auth/login')
+      .send({ email: ' Demo@Empresa.COM ', password: 'demo1234' });
+    expect(res.status).toBe(200);
+    expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { email: 'demo@empresa.com' } }));
+
+    // Llamada directa al servicio (sin pasar por el esquema de la ruta).
+    await expect(authService.login({ email: 'DEMO@empresa.com', password: 'demo1234' })).resolves.toMatchObject({
+      user: { email: 'demo@empresa.com' },
+    });
+  });
+
+  // AUT-14: un usuario antiguo guardado con mayusculas no se queda fuera: si no
+  // aparece en minusculas, se busca sin distinguir mayusculas (una sola coincidencia).
+  it('usuario antiguo guardado con mayusculas sigue entrando', async () => {
+    const antiguo = { ...demoUser, id: 'u2', email: 'Ana@Empresa.com' };
+    findUnique.mockImplementation(({ where }: { where: { email?: string; id?: string } }) =>
+      Promise.resolve(where.id === 'u2' || where.email === 'Ana@Empresa.com' ? antiguo : null),
+    );
+    const queryRaw = prisma.$queryRaw as unknown as jest.Mock;
+    queryRaw.mockResolvedValueOnce([{ id: 'u2' }]);
+    await expect(authService.login({ email: 'ana@empresa.com', password: 'demo1234' })).resolves.toMatchObject({
+      user: { id: 'u2' },
+    });
+
+    // Dos coincidencias (colacion binaria con correos que solo cambian en
+    // mayusculas): no se elige ninguna.
+    queryRaw.mockResolvedValueOnce([{ id: 'u2' }, { id: 'u3' }]);
+    await expect(authService.login({ email: 'ana@empresa.com', password: 'demo1234' })).rejects.toMatchObject({ statusCode: 401 });
   });
 
   it('email invalido responde 400 (validacion)', async () => {
