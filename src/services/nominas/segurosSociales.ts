@@ -324,7 +324,8 @@ export async function pagarSegurosSociales(
   if (diferencia < 0) apuntes.push({ subcuenta: cuentas.ssEmpresa, concepto: NOMBRES_CUENTAS.ssEmpresa, debe: 0, haber: euros(-diferencia) });
   if (compensacionIt) apuntes.push({ subcuenta: cuentas.ssDeudoraIt, concepto: NOMBRES_CUENTAS.ssDeudoraIt, debe: 0, haber: euros(compensacionIt) });
   apuntes.push({ subcuenta: t.cuenta, concepto: t.nombre, debe: 0, haber: euros(rlc) });
-  const usadas = apuntes.map((a) => a.subcuenta).filter((c) => c !== t.cuenta || t.bankAccountId === null);
+  // Tambien la subcuenta del banco: el asiento solo admite cuentas del plan.
+  const usadas = apuntes.map((a) => a.subcuenta);
   const nombres: Record<string, string> = {
     [cuentas.ssAcreedora]: NOMBRES_CUENTAS.ssAcreedora,
     [cuentas.ssEmpresa]: NOMBRES_CUENTAS.ssEmpresa,
@@ -352,7 +353,7 @@ export async function pagarSegurosSociales(
         },
       });
       if (marcada.count !== 1) throw conflict('Los seguros sociales se han pagado mientras tanto: vuelve a cargar el mes.');
-      await asegurarCuentas(tx, companyId, [...new Set(usadas)].map((codigo) => ({ codigo, nombre: nombres[codigo] ?? codigo })));
+      await asegurarCuentas(tx, companyId, [...new Set(usadas)].map((codigo) => ({ codigo, nombre: nombres[codigo] ?? (codigo === t.cuenta ? t.nombre : codigo) })));
       const creado = await crearAsientoConApuntes(companyId, {
         tx,
         fecha: t.fecha,

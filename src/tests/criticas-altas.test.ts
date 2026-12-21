@@ -83,6 +83,12 @@ describe('Conciliacion con cuenta 555 (Quipu)', () => {
       update: { activo: true },
       create: { companyId: 'co555', codigo: '555', nombre: 'Partidas pendientes de aplicación', grupo: 5, nivel: 3, naturaleza: 'ACTIVO', tipoUso: 'BALANCE' },
     });
+    // Y la subcuenta del banco: el asiento solo admite cuentas del plan (MC-08).
+    await prisma.chartOfAccounts.upsert({
+      where: { companyId_codigo: { companyId: 'co555', codigo: '572000' } },
+      update: { activo: true },
+      create: { companyId: 'co555', codigo: '572000', nombre: 'Banco', grupo: 5, nivel: 4, naturaleza: 'ACTIVO', tipoUso: 'BALANCE' },
+    });
     await expect(conciliarMovimientoConCuenta('co555', mov.id, '5550000000')).rejects.toThrow(/no está en el plan contable/);
 
     const r = await conciliarMovimientoConCuenta('co555', mov.id);

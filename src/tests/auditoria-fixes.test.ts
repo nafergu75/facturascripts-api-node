@@ -10,18 +10,25 @@ jest.mock('../services/facturascripts-client', () => ({
   getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
 }));
 // Asiento de tesoreria migrado a Prisma: capturamos las lineas creadas para asertar.
+// El motor graba cabecera y apuntes juntos (createMany anidado) en una transaccion
+// y comprueba las cuentas en el plan: el mock pasa cada apunte a mockJournalLineCreate.
 const mockJournalLineCreate = jest.fn((a: { data: Record<string, unknown> }) => Promise.resolve(a.data));
-jest.mock('../config/database', () => ({
-  prisma: {
+jest.mock('../config/database', () => {
+  const db: Record<string, unknown> = {
     journalEntry: {
-      create: jest.fn(() => Promise.resolve({ id: 'je-test', numeroAsiento: 'TES-00001', descripcion: '', estado: 'POSTED', origen: 'TESORERIA' })),
+      create: jest.fn((a: { data: { lineas?: { createMany: { data: Record<string, unknown>[] } } } }) => {
+        a.data.lineas?.createMany.data.forEach((d) => mockJournalLineCreate({ data: d }));
+        return Promise.resolve({ id: 'je-test', numeroAsiento: 'TES-00001', descripcion: '', estado: 'POSTED', origen: 'TESORERIA' });
+      }),
       count: jest.fn(() => Promise.resolve(0)),
+      findMany: jest.fn(async () => []),
     },
     journalEntryLine: { create: mockJournalLineCreate },
-  },
-  connectDatabase: jest.fn(),
-  disconnectDatabase: jest.fn(),
-}));
+    chartOfAccounts: { findMany: jest.fn(async (a: { where: { codigo: { in: string[] } } }) => a.where.codigo.in.map((codigo) => ({ codigo, activo: true }))) },
+  };
+  db.$transaction = (fn: (tx: unknown) => unknown) => fn(db);
+  return { prisma: db, connectDatabase: jest.fn(), disconnectDatabase: jest.fn() };
+});
 jest.mock('../services/reglasContables.service', () => ({
   obtenerReglas: jest.fn().mockResolvedValue(require('../domain/reglas-contables.model').reglasPorDefecto()),
 }));

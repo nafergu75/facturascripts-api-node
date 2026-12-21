@@ -328,8 +328,43 @@ const PREFIJO_ORIGEN: Record<string, string> = {
   SEG_SOCIAL: 'SS',
 };
 
-/** Origenes en los que se exige que debe = haber al centimo (de momento, nominas). */
-const ORIGENES_CON_CUADRE = new Set(['NOMINA', 'NOMINA_PAGO', 'SEG_SOCIAL']);
+/**
+ * Lo que tiene que cumplir todo asiento antes de grabarse (MC-08): dos apuntes
+ * o mas, importes no negativos, cada apunte al debe o al haber (no a los dos),
+ * debe = haber al centimo y con importe, y cada cuenta en el plan de la empresa
+ * y activa. Los contraasientos (`permitirInactivas`) pueden usar cuentas
+ * desactivadas despues: anulan lo que ya estaba apuntado en ellas.
+ */
+async function validarAsiento(
+  db: TransaccionBD,
+  companyId: string,
+  concepto: string,
+  apuntes: ApunteAsiento[],
+  permitirInactivas: boolean,
+): Promise<void> {
+  if (apuntes.length < 2) throw badRequest(`El asiento "${concepto}" necesita al menos dos apuntes.`);
+  apuntes.forEach((ap, i) => {
+    const n = i + 1;
+    if (!Number.isFinite(ap.debe) || !Number.isFinite(ap.haber)) throw badRequest(`El apunte ${n} del asiento "${concepto}" no tiene un importe válido.`);
+    if (ap.debe < 0 || ap.haber < 0) throw badRequest(`El apunte ${n} del asiento "${concepto}" tiene un importe negativo: pásalo al otro lado.`);
+    if (aCentimos(ap.debe) !== 0 && aCentimos(ap.haber) !== 0) throw badRequest(`El apunte ${n} del asiento "${concepto}" lleva importe al debe y al haber a la vez.`);
+    if (!String(ap.subcuenta ?? '').trim()) throw badRequest(`El apunte ${n} del asiento "${concepto}" no tiene cuenta.`);
+  });
+  const debe = apuntes.reduce((a, ap) => a + aCentimos(ap.debe), 0);
+  const haber = apuntes.reduce((a, ap) => a + aCentimos(ap.haber), 0);
+  if (debe === 0) throw badRequest(`El asiento "${concepto}" no tiene importes.`);
+  if (debe !== haber) {
+    throw badRequest(`El asiento "${concepto}" no cuadra: Debe ${(debe / 100).toFixed(2)} y Haber ${(haber / 100).toFixed(2)}.`);
+  }
+  const codigos = [...new Set(apuntes.map((ap) => ap.subcuenta))];
+  const plan = await db.chartOfAccounts.findMany({ where: { companyId, codigo: { in: codigos } }, select: { codigo: true, activo: true } });
+  const porCodigo = new Map(plan.map((c) => [c.codigo, c.activo]));
+  for (const codigo of codigos) {
+    const activo = porCodigo.get(codigo);
+    if (activo === undefined) throw badRequest(`La cuenta ${codigo} del asiento "${concepto}" no está en el plan contable de la empresa.`);
+    if (!activo && !permitirInactivas) throw badRequest(`La cuenta ${codigo} del asiento "${concepto}" está desactivada en el plan contable.`);
+  }
+}
 
 /**
  * Siguiente numero de un prefijo dentro de una transaccion: el mayor existente
@@ -364,20 +399,6 @@ async function siguienteNumeroEnTx(tx: TransaccionBD, companyId: string, prefijo
 }
 
 /**
- * Genera un numeroAsiento unico por empresa (secuencial por prefijo de origen).
- * Si la BD no esta disponible (tests con prisma mockeado sin `count`), cae a un
- * sufijo de timestamp para no romper.
- */
-async function siguienteNumeroAsiento(companyId: string, prefijo: string): Promise<string> {
-  try {
-    const n = await prisma.journalEntry.count({ where: { companyId, numeroAsiento: { startsWith: `${prefijo}-` } } });
-    return `${prefijo}-${String(n + 1).padStart(5, '0')}`;
-  } catch {
-    return `${prefijo}-${Date.now()}`;
-  }
-}
-
-/**
  * Crea un asiento contable en PRISMA (JournalEntry + JournalEntryLine) a partir de
  * apuntes (subcuenta + debe/haber). MIGRADO desde FacturaScripts (ADR-002): el
  * asiento queda POSTED (salvo que se pida DRAFT, como el asiento manual) y por
@@ -400,11 +421,14 @@ export async function crearAsientoConApuntes(
     referencia?: string;
     /**
      * Transaccion en curso: el asiento se crea dentro de ella (y se deshace si
-     * falla otra cosa), con numero = mayor existente + 1.
+     * falla otra cosa), con numero = mayor existente + 1. Sin ella se abre una
+     * solo para el asiento: cabecera y apuntes se graban juntos o nada.
      */
     tx?: TransaccionBD;
-    /** Rechazar el asiento si debe != haber (por defecto, solo en los origenes de nominas). */
+    /** Ya no cambia nada: el cuadre se exige siempre (MC-08). Se acepta por compatibilidad. */
     exigirCuadre?: boolean;
+    /** Contraasientos: aceptar cuentas desactivadas en el plan despues del asiento original. */
+    permitirInactivas?: boolean;
     /** POSTED por defecto; DRAFT para el asiento manual. */
     estado?: 'POSTED' | 'DRAFT';
     // codejercicio/idempresa: ya no se usan (eran de FS); se aceptan por compat.
@@ -412,105 +436,55 @@ export async function crearAsientoConApuntes(
     idempresa?: unknown;
   },
 ): Promise<{ asiento: Record<string, unknown>; partidas: unknown[] }> {
+  // Sin transaccion de quien llama, una propia: cabecera y apuntes juntos o nada.
+  if (!params.tx) {
+    return prisma.$transaction((tx) => crearAsientoConApuntes(companyId, { ...params, tx }), { timeout: 120_000, maxWait: 15_000 });
+  }
+  const tx = params.tx;
   const origen = params.origen ?? 'AJUSTE_MANUAL';
   const importe = round2(params.apuntes.reduce((a, ap) => a + ap.debe, 0));
-  if (params.exigirCuadre ?? ORIGENES_CON_CUADRE.has(origen)) {
-    const debe = params.apuntes.reduce((a, ap) => a + aCentimos(ap.debe), 0);
-    const haber = params.apuntes.reduce((a, ap) => a + aCentimos(ap.haber), 0);
-    if (params.apuntes.length === 0 || debe === 0) throw badRequest(`El asiento "${params.concepto}" no tiene importes.`);
-    if (debe !== haber) {
-      throw badRequest(`El asiento "${params.concepto}" no cuadra: Debe ${(debe / 100).toFixed(2)} y Haber ${(haber / 100).toFixed(2)}.`);
-    }
-  }
 
   // Un año llevado por la gestoria es de solo lectura (red de seguridad de comprobarFechaAbierta).
   // Dentro de una transaccion, con su tx (con una sola conexion, el global se queda esperando).
-  await exigirFechaContabilizable(companyId, params.fecha, params.tx);
+  await exigirFechaContabilizable(companyId, params.fecha, tx);
+  await validarAsiento(tx, companyId, params.concepto, params.apuntes, params.permitirInactivas ?? false);
 
-  if (params.tx) {
-    const tx = params.tx;
-    const fecha = /^\d{4}-\d{2}-\d{2}$/.test(params.fecha) ? new Date(`${params.fecha}T00:00:00.000Z`) : new Date(params.fecha);
-    const creado = await tx.journalEntry.create({
-      data: {
-        companyId,
-        fecha,
-        numeroAsiento: await siguienteNumeroEnTx(tx, companyId, PREFIJO_ORIGEN[origen] ?? 'AS'),
-        descripcion: params.concepto.slice(0, 190),
-        origen,
-        estado: params.estado ?? 'POSTED',
-        invoiceId: params.invoiceId,
-        invoiceType: params.invoiceType,
-        lineas: {
-          createMany: {
-            data: params.apuntes.map((ap) => ({
-              accountCode: ap.subcuenta,
-              accountName: (ap.concepto || `Subcuenta ${ap.subcuenta}`).slice(0, 190),
-              debe: round2(ap.debe),
-              haber: round2(ap.haber),
-              referencia: (ap.referencia ?? params.referencia ?? params.invoiceId ?? null)?.slice(0, 190) ?? null,
-              companyId,
-            })),
-          },
-        },
-      },
-      include: { lineas: true },
-    });
-    return {
-      asiento: {
-        idasiento: creado.id,
-        numero: creado.numeroAsiento,
-        concepto: creado.descripcion,
-        fecha: params.fecha,
-        importe,
-        estado: creado.estado,
-        origen: creado.origen,
-      },
-      partidas: creado.lineas,
-    };
-  }
-
-  const numeroAsiento = await siguienteNumeroAsiento(companyId, PREFIJO_ORIGEN[origen] ?? 'AS');
-
-  const entry = await prisma.journalEntry.create({
+  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(params.fecha) ? new Date(`${params.fecha}T00:00:00.000Z`) : new Date(params.fecha);
+  const creado = await tx.journalEntry.create({
     data: {
       companyId,
-      fecha: new Date(params.fecha),
-      numeroAsiento,
-      descripcion: params.concepto,
+      fecha,
+      numeroAsiento: await siguienteNumeroEnTx(tx, companyId, PREFIJO_ORIGEN[origen] ?? 'AS'),
+      descripcion: params.concepto.slice(0, 190),
       origen,
       estado: params.estado ?? 'POSTED',
       invoiceId: params.invoiceId,
       invoiceType: params.invoiceType,
-    },
-  });
-
-  const partidas: unknown[] = [];
-  for (const ap of params.apuntes) {
-    partidas.push(
-      await prisma.journalEntryLine.create({
-        data: {
-          entryId: entry.id,
-          accountCode: ap.subcuenta,
-          accountName: ap.concepto || `Subcuenta ${ap.subcuenta}`,
-          debe: ap.debe,
-          haber: ap.haber,
-          referencia: ap.referencia ?? params.referencia ?? params.invoiceId,
-          companyId,
+      lineas: {
+        createMany: {
+          data: params.apuntes.map((ap) => ({
+            accountCode: ap.subcuenta,
+            accountName: (ap.concepto || `Subcuenta ${ap.subcuenta}`).slice(0, 190),
+            debe: round2(ap.debe),
+            haber: round2(ap.haber),
+            referencia: (ap.referencia ?? params.referencia ?? params.invoiceId ?? null)?.slice(0, 190) ?? null,
+            companyId,
+          })),
         },
-      }),
-    );
-  }
-
+      },
+    },
+    include: { lineas: true },
+  });
   return {
     asiento: {
-      idasiento: entry.id,
-      numero: entry.numeroAsiento,
-      concepto: entry.descripcion,
+      idasiento: creado.id,
+      numero: creado.numeroAsiento,
+      concepto: creado.descripcion,
       fecha: params.fecha,
       importe,
-      estado: entry.estado,
-      origen: entry.origen,
+      estado: creado.estado,
+      origen: creado.origen,
     },
-    partidas,
+    partidas: creado.lineas,
   };
 }

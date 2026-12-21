@@ -197,6 +197,7 @@ export async function revertirAsiento(
     invoiceType: p.invoiceType,
     referencia: `REV ${original.numeroAsiento}`,
     exigirCuadre: true,
+    permitirInactivas: true,
   });
   return { revertido: null, contraasiento: { id: String(contra.asiento.idasiento), numero: String(contra.asiento.numero) } };
 }
@@ -385,7 +386,8 @@ export async function pagarNominas(companyId: string, ejercicio: number, mes: nu
       for (const g of grupos.values()) {
         await tx.nomina.updateMany({ where: { id: { in: g.ids } }, data: { fechaPagoAnterior: g.anterior, ...(g.mueve ? { fechaPago: t.fecha } : {}) } });
       }
-      if (t.bankAccountId === null) await asegurarCuentas(tx, companyId, [{ codigo: t.cuenta, nombre: NOMBRES_CUENTAS.caja }]);
+      // La caja o la subcuenta del banco, en el plan (el asiento solo admite cuentas del plan).
+      await asegurarCuentas(tx, companyId, [{ codigo: t.cuenta, nombre: t.bankAccountId === null ? NOMBRES_CUENTAS.caja : t.nombre }]);
       const creado = await crearAsientoConApuntes(companyId, {
         tx,
         fecha: t.fecha,
@@ -686,7 +688,7 @@ export async function pagarModelo111(
       await asegurarCuentas(tx, companyId, [
         ...(trabajo ? [{ codigo: cuentas.irpfTrabajo, nombre: NOMBRES_CUENTAS.irpfTrabajo }] : []),
         ...[...debePor].filter(([codigo]) => codigo !== cuentas.irpfTrabajo).map(([codigo, v]) => ({ codigo, nombre: v.concepto })),
-        ...(t.bankAccountId === null ? [{ codigo: t.cuenta, nombre: NOMBRES_CUENTAS.caja }] : []),
+        { codigo: t.cuenta, nombre: t.bankAccountId === null ? NOMBRES_CUENTAS.caja : t.nombre },
       ]);
       const creado = await crearAsientoConApuntes(companyId, {
         tx,

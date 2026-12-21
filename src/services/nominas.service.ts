@@ -1019,6 +1019,7 @@ export async function anularNominas(companyId: string, ejercicio: number, mes: n
               invoiceType: 'NOMINA',
               referencia: `REV ${original.numeroAsiento}`,
               exigirCuadre: true,
+              permitirInactivas: true,
             });
             asientoAnulacionId = String(contra.asiento.idasiento);
             contraasientos.push({ nominaId: n.id, asientoId: asientoAnulacionId, numero: String(contra.asiento.numero) });

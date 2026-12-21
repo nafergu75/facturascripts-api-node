@@ -43,16 +43,18 @@ const mockInvoiceSeries: Record<string, jest.Mock> = {
     return { count: filas.length };
   }),
 };
-jest.mock('../config/database', () => ({
-  prisma: {
-    journalEntry: { create: mockJECreate, count: jest.fn(() => Promise.resolve(0)) },
+// El motor graba el asiento en una transaccion y comprueba las cuentas en el plan.
+jest.mock('../config/database', () => {
+  const db: Record<string, unknown> = {
+    journalEntry: { create: mockJECreate, count: jest.fn(() => Promise.resolve(0)), findMany: jest.fn(async () => []) },
     journalEntryLine: { create: jest.fn((a: { data: Record<string, unknown> }) => Promise.resolve(a.data)) },
+    chartOfAccounts: { findMany: jest.fn(async (a: { where: { codigo: { in: string[] } } }) => a.where.codigo.in.map((codigo) => ({ codigo, activo: true }))) },
     customer: { findMany: mockCustomerFindMany },
     invoiceSeries: mockInvoiceSeries,
-  },
-  connectDatabase: jest.fn(),
-  disconnectDatabase: jest.fn(),
-}));
+  };
+  db.$transaction = (fn: (tx: unknown) => unknown) => fn(db);
+  return { prisma: db, connectDatabase: jest.fn(), disconnectDatabase: jest.fn() };
+});
 
 import { crearSerie, obtenerSeriePorDefecto, listarSeries, resolverCodSerieFactura } from '../services/series.service';
 import { calcularEstadoCobroConCobros, registrarCobro } from '../services/cobros.service';

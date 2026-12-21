@@ -64,9 +64,10 @@ describe('guarda de fechas con 2026 externo', () => {
   });
 
   it('red de seguridad: un asiento con apuntes de 2026 no se crea', async () => {
+    // Cuentas del plan de la empresa: el motor no admite otras (MC-08).
     const apuntes = [
-      { subcuenta: '5720000001', debe: 10, haber: 0, concepto: 'x' },
-      { subcuenta: '7000000000', debe: 0, haber: 10, concepto: 'x' },
+      { subcuenta: '572', debe: 10, haber: 0, concepto: 'x' },
+      { subcuenta: '700', debe: 0, haber: 10, concepto: 'x' },
     ];
     await expect(crearAsientoConApuntes(E, { fecha: '2026-05-05', concepto: 'Prueba', apuntes })).rejects.toMatchObject({ statusCode: 409 });
     await expect(prisma.$transaction((tx) => crearAsientoConApuntes(E, { fecha: '2026-05-05', concepto: 'Prueba', apuntes, tx }))).rejects.toMatchObject({ statusCode: 409 });
