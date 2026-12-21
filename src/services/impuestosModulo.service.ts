@@ -28,7 +28,6 @@ import {
   esEmpresaEspanolaFiscal,
   MENSAJE_SIN_MODELOS,
 } from './impuestosCalculo.service';
-import { calcularModelo200 } from './impuestoSociedadesCalculo.service';
 import { calcularModelo190 } from './nominas/fiscal';
 import {
   casillasAGuardadas,
@@ -45,7 +44,7 @@ import { calcularBorrador349, ficheroModelo349 } from './borradoresAeat/borrador
 import { calcularBorrador180, ficheroModelo180 } from './borradoresAeat/borrador180.service';
 import { calcularBorrador202, ficheroModelo202 } from './borradoresAeat/borrador202.service';
 import { conservarOpciones } from './borradoresAeat/comun';
-import { fichero200, fichero347, fichero390 } from './borradoresAeat.service';
+import { borrador200, fichero200, fichero347, fichero390 } from './borradoresAeat.service';
 import {
   Borrador303,
   casillasOficiales303De,
@@ -928,17 +927,22 @@ async function calcularCasillas(companyId: string, fila: FilaModelo): Promise<{ 
       };
     }
     case '200': {
-      const d = await calcularModelo200(companyId, fila.ejercicio);
+      // Mismo cálculo que el borrador oficial (/impuestos/borradores/200) y el
+      // fichero: tipo por la cifra de negocios del año anterior, BIN y pagos a
+      // cuenta (FIS-09). Antes salía de calcularModelo200, con un 25 % fijo.
+      const b = await borrador200(companyId, fila.ejercicio);
+      const l = b.liquidacion;
       return {
         casillas: {
-          resultado_contable: d.resultadoContableAntesImpuestos,
-          base_imponible: d.baseImponibleFinal,
-          tipo_gravamen: d.tipoGravamen,
-          cuota_integra: d.cuotaIntegra,
-          cuota_liquida: d.cuotaLiquida,
-          cuota_a_depositar: d.cuotaADepositarODevolver,
+          resultado_contable: l.resultadoAntesImpuestos,
+          base_imponible: l.baseImponible,
+          tipo_gravamen: l.tipo.tramos.map((t) => t.tipo).join('/'),
+          cuota_integra: l.cuotaIntegra,
+          cuota_liquida: l.cuotaLiquida,
+          cuota_a_depositar: l.resultado,
+          ...(b.errores.length || b.advertencias.length ? { advertencias: [...b.errores, ...b.advertencias].join(' · ') } : {}),
         },
-        datos: d,
+        datos: { liquidacion: l, cifraNegociosAnterior: b.cifraNegociosAnterior ?? null },
       };
     }
     case '130':
