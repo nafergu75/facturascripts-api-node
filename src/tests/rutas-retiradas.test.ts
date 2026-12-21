@@ -115,6 +115,16 @@ describe('rutas retiradas: 404 aunque entre un administrador', () => {
   });
 });
 
+describe('plan contable base: solo con sesion', () => {
+  it.each(['/plan-contable/base/grupos', '/plan-contable/base/subgrupos', '/plan-contable/base/cuentas', '/plan-contable/base/todo'])(
+    '%s: 401 sin token y 200 con sesion',
+    async (ruta) => {
+      expect(await estado('get', ruta, false)).toBe(401);
+      expect(await estado('get', ruta)).toBe(200);
+    },
+  );
+});
+
 describe('rutas que se quedan', () => {
   it('GET /tax/export/modelo-303 sigue existiendo (sin periodo: 400, no 404)', async () => {
     expect(await estado('get', '/companies/A/tax/export/modelo-303')).toBe(400);

@@ -63,10 +63,12 @@ const router = Router();
 
 // --- Publico ---
 router.use('/auth', authRoutes);
-router.use('/plan-contable/base', planContableBaseRoutes); // plan base PGC-PYME (lectura)
 
 // --- A partir de aqui, todo requiere JWT valido ---
 router.use(authMiddleware);
+
+// Plan base PGC-PYME (lectura): cualquier usuario con sesion, no acotado a empresa.
+router.use('/plan-contable/base', planContableBaseRoutes);
 
 // Gestion de empresas (no acotada a una empresa concreta). Los usuarios, en /admin/usuarios.
 router.use('/companies', companiesRoutes);

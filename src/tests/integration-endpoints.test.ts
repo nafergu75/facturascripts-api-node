@@ -76,21 +76,20 @@ describe('PUBLIC: Auth & Health', () => {
   });
 });
 
-describe('PUBLIC: Plan Contable Base (sin auth)', () => {
-  it('GET /plan-contable/base/cuentas → listar cuentas PGC', async () => {
+describe('Plan Contable Base (pide sesion)', () => {
+  it('GET /plan-contable/base/cuentas sin token → 401', async () => {
     const res = await request(app).get('/plan-contable/base/cuentas');
-    // Público, sin auth
-    expect([200, 400]).toContain(res.status);
+    expect(res.status).toBe(401);
   });
 
-  it('GET /plan-contable/base/grupos → listar grupos', async () => {
+  it('GET /plan-contable/base/grupos sin token → 401', async () => {
     const res = await request(app).get('/plan-contable/base/grupos');
-    expect([200, 400]).toContain(res.status);
+    expect(res.status).toBe(401);
   });
 
-  it('GET /plan-contable/base/subgrupos → listar subgrupos', async () => {
+  it('GET /plan-contable/base/subgrupos sin token → 401', async () => {
     const res = await request(app).get('/plan-contable/base/subgrupos');
-    expect([200, 400]).toContain(res.status);
+    expect(res.status).toBe(401);
   });
 });
 
