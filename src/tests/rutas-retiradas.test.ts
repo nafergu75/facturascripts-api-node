@@ -66,6 +66,12 @@ const RETIRADAS: Array<[Metodo, string]> = [
   ['post', '/companies/A/accounting/journal-entries/x/recalculate'],
   ['post', '/companies/A/income-invoices/x/send-email'],
   ['post', '/companies/A/income-invoices/x/make-recurring'],
+  // API antigua de usuarios: la sustituye /admin/usuarios.
+  ['get', '/users'],
+  ['get', '/users/u2'],
+  ['post', '/users'],
+  ['put', '/users/u2'],
+  ['delete', '/users/u2'],
 ];
 
 describe('rutas retiradas: 404 aunque entre un administrador', () => {

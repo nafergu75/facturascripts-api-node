@@ -626,7 +626,7 @@ const errorEmpresaPruebasSoloAdmin = () =>
  * Caduca a los DIAS_CONTRASENA_PROVISIONAL dias (contrasenaProvisionalHasta).
  * - Con `generarSiFalta` (solo /admin/usuarios): si no viene, la genera el
  *   servidor y la devuelve UNA vez en `contrasenaProvisional`.
- * - Sin la opcion (POST /users, que no la devolveria): es obligatoria.
+ * - Sin la opcion: es obligatoria.
  * - Si la escribe el administrador, no se devuelve.
  */
 export async function crearUsuario(
@@ -864,7 +864,7 @@ export async function actualizarUsuario(
   // La propia, ni generada ni escrita: se cambia en POST /auth/cambiar-contrasena,
   // que pide la actual. Si no, quien robe el token de un administrador global
   // podria ponerle una contrasena nueva sin saber la actual y quedarse la cuenta.
-  // Cubre PATCH /admin/usuarios y PUT /users (los dos pasan por aqui).
+  // Cubre PATCH /admin/usuarios y Configuracion > Usuarios (pasan por aqui).
   if ((restablecer || hayContrasena || exigirCambio) && userId === actorId) throw badRequest('Tu propia contraseña cámbiala en «Cambiar contraseña».');
   if (userId === actorId && activo === false) throw badRequest('No puedes desactivar tu propio usuario.');
   if (userId === actorId && esAdminGlobal === false) {

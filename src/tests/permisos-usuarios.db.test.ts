@@ -220,7 +220,7 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
       expect((await como(t).post('/admin/usuarios', { email: `intruso-${SUFIJO}@test.local` })).status).toBe(403);
       expect((await como(t).patch(`/admin/usuarios/${G.id}`, { activo: false })).status).toBe(403);
       expect((await como(t).get('/admin/permisos/catalogo')).status).toBe(403);
-      expect((await como(t).post('/users', { email: `intruso2-${SUFIJO}@test.local`, password: CONTRASENA })).status).toBe(403);
+      expect((await como(t).post('/users', { email: `intruso2-${SUFIJO}@test.local`, password: CONTRASENA })).status).toBe(404); // /users retirada
       expect(await prisma.user.count()).toBe(usuariosAntes);
       expect(await prisma.membership.count({ where: { userId: adminE.id, companyId: E2 } })).toBe(0);
       expect(String((await prisma.membership.findUniqueOrThrow({ where: { userId_companyId: { userId: U.id, companyId: E } } })).role)).toBe('contable');
@@ -333,11 +333,10 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
       expect(JSON.stringify(res.body)).not.toContain(escrita);
     });
 
-    it('21. POST /users sin contraseña: 400 y no crea nada', async () => {
+    it('21. la API antigua /users ya no existe: 404 y no crea nada', async () => {
       const email = `sin-${SUFIJO}@test.local`;
-      const res = await como(tokenG).post('/users', { email });
-      expect(res.status).toBe(400);
-      expect(res.body.message).toBe('Falta la contraseña.');
+      const res = await como(tokenG).post('/users', { email, password: nuevaContrasena() });
+      expect(res.status).toBe(404);
       expect(await prisma.user.count({ where: { email } })).toBe(0);
     });
 
@@ -455,14 +454,11 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
       expect((await prisma.user.findUniqueOrThrow({ where: { id: U.id } })).debeCambiarContrasena).toBe(true);
     });
 
-    it('27. la propia no se cambia desde el panel ni desde /users (sin la actual); pedir las dos cosas es un 400', async () => {
+    it('27. la propia no se cambia desde el panel (sin la actual); pedir las dos cosas es un 400', async () => {
       const hashAntes = (await prisma.user.findUniqueOrThrow({ where: { id: G.id } })).passwordHash;
       const escrita = await como(tokenG).patch(`/admin/usuarios/${G.id}`, { nuevaContrasena: nuevaContrasena() });
       expect(escrita.status).toBe(400);
       expect(escrita.body.message).toBe('Tu propia contraseña cámbiala en «Cambiar contraseña».');
-      const antigua = await como(tokenG).put(`/users/${G.id}`, { password: nuevaContrasena() });
-      expect(antigua.status).toBe(400);
-      expect(antigua.body.message).toBe('Tu propia contraseña cámbiala en «Cambiar contraseña».');
       const g = await prisma.user.findUniqueOrThrow({ where: { id: G.id } });
       expect(g.passwordHash).toBe(hashAntes);
       expect(g.debeCambiarContrasena).toBe(false);
@@ -559,17 +555,6 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
       expect((await authService.login({ email, password: propia })).user.debeCambiarContrasena).toBe(false);
       const tras = (await como(tokenG).get('/admin/usuarios')).body.data.find((x: { id: string }) => x.id === id);
       expect(tras).toMatchObject({ debeCambiarContrasena: false, contrasenaProvisionalHasta: null, contrasenaProvisionalCaducada: false });
-    });
-
-    it('28. la API antigua /users también deja la contraseña provisional', async () => {
-      const email = `users-${SUFIJO}@test.local`;
-      const alta = await como(tokenG).post('/users', { email, password: nuevaContrasena() });
-      expect(alta.status).toBe(201);
-      expect((await prisma.user.findUniqueOrThrow({ where: { email } })).debeCambiarContrasena).toBe(true);
-
-      await prisma.user.update({ where: { id: adminE.id }, data: { debeCambiarContrasena: false } });
-      expect((await como(tokenG).put(`/users/${adminE.id}`, { password: nuevaContrasena() })).status).toBe(200);
-      expect((await prisma.user.findUniqueOrThrow({ where: { id: adminE.id } })).debeCambiarContrasena).toBe(true);
     });
   });
 });

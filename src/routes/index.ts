@@ -4,7 +4,6 @@ import { companyScope } from '../middleware/companyScope.middleware';
 
 import authRoutes from './auth.routes';
 import companiesRoutes from './companies.routes';
-import usersRoutes from './users.routes';
 import clientesRoutes from './clientes.routes';
 import proveedoresRoutes from './proveedores.routes';
 import comprasRoutes from './compras.routes';
@@ -72,9 +71,8 @@ router.use('/plan-contable/base', planContableBaseRoutes); // plan base PGC-PYME
 // --- A partir de aqui, todo requiere JWT valido ---
 router.use(authMiddleware);
 
-// Gestion de empresas y usuarios (no acotada a una empresa concreta)
+// Gestion de empresas (no acotada a una empresa concreta). Los usuarios, en /admin/usuarios.
 router.use('/companies', companiesRoutes);
-router.use('/users', usersRoutes);
 
 // Administracion de plataforma (superadmin), no acotada a empresa
 router.use('/admin', adminRoutes);

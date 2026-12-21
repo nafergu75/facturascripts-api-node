@@ -121,7 +121,7 @@ describe('bloqueo de la contrasena provisional en authMiddleware', () => {
   it('por HTTP: las rutas de empresa dan 403 con el codigo y /auth/me responde', async () => {
     enBd({ debeCambiarContrasena: true, memberships: ACCESO });
     const t = token();
-    for (const ruta of ['/companies', '/companies/A', '/companies/A/clientes', '/admin/usuarios', '/users']) {
+    for (const ruta of ['/companies', '/companies/A', '/companies/A/clientes', '/admin/usuarios']) {
       const res = await request(app).get(ruta).set('Authorization', `Bearer ${t}`);
       expect(`${ruta} ${res.status} ${res.body?.details?.codigo}`).toBe(`${ruta} 403 ${CODIGO_CAMBIO_CONTRASENA}`);
     }
