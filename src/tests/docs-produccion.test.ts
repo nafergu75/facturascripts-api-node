@@ -6,6 +6,8 @@
  * Permissions-Policy que desactiva camara, microfono y geolocalizacion.
  */
 import type { Express } from 'express';
+import { existsSync } from 'fs';
+import { join } from 'path';
 import request from 'supertest';
 
 function appCon(isProd: boolean): Express {
@@ -23,6 +25,12 @@ function appCon(isProd: boolean): Express {
 }
 
 describe('documentacion de la API segun el entorno', () => {
+  it('no hay carpeta public/: Vercel la serviria como estaticos (swagger.html, openapi.json)', () => {
+    const raiz = join(__dirname, '..', '..');
+    expect(existsSync(join(raiz, 'public'))).toBe(false);
+    expect(existsSync(join(raiz, 'src', 'routes', 'docs.ts'))).toBe(false);
+  });
+
   it('en produccion /docs/ y /api/docs ya no sirven documentacion', async () => {
     const app = appCon(true);
     // Caen en las rutas protegidas: 401 sin sesion (o 404), nunca Swagger ni la especificacion.
