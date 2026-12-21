@@ -57,4 +57,24 @@ describe('generarLibroDiario', () => {
     const ld = await generarLibroDiario('c1', 2026);
     expect(ld.asientos.map((a) => a.numero)).toEqual([9, 10]);
   });
+
+  it('MC-09 mismo dia: el mismo turno que el diario de informes (apertura, resto, cobros, regularizacion, cierre)', async () => {
+    (obtenerAsientosEjercicio as jest.Mock).mockResolvedValue([
+      { numero: 'CIERRE-2026', fecha: '2026-12-31', concepto: 'Cierre', tipo: 'CIERRE', lineas: [] },
+      { numero: 'REGUL-2026', fecha: '2026-12-31', concepto: 'Regularizacion', tipo: 'REGULARIZACION', lineas: [] },
+      { numero: 'COBRO-00012', fecha: '2026-06-10', concepto: 'Cobro', tipo: 'NORMAL', origen: 'TESORERIA', lineas: [] },
+      { numero: 'FAC-ING-A-10', fecha: '2026-06-10', concepto: 'Venta', tipo: 'NORMAL', origen: 'FACTURA_EMITIDA', lineas: [] },
+      { numero: 'AJUSTE-0001', fecha: '2026-01-01', concepto: 'Ajuste', tipo: 'NORMAL', lineas: [] },
+      { numero: 'APERT-2026', fecha: '2026-01-01', concepto: 'Apertura', tipo: 'APERTURA', lineas: [] },
+    ]);
+    const ld = await generarLibroDiario('c1', 2026);
+    expect(ld.asientos.map((a) => a.numero)).toEqual([
+      'APERT-2026',
+      'AJUSTE-0001',
+      'FAC-ING-A-10',
+      'COBRO-00012',
+      'REGUL-2026',
+      'CIERRE-2026',
+    ]);
+  });
 });

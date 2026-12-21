@@ -11,6 +11,7 @@ import {
 import { calcularEstadosFinancieros } from './impuestoSociedadesCalculo.service';
 import { AsientoSimple, obtenerAsientosEjercicio, obtenerAsientosHastaFinDe, saldosDelEjercicio } from './contabilidadDatos.service';
 import { fuenteEjercicioAnterior } from './fuenteEjercicioAnterior';
+import { ordenarAsientos } from './informesContables.calculo';
 import { nombresDeCuentas } from './cuentasLinea.service';
 import { cuentaResultado } from './puestaEnMarcha/puestaEnMarcha.service';
 import { PGC_BASE } from '../domain/pgc-model';
@@ -129,21 +130,15 @@ export function proponerAplicacion(resultado: number, capital: number, reservaLe
 }
 
 /**
- * Orden de dos numeros de asiento del mismo dia: numerico si los dos lo son; si
- * no (AS-0010, FAC-ING-...), alfabetico con los numeros en orden natural. Agrupa
- * por prefijo: no es el orden de grabacion (AsientoSimple no lo lleva).
+ * Libro Diario: todos los asientos del ejercicio con el nombre de cada cuenta,
+ * en el mismo orden que el diario de informes (ordenarAsientos): fecha; en el
+ * dia, la apertura, los demas, los cobros y pagos, la regularizacion y el
+ * cierre; despues el numero de asiento en orden natural (MC-09).
  */
-function compararNumeroAsiento(a: string | number, b: string | number): number {
-  const na = Number(a);
-  const nb = Number(b);
-  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
-  return String(a).localeCompare(String(b), 'es', { numeric: true });
-}
-
-/** Libro Diario: todos los asientos del ejercicio ordenados por fecha y numero, con el nombre de cada cuenta. */
 export async function generarLibroDiario(companyId: string, ejercicio: number): Promise<LibroDiarioRM> {
-  const asientos = await obtenerAsientosEjercicio(companyId, ejercicio);
-  asientos.sort((a, b) => (a.fecha === b.fecha ? compararNumeroAsiento(a.numero, b.numero) : a.fecha.localeCompare(b.fecha)));
+  const asientos = ordenarAsientos(
+    (await obtenerAsientosEjercicio(companyId, ejercicio)).map((a) => ({ ...a, numero: String(a.numero), original: a })),
+  ).map((x) => x.original);
   const nombres = await nombresDeCuentas(prisma, companyId, asientos.flatMap((a) => a.lineas.map((l) => l.subcuenta)));
   const nombreDe = (sub: string): string => nombres.get(sub) ?? nombrePorPrefijo(sub) ?? `Subcuenta ${sub}`;
 
