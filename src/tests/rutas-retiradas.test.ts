@@ -27,6 +27,8 @@ import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
 import { authService, huellaContrasena } from '../services/auth.service';
+import incomeReaderRoutes from '../routes/income-reader.routes';
+import invoiceExtractorRoutes from '../routes/invoice-extractor.routes';
 
 const findUnique = prisma.user.findUnique as unknown as jest.Mock;
 const HASH = 'sal:hash-actual';
@@ -123,6 +125,31 @@ describe('plan contable base: solo con sesion', () => {
       expect(await estado('get', ruta)).toBe(200);
     },
   );
+});
+
+/** Metodo y ruta de cada endpoint de un Router de Express (los :parametros, como «x»). */
+function endpoints(router: unknown): Array<[Metodo, string]> {
+  const pila = (router as { stack: Array<{ route?: { path: string; methods: Record<string, boolean> } }> }).stack;
+  return pila.flatMap((capa) =>
+    capa.route
+      ? Object.keys(capa.route.methods).map((m) => [m as Metodo, capa.route!.path.replace(/:\w+/g, 'x')] as [Metodo, string])
+      : [],
+  );
+}
+
+describe('lectores de facturas (/invoice-extractor y /income-reader): se quedan y piden sesion', () => {
+  const rutas = [
+    ...endpoints(invoiceExtractorRoutes).map(([m, r]) => [m, `/companies/A/invoice-extractor${r}`] as [Metodo, string]),
+    ...endpoints(incomeReaderRoutes).map(([m, r]) => [m, `/companies/A/income-reader${r}`] as [Metodo, string]),
+  ];
+
+  it('estan todas las rutas que conocemos', () => {
+    expect(rutas.length).toBeGreaterThanOrEqual(15);
+  });
+
+  it.each(rutas)('%s %s: 401 sin token', async (metodo, ruta) => {
+    expect(await estado(metodo, ruta, false)).toBe(401);
+  });
 });
 
 describe('rutas que se quedan', () => {
