@@ -54,21 +54,58 @@ export const GASTO_VIGENTE: { estado: { notIn: string[] } } = { estado: { notIn:
  * Cuenta de inmovilizado: todo el grupo 2 del PGC (20 a 29). Una compra de
  * inmovilizado no es un gasto del año (se amortiza): el panel la deja fuera
  * de los gastos (decision del usuario, 13-10-2026). Su IVA si es soportado.
- * Las casillas de bienes de inversion del 303 van con su propio criterio
- * (esCuentaBienInversionIva), que no es el mismo.
+ * Las casillas de bienes de inversion del 303 y del 390 van con su propio
+ * criterio (esLineaBienInversionIva), que no es el mismo.
  */
 export const PREFIJO_INMOVILIZADO = '2';
 export const esCuentaInmovilizado = (cuenta: string | null | undefined): boolean => String(cuenta ?? '').trim().startsWith(PREFIJO_INMOVILIZADO);
 
+/** Cuentas de inmovilizado que admite una linea de compra (las mismas que la ficha de Inmovilizado): 20, 21, 22 y 23. */
+export const RE_CUENTA_INMOVILIZADO_LINEA = /^2[0-3]\d{1,8}$/;
+
 /**
- * Linea de gasto que va a las casillas de bienes de inversion del 303: hoy,
- * cualquier cuenta del grupo 2 (el criterio de siempre). Va aparte del panel
- * (esCuentaInmovilizado) porque fiscalmente no es lo mismo: el art. 108 LIVA
- * deja fuera el inmovilizado intangible (20), el financiero (24 a 26) y los
- * bienes de menos de 3.005,06 €. Hoy no se nota (Compras solo admite cuentas
- * del grupo 6), pero hay que afinarlo antes de abrir Compras a las 2xx.
+ * Umbral del art. 108.Dos.5.º LIVA, en centimos: no son bienes de inversion los
+ * de valor de adquisicion INFERIOR a 3.005,06 € (FIS-07, C1: 3.005,06 € justos
+ * si lo son). Decision pendiente DP1: se mide por unidad.
  */
-export const esCuentaBienInversionIva = (cuenta: string | null | undefined): boolean => String(cuenta ?? '').startsWith('2');
+export const UMBRAL_BIEN_INVERSION_CENTIMOS = 300506;
+
+/** Cuenta de un bien corporal a efectos del art. 108 LIVA: 21, 22 o 23 (no el intangible 20 ni el financiero 24 a 26). */
+export const esCuentaBienCorporal = (cuenta: string | null | undefined): boolean => /^2[1-3]\d/.test(String(cuenta ?? '').trim());
+
+/**
+ * Linea que va a las casillas de bienes de inversion del 303 y del 390 (art.
+ * 108 LIVA): bien corporal (21 inmovilizado material, 22 inversiones
+ * inmobiliarias, 23 en curso; no el intangible 20 ni el financiero 24-26) y
+ * valor por unidad, sin IVA, de 3.005,06 € o mas. Va aparte del panel
+ * (esCuentaInmovilizado), que deja fuera de los gastos todo el grupo 2. En
+ * valor absoluto: un abono de un bien de inversion tambien lleva la marca.
+ */
+export function esLineaBienInversionIva(l: { accountCode?: string | null; baseLine: number | string | { toString(): string }; cantidad?: number | string | { toString(): string } | null }): boolean {
+  if (!esCuentaBienCorporal(l.accountCode)) return false;
+  const cantidad = Number(l.cantidad) > 0 ? Number(l.cantidad) : 1;
+  return Math.abs(aCentimos(Number(l.baseLine) || 0)) / cantidad >= UMBRAL_BIEN_INVERSION_CENTIMOS;
+}
+
+/**
+ * Marca de bien de inversion de una linea de un abono o rectificativa de
+ * proveedor (FIS-07, C2): la hereda de la original, porque su base suele ser
+ * pequeña o cero (una ERROR_IVA que reduce netea en las casillas de su periodo y
+ * tiene que restar en las mismas que la original). Es de inversion si alguna
+ * linea de inversion de una original de la app va a la misma cuenta. Si
+ * rectifica algo que no esta en la app (o un periodo), solo el criterio de la
+ * cuenta (21 a 23), sin umbral: decision pendiente.
+ */
+export function esLineaRectificativaBienInversionIva(
+  l: { accountCode?: string | null },
+  originales: Array<{ lineas: Array<Parameters<typeof esLineaBienInversionIva>[0]> }>,
+  conOriginalFuera: boolean,
+): boolean {
+  const c = String(l.accountCode ?? '').trim();
+  if (!esCuentaBienCorporal(c)) return false;
+  if (originales.some((o) => o.lineas.some((x) => String(x.accountCode ?? '').trim() === c && esLineaBienInversionIva(x)))) return true;
+  return conOriginalFuera;
+}
 
 /** Fecha del asiento, del libro de IVA y de los modelos: la de registro si la hay. */
 export const fechaContableGasto = (f: { fechaEmision: string; fechaRegistro?: string | null }): string => f.fechaRegistro || f.fechaEmision;
@@ -82,6 +119,8 @@ export const tipoRetencionLibro = (tipoGasto: string): 'ARRENDAMIENTO' | 'PROFES
 /** Tipo de gasto que corresponde a la cuenta sugerida por el lector. */
 export function tipoGastoDeCuenta(cuenta: string | null | undefined): TipoGasto {
   const c = String(cuenta ?? '');
+  // Inmovilizado (FIS-07): solo va en facturas de tipo «Compras».
+  if (/^2[0-3]/.test(c)) return 'COMPRA';
   if (c.startsWith('621')) return 'ALQUILER';
   if (c.startsWith('623')) return 'SERVICIO_PROFESIONAL';
   if (c.startsWith('600')) return 'COMPRA';

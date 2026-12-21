@@ -42,6 +42,13 @@ const numero = (nombre: string) =>
 /** Con inversion del sujeto pasivo las lineas van al 0 % (tambien la usa el servicio con la marca heredada o conservada). */
 export const TEXTO_ISP_LINEAS_AL_0 = 'Con inversión del sujeto pasivo el proveedor no cobra IVA: pon las líneas al 0 %. El IVA lo calcula la app al tipo indicado.';
 
+/** Cuenta de una linea de gasto: del grupo 6 o de inmovilizado 20 a 23 (3 a 10 digitos). */
+const RE_CUENTA_GASTO_O_INMOVILIZADO = /^(6\d{2,9}|2[0-3]\d{1,8})$/;
+const MENSAJE_CUENTA_GASTO = 'La cuenta tiene que ser de gastos (grupo 6) o de inmovilizado (20, 21, 22 o 23).';
+/** FIS-07: el inmovilizado solo en las compras (el 390 separa bienes y servicios intracomunitarios por el tipo de gasto). */
+export const MENSAJE_INMOVILIZADO_SOLO_COMPRAS =
+  'Las cuentas de inmovilizado (20 a 23) solo van en facturas de tipo «Compras»: cambia el tipo de gasto o la cuenta.';
+
 const LineaSchema = z.object({
   descripcion: z
     .string({ required_error: 'Falta la descripción de la línea.', invalid_type_error: 'Falta la descripción de la línea.' })
@@ -54,8 +61,8 @@ const LineaSchema = z.object({
   descuentoPorcentaje: numero('el descuento').min(0, 'El descuento va de 0 a 100 %.').max(100, 'El descuento va de 0 a 100 %.').default(0),
   tipoIva: numero('el IVA').refine((v) => (TIPOS_IVA_GASTO as readonly number[]).includes(v), 'El IVA tiene que ser 0, 4, 5, 10 o 21 %.'),
   tipoRetencion: numero('la retención').int('La retención tiene que ser un porcentaje entero.').min(0, 'La retención no puede ser negativa.').max(50, 'La retención no puede pasar del 50 %.').default(0),
-  /** Cuenta de gasto de la linea (avanzado). */
-  cuenta: z.string().regex(/^6\d{2,9}$/, 'La cuenta de gasto tiene que ser del grupo 6.').optional(),
+  /** Cuenta de gasto de la linea (avanzado): grupo 6 o, en las compras, inmovilizado 20 a 23 (FIS-07). */
+  cuenta: z.string().regex(RE_CUENTA_GASTO_O_INMOVILIZADO, MENSAJE_CUENTA_GASTO).optional(),
   /**
    * % del IVA de la linea que se deduce (FIS-04: 100 por defecto; 50 turismos, 0 no
    * deducible). Sin default a proposito: sin el, una rectificativa hereda el de la
@@ -161,7 +168,7 @@ export const FacturaGastoSchema = z.object({
   tipoGasto: z.enum(TIPOS_GASTO, {
     errorMap: () => ({ message: 'Elige el tipo de gasto: compras, profesionales, alquileres o suministros.' }),
   }),
-  cuentaGasto: z.string().regex(/^6\d{2,9}$/, 'La cuenta de gasto tiene que ser del grupo 6.').optional(),
+  cuentaGasto: z.string().regex(RE_CUENTA_GASTO_O_INMOVILIZADO, MENSAJE_CUENTA_GASTO).optional(),
   lineas: z
     .array(LineaSchema, { required_error: 'La factura necesita al menos una línea.', invalid_type_error: 'La factura necesita al menos una línea.' })
     .min(1, 'La factura necesita al menos una línea.')
@@ -294,6 +301,9 @@ export function validarFacturaGasto(
       );
     }
   });
+  // FIS-07: una linea de inmovilizado (la suya o la de la factura) solo en una compra.
+  const i2 = d.lineas.findIndex((l) => /^2/.test(l.cuenta ?? d.cuentaGasto ?? ''));
+  if (i2 >= 0 && d.tipoGasto !== 'COMPRA') throw error(MENSAJE_INMOVILIZADO_SOLO_COMPRAS, d.lineas[i2].cuenta ? `lineas.${i2}.cuenta` : 'cuentaGasto');
   // Una empresa no establecida en Espana no lleva IVA español ni retenciones
   // (no presenta el 303, el 111 ni el 115), igual que en ventas.
   if (opciones.empresaEspanola === false) {

@@ -36,6 +36,7 @@ import {
   type PlanRectificativa,
 } from './rectificativasGasto.service';
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
+import { asegurarCuentasDelPgc } from './puestaEnMarcha/planCuentas';
 import { aplicadoPorFactura, tieneCobrosActivos } from './cobrosPagos.service';
 import { anularCompensacionesAuto, comprobarCompensaciones, compensacionesDe, crearCompensacionesAuto, type CompensacionResp } from './compensacionesGasto.service';
 import { comprobarFechaAbierta, ENLACE_ARRANQUE, exigirFechaContabilizable, periodoNoAbierto } from './periodos.service';
@@ -687,7 +688,8 @@ export const textoPeriodoPresentado = (motivo: string) =>
 
 /**
  * La cuenta de gasto de cada linea (la suya o la de la factura) tiene que ser
- * del grupo 6 y estar activa en el plan de la empresa (o en el plan base). El
+ * del grupo 6 o de inmovilizado (20 a 23) y estar activa en el plan de la
+ * empresa (o en el plan base, o ser una cuenta oficial 20x-23x). El
  * error apunta a la linea si la cuenta es suya y, si no, a la de la factura.
  */
 async function comprobarCuentas(companyId: string, v: FacturaGastoBody, cuentas: Array<string | null>): Promise<void> {
@@ -1098,6 +1100,7 @@ export async function datosContablesGastoConSubcuenta(
    */
   previo: { nombresCuentas?: Map<string, string>; subcuenta?: SubcuentaPreparada | null } = {},
 ): Promise<Parameters<typeof contabilizarFacturaGasto>[2]> {
+  await asegurarCuentasInmovilizado(tx, companyId, f);
   // Cuentas de gasto con el nombre del plan (las subcuentas propias llevan el suyo).
   const nombresCuentas = previo.nombresCuentas ?? (await nombresCuentasGasto(tx, companyId, f));
   // Compra intracomunitaria con el IVA en un periodo de la gestoria (ivaIntracomunitarioFuera): el libro de IVA, con esa fecha.
@@ -1114,6 +1117,31 @@ export async function datosContablesGastoConSubcuenta(
   const sub = previo.subcuenta ? await aplicarSubcuentaPreparada(tx, companyId, previo.subcuenta) : await subcuentaProveedorParaApunte(tx, companyId, s.id, f.tipoGasto);
   return datosContablesGasto(f, s, { ...extra, cuentaAcreedor: sub.codigo, nombreCuentaAcreedor: sub.nombre });
 }
+
+/**
+ * FIS-07: las cuentas de inmovilizado (20 a 23) de las lineas tienen que estar
+ * en el plan antes del asiento (al aprobar un borrador del lector se exige). La
+ * cuenta oficial de 3 digitos que falta (217) se crea con su subgrupo; una
+ * subcuenta (21700001) no se crea aqui: la crea la linea (cuenta por linea) y,
+ * si no esta en el plan, es un error (el boton Contabilizar no pasa por la
+ * validacion del alta).
+ */
+async function asegurarCuentasInmovilizado(tx: TransaccionBD, companyId: string, f: Pick<FacturaConLineas, 'lineas'>): Promise<void> {
+  const inmov = [...new Set(f.lineas.map((l) => (l.accountCode ?? '').trim()).filter((c) => /^2[0-3]/.test(c)))];
+  if (!inmov.length) return;
+  const oficiales = [...new Set(inmov.map((c) => c.slice(0, 3)))];
+  const { imposibles } = await asegurarCuentasDelPgc(tx, companyId, oficiales.map((codigo) => ({ codigo })));
+  if (imposibles.length) throw badRequest(`La cuenta ${imposibles[0]} no encaja en el Plan General Contable.`, { campo: 'lineas' });
+  const hay = new Set((await tx.chartOfAccounts.findMany({ where: { companyId, codigo: { in: inmov } }, select: { codigo: true } })).map((c) => c.codigo));
+  const falta = inmov.find((c) => !hay.has(c));
+  if (falta) throw badRequest(`La cuenta ${falta} no existe en tu plan contable.`, { campo: 'lineas' });
+}
+
+/** Aviso al guardar una compra con inmovilizado (FIS-07): la factura no crea la ficha del bien. */
+export const AVISO_COMPRA_INMOVILIZADO =
+  'Esta compra lleva inmovilizado: da de alta el bien en Contabilidad › Inmovilizado para amortizarlo (la factura no crea la ficha).';
+const avisoInmovilizado = (esAbono: boolean, lineas: Array<{ accountCode: string | null }>): string[] =>
+  !esAbono && lineas.some((l) => /^2[0-3]/.test(l.accountCode ?? '')) ? [AVISO_COMPRA_INMOVILIZADO] : [];
 
 /** Nombres en el plan de las cuentas de gasto de la factura (la de cada linea o la de su tipo). Solo lee. */
 export function nombresCuentasGasto(db: ClienteBD | TransaccionBD, companyId: string, f: Pick<FacturaConLineas, 'tipoGasto' | 'lineas'>): Promise<Map<string, string>> {
@@ -1401,7 +1429,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   const factura = await obtenerDetalle(companyId, grabada.id).catch((e: unknown) => {
     throw errorFalloBD(e, QUE_HACER_GASTO_YA_REGISTRADO, `leer la factura de gasto ${grabada.id} recién registrada`, { facturaYaRegistradaId: grabada.id }) ?? e;
   });
-  const avisos = [...(rect?.avisos ?? v.avisos ?? []), ...(confirmado303 ? [avisoRectificar303(confirmado303)] : [])];
+  const avisos = [...(rect?.avisos ?? v.avisos ?? []), ...(confirmado303 ? [avisoRectificar303(confirmado303)] : []), ...avisoInmovilizado(!!rect, lineas)];
   return { factura: avisos.length ? { ...factura, avisos } : factura, asientoId: resultado.asientoId, proveedorCreado };
 }
 
@@ -1768,7 +1796,7 @@ export async function editarGasto(
   const nuevaMarca = confirmado303 && marca303 !== actual.rectificar303ConfirmadoEn ? confirmado303 : null;
   if (nuevaMarca) await marcarRectificar303(companyId, id, nuevaMarca, ivaTotal, ctx.userId);
   const detalle = await obtenerDetalle(companyId, id);
-  const avisos = [...(rect?.avisos ?? v.avisos ?? []), ...(nuevaMarca ? [avisoRectificar303(nuevaMarca)] : [])];
+  const avisos = [...(rect?.avisos ?? v.avisos ?? []), ...(nuevaMarca ? [avisoRectificar303(nuevaMarca)] : []), ...avisoInmovilizado(!!rect, lineas)];
   return avisos.length ? { ...detalle, avisos } : detalle;
 }
 

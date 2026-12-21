@@ -20,7 +20,16 @@ import {
   OperacionTercero,
   PeriodoFiscal,
 } from '../domain/impuestos.model';
-import { aparicionesConIva, aparicionesRetencionEntre, desgloseRetencionGasto, esCuentaBienInversionIva, fechaContableGasto, whereGastosFiscales, whereGastosIva } from '../domain/factura-gasto.model';
+import {
+  aparicionesConIva,
+  aparicionesRetencionEntre,
+  desgloseRetencionGasto,
+  esLineaBienInversionIva,
+  esLineaRectificativaBienInversionIva,
+  fechaContableGasto,
+  whereGastosFiscales,
+  whereGastosIva,
+} from '../domain/factura-gasto.model';
 import { avisoExcesoRetencion, retencionesPorPerceptor, topeCero } from '../domain/rectificativa-gasto.model';
 import { parteDeducibleCentimos, porcentajeDeducibleDe } from '../domain/iva-deducible.model';
 import { diferenciaSustitucion } from '../domain/rectificativa-venta.model';
@@ -887,7 +896,12 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
     // lector ni anuladas; una anulada con contraasiento resta en su periodo).
     prisma.expenseInvoice.findMany({
       where: whereGastosIva(companyId, desde, hasta),
-      include: { supplier: true, lineas: true },
+      include: {
+        supplier: true,
+        lineas: true,
+        // FIS-07: las lineas de la original, para que un abono herede la marca de bien de inversion.
+        rectifica: { select: { originalId: true, original: { select: { lineas: { select: { accountCode: true, baseLine: true, cantidad: true } } } } } },
+      },
     }),
   ]);
 
@@ -964,6 +978,12 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
       const tipoIsp = !dua && operacion !== 'intracomunitaria' && f.tipoIvaIsp ? f.tipoIvaIsp : null;
       // FIS-06: tipo de la adquisicion intracomunitaria indicado en la factura (lineas al 0 %, sin cuota).
       const tipoIntra = operacion === 'intracomunitaria' && f.tipoIvaIntra ? f.tipoIvaIntra : null;
+      // FIS-07: bien de inversion (art. 108 LIVA). Un abono o rectificativa hereda la marca de su original.
+      const enlaces = (f as { rectifica?: Array<{ originalId: string | null; original: { lineas: Array<{ accountCode: string | null; baseLine: unknown; cantidad: number }> } | null }> }).rectifica ?? [];
+      const originalesApp = enlaces.flatMap((r) => (r.original ? [{ lineas: r.original.lineas.map((x) => ({ ...x, baseLine: Number(x.baseLine) })) }] : []));
+      const conOriginalFuera = enlaces.length === 0 || enlaces.some((r) => !r.originalId);
+      const esInversion = (l: { accountCode: string | null; baseLine: unknown; cantidad: number }) =>
+        f.esRectificativa ? esLineaRectificativaBienInversionIva(l, originalesApp, conOriginalFuera) : esLineaBienInversionIva({ ...l, baseLine: Number(l.baseLine) });
       out.push({
         idFactura: f.numeroFacturaProveedor ?? f.numeroCompleto,
         tipo: 'compra',
@@ -991,9 +1011,10 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
                 ? cuotaAutoliquidadaCentimos({ tipoIva: tipoIsp, base: signo * round2(l.baseLine), cuota: 0 }) / 100
                 : signo * round2(l.ivaImporte),
               ...(Number(l.tipoRetencion) > 0 ? { conRetencion: true } : {}),
-              // Bien de inversion (casillas de bienes de inversion del 303): su propio criterio, no el del panel.
-              // Un DUA va siempre a bienes corrientes ([32]/[33]): el 390 de la app no tiene importaciones de inversion.
-              ...(!dua && esCuentaBienInversionIva(l.accountCode) ? { inversion: true } : {}),
+              // Bien de inversion (casillas de bienes de inversion del 303 y del 390): su propio criterio
+              // (cuenta 21-23 y 3.005,06 € por unidad), no el del panel. Un DUA va siempre a bienes
+              // corrientes ([32]/[33]): el DUA de la app no lleva la marca (VFIS-N1).
+              ...(!dua && esInversion(l) ? { inversion: true } : {}),
               // FIS-06: tipo al que se autoliquida la adquisicion intracomunitaria (sin el, el 21 %).
               ...(tipoIntra ? { tipoAutoliquidacion: tipoIntra } : {}),
               // FIS-04: % del IVA que se deduce (sin el, 100).

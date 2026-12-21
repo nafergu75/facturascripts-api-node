@@ -4,7 +4,7 @@
  * Por defecto cada linea va a la cuenta generica (gastos: la del tipo de gasto,
  * 600/621/623/628; ventas: la 700, o la 705 si el producto es un servicio).
  * Desde la linea se puede elegir otra cuenta ya creada del plan de la empresa
- * (grupo 6 en gastos, 70x en ventas, 705 en servicios) o crear una subcuenta
+ * (grupo 6 e inmovilizado 20 a 23 en gastos, 70x en ventas, 705 en servicios) o crear una subcuenta
  * nueva bajo una cuenta madre: la app propone el siguiente codigo libre con la
  * longitud de las subcuentas de la empresa (si la ultima es 6280002, 6280003)
  * y el usuario pone el nombre. Queda en el plan para las facturas siguientes.
@@ -15,9 +15,11 @@
 import { randomUUID } from 'crypto';
 import { prisma, type TransaccionBD } from '../config/database';
 import { PGC_BASE } from '../domain/pgc-model';
+import { PGC_OFICIAL } from '../domain/pgc-oficial';
 import { badRequest, conflict } from '../utils/http-errors';
 import { conReintento } from '../utils/reintento';
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
+import { asegurarCuentasDelPgc } from './puestaEnMarcha/planCuentas';
 import { longitudSubcuentasEmpresa } from './terceros/subcuentas';
 
 type Db = TransaccionBD | typeof prisma;
@@ -25,12 +27,19 @@ type Db = TransaccionBD | typeof prisma;
 export type TipoCuentaLinea = 'gasto' | 'venta' | 'servicio';
 export const TIPOS_CUENTA_LINEA: TipoCuentaLinea[] = ['gasto', 'venta', 'servicio'];
 
-/** Prefijo de las cuentas de cada tipo y cuenta generica por defecto. */
-const REGLA: Record<TipoCuentaLinea, { prefijo: string; porDefecto: string; texto: string }> = {
-  gasto: { prefijo: '6', porDefecto: '600', texto: 'de gastos (grupo 6)' },
-  venta: { prefijo: '70', porDefecto: '700', texto: 'de ventas (70)' },
-  servicio: { prefijo: '705', porDefecto: '705', texto: 'de prestaciones de servicios (705)' },
+/**
+ * Prefijos de las cuentas de cada tipo y cuenta generica por defecto. Gastos:
+ * el grupo 6 y, para las compras de inmovilizado (FIS-07), el 20, 21, 22 y 23
+ * (las mismas que admite la ficha de Inmovilizado; no las 24-29).
+ */
+const REGLA: Record<TipoCuentaLinea, { prefijos: string[]; porDefecto: string; texto: string }> = {
+  gasto: { prefijos: ['6', '20', '21', '22', '23'], porDefecto: '600', texto: 'de gastos (grupo 6) o de inmovilizado (20 a 23)' },
+  venta: { prefijos: ['70'], porDefecto: '700', texto: 'de ventas (70)' },
+  servicio: { prefijos: ['705'], porDefecto: '705', texto: 'de prestaciones de servicios (705)' },
 };
+
+/** Cuenta oficial de inmovilizado de 3 digitos (20x a 23x) que admite una linea de gasto aunque no este en el plan. */
+const esCuentaOficialInmovilizado = (codigo: string): boolean => /^2[0-3]\d$/.test(codigo) && PGC_OFICIAL.has(codigo);
 
 /** Permisos que dejan usar las cuentas de cada tipo (con uno basta; el administrador siempre puede). */
 export const PERMISOS_CUENTA_LINEA: Record<TipoCuentaLinea, { leer: string[]; crear: string[] }> = {
@@ -46,7 +55,7 @@ export function tipoCuentaLinea(v: unknown): TipoCuentaLinea {
 
 /** Codigo de cuenta con forma valida para una linea de ese tipo (3 a 10 digitos con su prefijo). */
 export function esCuentaDeTipo(codigo: string, tipo: TipoCuentaLinea | 'gasto' | 'venta'): boolean {
-  return /^\d{3,10}$/.test(codigo) && codigo.startsWith(REGLA[tipo].prefijo);
+  return /^\d{3,10}$/.test(codigo) && REGLA[tipo].prefijos.some((p) => codigo.startsWith(p));
 }
 
 const NOMBRE_BASE = new Map(PGC_BASE.map((n) => [n.code, n.name]));
@@ -118,27 +127,37 @@ export async function listarCuentasLinea(
   // `cuentas` como una mas (nunca se proponen solas).
   opciones: { verUsoContable?: boolean; rectificativa?: boolean } = {},
 ): Promise<ListadoCuentasLinea> {
-  const { prefijo, porDefecto } = REGLA[tipo];
+  const { prefijos, porDefecto } = REGLA[tipo];
   const madre = filtro.madre?.replace(/\D/g, '') || undefined;
   const filasPlan = await prisma.chartOfAccounts.findMany({
-    where: { companyId, codigo: { startsWith: madre ?? prefijo } },
+    where: { companyId, ...(madre ? { codigo: { startsWith: madre } } : { OR: prefijos.map((p) => ({ codigo: { startsWith: p } })) }) },
     select: { codigo: true, nombre: true, parentCodigo: true, esPersonalizadaEmpresa: true, activo: true },
   });
+  const delTipo = (codigo: string) => (madre ? codigo.startsWith(madre) : prefijos.some((p) => codigo.startsWith(p)));
   // Sin escribir nada (es un GET): las cuentas del plan base que la empresa aun
   // no tiene en el suyo se listan desde el plan base; se copian a su plan al
   // crear una subcuenta o al contabilizar. Una desactivada en su plan no sale.
   const enPlan = new Set(filasPlan.map((c) => c.codigo));
-  const delBase = PGC_BASE.filter((n) => n.code.startsWith(madre ?? prefijo) && !enPlan.has(n.code)).map((n) => ({
+  const delBase = PGC_BASE.filter((n) => delTipo(n.code) && !enPlan.has(n.code)).map((n) => ({
     codigo: n.code,
     nombre: n.name,
     parentCodigo: n.parentCode ?? null,
     esPersonalizadaEmpresa: false,
     activo: true,
   }));
-  const filas = [...filasPlan, ...delBase].filter((c) => c.activo).sort((a, b) => (a.codigo < b.codigo ? -1 : a.codigo > b.codigo ? 1 : 0));
+  // FIS-07: las cuentas oficiales de inmovilizado de 3 digitos (213 Maquinaria, 217 Equipos para procesos
+  // de informacion...) que no estan ni en el plan ni en el plan base. Se crean al usarlas.
+  const enBase = new Set(PGC_BASE.map((n) => n.code));
+  const delOficial =
+    tipo === 'gasto'
+      ? [...PGC_OFICIAL.entries()]
+          .filter(([codigo]) => esCuentaOficialInmovilizado(codigo) && delTipo(codigo) && !enPlan.has(codigo) && !enBase.has(codigo))
+          .map(([codigo, c]) => ({ codigo, nombre: c.nombre, parentCodigo: codigo.slice(0, 2), esPersonalizadaEmpresa: false, activo: true }))
+      : [];
+  const filas = [...filasPlan, ...delBase, ...delOficial].filter((c) => c.activo).sort((a, b) => (a.codigo < b.codigo ? -1 : a.codigo > b.codigo ? 1 : 0));
   const q = filtro.q?.trim() ? sinTildes(filtro.q.trim()) : null;
   const todas = filas
-    .filter((c) => c.codigo.length >= 3 && c.codigo.startsWith(prefijo))
+    .filter((c) => c.codigo.length >= 3 && prefijos.some((p) => c.codigo.startsWith(p)))
     .filter((c) => !q || sinTildes(`${c.codigo} ${c.nombre}`).includes(q))
     .map((c) => ({ codigo: c.codigo, nombre: c.nombre, madre: c.parentCodigo ?? null, propia: c.esPersonalizadaEmpresa }));
   const deRectificativa = (c: { codigo: string }) => !!opciones.rectificativa && tipo === 'venta' && ['706', '708', '709'].some((p) => c.codigo.startsWith(p));
@@ -237,7 +256,8 @@ export async function proponerSubcuenta(companyId: string, tipo: TipoCuentaLinea
   const longitud = await longitudSubcuentasEmpresa(companyId);
   const codigo = codigoMadre(tipo, madreRaw, longitud);
   const fila = await prisma.chartOfAccounts.findFirst({ where: { companyId, codigo }, select: { codigo: true, nombre: true, activo: true } });
-  const nombreMadre = fila ? fila.nombre : NOMBRE_BASE.get(codigo);
+  // FIS-07: una cuenta oficial de inmovilizado (217) que aun no esta en el plan se crea al crear la subcuenta.
+  const nombreMadre = fila ? fila.nombre : (NOMBRE_BASE.get(codigo) ?? (tipo === 'gasto' && esCuentaOficialInmovilizado(codigo) ? PGC_OFICIAL.get(codigo)?.nombre : undefined));
   if (nombreMadre === undefined) throw badRequest(`La cuenta ${codigo} no está en tu plan contable.`, { campo: 'madre' });
   if (fila && !fila.activo) throw badRequest(`La cuenta ${codigo} está desactivada en tu plan contable.`, { campo: 'madre' });
   const plan = await prisma.chartOfAccounts.findMany({ where: { companyId, codigo: { startsWith: codigo } }, select: { codigo: true, parentCodigo: true } });
@@ -271,6 +291,9 @@ export async function crearSubcuentaLinea(
 
   const crear = () =>
     prisma.$transaction(async (tx) => {
+      // FIS-07: la cuenta oficial de inmovilizado (p. ej. 217) que falta en el plan se crea con su subgrupo.
+      const madreDigitos = typeof datos.madre === 'string' || typeof datos.madre === 'number' ? String(datos.madre).replace(/\D/g, '') : '';
+      if (tipo === 'gasto' && esCuentaOficialInmovilizado(madreDigitos)) await asegurarCuentasDelPgc(tx, companyId, [{ codigo: madreDigitos }]);
       const madre = await madreValida(tx, companyId, tipo, datos.madre, longitud);
       let codigo: string;
       if (pedido) {
@@ -346,7 +369,13 @@ export async function problemaCuentasLinea(
   for (let i = 0; i < lista.length; i++) {
     const c = lista[i];
     if (c && !esCuentaDeTipo(c, tipo)) {
-      return { indice: i, mensaje: tipo === 'gasto' ? `La cuenta ${c} no es de gastos: tiene que ser del grupo 6.` : `La cuenta ${c} no es de ventas: tiene que empezar por 70.` };
+      return {
+        indice: i,
+        mensaje:
+          tipo === 'gasto'
+            ? `La cuenta ${c} no es de gastos ni de inmovilizado: tiene que ser del grupo 6 o empezar por 20, 21, 22 o 23.`
+            : `La cuenta ${c} no es de ventas: tiene que empezar por 70.`,
+      };
     }
   }
   const distintas = [...new Set(lista.filter(Boolean))];
@@ -358,17 +387,23 @@ export async function problemaCuentasLinea(
     if (!c) continue;
     const activo = estado.get(c);
     if (activo === false && !inactivasPermitidas.has(c)) return { indice: i, mensaje: `La cuenta ${c} está desactivada en tu plan contable.` };
-    if (activo === undefined && !NOMBRE_BASE.has(c)) return { indice: i, mensaje: `La cuenta ${c} no existe en tu plan contable.` };
+    // FIS-07: la cuenta oficial de inmovilizado de 3 digitos vale aunque no este en el plan (se crea al contabilizar).
+    if (activo === undefined && !NOMBRE_BASE.has(c) && !(tipo === 'gasto' && esCuentaOficialInmovilizado(c))) {
+      return { indice: i, mensaje: `La cuenta ${c} no existe en tu plan contable.` };
+    }
   }
   return null;
 }
 
-/** Nombre de cada cuenta: el del plan de la empresa; si no esta, el del plan base. */
+/**
+ * Nombre de cada cuenta: el del plan de la empresa; si no esta, el del plan
+ * base; y una cuenta oficial de inmovilizado (217), el del PGC (FIS-07).
+ */
 export async function nombresDeCuentas(db: Db, companyId: string, codigos: string[]): Promise<Map<string, string>> {
   const lista = [...new Set(codigos.filter(Boolean))];
   const out = new Map<string, string>();
   for (const c of lista) {
-    const base = NOMBRE_BASE.get(c);
+    const base = NOMBRE_BASE.get(c) ?? (esCuentaOficialInmovilizado(c) ? PGC_OFICIAL.get(c)?.nombre : undefined);
     if (base) out.set(c, base);
   }
   if (!lista.length || typeof (db as { chartOfAccounts?: { findMany?: unknown } }).chartOfAccounts?.findMany !== 'function') return out;

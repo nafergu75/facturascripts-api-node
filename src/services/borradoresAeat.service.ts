@@ -260,6 +260,18 @@ export function entrada390Desde(
     .filter((l) => aCentimos(l.cuota) === 0)
     .reduce((a, l) => a + aCentimos(l.base), 0);
   if (fueraUeSinCuota > 0) advertencias.push(avisoFueraUeSinCuota(fueraUeSinCuota));
+  // FIS-07: las lineas de bienes de inversion (marca `inversion`, art. 108 LIVA) van a sus casillas
+  // propias ([50]/[51], [54]/[55] y [58]/[59]); el resto, a las de bienes corrientes. Sobre la parte
+  // deducible ya escalada (FIS-04) y la lista de importaciones de VFIS-N1 (un DUA no lleva la marca).
+  const conLineas = (fs: FacturaFiscal[], p: (l: FacturaFiscal['lineas'][number]) => boolean) =>
+    fs.map((f) => ({ ...f, lineas: f.lineas.filter(p) })).filter((f) => f.lineas.length);
+  const inv = (l: FacturaFiscal['lineas'][number]) => !!l.inversion;
+  const corr = (l: FacturaFiscal['lineas'][number]) => !l.inversion;
+  const intraBienes = intra.filter((f) => !esServicio(f));
+  const interiores = deducibles.filter((f) => f.operacion === 'interior' || f.isp);
+  const deducibleInteriorInversion = porTipo(conLineas(interiores, inv));
+  const importacionesInversion = porTipo(conLineas(importaciones, inv));
+  const deducibleIntraBienesInversion = autoliquidadas(conLineas(intraBienes, inv));
   // FIS-05: compras a fichas de la UE en ISO-2 que los 303 presentados de este año no llevan.
   if (todasCompras.some((f) => f.recuperadaIso2)) advertencias.push(AVISO_390_RECUPERADAS_ISO2);
   return {
@@ -274,11 +286,14 @@ export function entrada390Desde(
       ...(ispTodas.length ? { inversionSujetoPasivo: totalLineas(ispTodas, (_f, l) => aCentimos(l.cuota)) } : {}),
       adquisicionesIntraBienes: autoliquidadas(intraTodas.filter((f) => !esServicio(f))),
       adquisicionesIntraServicios: autoliquidadas(intraTodas.filter(esServicio)),
-      deducibleIntraBienes: autoliquidadas(intra.filter((f) => !esServicio(f))),
+      deducibleIntraBienes: autoliquidadas(conLineas(intraBienes, corr)),
+      ...(deducibleIntraBienesInversion.length ? { deducibleIntraBienesInversion } : {}),
       deducibleIntraServicios: autoliquidadas(intra.filter(esServicio)),
       // Inversion del sujeto pasivo: su IVA se deduce como el interior ([190]/[191], [603]-[606]), tambien la de fuera de la UE.
-      deducibleInterior: porTipo(deducibles.filter((f) => f.operacion === 'interior' || f.isp)),
-      importaciones: porTipo(importaciones),
+      deducibleInterior: porTipo(conLineas(interiores, corr)),
+      ...(deducibleInteriorInversion.length ? { deducibleInteriorInversion } : {}),
+      importaciones: porTipo(conLineas(importaciones, corr)),
+      ...(importacionesInversion.length ? { importacionesInversion } : {}),
       baseNoDeducible: noDeducible / 100,
       volumen: datos.volumen ?? {
         regimenGeneral: datos.volumenOperaciones,

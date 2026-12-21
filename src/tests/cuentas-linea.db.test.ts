@@ -17,7 +17,7 @@ import { incomeInvoicesService } from '../services/income-invoices.service';
 import { anularGasto, editarGasto, registrarGasto } from '../services/expense-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
-import { crearSubcuentaLinea, listarCuentasLinea, proponerSubcuenta, siguienteCodigoBajo } from '../services/cuentasLinea.service';
+import { crearSubcuentaLinea, listarCuentasLinea, problemaCuentasLinea, proponerSubcuenta, siguienteCodigoBajo } from '../services/cuentasLinea.service';
 import cuentasLineaRoutes from '../routes/cuentasLinea.routes';
 import { errorMiddleware } from '../middleware/error.middleware';
 
@@ -65,12 +65,17 @@ describe('siguiente codigo bajo una cuenta madre (puro)', () => {
 });
 
 describe('cuentas elegibles y subcuenta nueva', () => {
-  it('gastos: grupo 6 de 3 o mas digitos; ventas: 70x; servicios: 705', async () => {
+  it('gastos: grupo 6 e inmovilizado 20 a 23 de 3 o mas digitos; ventas: 70x; servicios: 705', async () => {
     const g = await listarCuentasLinea(E, 'gasto');
     expect(g.porDefecto).toBe('600');
     expect(g.longitud).toBe(8);
     expect(g.cuentas.length).toBeGreaterThan(5);
-    expect(g.cuentas.every((c) => c.codigo.startsWith('6') && c.codigo.length >= 3)).toBe(true);
+    expect(g.cuentas.every((c) => /^(6|2[0-3])/.test(c.codigo) && c.codigo.length >= 3)).toBe(true);
+    // FIS-07: las cuentas oficiales de inmovilizado salen aunque la empresa aun no las tenga en su plan.
+    const codigos = g.cuentas.map((c) => c.codigo);
+    expect(codigos).toEqual(expect.arrayContaining(['206', '213', '217', '218']));
+    for (const c of ['250', '281', '290']) expect(codigos).not.toContain(c);
+    expect(g.cuentas.find((c) => c.codigo === '217')).toMatchObject({ nombre: 'Equipos para procesos de información', madre: '21', propia: false });
     const v = await listarCuentasLinea(E, 'venta');
     expect(v.cuentas.every((c) => c.codigo.startsWith('70'))).toBe(true);
     expect(v.cuentas.map((c) => c.codigo)).toEqual(expect.arrayContaining(['700', '705']));
@@ -140,6 +145,23 @@ describe('cuentas elegibles y subcuenta nueva', () => {
     await prisma.chartOfAccounts.updateMany({ where: { companyId: sinPlan, codigo: '629' }, data: { activo: false } });
     expect((await listarCuentasLinea(sinPlan, 'gasto')).cuentas.map((c) => c.codigo)).not.toContain('629');
     await expect(proponerSubcuenta(sinPlan, 'gasto', '629')).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('desactivada') });
+  });
+
+  it('FIS-07: subcuenta de inmovilizado bajo una cuenta oficial que aun no esta en el plan (217)', async () => {
+    expect(await prisma.chartOfAccounts.findFirst({ where: { companyId: E, codigo: '217' } })).toBeNull();
+    expect(await proponerSubcuenta(E, 'gasto', '217')).toMatchObject({ madre: '217', codigo: '21700001', longitud: 8, nombreMadre: 'Equipos para procesos de información' });
+    const s = await crearSubcuentaLinea(E, { tipo: 'gasto', madre: '217', nombre: 'Portátiles' });
+    expect(s.codigo).toBe('21700001');
+    expect(await prisma.chartOfAccounts.findFirst({ where: { companyId: E, codigo: '217' } })).toMatchObject({ parentCodigo: '21', naturaleza: 'ACTIVO' });
+    expect(await prisma.chartOfAccounts.findFirst({ where: { companyId: E, codigo: '21700001' } })).toMatchObject({ parentCodigo: '217' });
+  });
+
+  it('FIS-07: validacion de las cuentas de inmovilizado de una linea de gasto', async () => {
+    expect(await problemaCuentasLinea(E, 'gasto', ['213'])).toBeNull();
+    expect(await problemaCuentasLinea(E, 'gasto', ['2179999'])).toMatchObject({ indice: 0, mensaje: expect.stringContaining('no existe en tu plan contable') });
+    for (const c of ['250', '281']) {
+      expect(await problemaCuentasLinea(E, 'gasto', [c])).toMatchObject({ indice: 0, mensaje: expect.stringContaining('no es de gastos ni de inmovilizado') });
+    }
   });
 
   it('madre de otro tipo, inexistente, sin nombre: 400', async () => {

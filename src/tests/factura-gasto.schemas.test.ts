@@ -413,3 +413,37 @@ describe('DUA de importación (VFIS-N1)', () => {
     expect(d.importacionDua).toBeUndefined();
   });
 });
+
+describe('FIS-07: compra de inmovilizado (cuentas 20 a 23)', () => {
+  const compra = (linea: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    ...valida(),
+    tipoGasto: 'COMPRA',
+    lineas: [{ descripcion: 'Torno', cantidad: 1, precioUnitario: 5000, tipoIva: 21, ...linea }],
+    ...extra,
+  });
+  const MENSAJE_CUENTA = 'La cuenta tiene que ser de gastos (grupo 6) o de inmovilizado (20, 21, 22 o 23).';
+
+  it('una compra admite una linea a una subcuenta de inmovilizado', () => {
+    expect(validarFacturaGasto(compra({ cuenta: '2130001' })).lineas[0].cuenta).toBe('2130001');
+  });
+  it('una compra admite la cuenta de inmovilizado de la factura (lineas sin cuenta)', () => {
+    expect(validarFacturaGasto(compra({}, { cuentaGasto: '217' })).cuentaGasto).toBe('217');
+  });
+  it('solo en las facturas de tipo Compras', () => {
+    const e1 = error(compra({ cuenta: '213' }, { tipoGasto: 'SUMINISTROS' }));
+    expect(e1.status).toBe(400);
+    expect(e1.campo).toBe('lineas.0.cuenta');
+    expect(e1.message).toMatch(/inmovilizado/);
+    const e2 = error({ ...valida(), cuentaGasto: '217' });
+    expect(e2.status).toBe(400);
+    expect(e2.campo).toBe('cuentaGasto');
+  });
+  it('ni financiero, ni amortizaciones, ni subgrupos sueltos', () => {
+    for (const cuenta of ['250', '281', '21', '2']) {
+      expect(error(compra({ cuenta }))).toEqual({ status: 400, message: MENSAJE_CUENTA, campo: 'lineas.0.cuenta' });
+    }
+  });
+  it('la 628 sigue valiendo', () => {
+    expect(validarFacturaGasto(compra({ cuenta: '628' })).lineas[0].cuenta).toBe('628');
+  });
+});

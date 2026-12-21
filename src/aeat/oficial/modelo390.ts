@@ -129,6 +129,12 @@ export interface Entrada390 {
   deducibleInterior: DesgloseIva[];
   /** IVA deducible de las importaciones de bienes corrientes (DUA), por tipo. */
   importaciones?: DesgloseIva[];
+  /** FIS-07: IVA deducible de las compras interiores de bienes de inversión (art. 108 LIVA), por tipo: [50]/[51]. */
+  deducibleInteriorInversion?: DesgloseIva[];
+  /** FIS-07: IVA deducible de las importaciones de bienes de inversión, por tipo: [54]/[55]. */
+  importacionesInversion?: DesgloseIva[];
+  /** FIS-07: IVA deducible de las adquisiciones intracomunitarias de bienes de inversión, por tipo: [58]/[59]. */
+  deducibleIntraBienesInversion?: DesgloseIva[];
   /** Base de las compras con IVA no deducible ([232], página 7). */
   baseNoDeducible?: number;
   volumen: VolumenOperaciones390;
@@ -194,6 +200,10 @@ const DED_INTERIOR: Record<number, [string, string]> = { 2: ['695', '696'], 4: [
 const DED_IMPORT: Record<number, [string, string]> = { 2: ['757', '758'], 4: ['202', '203'], 5: ['732', '733'], 7.5: ['759', '760'], 10: ['619', '620'], 21: ['621', '622'] };
 const DED_INTRA_BIENES: Record<number, [string, string]> = { 2: ['765', '766'], 4: ['214', '215'], 5: ['736', '737'], 7.5: ['767', '768'], 10: ['627', '628'], 21: ['629', '630'] };
 const DED_INTRA_SERV: Record<number, [string, string]> = { 4: ['587', '588'], 10: ['635', '636'], 21: ['637', '638'] };
+// FIS-07: bienes de inversión (diseños dr390-2026 y v1.02, páginas 03000 y 04000).
+const DED_INTERIOR_INV: Record<number, [string, string]> = { 2: ['749', '750'], 4: ['196', '197'], 5: ['728', '729'], 7.5: ['751', '752'], 10: ['611', '612'], 21: ['613', '614'] };
+const DED_IMPORT_INV: Record<number, [string, string]> = { 2: ['761', '762'], 4: ['208', '209'], 5: ['734', '735'], 7.5: ['763', '764'], 10: ['623', '624'], 21: ['625', '626'] };
+const DED_INTRA_BIENES_INV: Record<number, [string, string]> = { 2: ['769', '770'], 4: ['220', '221'], 5: ['738', '739'], 7.5: ['771', '772'], 10: ['631', '632'], 21: ['633', '634'] };
 
 /**
  * Reparte las líneas por tipo en sus casillas y devuelve el total (céntimos).
@@ -356,19 +366,30 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
   const p3 = pag('03000');
   const di = porTipos(p3, e.deducibleInterior, DED_INTERIOR, 'IVA deducible en operaciones interiores', errores);
   p3.importe('48', eur(di.base)).importe('49', eur(di.cuota));
+  // FIS-07: [50]/[51], [54]/[55] y [58]/[59] solo si no son cero (el campo vacío ya va a ceros en el fichero).
+  const totalSiNoCero = (r: RegistroAeat, t: { base: number; cuota: number }, cb: string, cc: string) => {
+    if (t.base !== 0 || t.cuota !== 0) r.importe(cb, eur(t.base)).importe(cc, eur(t.cuota));
+  };
+  const dinv = porTipos(p3, e.deducibleInteriorInversion ?? [], DED_INTERIOR_INV, 'IVA deducible en bienes de inversión (operaciones interiores)', errores);
+  totalSiNoCero(p3, dinv, '50', '51');
   const dimp = porTipos(p3, e.importaciones ?? [], DED_IMPORT, 'IVA deducible en importaciones de bienes corrientes', errores);
   p3.importe('52', eur(dimp.base)).importe('53', eur(dimp.cuota));
+  const dimpi = porTipos(p3, e.importacionesInversion ?? [], DED_IMPORT_INV, 'IVA deducible en importaciones de bienes de inversión', errores);
+  totalSiNoCero(p3, dimpi, '54', '55');
   const dib = porTipos(p3, e.deducibleIntraBienes ?? e.adquisicionesIntraBienes, DED_INTRA_BIENES, 'IVA deducible en adquisiciones intracomunitarias de bienes', errores);
   p3.importe('56', eur(dib.base)).importe('57', eur(dib.cuota));
 
   // --- Página 04000: intracomunitario de servicios, suma de deducciones y resultado ---
   const p4 = pag('04000');
+  const dibi = porTipos(p4, e.deducibleIntraBienesInversion ?? [], DED_INTRA_BIENES_INV, 'IVA deducible en adquisiciones intracomunitarias de bienes de inversión', errores);
+  totalSiNoCero(p4, dibi, '58', '59');
   const dis = porTipos(p4, e.deducibleIntraServicios ?? e.adquisicionesIntraServicios, DED_INTRA_SERV, 'IVA deducible en adquisiciones intracomunitarias de servicios', errores);
   p4.importe('597', eur(dis.base)).importe('598', eur(dis.cuota));
   // [639]/[62]: rectificación de deducciones (campos N, con signo).
   const rd = { base: cent(e.rectificacionDeducciones?.base ?? 0), cuota: cent(e.rectificacionDeducciones?.cuota ?? 0) };
   if (rd.base !== 0 || rd.cuota !== 0) p4.importe('639', eur(rd.base)).importe('62', eur(rd.cuota));
-  const c64 = di.cuota + dimp.cuota + dib.cuota + dis.cuota + rd.cuota; // [49]+[53]+[57]+[598]+[62] (el resto de sumandos va a cero)
+  // [64] = [49]+[51]+[53]+[55]+[57]+[59]+[598]+[62] (el resto de sumandos va a cero).
+  const c64 = di.cuota + dinv.cuota + dimp.cuota + dimpi.cuota + dib.cuota + dibi.cuota + dis.cuota + rd.cuota;
   const c65 = cuota34 - c64; // [47] - [64]
   p4.importe('64', eur(c64)).importe('65', eur(c65));
 
