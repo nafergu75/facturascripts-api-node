@@ -19,6 +19,7 @@ import { authMiddleware } from '../middleware/auth.middleware';
 import { validate } from '../middleware/validation.middleware';
 import { contabilizarQuerySchema } from '../schemas/accounting-engine.schemas';
 import { HttpError } from '../utils/http-errors';
+import { logger } from '../config/logger';
 import { anularAsientoManual, crearAsientoManual, editarAsientoManual } from '../services/asientosManuales.service';
 import { errorFalloBD, QUE_HACER_GENERICO } from '../utils/errores-bd';
 import { consultaListadoAsientos, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
@@ -30,12 +31,19 @@ export const accountingEngineRoutes = Router({ mergeParams: true });
  * Respuesta de error de estas rutas ({ error, details }): un HttpError, con su
  * codigo y sus details; un fallo de la base de datos que nadie haya traducido,
  * con el 503 claro (utils/errores-bd), nunca un 400 con el texto de Prisma; el
- * resto, 400 como siempre.
+ * resto (error no previsto), 500 con un texto generico y el detalle solo en el
+ * log, como hace error.middleware (AUTZA-10).
  */
 function responderError(req: Request, res: Response, err: unknown): void {
   const e = err instanceof HttpError ? err : errorFalloBD(err, QUE_HACER_GENERICO, `atender ${req.method} ${req.originalUrl.split('?')[0]}`) ?? err;
-  const statusCode = e instanceof HttpError ? e.statusCode : 400;
-  const message = e instanceof Error ? e.message : String(e);
+  if (!(e instanceof HttpError)) {
+    const x = e as { name?: unknown; code?: unknown; message?: unknown; stack?: unknown };
+    logger.error(`Unhandled error en ${req.method} ${req.originalUrl.split('?')[0]}`, { name: x?.name, code: x?.code, message: x?.message ?? String(e), stack: x?.stack });
+    res.status(500).json({ error: 'Error interno del servidor' });
+    return;
+  }
+  const statusCode = e.statusCode;
+  const message = e.message;
   // Los details (p. ej. { motivo: 'periodo_bloqueado', enlace } o { codigo: 'FALLO_BD' }) dicen a la pantalla que hacer.
   const details = e instanceof HttpError && e.details !== undefined ? { details: e.details } : {};
   res.status(statusCode).json({ error: message, ...details });
