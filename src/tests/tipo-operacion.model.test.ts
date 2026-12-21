@@ -521,3 +521,38 @@ describe('perfil de la empresa por pais', () => {
     expect(formatearImporte(-1234567.5, 'HKD', formatoPorPais('HK'))).toBe('HKD -1,234,567.50');
   });
 });
+
+describe('FIS-14: retención de una venta fuera de los tipos habituales', () => {
+  const entrada = (tipoRetencion: number, e: Partial<EntradaFiscal> = {}): EntradaFiscal => ({
+    empresaEspanola: true,
+    tipoOperacion: 'NACIONAL',
+    lineas: [{ tipoIva: 21, tipoRetencion }],
+    cliente: ES,
+    tipoFactura: 'F1',
+    ...e,
+  });
+  const aviso = (r: { avisos: Array<{ codigo: string; mensaje: string }> }) => r.avisos.find((a) => a.codigo === 'RETENCION_POCO_HABITUAL');
+
+  it('12,5 % avisa (no rechaza) y dice los tipos habituales', () => {
+    const r = revisarFiscalidad(entrada(12.5), 'emitir');
+    expect(r.errores).toEqual([]);
+    expect(aviso(r)?.mensaje).toContain('12,5 %');
+    expect(aviso(r)?.mensaje).toContain('1, 2, 7, 15 o 19 %');
+  });
+
+  it('0, 1, 2, 7, 15 y 19 % no avisan', () => {
+    for (const t of [0, 1, 2, 7, 15, 19]) expect(aviso(revisarFiscalidad(entrada(t), 'emitir'))).toBeUndefined();
+  });
+
+  it('tipos legales poco frecuentes (24 % o 35 %) se admiten con el aviso', () => {
+    for (const t of [24, 35]) {
+      const r = revisarFiscalidad(entrada(t), 'emitir');
+      expect(r.errores).toEqual([]);
+      expect(aviso(r)).toBeDefined();
+    }
+  });
+
+  it('también en un borrador sin tipo de operación', () => {
+    expect(aviso(revisarFiscalidad(entrada(12.5, { tipoOperacion: null }), 'guardar'))).toBeDefined();
+  });
+});

@@ -12,7 +12,7 @@
 import { motivoNifIvaNoValido } from '../../aeat/common/normalizacion';
 import { MONEDAS_FACTURA_ACTIVAS } from '../../domain/divisas';
 import { TIPOS_IVA_GASTO } from '../../domain/factura-gasto.model';
-import { limpiarNif, normalizarPais, PREFIJOS_NIF_UE, prefijoNifIvaUe, validarFormatoNifIvaUe } from '../../domain/tipo-operacion.model';
+import { limpiarNif, normalizarPais, PREFIJOS_NIF_UE, prefijoNifIvaUe, TIPOS_RETENCION_HABITUALES, validarFormatoNifIvaUe } from '../../domain/tipo-operacion.model';
 import { nombrePaisEs, pareceNifEspanol, tieneFormaNifIvaUe } from '../../domain/numero-fiscal';
 import { esFechaReal } from '../../schemas/factura-gasto.schemas';
 import { aCentimos } from '../../utils/money';
@@ -78,7 +78,7 @@ export interface ResultadoValidacionLectura {
   estado: NivelValidacion;
 }
 
-export const TIPOS_RETENCION_VALIDOS = [1, 2, 7, 15, 19];
+export const TIPOS_RETENCION_VALIDOS = [...TIPOS_RETENCION_HABITUALES];
 /** Recargo que corresponde a cada IVA. El del 5 % (0,62) solo se aplico en periodos concretos. */
 const RECARGO_DE_IVA: Record<number, number> = { 21: 5.2, 10: 1.4, 4: 0.5, 5: 0.62 };
 

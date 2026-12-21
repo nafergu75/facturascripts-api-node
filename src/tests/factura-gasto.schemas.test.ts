@@ -447,3 +447,19 @@ describe('FIS-07: compra de inmovilizado (cuentas 20 a 23)', () => {
     expect(validarFacturaGasto(compra({ cuenta: '628' })).lineas[0].cuenta).toBe('628');
   });
 });
+
+describe('FIS-14: profesional al 19 % (aviso, no error)', () => {
+  const profesional = (tipoRetencion: number) => ({ ...valida(), fechaEmision: '2027-02-01', lineas: [{ ...valida().lineas[0], tipoRetencion }] });
+
+  it('al dar de alta una factura de profesional al 19 % avisa y se guarda', () => {
+    const d = validarFacturaGasto(profesional(19), { altaNueva: true });
+    expect(d.lineas[0].tipoRetencion).toBe(19);
+    expect(d.avisos).toEqual([expect.stringContaining('El 19 % no es el tipo de un profesional')]);
+  });
+
+  it('al 15 % o al 7 % no avisa; un alquiler al 19 % tampoco', () => {
+    expect(validarFacturaGasto(profesional(15), { altaNueva: true }).avisos).toBeUndefined();
+    expect(validarFacturaGasto(profesional(7), { altaNueva: true }).avisos).toBeUndefined();
+    expect(validarFacturaGasto({ ...profesional(19), tipoGasto: 'ALQUILER' }, { altaNueva: true }).avisos).toBeUndefined();
+  });
+});

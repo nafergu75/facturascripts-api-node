@@ -593,6 +593,25 @@ export interface EntradaFiscal {
   heredadoLegacy?: boolean;
 }
 
+/**
+ * Tipos de retencion de IRPF habituales en una venta (FIS-14): 1 y 2 %
+ * (modulos, agricultura y ganaderia), 7 y 15 % (profesionales) y 19 %
+ * (alquileres y capital). Otro tipo entre 0 y 50 % no se rechaza (los hay
+ * legales y raros: consejeros, Ceuta y Melilla...), solo se avisa.
+ */
+export const TIPOS_RETENCION_HABITUALES: readonly number[] = [1, 2, 7, 15, 19];
+
+/** Aviso si alguna linea lleva una retencion que no es de las habituales (ni 0). */
+export function avisoRetencionPocoHabitual(lineas: ReadonlyArray<{ tipoRetencion: number }>): AvisoFiscal | null {
+  const raros = [...new Set(lineas.map((l) => l.tipoRetencion).filter((t) => t !== 0 && !TIPOS_RETENCION_HABITUALES.includes(t)))].sort((a, b) => a - b);
+  if (!raros.length) return null;
+  const pct = raros.map((t) => `${t.toLocaleString('es-ES')} %`).join(', ');
+  return {
+    codigo: 'RETENCION_POCO_HABITUAL',
+    mensaje: `La retención de IRPF del ${pct} no es de las habituales (1, 2, 7, 15 o 19 %). Revisa que sea la que corresponde: se declara en el 111 y el 190 del cliente.`,
+  };
+}
+
 const MENSAJES: Record<string, string> = {
   LINEA_CON_IVA: 'Este tipo de operación no lleva IVA: pon todas las líneas al 0 %.',
   RETENCION_NO_RESIDENTE: 'A un cliente no residente no se le aplica retención de IRPF: quítala de las líneas.',
@@ -641,6 +660,8 @@ export function revisarFiscalidad(e: EntradaFiscal, modo: ModoFiscal): { errores
   const errores: AvisoFiscal[] = [];
   const avisos: AvisoFiscal[] = [];
   if (!e.empresaEspanola) return { errores, avisos };
+  const retencionRara = avisoRetencionPocoHabitual(e.lineas);
+  if (retencionRara) avisos.push(retencionRara);
 
   const siempre = (c: string) => (modo === 'lector' || e.heredadoLegacy ? avisos : errores).push(aviso(c));
   const alEmitir = (c: string) => (modo === 'emitir' ? errores : avisos).push(aviso(c));

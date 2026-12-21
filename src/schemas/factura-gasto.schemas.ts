@@ -78,6 +78,9 @@ const LineaSchema = z.object({
 
 /** Aviso cuando una empresa no establecida en Espana manda un IVA deducible distinto del 100 % (FIS-04). */
 export const AVISO_DEDUCIBLE_NO_ESTABLECIDA = 'La empresa no está establecida en España: el IVA deducible no se aplica.';
+/** FIS-14: se guarda igual; el 190 lo vuelve a avisar. */
+export const AVISO_PROFESIONAL_19 =
+  'El 19 % no es el tipo de un profesional (15 % general, 7 % en el inicio de actividad): revisa si es un alquiler o propiedad intelectual y cambia el tipo de gasto o la retención.';
 
 /** Rectificativa por sustitucion con porcentajes de IVA deducible distintos (FIS-04). */
 export const TEXTO_SUSTITUCION_DEDUCIBLE = 'Por sustitución, todas las líneas tienen que tener el mismo IVA deducible que la original.';
@@ -308,6 +311,10 @@ export function validarFacturaGasto(
       );
     }
   });
+  // FIS-14: un profesional al 19 % suele ser un alquiler o propiedad intelectual mal clasificado (aviso, no error).
+  if (opciones.altaNueva && d.tipoGasto === 'SERVICIO_PROFESIONAL' && d.lineas.some((l) => l.tipoRetencion === 19)) {
+    d.avisos = [...(d.avisos ?? []), AVISO_PROFESIONAL_19];
+  }
   // FIS-07: una linea de inmovilizado (la suya o la de la factura) solo en una compra.
   const i2 = d.lineas.findIndex((l) => /^2/.test(l.cuenta ?? d.cuentaGasto ?? ''));
   if (i2 >= 0 && d.tipoGasto !== 'COMPRA') throw error(MENSAJE_INMOVILIZADO_SOLO_COMPRAS, d.lineas[i2].cuenta ? `lineas.${i2}.cuenta` : 'cuentaGasto');
