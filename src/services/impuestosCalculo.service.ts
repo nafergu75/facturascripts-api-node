@@ -85,16 +85,20 @@ export function agruparPorTipoIva(facturas: FacturaFiscal[]): DesgloseIva[] {
 const conIvaSoportado = (facturas: FacturaFiscal[]): FacturaFiscal[] =>
   facturas.map((f) => ({ ...f, lineas: f.lineas.filter((l) => l.cuota !== 0 || l.tipoIva > 0) }));
 
-/** Linea con solo su parte deducible (FIS-04), sin la marca del porcentaje. */
+/**
+ * Linea con la base ENTERA y solo la parte deducible de la cuota (FIS-04), sin
+ * la marca del porcentaje. Las instrucciones del 303 de la AEAT: las bases
+ * «figuraran sin prorratear»; lo no deducible es la cuota, no la base.
+ */
 function lineaDeducible(l: FacturaFiscal['lineas'][number], pct: number, tipoIva: number, cuotaCentimos: number): FacturaFiscal['lineas'][number] {
   const { porcentajeDeducible: _pct, ...resto } = l;
-  return { ...resto, tipoIva, base: parteDeducibleCentimos(aCentimos(l.base), pct) / 100, cuota: parteDeducibleCentimos(cuotaCentimos, pct) / 100 };
+  return { ...resto, tipoIva, cuota: parteDeducibleCentimos(cuotaCentimos, pct) / 100 };
 }
 
 /**
  * Compras con solo la parte deducible de cada linea (FIS-04): sin las lineas al
  * 0 % deducible (y sin las de una factura con la marca antigua deducible:false)
- * y con la base y la cuota de las demas a su porcentaje, TAL COMO VIENEN (el
+ * y, en las demas, la base entera y la cuota a su porcentaje, TAL COMO VIENEN (el
  * tipo no cambia: una intracomunitaria sin cuota sigue sin cuota, y
  * conIvaSoportado la deja fuera como al 100 %). Para el IVA deducible de la
  * pantalla del 303 y el resumen del 390 (agregar390). Al 100 %, la linea tal cual.
@@ -112,8 +116,8 @@ export const soloParteDeducible = (facturas: FacturaFiscal[]): FacturaFiscal[] =
 
 /**
  * Como soloParteDeducible, pero las intracomunitarias con la cuota
- * AUTOLIQUIDADA (cuotaAutoliquidadaCentimos) y su tipo (tipoAutoliquidado) ya
- * escalados: es lo que el 390 oficial deduce en sus casillas de adquisiciones
+ * AUTOLIQUIDADA (cuotaAutoliquidadaCentimos) ya escalada y su tipo
+ * (tipoAutoliquidado), con la base entera: es lo que el 390 oficial deduce en sus casillas de adquisiciones
  * intracomunitarias (entrada390Desde), igual que [36]/[37] del 303 y la 472 del
  * asiento. Solo para entrada390Desde.
  */
@@ -357,7 +361,7 @@ export function agregar303(
   const delPeriodo = facturas.filter((f) => enRango(f.fechaIva ?? f.fecha, periodo.fechaInicio, periodo.fechaFin));
 
   const ventasDevengo = delPeriodo.filter(devengaIva);
-  // Solo la parte DEDUCIBLE de cada linea (FIS-04; deducible===false la deja a 0 %).
+  // La base entera y solo la cuota DEDUCIBLE de cada linea (FIS-04; deducible===false la deja a 0 %).
   const comprasDeducibles = soloParteDeducible(delPeriodo.filter((f) => f.tipo === 'compra'));
   // Informacion adicional pag.3: una casilla por tipo de operacion.
   const deCasilla = (c: '59' | '60' | '120' | '122') => baseDe(delPeriodo.filter((f) => casillaAdicional303(f) === c));
@@ -419,7 +423,7 @@ export function agregar303(
         suma(q, cuota);
         if (intra && aCentimos(l.cuota) === 0 && !l.tipoAutoliquidacion) intraSinCuota += aCentimos(l.base);
       }
-      // FIS-04: solo la parte deducible de la linea (el autodevengo de arriba va entero).
+      // FIS-04: la base entera (sin prorratear) y solo la parte deducible de la cuota (el autodevengo de arriba va entero).
       const pct = porcentajeDeducibleDe(f, l);
       if (pct <= 0) continue;
       let par: [string, string] | null;
@@ -429,8 +433,8 @@ export function agregar303(
       else if (f.operacion === 'exportacion') par = l.cuota !== 0 ? (l.inversion ? ['34', '35'] : ['32', '33']) : null;
       else par = conCuota ? (l.inversion ? ['30', '31'] : ['28', '29']) : null;
       if (!par) continue;
-      // Mismo redondeo que el asiento (parteDeducibleCentimos): [29] cuadra con la 472 al centimo.
-      suma(par[0], pct >= 100 ? l.base : parteDeducibleCentimos(aCentimos(l.base), pct) / 100);
+      // La cuota, con el mismo redondeo que el asiento (parteDeducibleCentimos): [29] cuadra con la 472 al centimo.
+      suma(par[0], l.base);
       suma(par[1], pct >= 100 ? cuota : parteDeducibleCentimos(aCentimos(cuota), pct) / 100);
     }
   }
@@ -550,7 +554,7 @@ export function agregar303(
 export function agregar390(facturas: FacturaFiscal[], ejercicio: number): DatosModelo390 {
   const delAno = facturas.filter((f) => (f.fechaIva ?? f.fecha).startsWith(String(ejercicio)));
   const ventas = delAno.filter(devengaIva);
-  // Mismo criterio que el 303: solo la parte deducible de cada linea (FIS-04), o
+  // Mismo criterio que el 303: base entera y solo la cuota deducible de cada linea (FIS-04), o
   // la suma de los 303 del ano no cuadra con el 390.
   // Sin las de inversion del sujeto pasivo: este resumen no lleva su devengado y la deduccion no cuadraria.
   const compras = soloParteDeducible(delAno.filter((f) => f.tipo === 'compra' && !f.isp));

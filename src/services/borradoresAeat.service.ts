@@ -227,7 +227,7 @@ export function entrada390Desde(
   const todasCompras = delAno.filter((f) => f.tipo === 'compra');
   const comprasRectificativas = todasCompras.filter((f) => f.rectificativa);
   const compras = todasCompras.filter((f) => !f.rectificativa);
-  // FIS-04: solo la parte deducible de cada linea (las intracomunitarias, con la cuota autoliquidada ya escalada).
+  // FIS-04: la base entera y solo la cuota deducible de cada linea (las intracomunitarias, con la cuota autoliquidada ya escalada).
   const deducibles = soloParteDeducibleAutoliquidada(compras);
   const cuotaCompra = (f: FacturaFiscal, l: FacturaFiscal['lineas'][number]) => (f.operacion === 'intracomunitaria' ? cuotaAutoliquidadaCentimos(l) : aCentimos(l.cuota));
   const modVentas = totalLineas(ventasRectificativas, (_f, l) => aCentimos(l.cuota));
@@ -268,8 +268,8 @@ export function entrada390Desde(
     .reduce((a, l) => a + aCentimos(l.base), 0);
   if (fueraUeSinCuota > 0) advertencias.push(avisoFueraUeSinCuota(fueraUeSinCuota));
   // FIS-07: las lineas de bienes de inversion (marca `inversion`, art. 108 LIVA) van a sus casillas
-  // propias ([50]/[51], [54]/[55] y [58]/[59]); el resto, a las de bienes corrientes. Sobre la parte
-  // deducible ya escalada (FIS-04) y la lista de importaciones de VFIS-N1 (un DUA no lleva la marca).
+  // propias ([50]/[51], [54]/[55] y [58]/[59]); el resto, a las de bienes corrientes. Con la base entera
+  // y la cuota deducible ya escalada (FIS-04) y la lista de importaciones de VFIS-N1 (un DUA no lleva la marca).
   const conLineas = (fs: FacturaFiscal[], p: (l: FacturaFiscal['lineas'][number]) => boolean) =>
     fs.map((f) => ({ ...f, lineas: f.lineas.filter(p) })).filter((f) => f.lineas.length);
   const inv = (l: FacturaFiscal['lineas'][number]) => !!l.inversion;

@@ -3,12 +3,14 @@
  *
  * Cada linea de una factura de gasto lleva el % de su IVA que se deduce (100
  * por defecto; 50 en los turismos, art. 95.Tres.2.ª LIVA; 0 si no es
- * deducible). La parte no deducible es mas gasto en la cuenta de la linea
- * (NRV 12.ª PGC) y no entra en el 303 ni en el 390. No es la prorrata (arts.
- * 102-106 LIVA), que la app no aplica.
+ * deducible). La parte no deducible de la CUOTA es mas gasto en la cuenta de la
+ * linea (NRV 12.ª PGC) y no entra en el 303 ni en el 390. La BASE va entera
+ * (sin prorratear) en las casillas de base del 303 y del 390, como piden las
+ * instrucciones del 303 de la AEAT: solo la cuota se escala. No es la prorrata
+ * (arts. 102-106 LIVA), que la app no aplica.
  *
- * parteDeducibleCentimos es la UNICA regla de redondeo: la usan el 303, el 390
- * y el asiento, para que [29] y el saldo de la 472 cuadren al centimo.
+ * parteDeducibleCentimos es la UNICA regla de redondeo de la cuota: la usan el
+ * 303, el 390 y el asiento, para que [29] y el saldo de la 472 cuadren al centimo.
  */
 
 export const PORCENTAJE_DEDUCIBLE_DEFECTO = 100;

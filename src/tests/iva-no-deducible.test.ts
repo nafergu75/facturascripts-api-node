@@ -1,9 +1,11 @@
 /**
  * FIS-04: IVA soportado no deducible y deduccion parcial por linea (sin prorrata).
  * Cada linea de gasto lleva el % de su IVA que se deduce (100 por defecto). El
- * 303 y el 390 solo deducen esa parte, con el mismo redondeo que el asiento
- * (parteDeducibleCentimos, al centimo y linea a linea); la parte no deducible
- * es mas gasto en la cuenta de la linea. El libro de IVA sigue con la cuota entera.
+ * 303 y el 390 declaran la BASE ENTERA (sin prorratear, como piden las
+ * instrucciones del 303 de la AEAT) y solo la CUOTA deducible, con el mismo
+ * redondeo que el asiento (parteDeducibleCentimos, al centimo y linea a linea);
+ * la parte no deducible de la cuota es mas gasto en la cuenta de la linea. El
+ * libro de IVA sigue con la base y la cuota enteras.
  * Puro: sin BD (el asiento se escribe en un `tx` falso).
  */
 import { agregar303, agregar390, soloParteDeducible } from '../services/impuestosCalculo.service';
@@ -57,9 +59,9 @@ describe('helpers del IVA deducible (FIS-04)', () => {
 });
 
 describe('303 con IVA no deducible por línea (FIS-04)', () => {
-  it('T1: interior al 50 % y al 100 %: [28] 800, [29] 168, [45] 168', () => {
+  it('T1: interior al 50 % y al 100 %: [28] 1.300 (base entera), [29] 168, [45] 168', () => {
     const c = casillas([T1]);
-    expect([k(c, '28'), k(c, '29'), k(c, '45')]).toEqual([800, 168, 168]);
+    expect([k(c, '28'), k(c, '29'), k(c, '45')]).toEqual([1300, 168, 168]);
   });
 
   it('T2: línea al 0 %: nada en [28], [29] ni [45]', () => {
@@ -67,19 +69,19 @@ describe('303 con IVA no deducible por línea (FIS-04)', () => {
     expect([k(c, '28'), k(c, '29'), k(c, '45')]).toEqual([0, 0, 0]);
   });
 
-  it('T3: redondeo al céntimo (502,5 → 503 y 105,5 → 106)', () => {
+  it('T3: base entera y cuota redondeada al céntimo (105,5 → 106)', () => {
     const c = casillas([T3]);
-    expect([k(c, '28'), k(c, '29')]).toEqual([5.03, 1.06]);
+    expect([k(c, '28'), k(c, '29')]).toEqual([10.05, 1.06]);
   });
 
   it('T4: abono simétrico en [40]/[41]', () => {
     const c = casillas([compra('T4', [{ tipoIva: 21, base: -10.05, cuota: -2.11, porcentajeDeducible: 50 }], { rectificativa: true })]);
-    expect([k(c, '40'), k(c, '41')]).toEqual([-5.03, -1.06]);
+    expect([k(c, '40'), k(c, '41')]).toEqual([-10.05, -1.06]);
   });
 
-  it('T5: intracomunitaria al 50 %: autodevengo entero, deducción a la mitad', () => {
+  it('T5: intracomunitaria al 50 %: autodevengo entero, base deducible entera y cuota a la mitad', () => {
     const c = casillas([T5]);
-    expect([k(c, '10'), k(c, '11'), k(c, '36'), k(c, '37'), k(c, '46')]).toEqual([1000, 210, 500, 105, 105]);
+    expect([k(c, '10'), k(c, '11'), k(c, '36'), k(c, '37'), k(c, '46')]).toEqual([1000, 210, 1000, 105, 105]);
   });
 
   it('T6: inversión del sujeto pasivo al 0 %: [12]/[13] enteros, nada deducible', () => {
@@ -87,9 +89,10 @@ describe('303 con IVA no deducible por línea (FIS-04)', () => {
     expect([k(c, '12'), k(c, '13'), k(c, '28'), k(c, '29'), k(c, '46')]).toEqual([2000, 420, 0, 0, 420]);
   });
 
-  it('pantalla del 303 (ivaDeducible): la misma parte deducible', () => {
+  it('pantalla del 303 (ivaDeducible): base entera y la cuota deducible', () => {
     const m = agregar303([T1, T2], T1T);
-    expect(m.ivaDeducible).toEqual([{ tipo: 21, base: 800, cuota: 168 }]);
+    expect(m.ivaDeducible).toEqual([{ tipo: 21, base: 1300, cuota: 168 }]);
+    expect(m.totalBaseDeducible).toBe(1300);
   });
 
   it('sin porcentaje o al 100 %: soloParteDeducible no cambia nada', () => {
@@ -99,9 +102,9 @@ describe('303 con IVA no deducible por línea (FIS-04)', () => {
 });
 
 describe('390 con IVA no deducible por línea (FIS-04)', () => {
-  it('T7: resumenDeducible y totalCuotaDeducible solo con la parte deducible', () => {
+  it('T7: resumenDeducible con la base entera y totalCuotaDeducible solo con la parte deducible', () => {
     const d = agregar390([T1, T2], 2027);
-    expect(d.resumenDeducible).toEqual([{ tipo: 21, base: 800, cuota: 168 }]);
+    expect(d.resumenDeducible).toEqual([{ tipo: 21, base: 1300, cuota: 168 }]);
     expect(d.totalCuotaDeducible).toBe(168);
   });
 
@@ -110,15 +113,15 @@ describe('390 con IVA no deducible por línea (FIS-04)', () => {
     const al100 = compra('I', [{ tipoIva: 0, base: 1000, cuota: 0 }], { operacion: 'intracomunitaria', cifnif: 'DE123456789' });
     const d = agregar390([T1, T2, intra], 2027);
     expect(d.totalCuotaDeducible).toBe(168);
-    expect(d.resumenDeducible).toEqual([{ tipo: 21, base: 800, cuota: 168 }]);
+    expect(d.resumenDeducible).toEqual([{ tipo: 21, base: 1300, cuota: 168 }]);
     expect(agregar390([T1, T2, al100], 2027).totalCuotaDeducible).toBe(168);
   });
 
   it('T8: entrada390Desde y [232] de la página 7', () => {
     const { entrada } = entrada390Desde([T1, T2, T5], 2027, ID);
-    expect(entrada.deducibleInterior).toEqual([{ tipo: 21, base: 800, cuota: 168 }]);
+    expect(entrada.deducibleInterior).toEqual([{ tipo: 21, base: 1300, cuota: 168 }]);
     expect(entrada.adquisicionesIntraBienes).toEqual([{ tipo: 21, base: 1000, cuota: 210 }]);
-    expect(entrada.deducibleIntraBienes).toEqual([{ tipo: 21, base: 500, cuota: 105 }]);
+    expect(entrada.deducibleIntraBienes).toEqual([{ tipo: 21, base: 1000, cuota: 105 }]);
     expect(entrada.baseNoDeducible).toBe(1100);
     const d = construirModelo390(entrada);
     expect(d.paginas.some((p) => p.codigo === '07000')).toBe(true);
@@ -136,6 +139,52 @@ describe('390 con IVA no deducible por línea (FIS-04)', () => {
     expect(entrada390Desde([exenta, fueraUe], 2027, ID).entrada.baseNoDeducible).toBe(0);
     // Las que llevan IVA o se autoliquidan (T1, T2 y la intracomunitaria T5) siguen igual.
     expect(entrada390Desde([T1, T2, T5, exenta, fueraUe], 2027, ID).entrada.baseNoDeducible).toBe(1100);
+  });
+});
+
+describe('base entera y cuota deducible en el resto de casillas (FIS-04)', () => {
+  const inversion = compra('INV', [{ tipoIva: 21, base: 20000, cuota: 4200, porcentajeDeducible: 50, inversion: true }]);
+  const isp = compra('ISP', [{ tipoIva: 21, base: 2000, cuota: 420, porcentajeDeducible: 50 }], { isp: true });
+  const dua = compra('DUA', [{ tipoIva: 21, base: 1000, cuota: 210, porcentajeDeducible: 50 }], { operacion: 'exportacion', cifnif: 'US123', paisTercero: 'US' });
+  const duaInversion = compra('DUAI', [{ tipoIva: 21, base: 8000, cuota: 1680, porcentajeDeducible: 50, inversion: true }], { operacion: 'exportacion', cifnif: 'US123', paisTercero: 'US' });
+  const intraInversion = compra('II', [{ tipoIva: 0, base: 6000, cuota: 0, porcentajeDeducible: 50, inversion: true }], { operacion: 'intracomunitaria', cifnif: 'DE123456789', paisTercero: 'DE' });
+  const abono = compra('AB', [{ tipoIva: 21, base: -10.05, cuota: -2.11, porcentajeDeducible: 50 }], { rectificativa: true });
+
+  it('bien de inversión al 50 %: [30] entera y [31] a la mitad; 390 [50]/[51] igual', () => {
+    const c = casillas([inversion]);
+    expect([k(c, '28'), k(c, '30'), k(c, '31'), k(c, '45')]).toEqual([0, 20000, 2100, 2100]);
+    const { entrada } = entrada390Desde([inversion], 2027, ID);
+    expect(entrada.deducibleInteriorInversion).toEqual([{ tipo: 21, base: 20000, cuota: 2100 }]);
+  });
+
+  it('inversión del sujeto pasivo al 50 %: [12]/[13] enteros y [28] con la base entera', () => {
+    const c = casillas([isp]);
+    expect([k(c, '12'), k(c, '13'), k(c, '28'), k(c, '29'), k(c, '46')]).toEqual([2000, 420, 2000, 210, 210]);
+  });
+
+  it('importación (DUA) al 50 %: [32] entera y [33] a la mitad; bien de inversión en [34]/[35]; 390 [52]-[55]', () => {
+    const c = casillas([dua, duaInversion]);
+    expect([k(c, '32'), k(c, '33'), k(c, '34'), k(c, '35')]).toEqual([1000, 105, 8000, 840]);
+    const { entrada } = entrada390Desde([dua, duaInversion], 2027, ID);
+    expect(entrada.importaciones).toEqual([{ tipo: 21, base: 1000, cuota: 105 }]);
+    expect(entrada.importacionesInversion).toEqual([{ tipo: 21, base: 8000, cuota: 840 }]);
+  });
+
+  it('intracomunitaria de bien de inversión al 50 %: [38] entera y [39] a la mitad; 390 [58]/[59] igual', () => {
+    const c = casillas([intraInversion]);
+    expect([k(c, '10'), k(c, '11'), k(c, '38'), k(c, '39')]).toEqual([6000, 1260, 6000, 630]);
+    const { entrada } = entrada390Desde([intraInversion], 2027, ID);
+    expect(entrada.deducibleIntraBienesInversion).toEqual([{ tipo: 21, base: 6000, cuota: 630 }]);
+  });
+
+  it('abono que hereda el 50 %: 390 rectificación de deducciones [639]/[62] con la base entera', () => {
+    const { entrada } = entrada390Desde([abono], 2027, ID);
+    expect(entrada.rectificacionDeducciones).toEqual({ base: -10.05, cuota: -1.06 });
+  });
+
+  it('el borrador del 390 (fichero oficial): interior al 21 % con la base entera en [605] y la cuota deducible en [606]', () => {
+    const d = construirModelo390(entrada390Desde([T1], 2027, ID).entrada);
+    expect([d.casillas['605'], d.casillas['606']]).toEqual([1300, 168]);
   });
 });
 
