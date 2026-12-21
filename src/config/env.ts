@@ -65,6 +65,9 @@ if (env.NODE_ENV === 'production' && env.JWT_SECRET.length < JWT_SECRET_MINIMO) 
  * true si la URL de la BD exige TLS con el certificado verificado:
  * sslaccept=strict (Prisma/MySQL), ssl={...} o sslmode=verify-full / verify-ca.
  */
+/** Textos de relleno tipicos de un .env de ejemplo. */
+const TEXTO_DE_EJEMPLO = /cambia|change[-_ ]?me|ejemplo|example|placeholder|x{6,}/i;
+
 function bdConTlsVerificado(url: string | undefined): boolean {
   if (!url) return false;
   try {
@@ -76,7 +79,7 @@ function bdConTlsVerificado(url: string | undefined): boolean {
 }
 
 /**
- * Avisos de configuracion de produccion (SEG-10). Solo AVISAN: la API arranca
+ * Avisos de configuracion de produccion (SEG-10, CFG-13). Solo AVISAN: la API arranca
  * igual, porque un rechazo al arrancar podria dejar produccion caida si la
  * variable de Vercel no cumple. Nunca llevan el valor (ni la URL ni el host).
  * Pasarlos a error de arranque es decision del propietario, tras comprobar
@@ -89,6 +92,16 @@ export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[]
     avisos.push(
       'AVISO DE SEGURIDAD: DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (o ssl={...} / sslmode=verify-full).',
     );
+  }
+  // CFG-13: el texto de ejemplo de .env.example, o una variable que falta.
+  if (TEXTO_DE_EJEMPLO.test(fuente.JWT_SECRET ?? '')) {
+    avisos.push('AVISO DE SEGURIDAD: JWT_SECRET parece el texto de ejemplo de .env.example. Genera uno nuevo (openssl rand -hex 32) y cambialo.');
+  }
+  if (!fuente.CORS_ORIGIN?.trim()) {
+    avisos.push('AVISO DE CONFIGURACION: falta CORS_ORIGIN. La API solo admite los origenes de localhost: pon los dominios del frontend.');
+  }
+  if (!fuente.BLOB_READ_WRITE_TOKEN?.trim()) {
+    avisos.push('AVISO DE CONFIGURACION: falta BLOB_READ_WRITE_TOKEN. Los ficheros se guardan en el disco del servidor, que en Vercel no se conserva.');
   }
   return avisos;
 }

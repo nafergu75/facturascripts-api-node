@@ -77,3 +77,58 @@ describe('SEG-10: la BD de produccion sin TLS verificado se avisa', () => {
     }
   });
 });
+
+describe('CFG-13: variables debiles o ausentes en produccion se avisan, sin tumbar el arranque', () => {
+  const TLS = `${URL_SIN_TLS}?sslaccept=strict`;
+  const completa = {
+    DATABASE_URL: TLS,
+    JWT_SECRET: 'f'.repeat(64),
+    CORS_ORIGIN: 'https://app.ejemplo.es',
+    BLOB_READ_WRITE_TOKEN: 'vercel_blob_rw_tokenDePrueba',
+  };
+
+  it('con todo configurado no hay avisos', () => {
+    expect(avisosEntorno(prod(completa))).toEqual([]);
+  });
+
+  it('JWT_SECRET con el texto de ejemplo de .env.example: avisa sin escribir el valor', () => {
+    const ejemplo = 'cambia-este-secreto-por-uno-largo-y-aleatorio';
+    const avisos = avisosEntorno(prod({ ...completa, JWT_SECRET: ejemplo }));
+    expect(avisos.filter((a) => /JWT_SECRET/.test(a))).toHaveLength(1);
+    for (const a of avisos) expect(a).not.toContain(ejemplo);
+  });
+
+  it('sin CORS_ORIGIN avisa (la API caeria en los origenes de localhost)', () => {
+    const { CORS_ORIGIN: _c, ...sin } = completa;
+    expect(avisosEntorno(prod(sin)).filter((a) => /CORS_ORIGIN/.test(a))).toHaveLength(1);
+  });
+
+  it('sin BLOB_READ_WRITE_TOKEN avisa (los ficheros irian al disco del servidor)', () => {
+    const { BLOB_READ_WRITE_TOKEN: _b, ...sin } = completa;
+    const avisos = avisosEntorno(prod(sin));
+    expect(avisos.filter((a) => /BLOB_READ_WRITE_TOKEN/.test(a))).toHaveLength(1);
+  });
+
+  it('al arrancar en produccion sin CORS_ORIGIN ni BLOB_READ_WRITE_TOKEN: avisa y arranca', () => {
+    const errores: string[] = [];
+    jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      errores.push(args.map(String).join(' '));
+    });
+    process.env.NODE_ENV = 'production';
+    process.env.DATABASE_URL = TLS;
+    process.env.JWT_SECRET = completa.JWT_SECRET;
+    process.env.ENCRYPTION_KEY = 'ab'.repeat(32);
+    // Cadena vacia y no delete: dotenv no pisa una variable ya definida.
+    process.env.CORS_ORIGIN = '';
+    process.env.BLOB_READ_WRITE_TOKEN = '';
+    let config: typeof import('../config/env').config | undefined;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      config = (require('../config/env') as typeof import('../config/env')).config;
+    });
+    expect(config?.isProd).toBe(true);
+    expect(errores.some((e) => /CORS_ORIGIN/.test(e))).toBe(true);
+    expect(errores.some((e) => /BLOB_READ_WRITE_TOKEN/.test(e))).toBe(true);
+    for (const e of errores) expect(e).not.toContain(completa.JWT_SECRET);
+  });
+});
