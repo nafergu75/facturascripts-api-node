@@ -84,5 +84,11 @@ describe('limpieza del repositorio (bloque 5)', () => {
       expect(existsSync(join(raiz, 'endpoints.json'))).toBe(false);
       expect(ignorados()).toContain('/endpoints.json');
     });
+
+    it('dead-endpoints.csv y dead-endpoints-report.json', () => {
+      expect(existsSync(join(raiz, 'dead-endpoints.csv'))).toBe(false);
+      expect(existsSync(join(raiz, 'dead-endpoints-report.json'))).toBe(false);
+      expect(ignorados()).toEqual(expect.arrayContaining(['/dead-endpoints.*', '/dead-endpoints-report.json']));
+    });
   });
 });

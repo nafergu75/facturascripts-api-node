@@ -71,3 +71,5 @@ coverage/
 
 # Informes generados en la raiz por scripts de auditoria (bloque 5): no se versionan
 /endpoints.json
+/dead-endpoints.*
+/dead-endpoints-report.json
