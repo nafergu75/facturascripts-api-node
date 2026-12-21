@@ -31,7 +31,7 @@ import {
   soloParteDeducibleAutoliquidada,
   tipoAutoliquidado,
 } from './impuestosCalculo.service';
-import { parteDeducibleCentimos, porcentajeDeducibleDe } from '../domain/iva-deducible.model';
+import { parteDeducibleCentimos, porcentajeDeducibleConIvaDe } from '../domain/iva-deducible.model';
 import { calcularEstadosFinancieros } from './impuestoSociedadesCalculo.service';
 import { listarCuentasBancarias } from './bancos.service';
 import { periodoFiscal } from './nominas/fiscal';
@@ -243,8 +243,9 @@ export function entrada390Desde(
   const intra = deducibles.filter((f) => f.operacion === 'intracomunitaria');
   const esServicio = (f: FacturaFiscal) => !!f.tipoGasto && f.tipoGasto !== 'COMPRA';
   // [232]: la base que no se deduce (la de las lineas menos su parte deducible; con deducible:false, toda).
+  // Una linea sin IVA que no se autoliquida no cuenta aunque traiga % (rev:FIS-04).
   const noDeducible = compras.reduce(
-    (a, f) => a + f.lineas.reduce((x, l) => x + aCentimos(l.base) - parteDeducibleCentimos(aCentimos(l.base), porcentajeDeducibleDe(f, l)), 0),
+    (a, f) => a + f.lineas.reduce((x, l) => x + aCentimos(l.base) - parteDeducibleCentimos(aCentimos(l.base), porcentajeDeducibleConIvaDe(f, l)), 0),
     0,
   );
   const periodos = resultados303?.periodos ?? ['1T', '2T', '3T', '4T'];

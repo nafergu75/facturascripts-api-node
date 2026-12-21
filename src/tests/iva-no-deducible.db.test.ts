@@ -17,6 +17,7 @@ import { taxDocumentsService } from '../services/tax-documents.service';
 import { periodoFiscal } from '../services/nominas/fiscal';
 import { aCentimos } from '../utils/money';
 import { controlCif } from '../utils/nif';
+import { AVISO_DEDUCIBLE_NO_ESTABLECIDA, TEXTO_SUSTITUCION_DEDUCIBLE } from '../schemas/factura-gasto.schemas';
 
 const SUFIJO = Date.now();
 let n = 0;
@@ -129,6 +130,71 @@ describe('IVA no deducible por línea con la BD (FIS-04)', () => {
     expect(abono.factura.lineas[0].porcentajeDeducible).toBe(50);
     // -10,05 y -2,11 de cuota: a la 472 solo -1,06; el gasto, -10,05 - 1,05.
     expect(await lados(abono.asientoId)).toEqual({ '400': [12.16, 0], '472': [0, 1.06], '600': [0, 11.1] });
+  });
+
+  it('rev:FIS-04 (3): por sustitución con la original en la app, una corregida con % mezclados con la original da 400', async () => {
+    const o = await registrarGasto(
+      E,
+      {
+        proveedor: { id: nacional },
+        numeroFacturaProveedor: 'R-003',
+        fechaEmision: '2027-02-12',
+        tipoGasto: 'COMPRA',
+        lineas: [{ descripcion: 'Renting turismo', cantidad: 1, precioUnitario: 500, tipoIva: 21, porcentajeDeducible: 50 }],
+      },
+      { contabilizar: 'POSTED' },
+    );
+    const sustitucion = (lineas: Array<Record<string, unknown>>) => ({
+      proveedor: { id: nacional },
+      numeroFacturaProveedor: 'R-003-C',
+      fechaEmision: '2027-02-22',
+      tipoGasto: 'COMPRA',
+      rectificativa: { tipo: 'S', causa: 'ANULACION_PRECIO', originales: [{ id: o.factura.id }], corregida: { lineas } },
+    });
+    const turismo = { descripcion: 'Renting turismo', cantidad: 1, precioUnitario: 400, tipoIva: 21 };
+    await expect(
+      registrarGasto(E, sustitucion([{ ...turismo, porcentajeDeducible: 50 }, { ...turismo, precioUnitario: 50, porcentajeDeducible: 100 }]), { contabilizar: 'POSTED' }),
+    ).rejects.toMatchObject({ message: TEXTO_SUSTITUCION_DEDUCIBLE });
+    // Sin % en la corregida: la diferencia hereda el 50 % de la original.
+    const r = await registrarGasto(E, sustitucion([turismo]), { contabilizar: 'POSTED' });
+    expect(r.factura.lineas.map((l: { porcentajeDeducible: number }) => l.porcentajeDeducible)).toEqual([50]);
+  });
+
+  it('rev:FIS-04 (2): empresa no establecida, sustitución con la original en la app y % en la corregida: 100 y el aviso, no 400', async () => {
+    const EX = `ivand-us-${SUFIJO}`;
+    await prisma.company.create({ data: { id: EX, name: 'IVA no deducible Inc', fsBaseUrl: 'http://localhost', fsApiKeyEnc: 'k' } });
+    await prisma.legalConfig.create({ data: { companyId: EX, denominacion: 'IVA no deducible Inc', nif: '12-3456789', pais: 'US' } });
+    await asegurarPlanContableEmpresa(EX);
+    const sup = (await proveedoresService.create(EX, { nombreFiscal: 'Renting Turia SL', nifCif: cif() })).id;
+    const o = await registrarGasto(
+      EX,
+      {
+        proveedor: { id: sup },
+        numeroFacturaProveedor: 'US-1',
+        fechaEmision: '2027-02-10',
+        tipoGasto: 'COMPRA',
+        lineas: [{ descripcion: 'Renting turismo', cantidad: 1, precioUnitario: 500, tipoIva: 0, tipoRetencion: 0 }],
+      },
+      { contabilizar: 'POSTED' },
+    );
+    const r = await registrarGasto(
+      EX,
+      {
+        proveedor: { id: sup },
+        numeroFacturaProveedor: 'US-1-C',
+        fechaEmision: '2027-02-20',
+        tipoGasto: 'COMPRA',
+        rectificativa: {
+          tipo: 'S',
+          causa: 'ANULACION_PRECIO',
+          originales: [{ id: o.factura.id }],
+          corregida: { lineas: [{ descripcion: 'Renting turismo', cantidad: 1, precioUnitario: 400, tipoIva: 0, tipoRetencion: 0, porcentajeDeducible: 50 }] },
+        },
+      },
+      { contabilizar: 'POSTED' },
+    );
+    expect(r.factura.lineas.map((l: { porcentajeDeducible: number }) => l.porcentajeDeducible)).toEqual([100]);
+    expect(r.factura.avisos).toContain(AVISO_DEDUCIBLE_NO_ESTABLECIDA);
   });
 
   it('intracomunitaria al 50 %: 477 entera, 472 la mitad y la nota del libro lo dice', async () => {

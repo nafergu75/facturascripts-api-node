@@ -129,6 +129,14 @@ describe('390 con IVA no deducible por línea (FIS-04)', () => {
     const { entrada } = entrada390Desde([compra('V', [{ tipoIva: 21, base: 200, cuota: 42 }], { deducible: false })], 2027, ID);
     expect(entrada.baseNoDeducible).toBe(200);
   });
+
+  it('rev:FIS-04 (4): una línea sin IVA que no se autoliquida no entra en [232] aunque traiga %', () => {
+    const exenta = compra('E', [{ tipoIva: 0, base: 400, cuota: 0, porcentajeDeducible: 0 }]);
+    const fueraUe = compra('F', [{ tipoIva: 0, base: 300, cuota: 0, porcentajeDeducible: 50 }], { operacion: 'exportacion', cifnif: 'US123', paisTercero: 'US' });
+    expect(entrada390Desde([exenta, fueraUe], 2027, ID).entrada.baseNoDeducible).toBe(0);
+    // Las que llevan IVA o se autoliquidan (T1, T2 y la intracomunitaria T5) siguen igual.
+    expect(entrada390Desde([T1, T2, T5, exenta, fueraUe], 2027, ID).entrada.baseNoDeducible).toBe(1100);
+  });
 });
 
 // ---------------------------------------------------------------------------

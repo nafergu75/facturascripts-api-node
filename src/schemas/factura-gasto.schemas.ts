@@ -315,8 +315,12 @@ export function validarFacturaGasto(
       );
     }
     // FIS-04: sin IVA español no hay IVA que deducir; se guarda el 100 % y se avisa.
-    if (d.lineas.some((l) => l.porcentajeDeducible !== undefined && l.porcentajeDeducible !== 100)) {
+    // Tambien en la corregida de una sustitucion: con la original en la app, la diferencia se calcula despues con ella.
+    const corregida = d.rectificativa?.corregida;
+    const distinto = (l: { porcentajeDeducible?: number }) => l.porcentajeDeducible !== undefined && l.porcentajeDeducible !== 100;
+    if (d.lineas.some(distinto) || corregida?.lineas.some(distinto)) {
       d.lineas = d.lineas.map((l) => ({ ...l, porcentajeDeducible: 100 }));
+      if (corregida) corregida.lineas = corregida.lineas.map((l) => ({ ...l, porcentajeDeducible: 100 }));
       d.avisos = [...(d.avisos ?? []), AVISO_DEDUCIBLE_NO_ESTABLECIDA];
     }
   }

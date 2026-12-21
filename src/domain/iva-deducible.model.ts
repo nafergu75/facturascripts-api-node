@@ -30,6 +30,21 @@ export function porcentajeDeducibleDe(f: { deducible?: boolean }, l: { porcentaj
   return f.deducible === false ? 0 : (l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO);
 }
 
+/**
+ * Como porcentajeDeducibleDe, pero una linea sin IVA (0 % y sin cuota) que no se
+ * autoliquida (ni intracomunitaria ni inversion del sujeto pasivo) no tiene IVA
+ * que deducir: su % se ignora (100) y su base no es «no deducible» ([232] del 390).
+ */
+export function porcentajeDeducibleConIvaDe(
+  f: { deducible?: boolean; operacion?: string; isp?: boolean },
+  l: { porcentajeDeducible?: number | null; tipoIva: number; cuota: number },
+): number {
+  const sinIva = l.cuota === 0 && l.tipoIva <= 0;
+  const autoliquidada = f.operacion === 'intracomunitaria' || !!f.isp;
+  if (sinIva && !autoliquidada && f.deducible !== false) return PORCENTAJE_DEDUCIBLE_DEFECTO;
+  return porcentajeDeducibleDe(f, l);
+}
+
 const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 
 /**
