@@ -187,6 +187,18 @@ describe('reglas de permisos del propietario', () => {
     expect(areasDePerfil('contable')?.tesoreria).toBe('modificar');
   });
 
+  // Cerrar el ejercicio (traspaso de saldos) y deshacer el cierre: solo el administrador.
+  it.each([['POST'], ['DELETE']])('periodos.routes.ts %s /cierre: solo el administrador de la empresa', (metodo) => {
+    const permisos = permisosDeRuta('periodos.routes.ts', metodo, '/cierre');
+    expect(permisos).toEqual(['admin:empresa']);
+    expect(rolPasa('admin', permisos!)).toBe(true);
+    for (const rol of ['contable', 'ventas', 'solo-lectura']) expect(rolPasa(rol, permisos!)).toBe(false);
+  });
+
+  it('la vista previa del cierre la sigue viendo quien lee la contabilidad', () => {
+    expect(permisosDeRuta('periodos.routes.ts', 'GET', '/cierre')).toEqual(['contabilidad:read']);
+  });
+
   it('el alta de cuentas bancarias no se puede dar en un acceso a medida', () => {
     expect(PERMISOS_PERSONALIZABLES.has('admin:empresa')).toBe(false);
   });
