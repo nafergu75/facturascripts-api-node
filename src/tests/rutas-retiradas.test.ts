@@ -64,6 +64,8 @@ async function estado(metodo: Metodo, ruta: string, conSesion = true): Promise<n
 const RETIRADAS: Array<[Metodo, string]> = [
   // Stubs que solo respondian 501.
   ['post', '/companies/A/accounting/journal-entries/x/recalculate'],
+  ['post', '/companies/A/income-invoices/x/send-email'],
+  ['post', '/companies/A/income-invoices/x/make-recurring'],
 ];
 
 describe('rutas retiradas: 404 aunque entre un administrador', () => {
