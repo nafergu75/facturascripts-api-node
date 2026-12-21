@@ -40,6 +40,8 @@ export interface LegalConfigInput {
   claveActividad?: string | null;
   /** 390: epígrafe del IAE de la actividad principal, sin puntos. */
   epigrafeIae?: string | null;
+  /** La empresa difiere el IVA de importacion (art. 74.1 RIVA): la app no deja registrar DUAs. */
+  difiereIvaImportacion?: boolean;
   pais?: string;
   /** Moneda de la contabilidad (EUR o USD). Ver actualizar(). */
   monedaCuenta?: string;
@@ -149,7 +151,7 @@ export function limpiarLegalConfig(datos: Record<string, unknown>, paisActual = 
     if (!/^\d{2}-\d{2}$/.test(v)) throw badRequest(`${campo} tiene que tener el formato MM-DD.`, { campo });
     limpio[campo] = v;
   }
-  for (const campo of ['obligaLibroSocios', 'obligaLibroContratos'] as const) {
+  for (const campo of ['obligaLibroSocios', 'obligaLibroContratos', 'difiereIvaImportacion'] as const) {
     if (datos[campo] !== undefined) limpio[campo] = Boolean(datos[campo]);
   }
   // CNAE-2025 (obligatorio en los depositos desde el 29/05/2026): codigo de 2 a

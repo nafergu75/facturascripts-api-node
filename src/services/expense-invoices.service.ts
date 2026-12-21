@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
-import { badRequest, conflict, HttpError, notFound } from '../utils/http-errors';
+import { badRequest, conflict, HttpError, notFound, unprocessable } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
 import { hoyEspana, vencimientoPorDefecto } from '../utils/fechas';
 import { PGC_BASE } from '../domain/pgc-model';
@@ -1283,6 +1283,24 @@ export interface ResultadoAlta {
   proveedorCreado: boolean;
 }
 
+/** Mensaje del DUA rechazado por el diferimiento del IVA de importacion (VFIS-N1). */
+export const TEXTO_DUA_DIFERIMIENTO =
+  'Esta empresa difiere el IVA de importación y la app aún no prepara la casilla [77] del 303: registra este DUA con tu asesoría.';
+
+/**
+ * DUA de importacion (VFIS-N1) con diferimiento del IVA (art. 74.1 RIVA): la
+ * cuota la liquida la Aduana pero se ingresa en el propio 303 (casilla [77]).
+ * La app aun no prepara la [77]: el 303 deduciria la cuota sin el ingreso
+ * pendiente y saldria a favor de la empresa indebidamente. Por eso no deja
+ * registrar ni corregir DUAs en una empresa que difiere (422).
+ */
+async function comprobarDuaSinDiferimiento(companyId: string): Promise<void> {
+  const cfg = await prisma.legalConfig.findUnique({ where: { companyId }, select: { difiereIvaImportacion: true } });
+  if (cfg?.difiereIvaImportacion) {
+    throw unprocessable(TEXTO_DUA_DIFERIMIENTO, { campo: 'importacionDua', codigo: 'DUA_IVA_DIFERIDO', code: 'DUA_IVA_DIFERIDO' });
+  }
+}
+
 /**
  * Alta de una factura de gasto con su asiento en la misma transaccion: la
  * factura, el proveedor nuevo (si lo hay), el asiento, el libro de IVA y el de
@@ -1292,6 +1310,7 @@ export interface ResultadoAlta {
 export async function registrarGasto(companyId: string, cuerpo: unknown, opciones: OpcionesAlta & { contabilizar: 'POSTED' | 'DRAFT' }): Promise<ResultadoAlta> {
   const bruto = { ...((cuerpo ?? {}) as Record<string, unknown>) };
   if (bruto.proveedor === undefined && bruto.provider !== undefined) bruto.proveedor = bruto.provider;
+  if (bruto.importacionDua === true) await comprobarDuaSinDiferimiento(companyId);
 
   const prov = await prepararProveedor(companyId, bruto.proveedor);
   // Empresa no establecida en Espana: sin IVA español ni retenciones (como en ventas).
@@ -1618,6 +1637,7 @@ export async function editarGasto(
   if (esDua !== actual.importacionDua) {
     throw badRequest('Un DUA no se convierte en factura ni al revés: anúlalo y regístralo de nuevo.', { campo: 'importacionDua' });
   }
+  if (esDua) await comprobarDuaSinDiferimiento(companyId);
   const prov = await prepararProveedor(companyId, bruto.proveedor);
   const { espanola } = await perfilEmpresa(companyId);
   const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: false, empresaEspanola: espanola });

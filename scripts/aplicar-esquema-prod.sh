@@ -133,6 +133,10 @@ MARCAS=(
   'model LimiteIntento'
   'Informes y listado del diario por empresa, estado y fecha'
   'Mayor por empresa y cuenta'
+  # VFIS-N1: diferimiento del IVA de importacion. El SQL que saca la vista previa:
+  #   ALTER TABLE `LegalConfig` ADD COLUMN `difiereIvaImportacion` BOOLEAN NOT NULL DEFAULT false;
+  # Idempotente: si la columna ya existe, la vista previa no lo vuelve a proponer.
+  'difiereIvaImportacion'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {

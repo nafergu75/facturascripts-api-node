@@ -1602,6 +1602,9 @@ model LegalConfig {
   // empresariales...) y epígrafe del IAE sin puntos (6151, 841...).
   claveActividad             String?  @db.VarChar(3)
   epigrafeIae                String?  @db.VarChar(4)
+  // La empresa difiere el IVA de importacion (art. 74.1 RIVA, casilla [77] del
+  // 303). La app aun no prepara la [77]: con true no deja registrar DUAs (VFIS-N1).
+  difiereIvaImportacion      Boolean  @default(false)
   fechaConstitucion          String? // YYYY-MM-DD
   // Logo para las facturas (PNG o JPG, maximo 1 MB). En la BD y no en el
   // almacenamiento de ficheros: es pequeno y asi no depende de Vercel Blob.
