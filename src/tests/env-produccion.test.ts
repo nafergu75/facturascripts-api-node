@@ -42,12 +42,22 @@ describe('SEG-10: la BD de produccion sin TLS verificado se avisa', () => {
     expect(avisos.some((a) => /DATABASE_URL/.test(a))).toBe(true);
   });
 
-  it.each([`${URL_SIN_TLS}?sslaccept=strict`, `${URL_SIN_TLS}?ssl={"rejectUnauthorized":true}`, `${URL_SIN_TLS}?sslmode=verify-full`])(
-    'con TLS verificado no avisa: %s',
-    (url) => {
-      expect(avisosEntorno(prod({ DATABASE_URL: url })).some((a) => /DATABASE_URL/.test(a))).toBe(false);
-    },
-  );
+  it('con sslaccept=strict no avisa', () => {
+    const url = `${URL_SIN_TLS}?sslaccept=strict`;
+    expect(avisosEntorno(prod({ DATABASE_URL: url })).some((a) => /DATABASE_URL/.test(a))).toBe(false);
+  });
+
+  // Prisma 5 con el conector mysql (sin adapter) solo entiende sslaccept, sslcert,
+  // sslidentity y sslpassword: ssl=... y sslmode=... se ignoran, asi que no verifican nada.
+  it.each([
+    `${URL_SIN_TLS}?ssl=false`,
+    `${URL_SIN_TLS}?ssl={"rejectUnauthorized":false}`,
+    `${URL_SIN_TLS}?ssl={"rejectUnauthorized":true}`,
+    `${URL_SIN_TLS}?sslmode=verify-full`,
+    `${URL_SIN_TLS}?sslmode=verify-ca`,
+  ])('ssl / sslmode no los lee Prisma: avisa con %s', (url) => {
+    expect(avisosEntorno(prod({ DATABASE_URL: url })).some((a) => /DATABASE_URL/.test(a))).toBe(true);
+  });
 
   it('fuera de produccion no avisa', () => {
     expect(avisosEntorno({ NODE_ENV: 'test', DATABASE_URL: URL_SIN_TLS })).toEqual([]);

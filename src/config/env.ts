@@ -61,18 +61,19 @@ if (env.NODE_ENV === 'production' && env.JWT_SECRET.length < JWT_SECRET_MINIMO) 
   console.error(`AVISO DE SEGURIDAD: JWT_SECRET tiene menos de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
 }
 
-/**
- * true si la URL de la BD exige TLS con el certificado verificado:
- * sslaccept=strict (Prisma/MySQL), ssl={...} o sslmode=verify-full / verify-ca.
- */
 /** Textos de relleno tipicos de un .env de ejemplo. */
 const TEXTO_DE_EJEMPLO = /cambia|change[-_ ]?me|ejemplo|example|placeholder|x{6,}/i;
 
+/**
+ * true si la URL de la BD exige TLS con el certificado verificado. Con Prisma 5 y
+ * el conector mysql (sin adapter) eso es solo sslaccept=strict: Prisma ignora
+ * ssl=... y sslmode=..., asi que esos parametros no cuentan.
+ */
 function bdConTlsVerificado(url: string | undefined): boolean {
   if (!url) return false;
   try {
     const q = new URL(url).searchParams;
-    return q.get('sslaccept') === 'strict' || q.has('ssl') || ['verify-full', 'verify-ca'].includes(q.get('sslmode') ?? '');
+    return q.get('sslaccept') === 'strict';
   } catch {
     return false;
   }
@@ -90,7 +91,7 @@ export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[]
   const avisos: string[] = [];
   if (!bdConTlsVerificado(fuente.DATABASE_URL)) {
     avisos.push(
-      'AVISO DE SEGURIDAD: DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (o ssl={...} / sslmode=verify-full).',
+      'AVISO DE SEGURIDAD: DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (Prisma ignora ssl= y sslmode=).',
     );
   }
   // CFG-13: el texto de ejemplo de .env.example, o una variable que falta.
