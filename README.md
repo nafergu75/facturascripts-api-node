@@ -1,18 +1,15 @@
-# facturascripts-api-node
+# conta-api-backend
 
-Capa intermedia (BFF / API Gateway) en **Node.js + Express + TypeScript** sobre la
-API REST de **FacturaScripts**. Expone endpoints limpios y coherentes, autentica con
-**JWT** y controla acceso **multiempresa**. Internamente llama a la API de
-FacturaScripts vía HTTP (axios).
-
-> Estado: **esqueleto**. La lógica de negocio y el mapeo de campos de FacturaScripts
-> se implementan en iteraciones posteriores. Los services lanzan `Not implemented`.
+API de contabilidad multiempresa para pymes españolas, en **Node.js + Express +
+TypeScript** con **Prisma** sobre **MySQL**. Autentica con **JWT**, aísla los datos
+de cada empresa y cubre la contabilidad, la facturación, los modelos de la AEAT y
+VERI*FACTU. En producción corre como función serverless en Vercel (ver
+[`README-DEPLOY.md`](README-DEPLOY.md)).
 
 ## Requisitos
 
 - Node.js >= 18
-- (Opcional) Docker + Docker Compose
-- Una instancia de FacturaScripts con la API activada y una API Key
+- Una base MySQL accesible desde `DATABASE_URL`
 
 ## Puesta en marcha
 
@@ -29,7 +26,7 @@ curl http://localhost:3000/health        # -> 200 { ok: true, ... }
 curl http://localhost:3000/auth/health   # -> 200 { ok: true, ... }
 ```
 
-Documentación interactiva (Swagger UI): http://localhost:3000/docs
+Documentación interactiva (Swagger UI), solo fuera de producción: http://localhost:3000/docs
 
 ## Scripts
 
@@ -37,22 +34,13 @@ Documentación interactiva (Swagger UI): http://localhost:3000/docs
 |-----------------|------------------------------------------|
 | `npm run dev`   | Arranque en caliente con ts-node-dev     |
 | `npm run build` | Compila TypeScript a `dist/`             |
-| `npm start`     | Ejecuta `dist/index.js`                  |
+| `npm start`     | Ejecuta `dist/server.js`                 |
 | `npm test`      | Tests con Jest + Supertest               |
 | `npm run typecheck` | Chequeo de tipos sin emitir          |
 
 ## Variables de entorno
 
-Ver [`.env.example`](.env.example): `PORT`, `NODE_ENV`, `FS_API_URL`, `FS_API_KEY`,
-`JWT_SECRET`, `DB_URL`.
-
-## Docker
-
-```bash
-docker compose up --build
-```
-
-Levanta el servicio `api` y un PostgreSQL (`db`) para la BD propia.
+Ver [`.env.example`](.env.example) y [`docs/SEGURIDAD_Y_SECRETOS.md`](docs/SEGURIDAD_Y_SECRETOS.md).
 
 ## Estructura
 

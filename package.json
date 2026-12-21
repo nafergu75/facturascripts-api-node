@@ -1,7 +1,7 @@
 {
-  "name": "facturascripts-api-node",
+  "name": "conta-api-backend",
   "version": "0.1.0",
-  "description": "BFF / API Gateway sobre la API REST de FacturaScripts (Node.js + Express + TypeScript)",
+  "description": "API de contabilidad multiempresa para pymes españolas (Node.js + Express + TypeScript + Prisma/MySQL)",
   "main": "dist/index.js",
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
@@ -18,14 +18,9 @@
     "smoke:carmen": "node scripts/smoke-carmen.mjs",
     "migrate:fs": "ts-node scripts/migrate-fs-to-prisma.ts",
     "migrate:fs:dry": "ts-node scripts/migrate-fs-to-prisma.ts --dry-run",
-    "reconcile:clientes:dry": "ts-node scripts/reconcile-clientes.ts --dry-run",
-    "reconcile:clientes": "ts-node scripts/reconcile-clientes.ts",
-    "reconcile:clientes:fs-master": "ts-node scripts/reconcile-clientes.ts --strategy=fs-master",
     "check:fs-duplicates": "ts-node scripts/check-fs-duplicates.ts",
-    "script:list-endpoints": "ts-node scripts/list-endpoints.ts",
     "script:find-dead-endpoints": "ts-node scripts/find-dead-endpoints.ts",
     "openapi:generate": "ts-node scripts/generate-openapi-from-code.ts",
-    "openapi:validate": "npx openapi-validator src/docs/openapi.json",
     "dev:chakra": "vite --config frontend-chakra/vite.config.ts",
     "build:chakra": "vite build --config frontend-chakra/vite.config.ts",
     "preview:chakra": "vite preview --config frontend-chakra/vite.config.ts"
