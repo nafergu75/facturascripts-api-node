@@ -24,7 +24,7 @@ const db = prisma as unknown as { annualAccounts: Record<'findUnique' | 'update'
 describe('registrarPresentacion', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (fiscalYearsService.obtener as jest.Mock).mockResolvedValue({ id: 'fy1', companyId: 'c1', label: '2025', fechaFin: '2025-12-31', estado: 'CLOSED' });
+    (fiscalYearsService.obtener as jest.Mock).mockResolvedValue({ id: 'fy1', companyId: 'c1', label: '2025', fechaInicio: '2025-01-01', fechaFin: '2025-12-31', estado: 'CLOSED' });
   });
 
   it('P1 una version antigua -> 409', async () => {
@@ -34,7 +34,7 @@ describe('registrarPresentacion', () => {
   });
 
   it('P2 ejercicio abierto (sin asientos de cierre) -> 409', async () => {
-    (fiscalYearsService.obtener as jest.Mock).mockResolvedValue({ id: 'fy1', companyId: 'c1', label: '2025', fechaFin: '2025-12-31', estado: 'OPEN' });
+    (fiscalYearsService.obtener as jest.Mock).mockResolvedValue({ id: 'fy1', companyId: 'c1', label: '2025', fechaInicio: '2025-01-01', fechaFin: '2025-12-31', estado: 'OPEN' });
     db.annualAccounts.findUnique.mockResolvedValue({ id: 'a1', fiscalYearId: 'fy1', status: 'READY', isLatestVersion: true, version: 2 });
     await expect(annualAccountsService.registrarPresentacion('a1', { filedAt: '2026-05-10' })).rejects.toMatchObject({ statusCode: 409 });
     expect(db.annualAccounts.update).not.toHaveBeenCalled();
