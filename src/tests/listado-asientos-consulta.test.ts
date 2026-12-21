@@ -6,7 +6,6 @@
 import { describe, it, expect } from '@jest/globals';
 import { consultaListadoAsientos, ESTADOS_ASIENTO, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 import { HttpError } from '../utils/http-errors';
-import { ESTADO_SUSTITUIDO } from '../domain/asientosCierre';
 
 const error = (q: Record<string, unknown>): HttpError => {
   try {
@@ -33,9 +32,10 @@ describe('consultaListadoAsientos', () => {
     expect(consultaListadoAsientos({ estado: '' }).filtros.estados).toBeUndefined();
   });
 
-  it('SUSTITUIDO se traduce al estado que se graba de verdad', () => {
+  it('SUSTITUIDO se filtra tal cual, que es como se graba en la base (no con su etiqueta)', () => {
     expect(ESTADOS_ASIENTO).toContain('SUSTITUIDO');
-    expect(consultaListadoAsientos({ estado: 'SUSTITUIDO' }).filtros.estados).toEqual([ESTADO_SUSTITUIDO]);
+    expect(consultaListadoAsientos({ estado: 'SUSTITUIDO' }).filtros.estados).toEqual(['SUSTITUIDO']);
+    expect(consultaListadoAsientos({ estado: 'SUSTITUIDO,SUSTITUIDO' }).filtros.estados).toEqual(['SUSTITUIDO']);
   });
 
   it('un estado desconocido es un 400 que dice cuales valen', () => {

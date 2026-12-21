@@ -258,6 +258,12 @@ describe('tope de filas del diario y del mayor por la API (ARI-14)', () => {
     const xlsx = await binario(request(app()).get('/informes/diario?ejercicio=2026&formato=xlsx'));
     expect(xlsx.status).toBe(200);
     expect(xlsx.headers['content-type']).toContain('spreadsheetml');
+    // El Excel lleva las 12 filas del diario, sin recortar: las que hay entre la cabecera y la primera fila vacia.
+    const libro = XLSX.read(xlsx.body, { type: 'buffer' });
+    const hoja: unknown[][] = XLSX.utils.sheet_to_json(libro.Sheets[libro.SheetNames[0]], { header: 1, blankrows: true });
+    const cabecera = hoja.findIndex((f) => f[0] === 'Fecha');
+    const datos = hoja.slice(cabecera + 1);
+    expect(datos.findIndex((f) => f.length === 0)).toBe(12);
     const ok = await binario(request(app()).get('/informes/diario?ejercicio=2026&formato=pdf&desde=2026-02-01&hasta=2026-02-28'));
     expect(ok.status).toBe(200);
   });

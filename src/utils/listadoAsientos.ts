@@ -3,8 +3,9 @@
  * (GET /accounting/journal-entries), sin BD (CAL-03).
  *
  *  - estado: uno o varios separados por comas («DRAFT,PENDING_REVIEW»).
- *    SUSTITUIDO es el asiento retirado al traer la contabilidad de la gestoria
- *    (en la base va con su texto, ESTADO_SUSTITUIDO).
+ *    SUSTITUIDO es el asiento retirado al traer la contabilidad de la gestoria;
+ *    en la base se graba tal cual ('SUSTITUIDO'). ESTADO_SUSTITUIDO es solo la
+ *    etiqueta que se enseña, no se usa para filtrar.
  *  - desde / hasta: AAAA-MM-DD, de dia completo: hasta entra entero (se filtra
  *    por < el dia siguiente, como cargarAsientos de los informes).
  *  - page / limit: si llega alguno, el listado va paginado ({ items, total });
@@ -12,7 +13,6 @@
  */
 import { badRequest } from './http-errors';
 import { parsePagination, type PaginationParams } from './pagination';
-import { ESTADO_SUSTITUIDO } from '../domain/asientosCierre';
 
 export const ESTADOS_ASIENTO = ['DRAFT', 'PENDING_REVIEW', 'POSTED', 'REVERSED', 'SUSTITUIDO'] as const;
 
@@ -58,7 +58,7 @@ function estados(v: unknown): string[] | undefined {
       throw badRequest(`Estado no válido: ${e}. Usa DRAFT, PENDING_REVIEW, POSTED, REVERSED o SUSTITUIDO.`);
     }
   }
-  return [...new Set(lista.map((e) => (e === 'SUSTITUIDO' ? ESTADO_SUSTITUIDO : e)))];
+  return [...new Set(lista)];
 }
 
 export function consultaListadoAsientos(query: Record<string, unknown>): {

@@ -147,4 +147,36 @@ describe('listado paginado de asientos (CAL-03)', () => {
     const malaFecha = await request(app).get(`${base}?hasta=2026-02-30`);
     expect(malaFecha.status).toBe(400);
   });
+
+  it('SUSTITUIDO: los asientos retirados al traer la contabilidad de la gestoria salen filtrando por SUSTITUIDO', async () => {
+    // Se crea aqui y se borra al final para no mover los totales de los demas casos.
+    const s = await asiento('S-1', '2026-06-04T00:00:00Z', 'SUSTITUIDO');
+    try {
+      const { filtros } = consultaListadoAsientos({ estado: 'SUSTITUIDO' });
+      const r = await accountingEngineController.listarAsientosPagina(C, filtros, { limit: 50, offset: 0, page: 1 });
+      expect(r.total).toBe(1);
+      expect(r.items.map((a: { numeroAsiento: string }) => a.numeroAsiento)).toEqual(['S-1']);
+
+      const app = express();
+      app.use((req, _res, next) => {
+        req.user = {
+          userId: 'u-listado',
+          email: 'contable@test.local',
+          roles: ['contable'],
+          companies: [C],
+          rolesPorEmpresa: { [C]: ['contable'] },
+          sesionVerificada: true,
+        } as never;
+        next();
+      });
+      app.use('/companies/:companyId/accounting', accountingEngineRoutes);
+      app.use(errorMiddleware);
+      const res = await request(app).get(`/companies/${C}/accounting/journal-entries?estado=SUSTITUIDO&page=1`);
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(1);
+      expect(res.body.items[0].numeroAsiento).toBe('S-1');
+    } finally {
+      await prisma.journalEntry.delete({ where: { id: s.id } });
+    }
+  });
 });
