@@ -13,13 +13,31 @@
  *
  * Necesita MySQL (en GitHub Actions lo levanta el workflow de tests).
  */
-import { describe, it, expect, beforeAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+// ARI-12: la fecha del justificante no puede ser posterior a hoy y aqui se
+// presentan periodos que aun no han llegado: solo mientras se presenta
+// (enHoy2028), hoy es el 31-12-2028; el resto de la prueba usa el dia real.
+jest.mock('../utils/fechas', () => {
+  const real = jest.requireActual<typeof import('../utils/fechas')>('../utils/fechas');
+  return { ...real, hoyEspana: jest.fn(real.hoyEspana) };
+});
 import express from 'express';
 import request from 'supertest';
 import { prisma } from '../config/database';
 import borradoresAeatRoutes from '../routes/borradores-aeat.routes';
 import declaracionesAeatRoutes from '../routes/declaraciones-aeat.routes';
 import { errorMiddleware } from '../middleware/error.middleware';
+import { hoyEspana } from '../utils/fechas';
+
+async function enHoy2028<T>(f: () => PromiseLike<T>): Promise<T> {
+  const real = jest.requireActual<typeof import('../utils/fechas')>('../utils/fechas').hoyEspana;
+  jest.mocked(hoyEspana).mockReturnValue('2028-12-31');
+  try {
+    return await f();
+  } finally {
+    jest.mocked(hoyEspana).mockImplementation(real);
+  }
+}
 import { controlCif } from '../utils/nif';
 import { DISENO_202 } from '../domain/aeat/disenos';
 import { comprobarFicheroPorTrozos, posiciones } from './dorado-dr';
@@ -104,7 +122,7 @@ describe('202 de 2027, modalidad A', () => {
   it('3P complementaria con domiciliación: [02] con lo ya ingresado, U, justificante e IBAN', async () => {
     // Se presenta el 3P con una base menor (1.000 € de [03]) ...
     await request(app(E)).put(`/companies/${E}/tax-models/202/opciones`).send({ ejercicio: 2027, periodo: '3P', baseManual: 5555.56 });
-    const p = await request(app(E)).post(`/companies/${E}/tax-models/202/presentado`).send({ ejercicio: 2027, periodo: '3P', justificante: { numero: '2020000000001', fecha: '2027-12-18' } });
+    const p = await enHoy2028(() => request(app(E)).post(`/companies/${E}/tax-models/202/presentado`).send({ ejercicio: 2027, periodo: '3P', justificante: { numero: '2020000000001', fecha: '2027-12-18' } }));
     expect(p.status).toBe(200);
     expect(p.body.data.declaraciones[0]).toMatchObject({ tipo: 'N', estado: 'presentada', resultado: 1000 });
     // ... y la complementaria toma el justificante y lo ya ingresado de la presentada.
@@ -159,7 +177,7 @@ describe('202 presentado', () => {
   it('se enseña lo presentado aunque cambie la base, y ya no se cambian sus opciones', async () => {
     const E = await empresa(2_500_000);
     await request(app(E)).put(`/companies/${E}/tax-models/202/opciones`).send({ ejercicio: 2027, periodo: '1P', baseManual: 5000 });
-    const r = await request(app(E)).post(`/companies/${E}/tax-models/202/presentado`).send({ ejercicio: 2027, periodo: '1P', justificante: { numero: '2021234567890', fecha: '2027-04-15' } });
+    const r = await enHoy2028(() => request(app(E)).post(`/companies/${E}/tax-models/202/presentado`).send({ ejercicio: 2027, periodo: '1P', justificante: { numero: '2021234567890', fecha: '2027-04-15' } }));
     expect(r.status).toBe(200);
     expect(r.body.data.declaraciones[0]).toMatchObject({ tipo: 'N', justificante: '2021234567890', resultado: 900 });
     expect((await calcularBorrador202(E, 2027, '1P')).entrada.casillas).toEqual({ '01': 5000, '02': 0, '03': 900 });

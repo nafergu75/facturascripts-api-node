@@ -58,6 +58,14 @@ describe('listo-para-presentar exige el justificante (ARI-10)', () => {
     expect(await estado('130', '1T')).not.toBe('presentado');
   });
 
+  it('ARI-12 130 con fecha anterior al fin del trimestre o futura: 400 y no queda presentado', async () => {
+    const antes = await post('/impuestos/modelos/cal-130-2026-1T/listo-para-presentar', { justificante: { numero: '1302026ABC123', fecha: '2026-03-01' } });
+    expect(antes.status).toBe(400);
+    const futura = await post('/impuestos/modelos/cal-130-2026-1T/listo-para-presentar', { justificante: { numero: '1302026ABC123', fecha: '2999-01-01' } });
+    expect(futura.status).toBe(400);
+    expect(await estado('130', '1T')).not.toBe('presentado');
+  });
+
   it('130 con número y fecha: queda presentado y el justificante va a la auditoría', async () => {
     const r = await post('/impuestos/modelos/cal-130-2026-1T/listo-para-presentar', { justificante: { numero: '1302026ABC123', fecha: '2026-04-15' } });
     expect(r.status).toBe(200);

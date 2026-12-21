@@ -12,6 +12,13 @@
  * Necesita MySQL (en GitHub Actions lo levanta el workflow de tests).
  */
 import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+// ARI-12: la fecha del justificante no puede ser posterior a hoy y aqui se
+// presentan periodos que aun no han llegado: solo mientras se presenta
+// (enHoy2028), hoy es el 31-12-2028; el resto de la prueba usa el dia real.
+jest.mock('../utils/fechas', () => {
+  const real = jest.requireActual<typeof import('../utils/fechas')>('../utils/fechas');
+  return { ...real, hoyEspana: jest.fn(real.hoyEspana) };
+});
 import express from 'express';
 import request from 'supertest';
 import { prisma } from '../config/database';
@@ -21,6 +28,17 @@ import { cambiarEstadoPeriodo } from '../services/periodos.service';
 import borradoresAeatRoutes from '../routes/borradores-aeat.routes';
 import declaracionesAeatRoutes from '../routes/declaraciones-aeat.routes';
 import { errorMiddleware } from '../middleware/error.middleware';
+import { hoyEspana } from '../utils/fechas';
+
+async function enHoy2028<T>(f: () => PromiseLike<T>): Promise<T> {
+  const real = jest.requireActual<typeof import('../utils/fechas')>('../utils/fechas').hoyEspana;
+  jest.mocked(hoyEspana).mockReturnValue('2028-12-31');
+  try {
+    return await f();
+  } finally {
+    jest.mocked(hoyEspana).mockImplementation(real);
+  }
+}
 import { controlCif } from '../utils/nif';
 import { DISENO_349 } from '../domain/aeat/disenos';
 import { comprobarFicheroPorLineas, posiciones } from './dorado-dr';
@@ -248,9 +266,11 @@ describe('349 de 2027 desde las facturas', () => {
   });
 
   it('POST /349/presentado: guarda lo presentado, que se enseña después y es la base de las rectificaciones', async () => {
-    const r = await request(app(E))
-      .post(`/companies/${E}/tax-models/349/presentado`)
-      .send({ ejercicio: 2027, periodo: '1T', justificante: { numero: '3492027210001', fecha: '2027-04-18' } });
+    const r = await enHoy2028(() =>
+      request(app(E))
+        .post(`/companies/${E}/tax-models/349/presentado`)
+        .send({ ejercicio: 2027, periodo: '1T', justificante: { numero: '3492027210001', fecha: '2027-04-18' } }),
+    );
     expect(r.status).toBe(200);
     expect(r.body.data.estado).toBe('presentada');
     expect(r.body.data.declaraciones[0]).toMatchObject({ secuencia: 1, tipo: 'N', estado: 'presentada', justificante: '3492027210001', numero: '3492027000002' });
@@ -265,7 +285,7 @@ describe('349 de 2027 desde las facturas', () => {
     ]);
     expect(b.avisos.some((x) => /no consta como presentado/.test(x))).toBe(false);
     // Ya presentado: ni otra vez ni opciones.
-    expect((await request(app(E)).post(`/companies/${E}/tax-models/349/presentado`).send({ ejercicio: 2027, periodo: '1T', justificante: { numero: '3492027210001', fecha: '2027-04-18' } })).status).toBe(409);
+    expect((await enHoy2028(() => request(app(E)).post(`/companies/${E}/tax-models/349/presentado`).send({ ejercicio: 2027, periodo: '1T', justificante: { numero: '3492027210001', fecha: '2027-04-18' } }))).status).toBe(409);
     expect((await request(app(E)).put(`/companies/${E}/tax-models/349/opciones`).send({ ejercicio: 2027, periodo: '1T', cambioPeriodicidad: true })).status).toBe(403);
     expect((await request(app(E)).post(`/companies/${E}/tax-models/349/presentado`).send({ ejercicio: 2027, periodo: '2T', justificante: { numero: '', fecha: '' } })).status).toBe(400);
   });

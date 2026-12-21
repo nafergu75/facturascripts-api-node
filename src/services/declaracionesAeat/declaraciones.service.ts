@@ -20,7 +20,8 @@
  * con permiso de escritura; las de lectura (contextoDeclaracion, historial)
  * no escriben nunca.
  */
-import { fechaTexto } from '../../utils/fechas';
+import { fechaTexto, hoyEspana } from '../../utils/fechas';
+import { rangoPeriodo } from '../../domain/calendarioFiscal';
 import { Prisma, type DeclaracionAeat } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
@@ -423,13 +424,27 @@ export interface Justificante {
   fecha: string;
 }
 
-/** Justificante de la presentación: número y fecha (AAAA-MM-DD). 400 si falta o no tiene forma. */
-export function justificanteDe(body: Record<string, unknown>): Justificante {
+/**
+ * Justificante de la presentación: número y fecha (AAAA-MM-DD). 400 si falta o
+ * no tiene forma (ARI-12): el número tiene 13 letras o cifras, como el de la
+ * declaración anterior en una rectificación, y la fecha existe y no es
+ * posterior a hoy (hora de España). Con el periodo, tampoco puede ser anterior
+ * a su último día.
+ */
+export function justificanteDe(
+  body: Record<string, unknown>,
+  periodo?: { ejercicio: number; periodo: string },
+  hoy: string = hoyEspana(),
+): Justificante {
   const j = (body.justificante ?? {}) as Record<string, unknown>;
   const numero = String(j.numero ?? '').trim().toUpperCase().replace(/\s/g, '');
   const fecha = String(j.fecha ?? '').trim();
-  if (!/^[0-9A-Z]{6,20}$/.test(numero)) throw badRequest('Indica el número de justificante que da la sede al presentar (de 6 a 20 letras o cifras).');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(Date.parse(fecha))) throw badRequest('Indica la fecha de presentación.');
+  if (!/^[0-9A-Z]{13}$/.test(numero)) throw badRequest('Indica el número de justificante que da la sede al presentar (13 letras o cifras).');
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(fecha) ? new Date(`${fecha}T00:00:00Z`) : null;
+  if (!d || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== fecha) throw badRequest('Indica la fecha de presentación.');
+  if (fecha > hoy) throw badRequest('La fecha de presentación no puede ser posterior a hoy.');
+  const fin = periodo ? rangoPeriodo(periodo.ejercicio, periodo.periodo)?.fin : undefined;
+  if (fin && fecha < fin) throw badRequest(`La fecha de presentación no puede ser anterior al final del periodo (${fechaTexto(fin)}).`);
   return { numero, fecha };
 }
 

@@ -119,7 +119,7 @@ router.delete('/:codigo(190)/declaraciones/rectificacion', authorize('impuestos:
 const presentado = asyncHandler(async (req, res) => {
   const d = await declaracionDe(req, cuerpo(req));
   const opciones = (cuerpo(req).opciones ?? {}) as Record<string, unknown>;
-  sendOk(res, await presentarDeclaracion(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo, justificanteDe(cuerpo(req)), opciones), {
+  sendOk(res, await presentarDeclaracion(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo, justificanteDe(cuerpo(req), d), opciones), {
     message: `Modelo ${d.codigo} marcado como presentado`,
   });
 });

@@ -8,7 +8,10 @@
  *
  * Necesita MySQL. Los NIF son inventados (con su carácter de control).
  */
-import { describe, it, expect, beforeAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+// ARI-12: la fecha del justificante no puede ser posterior a hoy y aqui se
+// presentan periodos que aun no han llegado: hoy, para estas pruebas, es el 31-12-2028.
+jest.mock('../utils/fechas', () => ({ ...jest.requireActual<typeof import('../utils/fechas')>('../utils/fechas'), hoyEspana: () => '2028-12-31' }));
 import express from 'express';
 import request from 'supertest';
 import { prisma } from '../config/database';
@@ -84,7 +87,7 @@ const pantalla = async (ejercicio: number, periodo: string) => {
 const presentar = async (ejercicio: number, periodo: string, numero: string, opciones: Record<string, unknown> = {}) => {
   const r = await request(app())
     .post(ruta('/tax-models/303/presentado'))
-    .send({ ejercicio, periodo, justificante: { numero, fecha: `${ejercicio + (periodo === '4T' ? 1 : 0)}-01-30` }, opciones });
+    .send({ ejercicio, periodo, justificante: { numero, fecha: periodo === '4T' ? `${ejercicio + 1}-01-30` : `${ejercicio}-04-20` }, opciones });
   expect([r.status, r.status === 200 ? '' : JSON.stringify(r.body)]).toEqual([200, '']);
 };
 

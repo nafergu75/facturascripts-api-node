@@ -10,7 +10,10 @@
  *
  * Necesita MySQL. Los NIF son inventados (con su carácter de control).
  */
-import { describe, it, expect, beforeAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+// ARI-12: la fecha del justificante no puede ser posterior a hoy y aqui se
+// presentan periodos que aun no han llegado: hoy, para estas pruebas, es el 31-12-2028.
+jest.mock('../utils/fechas', () => ({ ...jest.requireActual<typeof import('../utils/fechas')>('../utils/fechas'), hoyEspana: () => '2028-12-31' }));
 import express from 'express';
 import request from 'supertest';
 import { prisma } from '../config/database';
@@ -248,6 +251,9 @@ describe('B4: 111 complementaria', () => {
 
 describe('B4: 303 rectificativa', () => {
   it('[70] con el [69] de la presentada, marca de rectificativa y justificante en la página 3', async () => {
+    // ARI-12: ni antes de acabar el trimestre ni con un número de 10 caracteres.
+    expect((await request(app()).post(ruta('/tax-models/303/presentado')).send({ ejercicio: 2026, periodo: '2T', justificante: { numero: '3032026000001', fecha: '2026-06-01' } })).status).toBe(400);
+    expect((await request(app()).post(ruta('/tax-models/303/presentado')).send({ ejercicio: 2026, periodo: '2T', justificante: { numero: '3032026000', fecha: '2026-07-15' } })).status).toBe(400);
     const p = await request(app()).post(ruta('/tax-models/303/presentado')).send({ ejercicio: 2026, periodo: '2T', justificante: { numero: '3032026000001', fecha: '2026-07-15' } });
     expect(p.status).toBe(200);
     expect(p.body.data.declaraciones[0]).toMatchObject({ tipo: 'N', resultado: 210 });

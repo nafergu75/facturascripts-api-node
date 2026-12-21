@@ -78,8 +78,8 @@ export const impuestosModuloController = {
    * historial, queda en la auditoría.
    */
   listoParaPresentar: asyncHandler(async (req, res) => {
-    const justificante = justificanteDe((req.body ?? {}) as Record<string, unknown>);
     const f = await filaPorId(req.companyId!, req.params.modeloId);
+    const justificante = justificanteDe((req.body ?? {}) as Record<string, unknown>, f);
     if (hayHistorialDeclaraciones() && f.codigo in MODELOS_AEAT) {
       sendOk(res, await presentarDeclaracion(req.companyId!, req.user!.userId, f.codigo as CodigoAeat, f.ejercicio, f.periodo, justificante));
       return;
