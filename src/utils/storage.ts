@@ -63,13 +63,13 @@ export async function getObject(ref: string): Promise<Buffer> {
     // useCache false: un libro regenerado reescribe la misma ruta y la cache
     // podia devolver la version anterior durante un minuto (ARI-V2).
     const res = await get(ref, { access: 'private', token: BLOB_TOKEN, useCache: false });
-    if (!res || res.statusCode !== 200 || !res.stream) throw new Error(`El objeto no existe o no se pudo leer: ${ref}`);
+    if (!res || res.statusCode !== 200 || !res.stream) throw new Error('El objeto no existe o no se pudo leer');
     return Buffer.from(await new Response(res.stream).arrayBuffer());
   }
   const normal = path.posix.normalize(ref.replace(/\\/g, '/'));
   const base = path.resolve(process.cwd(), 'storage');
   const ruta = path.resolve(process.cwd(), normal);
-  if (!normal.startsWith('storage/') || normal.includes('..') || !ruta.startsWith(base + path.sep)) {
+  if (!normal.startsWith('storage/') || normal.split('/').includes('..') || !ruta.startsWith(base + path.sep)) {
     throw new Error('Referencia de almacenamiento no válida');
   }
   return fsp.readFile(ruta);
@@ -123,7 +123,7 @@ export async function deleteObject(ref: string): Promise<void> {
     return;
   }
   const normal = path.posix.normalize(ref.replace(/\\/g, '/'));
-  if (!normal.startsWith('storage/') || normal.includes('..')) return;
+  if (!normal.startsWith('storage/') || normal.split('/').includes('..')) return;
   await fsp.rm(path.join(process.cwd(), normal), { force: true });
 }
 

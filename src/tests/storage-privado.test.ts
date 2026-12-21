@@ -103,4 +103,19 @@ describe('getObject solo lee referencias propias', () => {
     expect(String(leer.mock.calls[0][0]).replace(/\\/g, '/')).toMatch(/\/storage\/registro-mercantil\/1\/fy\/libro\.pdf$/);
     leer.mockRestore();
   });
+
+  it('lee un fichero local con dos puntos seguidos en el nombre (factura..pdf)', async () => {
+    const leer = jest.spyOn(fsp, 'readFile').mockResolvedValue(Buffer.from('local'));
+    const buf = await getObject('storage/extractor-ia/1234-factura..pdf');
+    expect(buf.toString()).toBe('local');
+    expect(String(leer.mock.calls[0][0]).replace(/\\/g, '/')).toMatch(/\/storage\/extractor-ia\/1234-factura\.\.pdf$/);
+    leer.mockRestore();
+  });
+
+  it('si el blob no existe, el error no repite la referencia', async () => {
+    get.mockResolvedValue(null);
+    const err = await getObject('https://store.private.blob.vercel-storage.com/secreto-xyz/a.pdf').catch((e: Error) => e);
+    expect((err as Error).message).toMatch(/no existe/);
+    expect((err as Error).message).not.toContain('secreto-xyz');
+  });
 });
