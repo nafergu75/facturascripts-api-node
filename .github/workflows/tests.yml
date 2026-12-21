@@ -84,5 +84,8 @@ jobs:
       - name: Compilar
         run: npx tsc --noEmit -p .
 
+      # Un solo worker (los ficheros siguen yendo de uno en uno, comparten la base),
+      # pero en un proceso aparte que Jest reinicia al pasar de 1,5 GB. Con --runInBand
+      # todo iba en el proceso principal y el 21-12-2026 se quedo sin memoria (4 GB).
       - name: Tests
-        run: npx jest --runInBand
+        run: npx jest --maxWorkers=1 --workerIdleMemoryLimit=1536MB
