@@ -51,7 +51,8 @@ const soloSociedadEspanola: RequestHandler = (req, _res, next) => {
     .catch(next);
 };
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+// 4 MB: Vercel corta las peticiones de mas de ~4,5 MB (CFG-14).
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } });
 
 // --- Ejercicios contables ---
 // Ya no cierra: responde 409 y remite a Contabilidad > Cierre y traspaso de saldos.

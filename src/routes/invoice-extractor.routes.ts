@@ -15,9 +15,10 @@ import { exigirPlanAnterior } from '../middleware/planAnterior.middleware';
 
 const router = Router({ mergeParams: true });
 
-// Multipart en memoria, 15 MB máximo (mismo límite que el income-reader).
-// El formato JSON base64 lo cubre el express.json global (límite 20mb en app.ts).
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+// Multipart en memoria, 4 MB máximo (mismo límite que el income-reader): Vercel
+// corta las peticiones de mas de ~4,5 MB (CFG-14).
+// El formato JSON base64 lo cubre el parser del lector en app.ts (20mb).
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } });
 
 router.post('/extract', authorize('ventas:write'), upload.single('archivo'), invoiceExtractorController.extraer);
 router.get('/:id', authorize('ventas:read', 'contabilidad:read'), invoiceExtractorController.detalle);

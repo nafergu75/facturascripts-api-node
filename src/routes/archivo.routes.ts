@@ -9,7 +9,7 @@ const router = Router({ mergeParams: true });
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 50 * 1024 * 1024, // 50 MB máximo
+    fileSize: 4 * 1024 * 1024, // 4 MB: Vercel corta las peticiones de mas de ~4,5 MB (CFG-14)
   },
   // El tipo no se filtra por lo que declara el cliente: el controlador lo
   // comprueba por el contenido (TIPOS_ARCHIVO, SEG-13).

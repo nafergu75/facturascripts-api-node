@@ -9,11 +9,12 @@ import { HttpError } from '../utils/http-errors';
 
 const router = Router({ mergeParams: true });
 
-// Subida multipart (drag&drop web / foto movil): campo 'archivo', en memoria, 15 MB max.
+// Subida multipart (drag&drop web / foto movil): campo 'archivo', en memoria, 4 MB max.
 // PENDIENTE BLOQUEADO no estaba aqui: faltaba este middleware por completo, por lo que
 // req.file nunca llegaba a poblarse y extraerArchivo() fallaba siempre con
 // "No archivo recibido" aunque el comentario decia "Soporta multipart (multer)".
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+// 4 MB: Vercel corta las peticiones de mas de ~4,5 MB (CFG-14).
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } });
 
 /**
  * Subir documento desde app móvil (foto).

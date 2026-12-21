@@ -38,7 +38,9 @@ export class ILovePDFConfig {
    * Límites de uso de iLovePDF (según plan gratuito/pagado)
    */
   public static readonly limits = {
-    maxFileSizeBytes: 150 * 1024 * 1024, // 150MB (plan gratuito)
+    // iLovePDF admite mucho mas, pero la subida pasa por Vercel, que corta las
+    // peticiones de mas de ~4,5 MB: el maximo real es el de la ruta (CFG-14).
+    maxFileSizeBytes: 4 * 1024 * 1024,
     maxPages: 1000, // Máx páginas por tarea
     maxRequestsPerHour: 100, // Rate limit típico
   };

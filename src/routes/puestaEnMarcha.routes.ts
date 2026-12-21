@@ -14,7 +14,8 @@ const router = Router({ mergeParams: true });
 
 const subida = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  // 4 MB: los grandes van por trozos (Vercel corta a ~4,5 MB, CFG-14).
+  limits: { fileSize: 4 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
     if (/\.(xlsx|xls|csv|txt)$/i.test(file.originalname)) return cb(null, true);
     cb(badRequest('El fichero tiene que ser un Excel (.xlsx, .xls) o un CSV.'));

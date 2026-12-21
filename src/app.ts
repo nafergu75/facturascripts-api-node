@@ -18,6 +18,16 @@ import { prisma } from './config/database';
 /** Rutas de Carmen (POST /companies/:companyId/chat-assistant...). */
 const RUTA_CARMEN = /^\/companies\/[^/]+\/chat-assistant(?:\/|$)/;
 
+/**
+ * Rutas del lector de facturas que aceptan el archivo en base64 dentro del JSON.
+ * La barra final va en un lookahead: si entrara en lo que casa, Express no
+ * aplicaria el parser a las subrutas (/extraer-ia...).
+ */
+const RUTA_LECTOR = /^\/companies\/[^/]+\/(?:income-reader|invoice-extractor|gastos-extractor|ingresos-extractor)(?=\/|$)/;
+
+/** Tope del cuerpo JSON y de formulario fuera del lector: el de Vercel (~4,5 MB). */
+export const LIMITE_CUERPO = '4.5mb';
+
 const parserCarmen = express.json({ limit: '16kb' });
 const jsonCarmen: RequestHandler = (req, res, next) =>
   parserCarmen(req, res, (err?: unknown) => {
@@ -67,10 +77,14 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   // Carmen: cuerpos de 16 KB como mucho. Va antes del parser general, que ya no
   // vuelve a leer un cuerpo leido (body-parser marca req._body).
   app.use(RUTA_CARMEN, jsonCarmen);
-  // 20mb: el lector de facturas envia archivos (hasta 15MB) como JSON en base64
-  // (~33% mas grande que el binario original).
-  app.use(express.json({ limit: '20mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+  // El lector de facturas puede recibir el archivo como JSON en base64 (~33 %
+  // mas grande que el binario): conserva sus 20 MB. Va antes del parser general.
+  app.use(RUTA_LECTOR, express.json({ limit: '20mb' }));
+  app.use(RUTA_LECTOR, express.urlencoded({ extended: true, limit: '20mb' }));
+  // El resto, 4,5 MB: lo que Vercel deja pasar por peticion (CFG-14). Lo que
+  // pase de ahi es un 413 en castellano (error.middleware).
+  app.use(express.json({ limit: LIMITE_CUERPO }));
+  app.use(express.urlencoded({ extended: true, limit: LIMITE_CUERPO }));
 
   // Logger de requests para detección de endpoints muertos
   // Guarda en logs/requests.jsonl: timestamp, method, path, statusCode, duration.

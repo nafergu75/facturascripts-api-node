@@ -1,4 +1,5 @@
 import { ErrorRequestHandler, RequestHandler } from 'express';
+import multer from 'multer';
 import { HttpError } from '../utils/http-errors';
 import { logger } from '../config/logger';
 import { config } from '../config/env';
@@ -12,8 +13,24 @@ export const notFoundHandler: RequestHandler = (req, res) => {
   });
 };
 
+/** Fichero por encima del limite de multer de la ruta (4 MB en las subidas de documentos). */
+export const MENSAJE_FICHERO_GRANDE = 'El fichero pesa demasiado: el máximo son 4 MB por fichero. Redúcelo o comprímelo antes de subirlo.';
+/** Cuerpo JSON o de formulario por encima del limite del parser. */
+export const MENSAJE_CUERPO_GRANDE = 'La petición es demasiado grande: el máximo son 4,5 MB.';
+
+/**
+ * CFG-14: los limites de subida (multer) y del cuerpo (body-parser) son un 413
+ * con el motivo en castellano, no un 500 «Error interno del servidor».
+ */
+function traducirLimite(err: unknown): HttpError | null {
+  if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') return new HttpError(413, MENSAJE_FICHERO_GRANDE);
+  if ((err as { type?: unknown } | null)?.type === 'entity.too.large') return new HttpError(413, MENSAJE_CUERPO_GRANDE);
+  return null;
+}
+
 /** Manejador global de errores. Responde JSON { message, statusCode }. */
-export const errorMiddleware: ErrorRequestHandler = (errOriginal, req, res, _next) => {
+export const errorMiddleware: ErrorRequestHandler = (errEntrada, req, res, _next) => {
+  const errOriginal = traducirLimite(errEntrada) ?? errEntrada;
   // Un fallo de la base de datos (tiempo agotado, sin conexion, transaccion
   // caducada...) que nadie ha traducido antes: la persona lee la causa en
   // castellano y que hacer, con un 503 si es pasajero, nunca «Error interno del

@@ -20,8 +20,11 @@ const router = Router({ mergeParams: true });
 // subida, no al cargar el modulo (en serverless el disco es de solo lectura).
 const uploadsDir = ILovePDFConfig.paths.tempUpload;
 
-/** Tamano maximo de un PDF de factura (SEG-12; antes 150 MB a disco). */
-const TAMANO_MAXIMO_PDF = 15 * 1024 * 1024;
+/**
+ * Tamano maximo de un PDF de factura (SEG-12; antes 150 MB a disco). 4 MB:
+ * Vercel corta las peticiones de mas de ~4,5 MB (CFG-14).
+ */
+const TAMANO_MAXIMO_PDF = 4 * 1024 * 1024;
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -58,7 +61,7 @@ const upload = multer({
 const subirPdf: RequestHandler = (req, res, next) => {
   upload.single('file')(req, res, (err?: unknown) => {
     if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-      return next(new HttpError(413, 'El PDF no puede pasar de 15 MB.'));
+      return next(new HttpError(413, 'El PDF no puede pasar de 4 MB.'));
     }
     if (err) return next(err);
     if (!req.file) return next();

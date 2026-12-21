@@ -19,7 +19,8 @@ const router = Router({ mergeParams: true });
 
 const subida = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024, files: MAX_FICHEROS_CARGA },
+  // 4 MB por fichero: los grandes van por trozos (Vercel corta a ~4,5 MB, CFG-14).
+  limits: { fileSize: 4 * 1024 * 1024, files: MAX_FICHEROS_CARGA },
   fileFilter: (_req, file, cb) => {
     if (EXTENSIONES_CARGA.test(file.originalname)) return cb(null, true);
     cb(badRequest(`«${file.originalname}»: sube los listados en Excel (.xlsx, .xls), CSV, TXT o la tabla de ContaPlus (.dbf).`));

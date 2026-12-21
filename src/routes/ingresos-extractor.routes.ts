@@ -16,8 +16,9 @@ import { lecturasVentas, subirArchivoLectura } from '../controllers/lecturas.con
 
 const router = Router({ mergeParams: true });
 
-// Multipart en memoria, 15 MB maximo (el JSON base64 lo cubre express.json, 20 MB).
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+// Multipart en memoria, 4 MB maximo: Vercel corta las peticiones de mas de
+// ~4,5 MB (CFG-14). El JSON base64 lo cubre el parser del lector en app.ts.
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } });
 
 router.post('/extraer-ia', authorize('ventas:write'), upload.single('archivo'), ingresosExtractorController.extraer);
 // Sin el aviso del plan anterior: el lector ya no da de alta al tercero (sin ficha, 400
