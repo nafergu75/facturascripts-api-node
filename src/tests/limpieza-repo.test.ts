@@ -62,4 +62,10 @@ describe('limpieza del repositorio (bloque 5)', () => {
     expect(existsSync(join(raiz, 'scripts', 'reconcile-clientes.ts'))).toBe(false);
     expect(quienCita('reconcile-clientes')).toEqual([]);
   });
+
+  it('no hay scripts/find-dead-endpoints.ts (dependia de endpoints.json) ni su script npm', () => {
+    expect(existsSync(join(raiz, 'scripts', 'find-dead-endpoints.ts'))).toBe(false);
+    expect(pkg.scripts['script:find-dead-endpoints']).toBeUndefined();
+    expect(quienCita('find-dead-endpoints')).toEqual([]);
+  });
 });

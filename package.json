@@ -19,7 +19,6 @@
     "migrate:fs": "ts-node scripts/migrate-fs-to-prisma.ts",
     "migrate:fs:dry": "ts-node scripts/migrate-fs-to-prisma.ts --dry-run",
     "check:fs-duplicates": "ts-node scripts/check-fs-duplicates.ts",
-    "script:find-dead-endpoints": "ts-node scripts/find-dead-endpoints.ts",
     "openapi:generate": "ts-node scripts/generate-openapi-from-code.ts"
   },
   "prisma": {
