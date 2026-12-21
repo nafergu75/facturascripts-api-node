@@ -11,25 +11,8 @@ const upload = multer({
   limits: {
     fileSize: 50 * 1024 * 1024, // 50 MB máximo
   },
-  fileFilter: (req, file, cb) => {
-    // Permitir archivos comunes de facturas: PDF, JPG, PNG, TIFF
-    const mimePermitidos = [
-      'application/pdf',
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-      'image/tiff',
-      'application/vnd.ms-excel',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'text/plain',
-    ];
-
-    if (mimePermitidos.includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error(`Tipo de archivo no permitido: ${file.mimetype}`));
-    }
-  },
+  // El tipo no se filtra por lo que declara el cliente: el controlador lo
+  // comprueba por el contenido (TIPOS_ARCHIVO, SEG-13).
 });
 
 // POST /companies/:companyId/archivo

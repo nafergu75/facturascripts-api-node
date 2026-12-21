@@ -40,7 +40,8 @@ describe('subirArchivoCierre', () => {
     await subirArchivoCierre(
       'empresa-1',
       2025,
-      { buffer: Buffer.from('pdf'), originalname: '../../../evil.pdf', mimetype: 'application/pdf' },
+      // Con contenido de PDF de verdad: el tipo se comprueba por el contenido (SEG-13).
+      { buffer: Buffer.from('%PDF-1.4\n%%EOF\n'), originalname: '../../../evil.pdf', mimetype: 'application/pdf' },
       'BALANCE_GENERAL',
     );
 

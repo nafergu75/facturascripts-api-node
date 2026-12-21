@@ -1,6 +1,7 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk, sendMessage } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
+import { MIME_XLS, MIME_XLSX, tipoPermitido } from '../utils/archivo-subido';
 import {
   crearDocumentoArchivo,
   listarDocumentosPorPeriodo,
@@ -19,6 +20,9 @@ import {
   pdfFacturaVenta,
   validarPeriodo,
 } from '../services/archivoFacturas.service';
+
+/** Tipos que admite el archivo documental (comprobados por el contenido). */
+const TIPOS_ARCHIVO = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/tiff', MIME_XLS, MIME_XLSX, 'text/plain'];
 
 /** Content-Disposition que admite nombres con tildes (RFC 5987) sin romper la cabecera. */
 function adjunto(nombre: string): string {
@@ -62,6 +66,11 @@ export const documentoArchivoController = {
     if (!req.file) {
       throw badRequest('Archivo es obligatorio');
     }
+    // El tipo sale del contenido, no del que declara el cliente (SEG-13).
+    const archivoTipoReal = tipoPermitido(req.file.buffer, TIPOS_ARCHIVO);
+    if (!archivoTipoReal) {
+      throw badRequest('El archivo tiene que ser un PDF, una imagen (JPG, PNG, WEBP, TIFF), un Excel o un texto.');
+    }
 
     // Crear documento
     const documento = await crearDocumentoArchivo(companyId, {
@@ -76,7 +85,7 @@ export const documentoArchivoController = {
       retencion: retencion ? parseFloat(retencion) : undefined,
       total: total ? parseFloat(total) : undefined,
       archivoNombre: archivoNombre || req.file.originalname,
-      archivoTipo: req.file.mimetype,
+      archivoTipo: archivoTipoReal,
       archivoBuffer: req.file.buffer,
       // Opcional: adjuntar el original a una factura ya registrada.
       incomeInvoiceId: tipo === 'ingreso' && facturaId ? String(facturaId) : undefined,

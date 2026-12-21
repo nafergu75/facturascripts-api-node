@@ -21,6 +21,7 @@ import { badRequest, conflict, HttpError, notFound } from '../../utils/http-erro
 import { logger } from '../../config/logger';
 import { deleteObject, getObject, putObject } from '../../utils/storage';
 import { nombreSeguro } from '../../utils/nombre-seguro';
+import { EXTENSION_DE_TIPO, tipoPermitido } from '../../utils/archivo-subido';
 import { crearZip, type ZipEntry } from '../../utils/zip';
 import { nombreCompleto } from '../empleados.service';
 import { ultimoDiaMes } from './calculo';
@@ -110,7 +111,9 @@ export async function subirDocumentoNominas(
   opciones: { clase?: string; nominaId?: string; observaciones?: string; userId?: string } = {},
 ): Promise<DocumentoNominaDTO> {
   if (!fichero?.buffer?.length) throw badRequest('Adjunta el PDF en el campo "archivo".');
-  if (!MIMES.includes(fichero.mimetype)) throw badRequest('El documento tiene que ser un PDF (o una imagen JPG o PNG).');
+  // El tipo sale del contenido, no del declarado por el cliente (SEG-13).
+  const tipoReal = tipoPermitido(fichero.buffer, MIMES);
+  if (!tipoReal) throw badRequest('El documento tiene que ser un PDF (o una imagen JPG o PNG).');
   const claseTxt = String(opciones.clase ?? 'nomina').toLowerCase();
   if (!(claseTxt in CLASES_DOCUMENTO_NOMINAS)) throw badRequest('El tipo de documento tiene que ser nomina, rlc o rnt.');
   const clase = CLASES_DOCUMENTO_NOMINAS[claseTxt as ClaseDocumentoNominas];
@@ -133,13 +136,13 @@ export async function subirDocumentoNominas(
   }
 
   const fecha = ultimoDiaMes(ejercicio, mes);
-  const ext = nombreSeguro(/\.([A-Za-z0-9]{1,5})$/.exec(fichero.originalname)?.[1]?.toLowerCase() ?? (fichero.mimetype === 'application/pdf' ? 'pdf' : 'bin'));
+  const ext = EXTENSION_DE_TIPO[tipoReal];
   const base = nombreSeguro(fichero.originalname.replace(/\.[A-Za-z0-9]{1,5}$/, '')).slice(0, 80);
   const nombreArchivo = `${ejercicio}-${mm(mes)}_${claseTxt}_${hash.slice(0, 8)}_${base}.${ext}`;
   const clave = `nominas/${nombreSeguro(companyId)}/${ejercicio}/${mm(mes)}/${clase.carpeta}/${nombreArchivo}`;
   let archivoPath: string;
   try {
-    archivoPath = await putObject(clave, fichero.buffer, fichero.mimetype);
+    archivoPath = await putObject(clave, fichero.buffer, tipoReal);
   } catch (e) {
     logger.warn(`[nominas] No se pudo guardar ${clave}: ${e instanceof Error ? e.message : String(e)}`);
     throw new HttpError(503, 'No se ha podido guardar el PDF en el almacenamiento privado. Vuelve a intentarlo; si sigue fallando, revisa la configuración del almacenamiento (Vercel Blob).');
@@ -162,7 +165,7 @@ export async function subirDocumentoNominas(
       trimestre: Math.ceil(mes / 3),
       anio: ejercicio,
       archivoNombre: nombreSeguro(fichero.originalname).slice(0, 190),
-      archivoTipo: fichero.mimetype,
+      archivoTipo: tipoReal,
       archivoTamanio: fichero.buffer.length,
       archivoPath,
       archivoHash: hash,

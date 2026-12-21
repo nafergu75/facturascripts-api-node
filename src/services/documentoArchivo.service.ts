@@ -3,6 +3,7 @@ import { prisma } from '../config/database';
 import { badRequest, notFound } from '../utils/http-errors';
 import { putObject } from '../utils/storage';
 import { nombreSeguro } from '../utils/nombre-seguro';
+import { EXTENSION_DE_TIPO } from '../utils/archivo-subido';
 import { createHash } from 'crypto';
 import {
   periodoDeFecha,
@@ -127,7 +128,7 @@ export async function crearDocumentoArchivo(
     fecha,
     input.numeroFactura || `subida-${Date.now()}`,
     tercero || input.emisor || input.receptor,
-    extensionDe(input.archivoNombre, input.archivoTipo),
+    EXTENSION_DE_TIPO[input.archivoTipo] ?? extensionDe(input.archivoNombre, input.archivoTipo),
   );
   // La ruta lleva la huella del fichero: nunca pisa el original de otro documento.
   const rutaCompleta = rutaArchivoFactura(companyId, { anio, mes, trimestre }, carpeta, nombreArchivo, input.archivoBuffer);

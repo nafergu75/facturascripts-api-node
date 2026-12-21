@@ -7,6 +7,10 @@ import { putObject } from '../utils/storage';
 // Reexportado para los tests y otros modulos que ya lo importaban de aqui.
 export { nombreSeguro } from '../utils/nombre-seguro';
 import { nombreSeguro } from '../utils/nombre-seguro';
+import { MIME_XLSX, tipoPermitido } from '../utils/archivo-subido';
+
+/** Tipos que admite un archivo de cierre (comprobados por el contenido). */
+const TIPOS_CIERRE = ['application/pdf', MIME_XLSX, 'text/plain'];
 
 /**
  * Crear un cierre de ejercicio contable.
@@ -129,18 +133,17 @@ export async function subirArchivoCierre(
 
   if (!cierre) throw badRequest('No se pudo crear cierre');
 
-  // Determinar tipo de archivo
-  const tipoArchivo = archivo.mimetype.includes('pdf')
-    ? 'PDF'
-    : archivo.mimetype.includes('spreadsheet') || archivo.originalname.endsWith('.xlsx')
-      ? 'EXCEL'
-      : 'TXT';
+  // Determinar tipo de archivo por el contenido, no por el mime o el nombre
+  // que manda el cliente (SEG-13): PDF, XLSX o texto plano.
+  const mimeReal = tipoPermitido(archivo.buffer, TIPOS_CIERRE);
+  if (!mimeReal) throw badRequest('El archivo de cierre tiene que ser un PDF, un Excel (.xlsx) o un texto (CSV, TXT).');
+  const tipoArchivo = mimeReal === 'application/pdf' ? 'PDF' : mimeReal === MIME_XLSX ? 'EXCEL' : 'TXT';
 
   // Guardar archivo: Blob privado en Vercel, disco en local (utils/storage).
   // En Vercel no se puede escribir en el disco del proyecto.
   const nombre = nombreSeguro(archivo.originalname);
   const key = `accounting-closures/${companyId}/${ejercicio}/${uuid()}-${nombre}`;
-  const storagePath = await putObject(key, archivo.buffer, archivo.mimetype);
+  const storagePath = await putObject(key, archivo.buffer, mimeReal);
 
   // Crear registro de archivo
   const archivoRegistro = await prisma.accountingClosureFile.create({
@@ -149,7 +152,7 @@ export async function subirArchivoCierre(
       companyId,
       nombre,
       tipoArchivo,
-      mimeType: archivo.mimetype,
+      mimeType: mimeReal,
       fileSize: archivo.buffer.length,
       storagePath,
       ejercicio,
