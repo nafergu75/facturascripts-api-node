@@ -29,6 +29,12 @@ function empresaDelRecurso(cargar: (id: string) => Promise<{ companyId: string }
     try {
       const recurso = await cargar(id);
       if (!recurso) throw notFound('Recurso no encontrado.');
+      // Un recurso de otra empresa responde como uno inexistente (AUTZB-10):
+      // un 403 confirmaria que el id existe.
+      const u = req.user;
+      if (u && !u.esAdminGlobal && !u.companies.includes(recurso.companyId)) {
+        throw notFound('Recurso no encontrado.');
+      }
       assertAccesoEmpresa(req.user, recurso.companyId);
       req.companyId = recurso.companyId;
       next();

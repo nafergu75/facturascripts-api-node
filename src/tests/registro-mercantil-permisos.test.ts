@@ -65,10 +65,22 @@ describe('Registro Mercantil: permisos por empresa', () => {
     expect(res.status).toBe(200);
   });
 
-  it('un ejercicio de una empresa ajena da 403', async () => {
+  // AUTZB-10 (a): un recurso de otra empresa responde igual que uno que no
+  // existe (404), para no revelar que el id existe.
+  it('un ejercicio de una empresa ajena da 404, no 403', async () => {
     ejercicios['fy-c'] = { id: 'fy-c', companyId: 'C', estado: 'OPEN' };
     const res = await request(app).get('/fiscal-years/fy-c/legalization-packages');
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe('Recurso no encontrado.');
+  });
+
+  it('un libro de una empresa ajena responde igual que uno inexistente', async () => {
+    const { booksService } = jest.requireMock('../services/booksService');
+    booksService.obtener.mockImplementation(async (id: string) => (id === 'book-c' ? { id, companyId: 'C' } : null));
+    const ajeno = await request(app).get('/books/book-c/download');
+    const inexistente = await request(app).get('/books/no-existe/download');
+    expect(ajeno.status).toBe(404);
+    expect(ajeno.body).toEqual(inexistente.body);
   });
 
   it('un ejercicio inexistente da 404', async () => {
