@@ -1,11 +1,16 @@
 import { obtenerMovimiento, marcarMovimientoConciliado, listarCuentasBancarias } from './bancos.service';
 import { registrarCobroFactura, type ResumenCobros } from './cobrosPagos.service';
-import { crearAsientoTesoreria } from './asientos.service';
+import { crearAsientoConApuntes } from './asientos.service';
 import { EstadoCobro, EstadoCobroFactura } from '../domain/cobros.model';
-import { badRequest } from '../utils/http-errors';
+import { badRequest, conflict } from '../utils/http-errors';
 import { comprobarFechaAbierta } from './periodos.service';
 import { exigirSubcuentaDeBanco } from './subcuentaBanco.service';
 import { prisma } from '../config/database';
+import { conReintento, OPCIONES_TX } from './nominas/tesoreria';
+import { asegurarCuentas } from './nominas/plan';
+
+/** invoiceType del asiento de una conciliacion contra cuenta (invoiceId = id del movimiento). */
+export const TIPO_CONCILIACION_CUENTA = 'CONCILIACION_CUENTA';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -59,6 +64,11 @@ export async function conciliarMovimientoConFactura(
  * ej. 526 dividendos): crea el asiento 57x <-> esa cuenta. La cuenta tiene que
  * existir y estar activa en el plan de la empresa; el banco va con el codigo
  * real de su subcuenta de tesoreria.
+ *
+ * Todo en una transaccion: primero se reclama el movimiento (si otro lo
+ * concilia a la vez, 409) y despues se crea el asiento; si falla, no queda
+ * ninguna de las dos cosas. El asiento lleva invoiceType CONCILIACION_CUENTA
+ * e invoiceId = el movimiento, para poder deshacerlo.
  */
 export async function conciliarMovimientoConCuenta(
   companyId: string,
@@ -98,7 +108,26 @@ export async function conciliarMovimientoConCuenta(
           { subcuenta: subBanco, debe: 0, haber: importe, concepto: desc },
         ];
 
-  const { asiento } = await crearAsientoTesoreria(companyId, { fecha: mov.fecha, descripcion: desc, lineas });
-  await marcarMovimientoConciliado(companyId, movimientoId, `subcuenta:${codigo}`);
+  const asiento = await conReintento(() =>
+    prisma.$transaction(async (tx) => {
+      const reclamado = await tx.bankMovement.updateMany({
+        where: { id: movimientoId, companyId, conciliado: false },
+        data: { conciliado: true, referencia: `subcuenta:${codigo}` },
+      });
+      if (reclamado.count !== 1) throw conflict('El movimiento se ha conciliado mientras tanto: vuelve a cargarlo.');
+      // La subcuenta del banco, en el plan (el asiento solo admite cuentas del plan).
+      await asegurarCuentas(tx, companyId, [{ codigo: subBanco, nombre: cuenta.bancoNombre || cuenta.iban }]);
+      const creado = await crearAsientoConApuntes(companyId, {
+        tx,
+        fecha: mov.fecha,
+        concepto: desc,
+        apuntes: lineas,
+        origen: 'TESORERIA',
+        invoiceType: TIPO_CONCILIACION_CUENTA,
+        invoiceId: movimientoId,
+      });
+      return creado.asiento;
+    }, OPCIONES_TX),
+  );
   return { asiento, movimientoConciliado: true };
 }
