@@ -81,3 +81,19 @@ describe('CAL-11: /tax y /reports dejan los errores al middleware global', () =>
     expect(r.body.message).toBe('Periodo no valido');
   });
 });
+
+describe('AUTZB-05: las rutas heredadas validan fechas, cuenta y año antes de consultar', () => {
+  it.each([
+    ['/reports/ledger?accountCode=570&from=xx&to=2026-03-31', reportsService.obtenerMayor],
+    ['/reports/ledger?accountCode=570&from=2026-01-01&to=2026-02-30', reportsService.obtenerMayor],
+    ['/reports/ledger?accountCode=57a&from=2026-01-01&to=2026-03-31', reportsService.obtenerMayor],
+    ['/reports/analytics/monthly?year=abc', reportsService.obtenerEvolucionMensual],
+    ['/reports/analytics/by-customer?from=2026-01-01&to=ayer', reportsService.obtenerAnalisisPorCliente],
+    ['/tax/retentions/summary?year=20270', taxDocumentsService.obtenerResumen190],
+  ])('%s responde 400 con texto propio y no consulta', async (ruta, fn) => {
+    const r = await request(app()).get(`/companies/${EMPRESA}${ruta}`);
+    expect(r.status).toBe(400);
+    expect(typeof r.body.message).toBe('string');
+    expect(fn as jest.Mock).not.toHaveBeenCalled();
+  });
+});

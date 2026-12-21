@@ -11,6 +11,7 @@ import { generarTxt303, opcionesBorrador303DeQuery } from '../services/impuestos
 import { Router, Request, Response } from 'express';
 import { taxDocumentsService } from '../services/tax-documents.service';
 import { asyncHandler } from '../utils/async-handler';
+import { validarEjercicio } from '../utils/anios';
 import { authorize } from '../middleware/authorize.middleware';
 
 // mergeParams: hereda :companyId del router padre (/companies/:companyId/tax).
@@ -164,7 +165,7 @@ taxRoutes.get(
 
     const resumen = await taxDocumentsService.obtenerResumen190(
       companyId,
-      parseInt(year as string)
+      validarEjercicio(year, { campo: 'year' })
     );
 
     res.json(resumen);

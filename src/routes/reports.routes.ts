@@ -13,10 +13,29 @@ import { Router, Request, Response } from 'express';
 import { reportsService } from '../services/reports.service';
 import { authorize } from '../middleware/authorize.middleware';
 import { asyncHandler } from '../utils/async-handler';
+import { badRequest } from '../utils/http-errors';
+import { diaCompleto } from '../utils/listadoAsientos';
+import { validarEjercicio } from '../utils/anios';
 import { reportsController } from '../controllers/reports.controller';
 
 // mergeParams: hereda :companyId del router padre (/companies/:companyId/reports).
 export const reportsRoutes = Router({ mergeParams: true });
+
+/** AUTZB-05: fecha AAAA-MM-DD que existe; si no, 400 con texto propio (antes llegaba sin validar a new Date). */
+function fechaDeQuery(valor: unknown, campo: string): string {
+  if (typeof valor !== 'string' || !diaCompleto(valor)) {
+    throw badRequest(`Fecha no válida en «${campo}»: usa AAAA-MM-DD.`, { campo });
+  }
+  return valor;
+}
+
+/** AUTZB-05: código de cuenta del plan contable, solo cifras. */
+function cuentaDeQuery(valor: unknown): string {
+  if (typeof valor !== 'string' || !/^\d{1,12}$/.test(valor)) {
+    throw badRequest('La cuenta tiene que ser un código del plan contable (solo cifras).', { campo: 'accountCode' });
+  }
+  return valor;
+}
 
 /**
  * GET /api/companies/:companyId/reports/balance
@@ -92,9 +111,9 @@ reportsRoutes.get(
 
     const mayor = await reportsService.obtenerMayor(
       companyId,
-      accountCode as string,
-      from as string,
-      to as string
+      cuentaDeQuery(accountCode),
+      fechaDeQuery(from, 'from'),
+      fechaDeQuery(to, 'to')
     );
 
     res.json(mayor);
@@ -134,7 +153,7 @@ reportsRoutes.get(
 
     const evolucion = await reportsService.obtenerEvolucionMensual(
       companyId,
-      parseInt(year as string)
+      validarEjercicio(year, { campo: 'year' })
     );
 
     res.json(evolucion);
@@ -173,8 +192,8 @@ reportsRoutes.get(
 
     const analisis = await reportsService.obtenerAnalisisPorCliente(
       companyId,
-      from as string,
-      to as string
+      fechaDeQuery(from, 'from'),
+      fechaDeQuery(to, 'to')
     );
 
     res.json(analisis);
