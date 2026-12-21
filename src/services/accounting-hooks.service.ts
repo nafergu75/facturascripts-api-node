@@ -13,7 +13,6 @@ import { badRequest } from '../utils/http-errors';
 import { exigirFechaContabilizable } from './periodos.service';
 import { registrarAuditoria } from './auditoria.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
-import { invoiceArchivingService } from './invoice-archiving.service';
 import { prisma } from '../config/database';
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
 import { detalleFalloBD, motivoSinAsiento } from '../utils/errores-bd';
@@ -81,10 +80,9 @@ export class AccountingHooksService {
    * - Fail-safe: no falla la confirmación si hay error en contabilización
    */
   async onIncomeInvoiceConfirmed(companyId: string, invoiceId: string): Promise<ResultadoContabilizacion> {
-    // Si el asiento ya se ha creado, un fallo despues (archivo, auditoria) no lo deshace.
+    // Si el asiento ya se ha creado, un fallo despues (auditoria) no lo deshace.
     let journalEntryId: string | undefined;
     try {
-      // Obtener datos de la factura para archivado
       const factura = await prisma.incomeInvoice.findUnique({
         where: { id: invoiceId },
       });
@@ -104,12 +102,8 @@ export class AccountingHooksService {
       );
       journalEntryId = resultado.journalEntryId;
 
-      // 📁 Archivar factura automáticamente (no-crítico)
-      await invoiceArchivingService.archivarFacturaIngreso(
-        companyId,
-        invoiceId,
-        factura.numeroCompleto ?? invoiceId
-      );
+      // SOB-05: ya no se guarda el JSON de archivado (facturas/...): nadie lo
+      // leia y la clave no llevaba la empresa, asi que dos empresas se pisaban.
 
       // Auditoría de éxito
       await registrarAuditoria({
@@ -122,7 +116,6 @@ export class AccountingHooksService {
           journalEntryId: resultado.journalEntryId,
           estado: resultado.estado,
           advertencias: resultado.advertencias,
-          archivado: true,
         },
       });
 
@@ -174,7 +167,6 @@ export class AccountingHooksService {
    */
   async onExpenseInvoiceConfirmed(companyId: string, invoiceId: string): Promise<void> {
     try {
-      // Obtener datos de la factura para archivado
       const factura = await prisma.expenseInvoice.findUnique({
         where: { id: invoiceId },
       });
@@ -190,13 +182,6 @@ export class AccountingHooksService {
         'AUTO'
       );
 
-      // 📁 Archivar factura automáticamente (no-crítico)
-      await invoiceArchivingService.archivarFacturaGasto(
-        companyId,
-        invoiceId,
-        factura.numeroCompleto
-      );
-
       await registrarAuditoria({
         userId: 'SYSTEM',
         companyId,
@@ -206,7 +191,6 @@ export class AccountingHooksService {
         meta: {
           journalEntryId: resultado.journalEntryId,
           estado: resultado.estado,
-          archivado: true,
         },
       });
     } catch (err) {
@@ -226,102 +210,6 @@ export class AccountingHooksService {
       } catch (auditErr) {
         console.error('Error registrando auditoría:', auditErr);
       }
-    }
-  }
-
-  /**
-   * ENGANCHE: Al modificar factura ya contabilizada
-   *
-   * Llamado desde: invoice update endpoint
-   * CUANDO: factura que ya fue contabilizada es modificada (base, IVA, etc.)
-   *
-   * Comportamiento:
-   * 1. Busca asiento anterior (POSTED o PENDING_REVIEW)
-   * 2. Si existe:
-   *    - Recalcula (crea reversión + nuevo asiento)
-   *    - Regenera asiento con valores nuevos
-   * 3. Auditoría completa
-   *
-   * Fail-safe: errores se loguean pero no rompen la modificación de factura
-   */
-  async onInvoiceModified(
-    companyId: string,
-    invoiceId: string,
-    invoiceType: 'INCOME' | 'EXPENSE'
-  ): Promise<void> {
-    try {
-      // Buscar asiento anterior (vigente)
-      const asientoAnterior = await prisma.journalEntry.findFirst({
-        where: {
-          companyId,
-          invoiceId,
-          // Los asientos de cobro/pago de la factura no se recalculan.
-          origen: { not: 'TESORERIA' },
-          estado: { in: ['POSTED', 'PENDING_REVIEW'] },
-        },
-      });
-
-      // Si hay asiento anterior, recalcular
-      if (asientoAnterior) {
-        console.log(
-          `📝 Recalculando asiento ${asientoAnterior.id} por modificación de factura ${invoiceId}`
-        );
-
-        // Recalcular (crea reversión + nuevo asiento)
-        const resultadoRecalculo = await this.controller.recalcularAsiento(
-          companyId,
-          asientoAnterior.id,
-          'SYSTEM'
-        );
-
-        // Regenerar asiento con datos de factura modificada
-        if (invoiceType === 'INCOME') {
-          await this.onIncomeInvoiceConfirmed(companyId, invoiceId);
-        } else {
-          await this.onExpenseInvoiceConfirmed(companyId, invoiceId);
-        }
-
-        await registrarAuditoria({
-          userId: 'SYSTEM',
-          companyId,
-          action: 'HOOK_INVOICE_MODIFIED_RECALCULATED',
-          resourceType: 'JournalEntry',
-          resourceId: asientoAnterior.id,
-          meta: {
-            invoiceType,
-            asientoReversado: resultadoRecalculo.asientoReversado,
-            asientoNuevo: resultadoRecalculo.asientoNuevo,
-          },
-        });
-
-        console.log(
-          `✅ Asiento recalculado: reversión ${resultadoRecalculo.asientoReversado}, nuevo ${resultadoRecalculo.asientoNuevo}`
-        );
-      } else {
-        // No hay asiento anterior contabilizado - factura aún no contabilizada
-        console.log(`ℹ️ Factura ${invoiceId} no tiene asiento contabilizado aún.`);
-      }
-    } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      console.error(`❌ Error recalculando asiento para factura ${invoiceId}: ${errorMsg}`);
-
-      try {
-        await registrarAuditoria({
-          userId: 'SYSTEM',
-          companyId,
-          action: 'HOOK_INVOICE_MODIFIED_ERROR',
-          resourceType: 'IncomeInvoice',
-          resourceId: invoiceId,
-          meta: {
-            error: errorMsg,
-            nota: 'Factura modificada pero recalculación de asiento falló.',
-          },
-        });
-      } catch (auditErr) {
-        console.error('Error registrando auditoría del error:', auditErr);
-      }
-
-      // NO relanzamos el error - la modificación debe ser exitosa
     }
   }
 

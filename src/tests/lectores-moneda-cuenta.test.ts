@@ -25,7 +25,6 @@ const LECTORES_DE_CUENTA = [
   'services/tax-documents.service.ts',
   'controllers/movements.controller.ts',
   'services/archivoFacturas.service.ts',
-  'services/invoice-archiving.service.ts',
   'services/reports.service.ts',
   'services/informesContables.service.ts',
   'services/informesContables.calculo.ts',

@@ -240,7 +240,6 @@ describe('marcas y carpetas del almacén al día', () => {
       'services/arranque/cargas.service.ts', // arranque/
       'services/documentoArchivo.service.ts', // archivo/
       'services/income-reader.service.ts', // income-documents/
-      'services/invoice-archiving.service.ts', // facturas/
       'services/invoice-extractor.service.ts', // extractor-ia/ y facturas/
       'services/lectura/lectura.service.ts', // lecturas/
       'services/nominas/documentos.ts', // nominas/
