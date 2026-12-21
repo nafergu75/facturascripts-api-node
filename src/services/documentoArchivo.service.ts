@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
 import { badRequest, notFound } from '../utils/http-errors';
 import { putObject } from '../utils/storage';
@@ -383,17 +384,18 @@ export async function buscarDocumentos(
   tipo?: 'ingreso' | 'gasto',
   limite: number = 20,
 ): Promise<DocumentoArchivoDTO[]> {
-  const where: any = {
+  // Sin mode: 'insensitive': en MySQL Prisma no lo admite y rechazaba la consulta.
+  // La intercalacion de la columna ya no distingue mayusculas (lo prueba archivo-buscar.db.test).
+  const where: Prisma.DocumentoArchivoWhereInput = {
     companyId,
     estado: 'activo',
+    tipo: filtroTipo(tipo),
     OR: [
-      { numeroFactura: { contains: termino, mode: 'insensitive' } },
-      { emisor: { contains: termino, mode: 'insensitive' } },
-      { receptor: { contains: termino, mode: 'insensitive' } },
+      { numeroFactura: { contains: termino } },
+      { emisor: { contains: termino } },
+      { receptor: { contains: termino } },
     ],
   };
-
-  where.tipo = filtroTipo(tipo);
 
   const documentos = await prisma.documentoArchivo.findMany({
     where,
