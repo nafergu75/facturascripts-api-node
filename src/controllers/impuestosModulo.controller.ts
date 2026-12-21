@@ -25,7 +25,7 @@ import { anularUltimaPresentacion, justificanteDe, MODELOS_AEAT, type CodigoAeat
 import { presentarDeclaracion } from '../services/declaracionesAeat/presentar';
 import { fichaModelo } from '../services/impuestosTextos';
 import { generarPdfSimple } from '../utils/pdf-simple';
-import { registrarAuditoria } from '../services/auditoria.service';
+import { auditarDescarga, registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
 
 /** Ejercicio de la consulta: de 1990 al año que viene (hora de España). */
@@ -154,11 +154,14 @@ export const impuestosModuloController = {
 
   txt: asyncHandler(async (req, res) => {
     const { nombre, contenido } = await generarTxtModelo(req.companyId!, req.params.modeloId);
+    // ARI-19: las descargas de ficheros y documentos de modelos quedan en la auditoría.
+    await auditarDescarga(req, { action: 'DOWNLOAD_MODELO_AEAT', resourceType: 'MODELO_AEAT', resourceId: nombre, meta: { modeloId: req.params.modeloId, formato: 'txt' } });
     enviarTxt(res, nombre, contenido);
   }),
 
   pdf: asyncHandler(async (req, res) => {
     const { nombre, contenido } = await generarPdfModelo(req.companyId!, req.params.modeloId);
+    await auditarDescarga(req, { action: 'DOWNLOAD_MODELO_AEAT', resourceType: 'MODELO_AEAT', resourceId: nombre, meta: { modeloId: req.params.modeloId, formato: 'pdf' } });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
     res.status(200).send(contenido);
@@ -216,6 +219,12 @@ export const impuestosModuloController = {
     const ejercicio = parseEjercicio(req.query.ejercicio);
     const periodo = req.query.periodo ? String(req.query.periodo) : undefined;
     const buffer = await exportarIngresosGastosExcel(req.companyId!, { ejercicio, periodo });
+    await auditarDescarga(req, {
+      action: 'DOWNLOAD_INFORME_CONTABLE',
+      resourceType: 'INGRESOS_GASTOS',
+      resourceId: `ingresos_gastos_${ejercicio}${periodo ? '_' + periodo : ''}`,
+      meta: { formato: 'xlsx', ejercicio, periodo: periodo ?? null },
+    });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="ingresos_gastos_${ejercicio}${periodo ? '_' + periodo : ''}.xlsx"`);
     res.status(200).send(buffer);

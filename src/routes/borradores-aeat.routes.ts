@@ -21,11 +21,12 @@
  *  - GET/POST /303/liquidacion-iva, POST /303/liquidacion-iva/anular   liquidación del IVA del periodo
  *  - GET/POST /200/asiento-impuesto, POST /200/asiento-impuesto/anular gasto por Impuesto sobre Sociedades
  */
-import { Router, type Request } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { authorize } from '../middleware/authorize.middleware';
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
+import { auditarDescarga } from '../services/auditoria.service';
 import { calcularBorrador349, ficheroModelo349 } from '../services/borradoresAeat/borrador349.service';
 import { calcularBorrador180, ficheroModelo180 } from '../services/borradoresAeat/borrador180.service';
 import { calcularBorrador202, ficheroModelo202, opcionesEntrada202 } from '../services/borradoresAeat/borrador202.service';
@@ -45,6 +46,12 @@ import {
 
 const router = Router({ mergeParams: true });
 const empresa = (req: Request) => req.companyId!;
+
+/** ARI-19: descarga el fichero de la sede y deja constancia en la auditoría. */
+async function descargarFichero(req: Request, res: Response, f: { nombre: string; contenido: string }, meta: Record<string, unknown>) {
+  await auditarDescarga(req, { action: 'DOWNLOAD_MODELO_AEAT', resourceType: 'MODELO_AEAT', resourceId: f.nombre, meta });
+  enviarFicheroAeat(res, f.nombre, f.contenido);
+}
 const periodoDe = (raw: unknown) => {
   const p = String(raw ?? '').trim().toUpperCase();
   if (!p) throw badRequest('Indica el periodo.');
@@ -61,8 +68,9 @@ router.get(
   '/349/fichero',
   authorize('impuestos:read'),
   asyncHandler(async (req, res) => {
-    const { nombre, contenido } = await ficheroModelo349(empresa(req), ejercicioDe(req.query.ejercicio), periodoDe(req.query.periodo));
-    enviarFicheroAeat(res, nombre, contenido);
+    const ejercicio = ejercicioDe(req.query.ejercicio);
+    const periodo = periodoDe(req.query.periodo);
+    await descargarFichero(req, res, await ficheroModelo349(empresa(req), ejercicio, periodo), { modelo: '349', ejercicio, periodo });
   }),
 );
 router.put(
@@ -109,8 +117,8 @@ router.get(
   '/180/fichero',
   authorize('impuestos:read'),
   asyncHandler(async (req, res) => {
-    const { nombre, contenido } = await ficheroModelo180(empresa(req), ejercicioDe(req.query.ejercicio));
-    enviarFicheroAeat(res, nombre, contenido);
+    const ejercicio = ejercicioDe(req.query.ejercicio);
+    await descargarFichero(req, res, await ficheroModelo180(empresa(req), ejercicio), { modelo: '180', ejercicio });
   }),
 );
 router.get(
@@ -146,8 +154,9 @@ router.get(
   '/202/fichero',
   authorize('impuestos:read'),
   asyncHandler(async (req, res) => {
-    const { nombre, contenido } = await ficheroModelo202(empresa(req), ejercicioDe(req.query.ejercicio), periodoDe(req.query.periodo));
-    enviarFicheroAeat(res, nombre, contenido);
+    const ejercicio = ejercicioDe(req.query.ejercicio);
+    const periodo = periodoDe(req.query.periodo);
+    await descargarFichero(req, res, await ficheroModelo202(empresa(req), ejercicio, periodo), { modelo: '202', ejercicio, periodo });
   }),
 );
 router.put(
@@ -167,8 +176,10 @@ router.get(
   '/:codigo(111|115)/fichero',
   authorize('impuestos:read'),
   asyncHandler(async (req, res) => {
-    const { nombre, contenido } = await ficheroRetenciones(empresa(req), req.params.codigo as '111' | '115', ejercicioDe(req.query.ejercicio), String(req.query.periodo ?? ''));
-    enviarFicheroAeat(res, nombre, contenido);
+    const modelo = req.params.codigo as '111' | '115';
+    const ejercicio = ejercicioDe(req.query.ejercicio);
+    const periodo = String(req.query.periodo ?? '');
+    await descargarFichero(req, res, await ficheroRetenciones(empresa(req), modelo, ejercicio, periodo), { modelo, ejercicio, periodo });
   }),
 );
 

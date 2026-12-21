@@ -35,6 +35,18 @@ export async function registrarAuditoria(log: Omit<AuditLog, 'id' | 'timestamp'>
   memoria.push(entry);
 }
 
+/**
+ * ARI-19: deja constancia de una descarga (informe contable, fichero o documento
+ * de un modelo de la AEAT): quien, de que empresa y que. Como toda la
+ * auditoria, nunca rompe la descarga.
+ */
+export async function auditarDescarga(
+  req: { user?: { userId: string }; companyId?: string },
+  d: { action: string; resourceType: string; resourceId?: string; meta?: Record<string, unknown> },
+): Promise<void> {
+  await registrarAuditoria({ userId: req.user?.userId ?? 'desconocido', companyId: req.companyId, ...d });
+}
+
 export async function listarAuditoria(companyId?: string): Promise<AuditLog[]> {
   if (dbOk()) {
     try {

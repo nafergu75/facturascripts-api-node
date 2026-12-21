@@ -38,6 +38,7 @@ import {
 } from '../services/informesContables.service';
 import { filtroApuntesDeConsulta, informeApuntes, listarApuntes, paginaDeConsulta } from '../services/apuntesContables.service';
 import { comprobarTopeFilas } from '../services/topesDescarga';
+import { auditarDescarga } from '../services/auditoria.service';
 
 export const informesContablesRoutes = Router({ mergeParams: true });
 
@@ -62,16 +63,29 @@ async function anotar(req: Request, informe: { tabla: TablaInforme }) {
   return Object.assign(informe, { llevanzaExterna: avisos.llevanzaExterna, aperturaProvisional: avisos.aperturaProvisional });
 }
 
+/** ARI-19: la descarga en PDF o Excel queda en la auditoría (la consulta en pantalla, no). */
+async function auditarInforme(req: Request | undefined, tabla: TablaInforme, formato: 'pdf' | 'xlsx') {
+  if (!req) return;
+  await auditarDescarga(req, {
+    action: 'DOWNLOAD_INFORME_CONTABLE',
+    resourceType: 'INFORME_CONTABLE',
+    resourceId: tabla.fichero,
+    meta: { formato, informe: tabla.titulo, periodo: tabla.periodo },
+  });
+}
+
 /** Responde el informe en JSON o lo descarga en PDF / Excel. */
 async function responder(res: Response, formato: unknown, informe0: { tabla: TablaInforme }, req?: Request) {
   const informe = req ? await anotar(req, informe0) : informe0;
   if (formato === 'pdf') {
     const pdf = await tablaAPdf(informe.tabla);
+    await auditarInforme(req, informe.tabla, 'pdf');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${nombreFichero(informe.tabla.fichero, 'pdf')}"`);
     return res.send(pdf);
   }
   if (formato === 'xlsx' || formato === 'excel') {
+    await auditarInforme(req, informe.tabla, 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${nombreFichero(informe.tabla.fichero, 'xlsx')}"`);
     return res.send(tablaAXlsx(informe.tabla));

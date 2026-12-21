@@ -18,6 +18,7 @@ import { diseno390De } from '../aeat/oficial/modelo390';
 import { DISENO_200 } from '../aeat/oficial/modelo200';
 import type { PaginaOficial } from '../aeat/oficial/diseno';
 import { validarEjercicio } from '../utils/anios';
+import { auditarDescarga } from '../services/auditoria.service';
 
 /**
  * Borradores de los modelos 347, 390 y 200 con el diseño oficial de la AEAT
@@ -96,6 +97,8 @@ export const borradoresAeatController = {
         : modelo === '390'
           ? await fichero390(req.companyId!, ejercicio, opciones390(req))
           : await fichero200(req.companyId!, ejercicio, opciones200(req));
+    // ARI-19: la descarga del fichero queda en la auditoría.
+    await auditarDescarga(req, { action: 'DOWNLOAD_MODELO_AEAT', resourceType: 'MODELO_AEAT', resourceId: f.nombre, meta: { modelo, ejercicio } });
     enviarFichero(res, f.nombre, f.contenido);
   }),
 };
