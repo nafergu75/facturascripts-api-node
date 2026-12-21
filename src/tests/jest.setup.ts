@@ -1,7 +1,11 @@
+import { comprobarBdDePruebas } from './bd-de-pruebas';
+
 // Variables de entorno minimas para que config/env.ts valide durante los tests.
 process.env.NODE_ENV = 'test';
 process.env.PORT = process.env.PORT ?? '3000';
 process.env.DATABASE_URL = process.env.DATABASE_URL ?? 'mysql://root@127.0.0.1:3306/fs_api_node';
+// CFG-20: nunca contra una base remota (la de produccion exportada en la terminal).
+comprobarBdDePruebas(process.env);
 process.env.ENCRYPTION_KEY =
   process.env.ENCRYPTION_KEY ?? 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
 process.env.JWT_SECRET = process.env.JWT_SECRET ?? 'test-secret';

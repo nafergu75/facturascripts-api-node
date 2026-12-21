@@ -1,3 +1,7 @@
+# CFG-20: texto normalizado a LF en el repositorio y en la copia de trabajo. Va
+# la primera: en .gitattributes manda la ultima regla que coincide, y las de
+# abajo (sobre todo la de los XSD) tienen que poder anularla.
+* text=auto eol=lf
 # Los scripts de bash deben tener LF: con CRLF, bash falla al ejecutarlos en Windows.
 *.sh text eol=lf
 # Esquemas de la AEAT (VERI*FACTU): se guardan byte a byte, con sus CRLF, para
