@@ -51,8 +51,8 @@ const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 1
 
 export async function datosEmpresa(companyId: string): Promise<{ nombre: string; nif: string }> {
   const [legal, empresa] = await Promise.all([
-    prisma.legalConfig.findUnique({ where: { companyId }, select: { denominacion: true, nif: true } }).catch(() => null),
-    prisma.company.findUnique({ where: { id: companyId }, select: { name: true } }).catch(() => null),
+    prisma.legalConfig.findUnique({ where: { companyId }, select: { denominacion: true, nif: true } }),
+    prisma.company.findUnique({ where: { id: companyId }, select: { name: true } }),
   ]);
   return { nombre: legal?.denominacion || empresa?.name || '', nif: legal?.nif ?? '' };
 }
@@ -63,7 +63,7 @@ export async function datosEmpresa(companyId: string): Promise<{ nombre: string;
  * los informes salen siempre de los asientos, en la moneda de cuenta.
  */
 async function simboloCuenta(companyId: string): Promise<string> {
-  const cfg = await prisma.legalConfig.findUnique({ where: { companyId }, select: { monedaCuenta: true } }).catch(() => null);
+  const cfg = await prisma.legalConfig.findUnique({ where: { companyId }, select: { monedaCuenta: true } });
   const moneda = cfg?.monedaCuenta || 'EUR';
   return moneda === 'EUR' ? '€' : moneda;
 }
@@ -134,8 +134,7 @@ export async function ultimaAperturaHasta(companyId: string, fecha: string): Pro
 /** Nombres del plan contable (los de la empresa mandan sobre los del plan base). */
 async function nombrador(companyId: string, asientos: AsientoInforme[]) {
   const cuentas = await prisma.chartOfAccounts
-    .findMany({ where: { OR: [{ companyId }, { companyId: null }] }, select: { codigo: true, nombre: true, companyId: true } })
-    .catch(() => []);
+    .findMany({ where: { OR: [{ companyId }, { companyId: null }] }, select: { codigo: true, nombre: true, companyId: true } });
   const plan = new Map<string, string>();
   for (const c of cuentas) if (!c.companyId) plan.set(c.codigo, c.nombre);
   for (const c of cuentas) if (c.companyId) plan.set(c.codigo, c.nombre);
@@ -396,8 +395,7 @@ export interface OpcionesSumasSaldos {
 /** Subcuentas activas del plan de la empresa (mas de 3 digitos), para enseñarlas aunque no tengan movimientos. */
 async function subcuentasDelPlan(companyId: string): Promise<string[]> {
   const filas = await prisma.chartOfAccounts
-    .findMany({ where: { companyId, activo: true }, select: { codigo: true } })
-    .catch(() => [] as Array<{ codigo: string }>);
+    .findMany({ where: { companyId, activo: true }, select: { codigo: true } });
   return filas.map((f) => f.codigo).filter((c) => c.length > 3);
 }
 

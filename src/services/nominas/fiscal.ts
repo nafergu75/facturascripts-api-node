@@ -89,7 +89,7 @@ export function periodoFiscal(ejercicio: number, periodo: string): PeriodoFiscal
 export async function presenta111Mensual(companyId: string): Promise<boolean> {
   const tabla = (prisma as unknown as Record<string, { findUnique?: unknown } | undefined>).ajustesFiscales;
   if (typeof tabla?.findUnique !== 'function') return false;
-  const fila = await prisma.ajustesFiscales.findUnique({ where: { companyId } }).catch(() => null);
+  const fila = await prisma.ajustesFiscales.findUnique({ where: { companyId } });
   return fila?.granEmpresa === true;
 }
 

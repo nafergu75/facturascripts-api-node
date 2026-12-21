@@ -1038,12 +1038,13 @@ export async function obtenerFacturasFiscales(companyId: string, desde: string, 
 
 /**
  * ¿La empresa esta establecida en Espana? Sin configuracion legal (o sin BD
- * en los tests), si. Lee solo el pais de LegalConfig.
+ * en los tests), si. Un fallo al leerla no: sube (CAL-05). Lee solo el pais
+ * de LegalConfig.
  */
 export async function esEmpresaEspanolaFiscal(companyId: string): Promise<boolean> {
   const legal = (prisma as { legalConfig?: { findUnique?: unknown } })?.legalConfig;
   if (typeof legal?.findUnique !== 'function') return true;
-  const cfg = await prisma.legalConfig.findUnique({ where: { companyId }, select: { pais: true } }).catch(() => null);
+  const cfg = await prisma.legalConfig.findUnique({ where: { companyId }, select: { pais: true } });
   return esPaisEspana(cfg?.pais ?? 'ES');
 }
 

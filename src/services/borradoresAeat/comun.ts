@@ -43,7 +43,7 @@ export async function declaranteEmpresa(companyId: string): Promise<DeclaranteEm
  * un error (el fichero da 400 y dice dónde rellenarlos), no un aviso.
  */
 export async function contactoEmpresa(companyId: string): Promise<{ personaContacto: string; telefono: string }> {
-  const legal = await prisma.legalConfig.findUnique({ where: { companyId }, select: { telefono: true, personaContacto: true } }).catch(() => null);
+  const legal = await prisma.legalConfig.findUnique({ where: { companyId }, select: { telefono: true, personaContacto: true } });
   return { personaContacto: legal?.personaContacto ?? '', telefono: legal?.telefono ?? '' };
 }
 

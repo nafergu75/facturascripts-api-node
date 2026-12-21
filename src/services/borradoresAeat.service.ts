@@ -44,11 +44,17 @@ import type { DatosModelo303 } from '../domain/impuestos.model';
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
+/**
+ * El modelo existe en el Prisma (los tests con la BD simulada no siempre lo
+ * tienen; la misma idea que tablaLista en impuestosModulo). Un fallo al leer
+ * no se traga: sube al middleware (CAL-05).
+ */
+const tablaLista = (nombre: string, metodo = 'findUnique') =>
+  typeof (prisma as unknown as Record<string, Record<string, unknown> | undefined>)[nombre]?.[metodo] === 'function';
+
 /** Datos de la sociedad que guarda la app (Registro Mercantil > Datos para la memoria). */
 async function datosSociedad(companyId: string) {
-  const legal = await Promise.resolve()
-    .then(() => prisma.legalConfig.findUnique({ where: { companyId } }))
-    .catch(() => null);
+  const legal = tablaLista('legalConfig') ? await prisma.legalConfig.findUnique({ where: { companyId } }) : null;
   return {
     nif: legal?.nif ?? '',
     razonSocial: legal?.denominacion ?? '',
@@ -334,9 +340,7 @@ export interface Resultados303 {
  * empresa o periodicidad mensual en los ajustes) y no hay fila del trimestre.
  */
 export async function resultados303DelAno(companyId: string, ejercicio: number, facturas: FacturaFiscal[], mensualPorDefecto: boolean): Promise<Resultados303> {
-  const filas = await Promise.resolve()
-    .then(() => prisma.modeloImpuesto.findMany({ where: { companyId, codigo: '303', ejercicio } }))
-    .catch(() => []);
+  const filas = tablaLista('modeloImpuesto', 'findMany') ? await prisma.modeloImpuesto.findMany({ where: { companyId, codigo: '303', ejercicio } }) : [];
   const fila = new Map(filas.map((f) => [f.periodo, f]));
   const periodos: string[] = [];
   for (let t = 1; t <= 4; t++) {
@@ -347,7 +351,7 @@ export async function resultados303DelAno(companyId: string, ejercicio: number, 
   }
   // Lo presentado de cada periodo, del historial (también con una rectificativa
   // en preparación, cuando ModeloImpuesto ha vuelto a 'vigente').
-  const presentadas = await Promise.all(periodos.map((p) => filaPresentada(companyId, '303', ejercicio, p).catch(() => null)));
+  const presentadas = await Promise.all(periodos.map((p) => filaPresentada(companyId, '303', ejercicio, p)));
   const sinPresentar: string[] = [];
   // Periodos que aún no han terminado (ejercicio en curso): no se pueden
   // presentar todavía, así que no se piden marcar; se avisa aparte.
@@ -392,9 +396,9 @@ export async function resultados303DelAno(companyId: string, ejercicio: number, 
  * 303 del año guardado (1T, o 01 si se presenta cada mes).
  */
 async function compensarDelAnoAnterior(companyId: string, ejercicio: number, primerPeriodo = '1T'): Promise<number> {
-  const fila = await Promise.resolve()
-    .then(() => prisma.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo: '303', ejercicio, periodo: primerPeriodo } } }))
-    .catch(() => null);
+  const fila = tablaLista('modeloImpuesto')
+    ? await prisma.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo: '303', ejercicio, periodo: primerPeriodo } } })
+    : null;
   const cas = (fila?.casillas ?? {}) as Record<string, unknown>;
   const clave = Object.keys(cas).find((k) => /^110(_|$)/.test(k));
   return clave ? Math.abs(Number(cas[clave]) || 0) : 0;
@@ -444,9 +448,7 @@ export async function borrador390(companyId: string, ejercicio: number, opciones
   const [facturas, soc, ajustes] = await Promise.all([
     obtenerFacturasFiscales(companyId, `${ejercicio}-01-01`, `${ejercicio}-12-31`),
     datosSociedad(companyId),
-    Promise.resolve()
-      .then(() => prisma.ajustesFiscales.findUnique({ where: { companyId } }))
-      .catch(() => null),
+    tablaLista('ajustesFiscales') ? prisma.ajustesFiscales.findUnique({ where: { companyId } }) : null,
   ]);
   const mensual = !!(ajustes && (ajustes.periodicidadIva === 'MENSUAL' || ajustes.redeme || ajustes.sii || ajustes.granEmpresa));
   const resultados303 = await resultados303DelAno(companyId, ejercicio, facturas, mensual);
@@ -517,10 +519,8 @@ export async function borrador200(companyId: string, ejercicio: number, opciones
   const [estados, soc, cuentas, fy, contacto] = await Promise.all([
     calcularEstadosFinancieros(companyId, ejercicio),
     datosSociedad(companyId),
-    listarCuentasBancarias(companyId).catch(() => []),
-    Promise.resolve()
-      .then(() => prisma.fiscalYear.findFirst({ where: { companyId, label: String(ejercicio) } }))
-      .catch(() => null),
+    listarCuentasBancarias(companyId),
+    tablaLista('fiscalYear', 'findFirst') ? prisma.fiscalYear.findFirst({ where: { companyId, label: String(ejercicio) } }) : null,
     contactoEmpresa(companyId),
   ]);
   const anterior = estados.anterior.pyg;

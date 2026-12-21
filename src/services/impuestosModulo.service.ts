@@ -1,6 +1,8 @@
 import { randomUUID } from 'crypto';
 import * as XLSX from 'xlsx';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
+import { logger } from '../config/logger';
 import { getFsClientForCompany } from './facturascripts-client';
 import { listarCuentasBancarias } from './bancos.service';
 import { fichaModelo } from './impuestosTextos';
@@ -214,6 +216,30 @@ const tablaLista = (nombre: string) =>
   typeof (prisma as unknown as Record<string, { findUnique?: unknown } | undefined>)[nombre]?.findUnique === 'function';
 
 /**
+ * Esquema sin aplicar (tabla o columna que falta: P2021/P2022). Es la misma
+ * condicion que consultaNominas (nominas/fiscal.ts): si cambia una, cambiar la otra.
+ */
+const esquemaSinAplicar = (e: unknown): e is Prisma.PrismaClientKnownRequestError =>
+  e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2021' || e.code === 'P2022');
+
+const avisarEsquemaSinAplicar = (companyId: string, e: Prisma.PrismaClientKnownRequestError): void =>
+  logger.warn('Esquema sin aplicar: se usa el valor de antes de esa tabla', { companyId, codigo: e.code, meta: e.meta });
+
+/**
+ * Con el esquema sin aplicar, el valor de antes de esa tabla (con aviso en el
+ * log); cualquier otro fallo (conexion, permisos...) sube al middleware: un
+ * valor por defecto falsearia el calendario o la declaracion (CAL-05).
+ */
+const sinTablaComo = <T>(companyId: string, valor: T) => (e: unknown): T => {
+  if (!esquemaSinAplicar(e)) throw e;
+  avisarEsquemaSinAplicar(companyId, e);
+  return valor;
+};
+
+/** Modelos que lee inicioDeducido (utils/anios.ts). */
+const MODELOS_INICIO = ['company', 'fiscalYear', 'incomeInvoice', 'expenseInvoice', 'journalEntry', 'bankMovement', 'nomina'];
+
+/**
  * Ajustes, regimen por fecha de efecto, forma juridica e inicio en la app.
  *
  * El regimen de cada fecha sale de AjustesFiscalesVigencia (spec
@@ -230,20 +256,29 @@ const tablaLista = (nombre: string) =>
  * periodos en los que todavia no estaba en la app.
  */
 export async function inicioImplicito(companyId: string): Promise<string | null> {
+  // Sin BD (tests con Prisma simulado sin estos modelos): sin limite, como antes.
+  if (!MODELOS_INICIO.every((m) => typeof (prisma as unknown as Record<string, unknown>)[m] === 'object')) return null;
   try {
     return await inicioDeducido(companyId);
-  } catch {
-    // Sin BD (tests en memoria): sin limite, como antes.
-    return null;
+  } catch (e) {
+    // Solo la tabla de nominas sin crear (P2021/P2022 de Nomina): sin limite,
+    // como antes de que existiera. Cualquier otro fallo sube: con null se
+    // crearian filas del calendario anteriores a la entrada en la app.
+    if (esquemaSinAplicar(e) && (e.meta as { modelName?: unknown } | undefined)?.modelName === 'Nomina') {
+      avisarEsquemaSinAplicar(companyId, e);
+      return null;
+    }
+    throw e;
   }
 }
 
 export async function datosCalendarioEmpresa(companyId: string, opciones: { sinInicio?: boolean } = {}): Promise<DatosCalendarioEmpresa> {
   const [fila, cfg, guardadas] = await Promise.all([
-    tablaLista('ajustesFiscales') ? prisma.ajustesFiscales.findUnique({ where: { companyId } }).catch(() => null) : null,
-    tablaLista('legalConfig') ? prisma.legalConfig.findUnique({ where: { companyId }, select: { tipoSociedad: true } }).catch(() => null) : null,
+    tablaLista('ajustesFiscales') ? prisma.ajustesFiscales.findUnique({ where: { companyId } }) : null,
+    tablaLista('legalConfig') ? prisma.legalConfig.findUnique({ where: { companyId }, select: { tipoSociedad: true } }) : null,
+    // Sin la tabla de vigencias (esquema sin aplicar): la vigencia implicita de antes.
     tablaLista('ajustesFiscalesVigencia')
-      ? prisma.ajustesFiscalesVigencia.findMany({ where: { companyId }, orderBy: { desde: 'asc' } }).catch(() => [])
+      ? prisma.ajustesFiscalesVigencia.findMany({ where: { companyId }, orderBy: { desde: 'asc' } }).catch(sinTablaComo(companyId, []))
       : [],
   ]);
   const ajustes = ajustesFiscalesDeFila(fila);
@@ -746,9 +781,7 @@ export async function configuracionEmpresa(companyId: string): Promise<Casillas>
   const out: Casillas = {};
   // Primero los datos de la sociedad que guarda la app (Registro Mercantil >
   // Datos para la memoria); si faltan, los de FacturaScripts.
-  const legal = await Promise.resolve()
-    .then(() => prisma.legalConfig.findUnique({ where: { companyId } }))
-    .catch(() => null);
+  const legal = tablaLista('legalConfig') ? await prisma.legalConfig.findUnique({ where: { companyId } }) : null;
   out.config_nif = legal?.nif ?? null;
   out.config_razon_social = legal?.denominacion ?? null;
   if (!out.config_nif || !out.config_razon_social) {
@@ -1053,9 +1086,7 @@ export function periodoAnterior303(periodo: Pick<PeriodoFiscal, 'ejercicio' | 'p
 
 async function fila303Guardada(companyId: string, ejercicio: number, periodo: string): Promise<FilaModelo | null> {
   if (dbOk()) {
-    const f = await prisma.modeloImpuesto
-      .findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo: '303', ejercicio, periodo } } })
-      .catch(() => null);
+    const f = await prisma.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo: '303', ejercicio, periodo } } });
     return f ? { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null } : null;
   }
   return memoria.get(clave(companyId, '303', ejercicio, periodo)) ?? null;
@@ -1165,7 +1196,7 @@ async function contextoEmpresa303(
   const [cfg, ajustes, todas] = await Promise.all([
     configuracionEmpresa(companyId),
     ajustesFiscales303(companyId, ejercicio, periodo),
-    listarCuentasBancarias(companyId).catch(() => []),
+    listarCuentasBancarias(companyId),
   ]);
   // Campo 24 de la página 1: en el último periodo, quien está exonerado del 390
   // (SII) dice si su volumen del año es distinto de cero (art. 121 LIVA).
