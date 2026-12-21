@@ -527,9 +527,14 @@ export const authService = {
     );
   },
 
-  /** DEV ONLY: Login sin credenciales (para desarrollo local). Solo funciona en NODE_ENV=development. */
+  /**
+   * DEV ONLY: Login sin credenciales (para desarrollo local). Solo con
+   * config.devLoginPermitido (AUT-13): NODE_ENV=development,
+   * ALLOW_INSECURE_DEV_AUTH=1 y fuera de Vercel. La ruta ya no se registra sin
+   * eso; esto es el segundo candado.
+   */
   async devLogin(): Promise<LoginResult> {
-    if (process.env.NODE_ENV !== 'development') {
+    if (!config.devLoginPermitido) {
       throw unauthorized('Dev login solo disponible en desarrollo.');
     }
     const user = await prisma.user.findUnique({

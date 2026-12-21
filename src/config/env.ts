@@ -210,6 +210,9 @@ export const config = {
   isProd: env.NODE_ENV === 'production',
   isTest: env.NODE_ENV === 'test',
   allowInsecureDevAuth: env.NODE_ENV === 'development' && env.ALLOW_INSECURE_DEV_AUTH === '1',
+  // POST /auth/dev-login (AUT-13): los dos candados de allowInsecureDevAuth y,
+  // ademas, fuera de Vercel. Si no, la ruta ni se registra.
+  devLoginPermitido: env.NODE_ENV === 'development' && env.ALLOW_INSECURE_DEV_AUTH === '1' && !process.env.VERCEL,
   databaseUrl: env.DATABASE_URL,
   encryptionKey: env.ENCRYPTION_KEY,
   jwtSecret: env.JWT_SECRET,

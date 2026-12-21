@@ -28,7 +28,7 @@ function permisosPedidosEnRutas(): Array<{ fichero: string; permiso: string }> {
  */
 const ESCRITURA_SIN_PERMISO: Record<string, string> = {
   'auth.routes.ts POST /login': 'publica',
-  'auth.routes.ts POST /dev-login': 'solo desarrollo, protegida por NODE_ENV',
+  'auth.routes.ts POST /dev-login': 'solo desarrollo local: NODE_ENV=development, ALLOW_INSECURE_DEV_AUTH=1 y fuera de Vercel',
   'auth.routes.ts POST /refresh': 'autenticada por el refresh token',
   'auth.routes.ts POST /logout': 'cerrar la propia sesion',
   'auth.routes.ts POST /cambiar-contrasena': 'cambia la contraseña propia; exige sesión y la contraseña actual',

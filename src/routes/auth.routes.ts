@@ -5,6 +5,7 @@ import { validate } from '../middleware/validation.middleware';
 import { limiteCompartido, rateLimit } from '../middleware/rate-limit.middleware';
 import { CAMBIO_USUARIO, LOGIN_CUENTA, LOGIN_CUENTA_IP, sujetoCuentaIp } from '../services/limite-compartido.service';
 import { authMiddlewarePermitiendoProvisional } from '../middleware/auth.middleware';
+import { config } from '../config/env';
 
 const router = Router();
 
@@ -51,7 +52,11 @@ router.get('/health', authController.health);
 // loginPorCuenta va DESPUES de validate: asi la clave se construye sobre un
 // email ya validado y los payloads malformados no comparten un mismo cubo.
 router.post('/login', loginPorIp, validate(loginSchema), loginPorCuentaIp, loginPorCuenta, authController.login);
-router.post('/dev-login', authLimit, authController.devLogin);
+// Solo en desarrollo local (AUT-13): NODE_ENV=development, ALLOW_INSECURE_DEV_AUTH=1
+// y fuera de Vercel. En cualquier otro caso la ruta no existe (404).
+if (config.devLoginPermitido) {
+  router.post('/dev-login', authLimit, authController.devLogin);
+}
 router.post('/refresh', authLimit, authController.refresh);
 router.post('/logout', authLimit, authController.logout);
 
