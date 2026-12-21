@@ -2,7 +2,7 @@ import { prisma } from '../config/database';
 import { Prisma } from '@prisma/client';
 import { AuditLog } from '../domain/auditoria.model';
 import { logger } from '../config/logger';
-import { contextoActual } from '../config/contextoPeticion';
+import { contextoActual, ContextoPeticion, MAX_IP, MAX_USER_AGENT } from '../config/contextoPeticion';
 
 /**
  * Auditoria PERSISTIDA en Prisma (tabla AuditLog), con la IP y el User-Agent de
@@ -10,9 +10,14 @@ import { contextoActual } from '../config/contextoPeticion';
  * debe romper la operacion auditada: si falla, logger.error y se continua.
  * Sin reserva en memoria (SEG-14): se perdia con cada instancia y nadie la leia.
  */
-export async function registrarAuditoria(log: Omit<AuditLog, 'id' | 'timestamp'>): Promise<void> {
+export async function registrarAuditoria(log: Omit<AuditLog, 'id' | 'timestamp'>, origen?: ContextoPeticion): Promise<void> {
   logger.info(`AUDIT ${log.action} ${log.resourceType}${log.resourceId ? '#' + log.resourceId : ''} by ${log.userId}`);
-  const peticion = contextoActual();
+  // `origen` (p. ej. la IP que el login ya trae en su contexto) manda sobre el de la peticion.
+  const actual = contextoActual();
+  const peticion: ContextoPeticion = {
+    ip: (origen?.ip ?? actual?.ip)?.slice(0, MAX_IP),
+    userAgent: (origen?.userAgent ?? actual?.userAgent)?.slice(0, MAX_USER_AGENT),
+  };
   try {
     await prisma.auditLog.create({
       data: {
@@ -22,8 +27,8 @@ export async function registrarAuditoria(log: Omit<AuditLog, 'id' | 'timestamp'>
         resourceType: log.resourceType,
         resourceId: log.resourceId ?? null,
         meta: (log.meta ?? log.after ?? log.before ?? undefined) as Prisma.InputJsonValue | undefined,
-        ip: peticion?.ip ?? null,
-        userAgent: peticion?.userAgent ?? null,
+        ip: peticion.ip ?? null,
+        userAgent: peticion.userAgent ?? null,
       },
     });
   } catch (err) {

@@ -153,8 +153,9 @@ export type MotivoFalloLogin = 'credenciales' | 'provisional_caducada' | 'empres
 /**
  * Deja rastro de un inicio de sesion fallido (AUT-03, CFG-06): LOGIN_FALLIDO en
  * AuditLog (accion distinta de LOGIN, que es la que usa el «ultimo acceso»).
- * Nunca la contrasena. Con un correo sin usuario se guarda solo el dominio y
- * una huella corta, no el correo en claro (minimizacion, decision D2).
+ * Nunca la contrasena ni el correo en claro (SEG-14): con usuario basta su
+ * userId; con un correo sin usuario, el dominio y una huella corta
+ * (minimizacion, decision D2). La IP y el User-Agent van en sus columnas.
  *
  * `cuenta`: el fallo suma a los limites por cuenta (solo la contrasena
  * erronea): por correo + IP (LOGIN_CUENTA_IP) y por correo (LOGIN_CUENTA).
@@ -175,7 +176,7 @@ async function registrarFalloLogin(p: {
   try {
     const email = normalizarSujeto(p.email);
     const quien: Record<string, string> = p.userId
-      ? { email }
+      ? {}
       : { dominio: email.split('@')[1] ?? '', emailHash: createHash('sha256').update(email).digest('hex').slice(0, 16) };
     const bloqueos: Array<{ ambito: string; hasta: Date }> = [];
     if (p.cuenta) {
@@ -193,9 +194,10 @@ async function registrarFalloLogin(p: {
       }
     }
     const base = { userId: p.userId ?? USUARIO_DESCONOCIDO, companyId: undefined, resourceType: 'AUTH', resourceId: p.userId };
-    await registrarAuditoria({ ...base, action: 'LOGIN_FALLIDO', meta: { motivo: p.motivo, ip: p.ctx.ip, ...quien } });
+    const origen = { ip: p.ctx.ip };
+    await registrarAuditoria({ ...base, action: 'LOGIN_FALLIDO', meta: { motivo: p.motivo, ...quien } }, origen);
     for (const b of bloqueos) {
-      await registrarAuditoria({ ...base, action: 'LOGIN_BLOQUEADO', meta: { ip: p.ctx.ip, ambito: b.ambito, hasta: b.hasta.toISOString(), ...quien } });
+      await registrarAuditoria({ ...base, action: 'LOGIN_BLOQUEADO', meta: { ambito: b.ambito, hasta: b.hasta.toISOString(), ...quien } }, origen);
     }
   } catch (err) {
     logger.warn('[auth] no se ha podido registrar un inicio de sesion fallido', { error: (err as { name?: string })?.name ?? 'Error' });
