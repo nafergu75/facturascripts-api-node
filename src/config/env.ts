@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { logger } from './logger';
 
 dotenv.config();
 
@@ -44,8 +45,8 @@ const envSchema = z.object({
 const parsed = envSchema.safeParse(process.env);
 
 if (!parsed.success) {
-  // eslint-disable-next-line no-console
-  console.error('Variables de entorno invalidas:', parsed.error.flatten().fieldErrors);
+  // Solo los nombres de las variables: los mensajes de zod pueden citar el valor.
+  logger.error(`Variables de entorno invalidas: ${Object.keys(parsed.error.flatten().fieldErrors).join(', ')}`);
   throw new Error('Configuracion de entorno invalida. Revisa tu archivo .env (ver .env.example).');
 }
 
@@ -57,8 +58,7 @@ export const JWT_SECRET_MINIMO = 32;
 // rechaza al arrancar (tumbaria la API si el de produccion fuera corto): se
 // avisa en el log, sin escribir el valor, y se cambia en el panel de Vercel.
 if (env.NODE_ENV === 'production' && env.JWT_SECRET.length < JWT_SECRET_MINIMO) {
-  // eslint-disable-next-line no-console
-  console.error(`AVISO DE SEGURIDAD: JWT_SECRET tiene menos de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
+  logger.error(`AVISO DE SEGURIDAD: JWT_SECRET tiene menos de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
 }
 
 /** Textos de relleno tipicos de un .env de ejemplo. */
@@ -107,8 +107,7 @@ export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[]
   return avisos;
 }
 
-// eslint-disable-next-line no-console
-for (const aviso of avisosEntorno(process.env)) console.error(aviso);
+for (const aviso of avisosEntorno(process.env)) logger.error(aviso);
 
 // ---------------- Carmen y tareas programadas ----------------
 //
@@ -162,12 +161,11 @@ function sinVacias(fuente: NodeJS.ProcessEnv): Record<string, string> {
 
 export function leerCarmen(fuente: NodeJS.ProcessEnv = process.env): { carmen: ConfigCarmen; cronSecret: string | undefined } {
   const vars = sinVacias(fuente);
-  /* eslint-disable no-console */
   // Interruptor general de la IA: solo 'true' (sin mirar mayusculas ni espacios) la enciende.
   const interruptor = (vars.CARMEN_LLM_ACTIVO ?? 'false').trim().toLowerCase();
   let llmActivo = interruptor === 'true';
   if (interruptor !== 'true' && interruptor !== 'false') {
-    console.error(`CARMEN_LLM_ACTIVO no vale 'true' ni 'false': la IA de Carmen queda apagada.`);
+    logger.error(`CARMEN_LLM_ACTIVO no vale 'true' ni 'false': la IA de Carmen queda apagada.`);
   }
 
   const leidas = carmenSchema.safeParse(vars);
@@ -176,17 +174,16 @@ export function leerCarmen(fuente: NodeJS.ProcessEnv = process.env): { carmen: C
     opciones = leidas.data;
   } else {
     // Se usan los valores por defecto, pero la IA se apaga: nada de gasto con una configuracion dudosa.
-    console.error('Variables de Carmen invalidas (se usan las de por defecto y la IA queda apagada):', Object.keys(leidas.error.flatten().fieldErrors).join(', '));
+    logger.error('Variables de Carmen invalidas (se usan las de por defecto y la IA queda apagada):', Object.keys(leidas.error.flatten().fieldErrors).join(', '));
     llmActivo = false;
   }
 
   // Vercel Cron manda "Authorization: Bearer <CRON_SECRET>". Corto = sin configurar.
   let cronSecret: string | undefined = vars.CRON_SECRET;
   if (cronSecret !== undefined && cronSecret.length < 16) {
-    console.error('CRON_SECRET tiene menos de 16 caracteres: las tareas programadas quedan sin configurar (responden 503).');
+    logger.error('CRON_SECRET tiene menos de 16 caracteres: las tareas programadas quedan sin configurar (responden 503).');
     cronSecret = undefined;
   }
-  /* eslint-enable no-console */
 
   return {
     carmen: {
@@ -226,14 +223,12 @@ export function leerVerifactu(fuente: NodeJS.ProcessEnv = process.env): ConfigVe
   const v = fuente.VERIFACTU_PRODUCCION;
   if (v === undefined || v === '') return { produccion: false };
   if (v !== 'si') {
-    // eslint-disable-next-line no-console
-    console.error('VERIFACTU_PRODUCCION solo admite "si": queda apagado (no se envía nada a la AEAT de verdad).');
+    logger.error('VERIFACTU_PRODUCCION solo admite "si": queda apagado (no se envía nada a la AEAT de verdad).');
     return { produccion: false };
   }
   if (fuente.NODE_ENV !== 'production') return { produccion: false };
   if (fuente.VERCEL_ENV !== 'production') {
-    // eslint-disable-next-line no-console
-    console.error(`VERIFACTU_PRODUCCION=si fuera del despliegue de produccion de Vercel (VERCEL_ENV=${fuente.VERCEL_ENV ?? 'sin definir'}): queda apagado.`);
+    logger.error(`VERIFACTU_PRODUCCION=si fuera del despliegue de produccion de Vercel (VERCEL_ENV=${fuente.VERCEL_ENV ?? 'sin definir'}): queda apagado.`);
     return { produccion: false };
   }
   return { produccion: true };

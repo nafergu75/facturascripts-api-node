@@ -364,7 +364,7 @@ export async function procesarOCR(buffer: Buffer, mimeType: string): Promise<Par
     datos.ocrEstado = (datos.confianza ?? 0) > 0 ? 'OK' : 'NO_LEGIBLE';
     return datos;
   } catch (err) {
-    console.error('income-reader: error en OCR con Claude', err);
+    logger.error('income-reader: error en OCR con Claude', err);
     return { confianza: 0, ocrEstado: 'NO_LEGIBLE' };
   }
 }
@@ -383,7 +383,7 @@ async function procesarDocumentoEnBackground(documentId: string, companyId: stri
     });
 
     if (!documento) {
-      console.error(`Documento no encontrado: ${documentId}`);
+      logger.error(`income-reader: documento no encontrado: ${documentId}`);
       return;
     }
 
@@ -440,7 +440,7 @@ async function procesarDocumentoEnBackground(documentId: string, companyId: stri
     });
   } catch (err) {
     // Exception en OCR: marcar ERROR
-    console.error(`Error procesando documento ${documentId}:`, err);
+    logger.error(`income-reader: error procesando el documento ${documentId}`, err);
     try {
       await prisma.incomeReaderDocument.update({
         where: { id: documentId },
@@ -451,7 +451,7 @@ async function procesarDocumentoEnBackground(documentId: string, companyId: stri
         },
       });
     } catch (updateErr) {
-      console.error(`Error actualizando documento ${documentId}:`, updateErr);
+      logger.error(`income-reader: error actualizando el documento ${documentId}`, updateErr);
     }
   }
 }
@@ -485,7 +485,7 @@ export const incomeReaderService = {
     });
 
     // Encolar procesamiento en background
-    procesarDocumentoEnBackground(documento.id, companyId, archivo.buffer, archivo.mimetype).catch(console.error);
+    procesarDocumentoEnBackground(documento.id, companyId, archivo.buffer, archivo.mimetype).catch((err) => logger.error(`income-reader: fallo en segundo plano del documento ${documento.id}`, err));
 
     return {
       id: documento.id,
@@ -525,7 +525,7 @@ export const incomeReaderService = {
     });
 
     // Encolar procesamiento en background
-    procesarDocumentoEnBackground(documento.id, companyId, archivo.buffer, archivo.mimetype).catch(console.error);
+    procesarDocumentoEnBackground(documento.id, companyId, archivo.buffer, archivo.mimetype).catch((err) => logger.error(`income-reader: fallo en segundo plano del documento ${documento.id}`, err));
 
     return {
       id: documento.id,
@@ -560,7 +560,7 @@ export const incomeReaderService = {
     }
 
     // Procesar cada adjunto
-    for (const adjunto of adjuntos) {
+    for (const [posicion, adjunto] of adjuntos.entries()) {
       try {
         const storagePath = await guardarArchivo(adjunto.buffer, adjunto.nombre, adjunto.mimetype);
 
@@ -578,7 +578,7 @@ export const incomeReaderService = {
         });
 
         // Encolar procesamiento
-        procesarDocumentoEnBackground(documento.id, companyId, adjunto.buffer, adjunto.mimetype).catch(console.error);
+        procesarDocumentoEnBackground(documento.id, companyId, adjunto.buffer, adjunto.mimetype).catch((err) => logger.error(`income-reader: fallo en segundo plano del documento ${documento.id}`, err));
 
         resultados.push({
           id: documento.id,
@@ -589,7 +589,7 @@ export const incomeReaderService = {
           uploadedAt: documento.uploadedAt,
         });
       } catch (err) {
-        console.error(`Error procesando adjunto ${adjunto.nombre}:`, err);
+        logger.error(`income-reader: error procesando el adjunto ${posicion + 1} de ${adjuntos.length} del correo`, err);
       }
     }
 

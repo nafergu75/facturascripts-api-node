@@ -137,8 +137,8 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
     titulo: 'Modelo 200 — Impuesto sobre Sociedades',
     textoExplicativo:
       'Liquidacion anual del IS sobre el resultado contable ajustado. Se presenta en los 25 dias siguientes a los 6 meses del cierre (25 de julio para cierre 31/12).',
-    advertencias: ['El TXT actual cubre la pagina de identificacion; las paginas de liquidacion completas estan pendientes de implementar.'],
-    notasConfiguracion: ['Tipo aplicado: 25%. Pendiente de implementar: tipo reducido de microempresas y startups, ajustes extracontables y compensacion de bases imponibles negativas.'],
+    advertencias: ['El TXT actual solo cubre la pagina de identificacion: la app aun no genera las paginas de liquidacion, que quedan pendientes de completar en Sociedades WEB.'],
+    notasConfiguracion: ['Tipo aplicado: 25%. La app aun no calcula el tipo reducido de microempresas y startups, los ajustes extracontables ni la compensacion de bases imponibles negativas: quedan pendientes de revisar a mano.'],
     recomendaciones: ['Cierra el ejercicio (regularizacion) antes de autorrellenar para que el resultado sea definitivo.'],
   },
 };

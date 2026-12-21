@@ -911,7 +911,7 @@ export async function obtenerAnalisisPorCategoria(
   // Pendiente: requiere mapeo de JournalEntryLine a terceros (cliente/proveedor)
   // via invoiceId → Customer/Supplier. La estructura de datos está disponible
   // pero la agregación no está implementada.
-  throw notImplemented('Análisis por categoría pendiente de implementación.');
+  throw notImplemented('El análisis por categoría no está disponible.');
 }
 
 export const accountingEngineService = {

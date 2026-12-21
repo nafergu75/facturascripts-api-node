@@ -3,7 +3,7 @@
   "info": {
     "title": "FacturaScripts BFF API",
     "version": "1.0.0",
-    "description": "API Node multiempresa sobre FacturaScripts: facturacion, contabilidad inteligente (asientos, IVA, IRPF, recargo, divisa, abonos), tesoreria (vencimientos, cobros con asiento, conciliacion bancaria estilo Quipu, cuenta 555), modelos AEAT BOE (303/390/347/349/111/115/200, ISO-8859-1), cuentas anuales, lector de facturas (Facturae XML; OCR PDF/imagen TODO), cierre de ejercicio con bloqueo por descuadre de bancos, RBAC y admin global."
+    "description": "API Node multiempresa sobre FacturaScripts: facturacion, contabilidad inteligente (asientos, IVA, IRPF, recargo, divisa, abonos), tesoreria (vencimientos, cobros con asiento, conciliacion bancaria estilo Quipu, cuenta 555), modelos AEAT BOE (303/390/347/349/111/115/200, ISO-8859-1), cuentas anuales, lector de facturas (Facturae XML, PDF e imagen), cierre de ejercicio con bloqueo por descuadre de bancos, RBAC y admin global."
   },
   "servers": [
     {
@@ -1626,7 +1626,7 @@
         "tags": [
           "Facturas"
         ],
-        "summary": "Enviar factura por email (TODO SMTP + PDF)",
+        "summary": "Enviar factura por email (no disponible)",
         "security": [
           {
             "bearerAuth": []
@@ -1662,7 +1662,7 @@
         "tags": [
           "Facturas"
         ],
-        "summary": "Convertir en factura periodica (TODO recurrencia + job)",
+        "summary": "Convertir en factura periodica (no disponible)",
         "security": [
           {
             "bearerAuth": []
@@ -2734,7 +2734,7 @@
         "tags": [
           "Reportes"
         ],
-        "summary": "Exportacion a A3 (suenlace.dat, layout provisional TODO formato oficial)",
+        "summary": "Exportacion a A3 (suenlace.dat; no disponible)",
         "security": [
           {
             "bearerAuth": []

@@ -37,7 +37,9 @@ describe('request-logger en Vercel', () => {
     const fs = require('fs');
     const mkdir = jest.spyOn(fs, 'mkdirSync');
     const append = jest.spyOn(fs, 'appendFileSync');
-    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    // Va al logger (SOB-14), que en Vercel escribe en stdout.
+    const { logger } = require('../config/logger');
+    const log = jest.spyOn(logger, 'info').mockImplementation(() => undefined);
 
     const { requestLoggerMiddleware } = require('../middleware/request-logger.middleware');
     const res: { statusCode: number; send: (d: unknown) => unknown } = { statusCode: 200, send: (d) => d };

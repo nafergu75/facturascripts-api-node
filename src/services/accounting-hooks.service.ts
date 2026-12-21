@@ -10,6 +10,7 @@
  */
 
 import { badRequest } from '../utils/http-errors';
+import { logger } from '../config/logger';
 import { exigirFechaContabilizable } from './periodos.service';
 import { registrarAuditoria } from './auditoria.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
@@ -121,10 +122,8 @@ export class AccountingHooksService {
 
       // Log si hay advertencias
       if (resultado.advertencias && resultado.advertencias.length > 0) {
-        console.warn(
-          `⚠️ Advertencias en contabilización de factura ${invoiceId}:`,
-          resultado.advertencias
-        );
+        // Solo cuantas: el texto puede llevar nombres o importes (estan en la auditoria).
+        logger.warn(`Advertencias en la contabilizacion de la factura ${invoiceId}: ${resultado.advertencias.length}`);
       }
       return { contabilizada: true, journalEntryId: resultado.journalEntryId };
     } catch (err) {
@@ -132,9 +131,7 @@ export class AccountingHooksService {
       // Al log y a la auditoria, el detalle (tambien el tecnico); a la persona,
       // el motivo: el de negocio tal cual y el de la base de datos en castellano.
       const errorMsg = detalleFalloBD(err) ?? (err instanceof Error ? err.message : String(err));
-      console.error(
-        `❌ Error en contabilización automática de factura ${invoiceId}: ${errorMsg}`
-      );
+      logger.error(`Error en la contabilizacion automatica de la factura ${invoiceId}: ${errorMsg}`);
 
       // Auditoría del error (para que contable lo vea después)
       try {
@@ -151,7 +148,7 @@ export class AccountingHooksService {
           },
         });
       } catch (auditErr) {
-        console.error('Error registrando auditoría del error:', auditErr);
+        logger.error(`No se pudo registrar en la auditoria el error de la factura ${invoiceId}`, auditErr);
       }
 
       // NO relanzamos el error - la confirmación de factura es exitosa. La
@@ -196,7 +193,7 @@ export class AccountingHooksService {
     } catch (err) {
       // Como en ventas: al log y a la auditoria, el detalle tecnico (no el texto traducido).
       const errorMsg = detalleFalloBD(err) ?? (err instanceof Error ? err.message : String(err));
-      console.error(`❌ Error contabilizando gasto ${invoiceId}: ${errorMsg}`);
+      logger.error(`Error contabilizando gasto ${invoiceId}: ${errorMsg}`);
 
       try {
         await registrarAuditoria({
@@ -208,7 +205,7 @@ export class AccountingHooksService {
           meta: { error: errorMsg },
         });
       } catch (auditErr) {
-        console.error('Error registrando auditoría:', auditErr);
+        logger.error(`No se pudo registrar en la auditoria el error del gasto ${invoiceId}`, auditErr);
       }
     }
   }

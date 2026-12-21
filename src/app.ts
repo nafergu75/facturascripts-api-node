@@ -147,7 +147,7 @@ export function createApp(opciones: OpcionesApp = {}): Express {
     try {
       setupSwagger(app, '/docs');
     } catch (err) {
-      console.warn('Swagger setup failed (non-critical):', (err as Error).message);
+      logger.warn(`No se pudo montar la documentacion Swagger (no es critico): ${(err as Error).message}`);
     }
   }
 

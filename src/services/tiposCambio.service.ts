@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { AsyncLocalStorage } from 'async_hooks';
 import { prisma } from '../config/database';
+import { logger } from '../config/logger';
 import { badRequest } from '../utils/http-errors';
 import {
   comprobarTipoManual,
@@ -184,7 +185,7 @@ async function guardarEnCache(moneda: string, fecha: string, valor: number, orig
     });
   } catch (err) {
     // La cache no es imprescindible: el tipo ya se ha obtenido.
-    console.error('tiposCambio: no se pudo guardar en la cache', err instanceof Error ? err.message : String(err));
+    logger.error(`tiposCambio: no se pudo guardar en la cache: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -223,7 +224,7 @@ export async function obtenerUnidadesPorEur(
             break;
           }
         } catch (err) {
-          console.error(`tiposCambio: ${origen} no responde`, err instanceof Error ? err.message : String(err));
+          logger.error(`tiposCambio: ${origen} no responde: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }

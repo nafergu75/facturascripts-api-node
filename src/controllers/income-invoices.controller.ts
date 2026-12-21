@@ -1,4 +1,5 @@
 import { asyncHandler } from '../utils/async-handler';
+import { logger } from '../config/logger';
 import { sendOk, sendMessage } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { incomeInvoicesService, CrearFacturaIngresoDTO, ESTADOS_COBRO } from '../services/income-invoices.service';
@@ -65,7 +66,7 @@ async function contabilizar(companyId: string, invoiceId: string): Promise<Resul
   try {
     r = await accountingHooksService.onIncomeInvoiceConfirmed(companyId, invoiceId);
   } catch (err) {
-    console.error(`Aviso: no se pudo contabilizar automáticamente la factura ${invoiceId}:`, detalleFalloBD(err) ?? (err instanceof Error ? err.message : String(err)));
+    logger.error(`Aviso: no se pudo contabilizar automáticamente la factura ${invoiceId}: ${detalleFalloBD(err) ?? (err instanceof Error ? err.message : String(err))}`);
     r = { contabilizada: false, motivo: motivoSinAsiento(err) };
   }
   await archivarVentaSinRomper(companyId, invoiceId);

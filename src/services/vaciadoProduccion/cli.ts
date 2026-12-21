@@ -121,7 +121,7 @@ export function textoRestauracionCortada(e: RestauracionCortada, carpeta: string
 }
 
 /** Ejecuta una orden. Devuelve el codigo de salida. */
-export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env, escribir: Escribir = (...l) => l.forEach((x) => console.log(x))): Promise<number> {
+export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env, escribir: Escribir = (...l) => l.forEach((x) => process.stdout.write(`${x}\n`))): Promise<number> {
   const [accion, ...resto] = argv;
   const ordenes = ['simular', 'borrar', 'comprobar', 'acceso', 'restaurar', 'restaurar-ficheros'];
   if (!accion || !ordenes.includes(accion)) {
