@@ -28,7 +28,10 @@ export const errorMiddleware: ErrorRequestHandler = (errOriginal, req, res, _nex
   if (statusCode >= 500 && !deBD) {
     // El detalle interno (mensaje + stack) se registra en servidor, NUNCA se
     // devuelve al cliente: evita filtrar rutas, SQL, nombres de tabla, etc.
-    logger.error(`Unhandled error: ${rawMessage}`, err);
+    // Solo nombre, codigo, mensaje y stack: el objeto entero puede llevar
+    // cabeceras, config de axios o meta con valores (SEG-15).
+    const e = err as { name?: unknown; code?: unknown; stack?: unknown };
+    logger.error(`Unhandled error: ${rawMessage}`, { name: e?.name, code: e?.code, message: rawMessage, stack: e?.stack });
   }
 
   // Para errores 5xx exponemos un mensaje generico (OWASP: no leak de internals).
