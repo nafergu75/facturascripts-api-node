@@ -1,11 +1,15 @@
 import { randomUUID } from 'crypto';
 import { PlantillaDocumento, TipoDocumento } from '../domain/plantillas-documento.model';
+import { conflict } from '../utils/http-errors';
 
 /**
  * TODO: reemplazar este almacen en memoria por un repositorio Prisma
  * (plantillasRepository). De momento permite gestionar y probar la logica.
  */
 const store = new Map<string, PlantillaDocumento>(); // id -> plantilla
+
+/** AUTZB-06: tope por empresa, para que el almacén en memoria no crezca sin límite. */
+export const MAX_PLANTILLAS_POR_EMPRESA = 50;
 
 const ahora = (): string => new Date().toISOString();
 
@@ -22,6 +26,10 @@ export async function crearPlantilla(
   companyId: string,
   data: Omit<PlantillaDocumento, 'id' | 'companyId' | 'creadoEn' | 'actualizadoEn'>,
 ): Promise<PlantillaDocumento> {
+  const deLaEmpresa = [...store.values()].filter((p) => p.companyId === companyId).length;
+  if (deLaEmpresa >= MAX_PLANTILLAS_POR_EMPRESA) {
+    throw conflict(`Cada empresa puede tener como mucho ${MAX_PLANTILLAS_POR_EMPRESA} plantillas: borra alguna antes de crear otra.`);
+  }
   if (data.predeterminada) await desmarcarPredeterminadas(companyId, data.tipoDocumento);
   const plantilla: PlantillaDocumento = { ...data, id: randomUUID(), companyId, creadoEn: ahora(), actualizadoEn: ahora() };
   store.set(plantilla.id, plantilla);
