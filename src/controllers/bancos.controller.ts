@@ -6,6 +6,7 @@ import { treasuryService } from '../services/treasury.service';
 import {
   conciliarMovimientoConFactura,
   conciliarMovimientoConCuenta,
+  desconciliarMovimientoConCuenta,
 } from '../services/conciliacionConfirmar.service';
 
 export const bancosController = {
@@ -40,5 +41,11 @@ export const bancosController = {
     const subcuenta = req.body?.subcuenta ? String(req.body.subcuenta) : undefined;
     const concepto = req.body?.concepto ? String(req.body.concepto) : undefined;
     sendOk(res, await conciliarMovimientoConCuenta(req.companyId!, req.params.movId, subcuenta, concepto), undefined, 201);
+  }),
+
+  // Deshace la conciliacion contra cuenta: { fecha? } de anulacion si el mes del asiento esta cerrado.
+  desconciliarConCuenta: asyncHandler(async (req, res) => {
+    const fecha = req.body?.fecha ? String(req.body.fecha) : undefined;
+    sendOk(res, await desconciliarMovimientoConCuenta(req.companyId!, req.params.movId, req.user?.userId || 'unknown', { fecha }));
   }),
 };

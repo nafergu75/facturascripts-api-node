@@ -1,8 +1,11 @@
 /**
- * Conciliar un movimiento del banco contra una cuenta (CAL-01):
+ * Conciliar un movimiento del banco contra una cuenta (CAL-01 y VMC-N2):
  *  - todo en una transaccion: primero se reclama el movimiento (conciliado
  *    false -> true) y despues se crea el asiento; dos llamadas a la vez dan un
- *    solo asiento, y si falla el asiento el movimiento sigue pendiente.
+ *    solo asiento, y si falla el asiento el movimiento sigue pendiente;
+ *  - se puede deshacer: con el mes abierto el asiento pasa a REVERSED; con el
+ *    mes cerrado, contraasiento con la fecha de anulacion. El movimiento vuelve
+ *    a quedar pendiente.
  *
  * Necesita MySQL.
  */
@@ -10,11 +13,23 @@ import { describe, it, expect, beforeAll, afterEach, jest } from '@jest/globals'
 import { prisma } from '../config/database';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import * as asientosService from '../services/asientos.service';
-import { conciliarMovimientoConCuenta } from '../services/conciliacionConfirmar.service';
+import { conciliarMovimientoConCuenta, desconciliarMovimientoConCuenta } from '../services/conciliacionConfirmar.service';
+import { cambiarEstadoPeriodo } from '../services/periodos.service';
 import type { HttpError } from '../utils/http-errors';
+
+jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn() }));
 
 const E = `conciliar-cuenta-${Date.now()}`;
 let bancoId: string;
+
+async function error(p: Promise<unknown>): Promise<HttpError> {
+  try {
+    await p;
+  } catch (e) {
+    return e as HttpError;
+  }
+  throw new Error('No ha fallado');
+}
 
 const movimiento = async (fecha: string, importe: number) =>
   (await prisma.bankMovement.create({ data: { companyId: E, cuentaBancariaId: bancoId, fecha, importe, concepto: 'Comisión', origen: 'csv' } })).id;
@@ -60,5 +75,49 @@ describe('conciliar un movimiento contra una cuenta', () => {
     expect(await asientosDe(id)).toHaveLength(0);
     expect(await prisma.journalEntry.count({ where: { companyId: E, descripcion: 'Conciliacion Comisión', invoiceId: null } })).toBe(0);
     expect((await mov(id)).conciliado).toBe(false);
+  });
+});
+
+describe('deshacer la conciliacion contra una cuenta', () => {
+  it('con el mes abierto: asiento REVERSED y movimiento pendiente; se puede volver a conciliar', async () => {
+    const id = await movimiento('2026-06-10', -25);
+    await conciliarMovimientoConCuenta(E, id, '629');
+    const r = await desconciliarMovimientoConCuenta(E, id, 'u-1');
+    expect(r).toMatchObject({ movimientoConciliado: false, contraasiento: null });
+    const [original] = await asientosDe(id);
+    expect(original.estado).toBe('REVERSED');
+    expect(r.asientoRevertido).toBe(original.numeroAsiento);
+    expect(await mov(id)).toMatchObject({ conciliado: false, referencia: null });
+    // Otra vez: ya no esta conciliado.
+    expect(await error(desconciliarMovimientoConCuenta(E, id, 'u-1'))).toMatchObject({ statusCode: 400 });
+    await conciliarMovimientoConCuenta(E, id, '555');
+    expect((await mov(id)).conciliado).toBe(true);
+  });
+
+  it('con el mes cerrado: contraasiento con la fecha de anulacion; el original sigue POSTED', async () => {
+    const id = await movimiento('2026-07-10', -30);
+    await conciliarMovimientoConCuenta(E, id);
+    await cambiarEstadoPeriodo(E, 2026, 7, 'bloqueado');
+    const r = await desconciliarMovimientoConCuenta(E, id, 'u-1', { fecha: '2026-08-03' });
+    expect(r.asientoRevertido).toBeNull();
+    expect(r.contraasiento).not.toBeNull();
+    const asientos = await prisma.journalEntry.findMany({ where: { companyId: E, id: { in: [r.contraasiento!.id] } }, include: { lineas: true } });
+    expect(asientos[0].fecha.toISOString().slice(0, 10)).toBe('2026-08-03');
+    expect(asientos[0].lineas.map((l) => [l.accountCode, Number(l.debe), Number(l.haber)]).sort()).toEqual([
+      ['555', 0, 30],
+      ['57200001', 30, 0],
+    ]);
+    const originales = await prisma.journalEntry.findMany({ where: { companyId: E, invoiceId: id, invoiceType: 'CONCILIACION_CUENTA' } });
+    expect(originales).toHaveLength(0); // el original ya no cuenta como conciliacion viva
+    // El original (POSTED, en el mes cerrado) y su contraasiento, los dos como conciliacion anulada.
+    expect(await prisma.journalEntry.count({ where: { companyId: E, invoiceId: id, invoiceType: 'CONCILIACION_CUENTA_ANULADA', estado: 'POSTED' } })).toBe(2);
+    expect(await mov(id)).toMatchObject({ conciliado: false, referencia: null });
+  });
+
+  it('un movimiento conciliado con una factura no se deshace por aqui', async () => {
+    const id = await movimiento('2026-06-12', 100);
+    await prisma.bankMovement.update({ where: { id }, data: { conciliado: true, referencia: 'factura:x' } });
+    expect(await error(desconciliarMovimientoConCuenta(E, id, 'u-1'))).toMatchObject({ statusCode: 400 });
+    expect((await mov(id)).conciliado).toBe(true);
   });
 });

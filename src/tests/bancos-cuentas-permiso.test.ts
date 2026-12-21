@@ -13,6 +13,7 @@ jest.mock('../controllers/bancos.controller', () => ({
     importarCsv: jest.fn(),
     conciliarConFactura: jest.fn(),
     conciliarConCuenta: jest.fn(),
+    desconciliarConCuenta: (_req: unknown, res: { json: (b: unknown) => void }) => res.json({ ok: true }),
   },
 }));
 jest.mock('../controllers/partidas.controller', () => ({ partidasController: { conciliar: jest.fn() } }));
@@ -52,6 +53,19 @@ describe('GET /bancos/cuentas pide un permiso de lectura', () => {
 
   it.each([['admin'], ['contable'], ['ventas'], ['solo_lectura']])('perfil fijo %s: 200', async (rol) => {
     const r = await request(app(conRol(rol))).get('/bancos/cuentas');
+    expect(r.status).toBe(200);
+  });
+});
+
+// VMC-N2: deshacer la conciliacion contra una cuenta cambia la contabilidad: tesoreria:write.
+describe('POST /bancos/movimientos/:movId/desconciliar-cuenta pide tesoreria:write', () => {
+  it('perfil a medida solo con tesoreria:read: 403', async () => {
+    const r = await request(app(aMedida(['tesoreria:read']))).post('/bancos/movimientos/m1/desconciliar-cuenta');
+    expect(r.status).toBe(403);
+  });
+
+  it('perfil a medida con tesoreria:write: 200', async () => {
+    const r = await request(app(aMedida(['tesoreria:write']))).post('/bancos/movimientos/m1/desconciliar-cuenta');
     expect(r.status).toBe(200);
   });
 });

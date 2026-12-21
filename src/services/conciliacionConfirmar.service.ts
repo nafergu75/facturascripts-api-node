@@ -6,11 +6,14 @@ import { badRequest, conflict } from '../utils/http-errors';
 import { comprobarFechaAbierta } from './periodos.service';
 import { exigirSubcuentaDeBanco } from './subcuentaBanco.service';
 import { prisma } from '../config/database';
-import { conReintento, OPCIONES_TX } from './nominas/tesoreria';
+import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, type Reversion } from './nominas/tesoreria';
 import { asegurarCuentas } from './nominas/plan';
+import { registrarAuditoria } from './auditoria.service';
 
 /** invoiceType del asiento de una conciliacion contra cuenta (invoiceId = id del movimiento). */
 export const TIPO_CONCILIACION_CUENTA = 'CONCILIACION_CUENTA';
+/** Y el de esa conciliacion ya deshecha (el original con contraasiento, y el contraasiento). */
+const TIPO_CONCILIACION_CUENTA_ANULADA = 'CONCILIACION_CUENTA_ANULADA';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -130,4 +133,61 @@ export async function conciliarMovimientoConCuenta(
     }, OPCIONES_TX),
   );
   return { asiento, movimientoConciliado: true };
+}
+
+/**
+ * Deshace la conciliacion de un movimiento contra una cuenta: con el periodo
+ * del asiento abierto, el asiento pasa a REVERSED; con el periodo cerrado,
+ * contraasiento con la fecha de anulacion (opciones.fecha, o hoy), que tiene
+ * que estar abierta. El movimiento vuelve a quedar sin conciliar. Todo en una
+ * transaccion, y queda en la auditoria.
+ */
+export async function desconciliarMovimientoConCuenta(
+  companyId: string,
+  movimientoId: string,
+  userId: string,
+  opciones: { fecha?: string } = {},
+): Promise<{ movimientoConciliado: false; asientoRevertido: string | null; contraasiento: Reversion['contraasiento'] }> {
+  const mov = await obtenerMovimiento(companyId, movimientoId);
+  const referencia = mov.referencia ?? '';
+  if (!mov.conciliado || !referencia.startsWith('subcuenta:')) throw badRequest('El movimiento no está conciliado contra una cuenta.');
+  const original = await prisma.journalEntry.findFirst({
+    where: { companyId, invoiceType: TIPO_CONCILIACION_CUENTA, invoiceId: movimientoId, estado: { not: 'REVERSED' } },
+    select: { id: true, fecha: true, numeroAsiento: true },
+  });
+  if (!original) {
+    // Conciliaciones de antes de enlazar el asiento con el movimiento.
+    throw conflict('No se encuentra el asiento de esta conciliación (es anterior a poder deshacerla): anúlalo con un asiento manual.');
+  }
+  const fechaAsiento = original.fecha.toISOString().slice(0, 10);
+  const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [fechaAsiento], opciones.fecha);
+  const r = await conReintento(() =>
+    prisma.$transaction(async (tx) => {
+      const liberado = await tx.bankMovement.updateMany({
+        where: { id: movimientoId, companyId, conciliado: true, referencia },
+        data: { conciliado: false, referencia: null },
+      });
+      if (liberado.count !== 1) throw conflict('El movimiento ha cambiado mientras tanto: vuelve a cargarlo.');
+      const rev = await revertirAsiento(tx, companyId, original.id, {
+        abierto: abiertos.get(fechaAsiento) ?? true,
+        fechaAnulacion,
+        origen: 'TESORERIA',
+        invoiceType: TIPO_CONCILIACION_CUENTA_ANULADA,
+        invoiceId: movimientoId,
+      });
+      if (!rev.revertido && !rev.contraasiento) throw conflict('La conciliación se ha deshecho mientras tanto: vuelve a cargar el movimiento.');
+      // Con contraasiento el original sigue POSTED: deja de contar como la conciliacion del movimiento.
+      if (rev.contraasiento) await tx.journalEntry.update({ where: { id: original.id }, data: { invoiceType: TIPO_CONCILIACION_CUENTA_ANULADA } });
+      return rev;
+    }, OPCIONES_TX),
+  );
+  await registrarAuditoria({
+    userId,
+    companyId,
+    action: 'DESHACER_CONCILIACION_CUENTA',
+    resourceType: 'BankMovement',
+    resourceId: movimientoId,
+    meta: { referencia, asiento: original.numeroAsiento, asientoRevertido: r.revertido, contraasiento: r.contraasiento?.numero ?? null, fechaAnulacion: fechaAnulacion || null },
+  });
+  return { movimientoConciliado: false, asientoRevertido: r.revertido, contraasiento: r.contraasiento };
 }
