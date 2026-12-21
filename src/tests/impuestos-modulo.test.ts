@@ -22,6 +22,7 @@ import {
   generarPdfModelo,
   exportarIngresosGastosExcel,
   fechaVencimientoModelo,
+  fechaDomiciliacionModelo,
 } from '../services/impuestosModulo.service';
 
 const CO = 'imp-co';
@@ -119,6 +120,30 @@ describe('Modulo Impuestos (estilo Quipu)', () => {
     expect(fechaVencimientoModelo('200', 2026, '0A')).toBe('2027-07-26');
     // 347 de 2027: 29-2-2028 (bisiesto, martes).
     expect(fechaVencimientoModelo('347', 2027, '0A')).toBe('2028-02-29');
+  });
+
+  it('FIS-18: fecha límite de domiciliación de los modelos con pago', () => {
+    expect(fechaDomiciliacionModelo('303', 2027, '1T')).toBe('2027-04-15');
+    expect(fechaDomiciliacionModelo('111', 2027, '2T')).toBe('2027-07-15');
+    expect(fechaDomiciliacionModelo('115', 2027, '3T')).toBe('2027-10-15');
+    expect(fechaDomiciliacionModelo('130', 2028, '4T')).toBe('2029-01-25');
+    expect(fechaDomiciliacionModelo('111', 2026, '4T')).toBe('2027-01-15');
+    expect(fechaDomiciliacionModelo('202', 2027, '3P')).toBe('2027-12-15');
+    expect(fechaDomiciliacionModelo('200', 2027, '0A')).toBe('2028-07-20');
+    expect(fechaDomiciliacionModelo('303', 2027, '05')).toBe('2027-06-25'); // 303 mensual
+    // Dudosas (el plazo se mueve o la domiciliación cae en día no hábil): sin fecha.
+    expect(fechaDomiciliacionModelo('303', 2027, '4T')).toBeNull(); // 30-1-2028, domingo
+    expect(fechaDomiciliacionModelo('303', 2026, '4T')).toBeNull(); // 30-1-2027, sábado
+    expect(fechaDomiciliacionModelo('303', 2027, '03')).toBeNull(); // 25-4-2027, domingo
+    // Informativos (sin pago): sin fecha.
+    for (const c of ['390', '347', '349', '190', '180']) expect(fechaDomiciliacionModelo(c, 2027, c === '349' ? '1T' : '0A')).toBeNull();
+  });
+
+  it('FIS-18: la lista trae la domiciliación junto al vencimiento', async () => {
+    const lista = await listarModelosImpuesto(CO, EJ, 'activos', '2026-04-10');
+    const t1 = lista.find((m) => m.codigo === '303' && m.periodo === '1T')!;
+    expect(t1.fechaDomiciliacion).toBe('2026-04-15');
+    expect(lista.find((m) => m.codigo === '390')!.fechaDomiciliacion).toBeUndefined();
   });
 });
 

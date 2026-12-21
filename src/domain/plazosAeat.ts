@@ -57,6 +57,25 @@ export function plazoAeat(fecha: string): string {
   return f;
 }
 
+/**
+ * Último día para domiciliar el pago de una autoliquidación (FIS-18): 5 días
+ * naturales antes del fin del plazo de presentación que marca la norma (15 de
+ * abril, julio y octubre con plazo hasta el 20; 25 de enero con plazo hasta el
+ * 30; 20 de julio para el 200). `fechaOrdinaria` es esa fecha sin mover.
+ *
+ * Devuelve null si la fecha es dudosa: cuando el plazo de presentación se
+ * mueve por un sábado, domingo o fiesta nacional, o cuando la domiciliación
+ * caería en un día no hábil. Ahí la AEAT fija el día en su calendario y es
+ * mejor no enseñar nada que una fecha que puede estar mal. Las fiestas
+ * autonómicas y locales tampoco cuentan aquí (ver arriba).
+ */
+export function plazoDomiciliacion(fechaOrdinaria: string): string | null {
+  const f = fechaOrdinaria.slice(0, 10);
+  if (plazoAeat(f) !== f) return null;
+  const d = sumarDias(f, -5);
+  return esDiaHabilAeat(d) ? d : null;
+}
+
 /** Último día de febrero de un año (29 en los bisiestos). */
 export function ultimoDiaFebrero(anio: number): string {
   return `${anio}-02-${String(new Date(Date.UTC(anio, 2, 0)).getUTCDate()).padStart(2, '0')}`;

@@ -1,4 +1,4 @@
-import { esDiaHabilAeat, festivosNacionales, plazoAeat, ultimoDiaFebrero } from '../domain/plazosAeat';
+import { esDiaHabilAeat, festivosNacionales, plazoAeat, plazoDomiciliacion, ultimoDiaFebrero } from '../domain/plazosAeat';
 
 describe('plazoAeat: último día real de un plazo de la AEAT', () => {
   it('un día laborable se queda igual', () => {
@@ -38,5 +38,21 @@ describe('plazoAeat: último día real de un plazo de la AEAT', () => {
   it('último día de febrero, también en bisiesto', () => {
     expect(ultimoDiaFebrero(2027)).toBe('2027-02-28');
     expect(ultimoDiaFebrero(2028)).toBe('2028-02-29');
+  });
+});
+
+describe('FIS-18: plazoDomiciliacion (5 días naturales antes del fin del plazo)', () => {
+  it('303 del 1T de 2027: domiciliación hasta el 15-04-2027 y presentación hasta el 20-04-2027', () => {
+    expect(plazoAeat('2027-04-20')).toBe('2027-04-20');
+    expect(plazoDomiciliacion('2027-04-20')).toBe('2027-04-15');
+  });
+
+  it('si el plazo se mueve por un fin de semana o festivo, no se da fecha (null)', () => {
+    expect(plazoDomiciliacion('2027-01-30')).toBeNull(); // sábado
+    expect(plazoDomiciliacion('2027-07-25')).toBeNull(); // domingo
+  });
+
+  it('si la fecha de domiciliación cae en día no hábil, tampoco (null)', () => {
+    expect(plazoDomiciliacion('2028-01-20')).toBeNull(); // 15-1-2028, sábado
   });
 });

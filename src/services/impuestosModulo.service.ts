@@ -72,7 +72,7 @@ import { ajustesFiscalesDeFila, type AjustesFiscales } from '../domain/ajustes.m
 import { contextoDeclaracion } from './declaracionesAeat/declaraciones.service';
 import { anioEspana, hoyEspana } from '../utils/fechas';
 import { inicioDeducido, inicioLlevanzaApp } from '../utils/anios';
-import { plazoAeat, ultimoDiaFebrero } from '../domain/plazosAeat';
+import { plazoAeat, plazoDomiciliacion, ultimoDiaFebrero } from '../domain/plazosAeat';
 import { llevanzaExterna } from './periodos.service';
 import { datosFiscalesArrastrados } from './arranque/seguimiento.service';
 import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.service';
@@ -187,6 +187,19 @@ function fechaOrdinariaModelo(codigo: string, ejercicio: number, periodo: string
  */
 export function fechaVencimientoModelo(codigo: string, ejercicio: number, periodo: string): string {
   return plazoAeat(fechaOrdinariaModelo(codigo, ejercicio, periodo));
+}
+
+/** Modelos con pago que se pueden domiciliar (los informativos no tienen). */
+const MODELOS_DOMICILIABLES = new Set(['303', '111', '115', '130', '202', '200']);
+
+/**
+ * Ultimo dia para domiciliar el pago del modelo y periodo (FIS-18): 5 dias
+ * naturales antes del fin del plazo de la norma. null en los informativos y
+ * si la fecha es dudosa (plazoDomiciliacion).
+ */
+export function fechaDomiciliacionModelo(codigo: string, ejercicio: number, periodo: string): string | null {
+  if (!MODELOS_DOMICILIABLES.has(codigo)) return null;
+  return plazoDomiciliacion(fechaOrdinariaModelo(codigo, ejercicio, periodo));
 }
 
 /** El 130 no se calcula todavia: se rellena a mano. */
@@ -596,6 +609,7 @@ function pendienteAntesDelInicio(f: Pick<FilaModelo, 'ejercicio' | 'periodo' | '
 
 function aResumen(f: FilaModelo, hoy: string): ModeloImpuestoResumen {
   const fechaVencimiento = fechaVencimientoModelo(f.codigo, f.ejercicio, f.periodo);
+  const fechaDomiciliacion = fechaDomiciliacionModelo(f.codigo, f.ejercicio, f.periodo);
   const dias = Math.round((new Date(fechaVencimiento).getTime() - new Date(hoy).getTime()) / 86400000);
   // estado derivado: 'vigente'/'expirado' se calculan por fecha; omitido/presentado son pegajosos
   let estado = f.estado as EstadoModeloImpuesto;
@@ -614,6 +628,7 @@ function aResumen(f: FilaModelo, hoy: string): ModeloImpuestoResumen {
     periodoEtiqueta: etiqueta,
     estado,
     fechaVencimiento,
+    ...(fechaDomiciliacion ? { fechaDomiciliacion } : {}),
     diasHastaVencimiento: dias >= 0 ? dias : undefined,
     diasDesdeVencimiento: dias < 0 ? -dias : undefined,
     tieneBorrador: !!f.casillas,

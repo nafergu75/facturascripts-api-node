@@ -20,6 +20,11 @@ export interface ModeloImpuestoResumen {
   estado: EstadoModeloImpuesto;
   /** Fecha limite de presentacion (yyyy-mm-dd). */
   fechaVencimiento: string;
+  /**
+   * Ultimo dia para domiciliar el pago (yyyy-mm-dd), solo en los modelos con
+   * pago y si la fecha es segura (FIS-18, plazoDomiciliacion).
+   */
+  fechaDomiciliacion?: string;
   /** Si aun no ha vencido: dias que quedan (modelo "verde"). */
   diasHastaVencimiento?: number;
   /** Si ya ha vencido: dias transcurridos (modelo "naranja"). */
