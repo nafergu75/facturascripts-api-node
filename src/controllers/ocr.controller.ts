@@ -12,8 +12,6 @@ import { logger } from '../config/logger';
 import ILovePDFConfig from '../config/ilovepdf.config';
 import OCRPersistenceService from '../services/ocr-persistence.service';
 import { empresaDeLaRuta } from '../utils/empresa-de-la-ruta';
-import { parsePagination } from '../utils/pagination';
-import { tiposVisibles } from './ocr-sessions.controller';
 
 // Schemas de validación
 const ocrInvoiceSchema = z.object({
@@ -250,78 +248,6 @@ class OCRController {
         error: 'Failed to process invoice OCR',
         // El mensaje interno (Prisma, rutas del servidor) solo va al log, nunca al cliente.
         sessionId: ocrSessionId ?? undefined,
-      });
-    }
-  }
-
-  /**
-   * GET /companies/:companyId/ocr/status
-   * Obtiene información sobre el estado del servicio OCR
-   */
-  async getOCRStatus(req: Request, res: Response) {
-    try {
-      const companyId = empresaDeLaRuta(req);
-      // AUTZB-04: limit con tope bajo (cada sesion trae sus documentos) y solo
-      // los tipos que puede leer quien pregunta, como en /ocr/sessions.
-      const { limit, offset } = parsePagination(req.query, { limit: 10, maxLimit: 50 });
-      const tipos = tiposVisibles(req, companyId);
-
-      // Verificar que iLovePDF esté configurado
-      try {
-        ILovePDFConfig.validate();
-      } catch (e) {
-        return res.status(503).json({
-          ok: false,
-          error: 'iLovePDF not configured',
-        });
-      }
-
-      // AUTZB-04: sin la cuenta de iLovePDF ni el disco del servidor, que son
-      // de la plataforma y no de la empresa.
-
-      // Obtener estadísticas de OCR
-      const stats = await OCRPersistenceService.getOCRStats(companyId, undefined, tipos);
-
-      // Obtener histórico reciente
-      const recentSessions = await OCRPersistenceService.getSessionHistory(
-        companyId,
-        {
-          invoiceTypes: tipos,
-          limit,
-          offset,
-        }
-      );
-
-      return res.status(200).json({
-        ok: true,
-        data: {
-          service: 'iLovePDF',
-          status: 'operational',
-          companyId,
-          limits: {
-            maxFileSize: `${ILovePDFConfig.limits.maxFileSizeBytes / (1024 * 1024)}MB`,
-            maxPages: ILovePDFConfig.limits.maxPages,
-          },
-          stats,
-          recentSessions: recentSessions.map((s) => ({
-            id: s.id,
-            status: s.status,
-            invoiceType: s.invoiceType,
-            processingTimeSeconds: s.processingTimeSeconds,
-            ocrCharCount: s.ocrCharCount,
-            errorCode: s.errorCode,
-            createdAt: s.createdAt,
-          })),
-          timestamp: new Date().toISOString(),
-        },
-      });
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      logger.error(`[OCR] Error getting status: ${errorMsg}`);
-
-      return res.status(500).json({
-        ok: false,
-        error: 'Failed to get OCR status',
       });
     }
   }

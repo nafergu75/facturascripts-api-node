@@ -81,7 +81,6 @@ const LECTURAS_POR_AREA: Record<string, string[]> = {
   'ocr-sessions.routes.ts GET /ocr/sessions': O,
   'ocr-sessions.routes.ts GET /ocr/sessions/:sessionId': O,
   'ocr-sessions.routes.ts GET /ocr/stats': O,
-  'ocr.routes.ts GET /ocr/status': O, // SEG-12: lleva estadisticas e historial de sesiones OCR
   'ocr-analytics.routes.ts GET /analytics/kpis': O,
   'ocr-analytics.routes.ts GET /analytics/timeline': O,
   'ocr-analytics.routes.ts GET /analytics/distribution': O,

@@ -94,6 +94,8 @@ const RETIRADAS: Array<[Metodo, string]> = [
   // Sugerencias de subcuenta (la web no las pide: el alta asigna la subcuenta).
   ['post', '/companies/A/sugerencias/subcuenta-tercero'],
   ['post', '/companies/A/sugerencias/subcuenta-familia'],
+  // Estado del OCR (la web no lo pide; las estadisticas van por /ocr/stats).
+  ['get', '/companies/A/ocr/status'],
 ];
 
 describe('rutas retiradas: 404 aunque entre un administrador', () => {
