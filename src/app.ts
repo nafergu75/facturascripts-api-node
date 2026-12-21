@@ -26,8 +26,39 @@ const RUTA_CARMEN = /^\/companies\/[^/]+\/chat-assistant(?:\/|$)/;
  */
 const RUTA_LECTOR = /^\/companies\/[^/]+\/(?:income-reader|invoice-extractor|gastos-extractor|ingresos-extractor)(?=\/|$)/;
 
-/** Tope del cuerpo JSON y de formulario fuera del lector: el de Vercel (~4,5 MB). */
-export const LIMITE_CUERPO = '4.5mb';
+/** Tope del cuerpo JSON y de formulario de una ruta normal (SEG-07). */
+export const LIMITE_CUERPO = '1mb';
+
+/** Tope de las subidas e importaciones: el de Vercel (~4,5 MB, CFG-14). */
+export const LIMITE_SUBIDA = '4.5mb';
+
+/**
+ * Rutas de subida e importacion que reciben ficheros o datos grandes como JSON
+ * o formulario y conservan los 4,5 MB (SEG-07): extractos (treasury y bancos),
+ * importaciones (nominas, productos), puesta en marcha, arranque, archivo,
+ * cierres (base64 y /upload), certificado VERI*FACTU, logo e imagenes de la
+ * factura, OCR y la diligencia de legalizacion (base64). Las de multipart no
+ * pasan por estos parsers, pero quedan aqui por si mandan JSON. La barra final
+ * va en un lookahead, como en RUTA_LECTOR.
+ */
+const RUTA_SUBIDA = new RegExp(
+  '^(?:/companies/[^/]+/(?:' +
+    [
+      'archivo',
+      'arranque',
+      'puesta-en-marcha',
+      'nominas/importar',
+      'productos/importar',
+      'treasury/bank-accounts/[^/]+/statements',
+      'bancos/cuentas/[^/]+/importar-csv',
+      'accounting/closures',
+      'verifactu/certificado',
+      'legal-config/logo',
+      'ajustes-facturacion/imagenes',
+      'ocr',
+    ].join('|') +
+    ')|/legalization-packages/[^/]+/diligence)(?=/|$)',
+);
 
 const parserCarmen = express.json({ limit: '16kb' });
 const jsonCarmen: RequestHandler = (req, res, next) =>
@@ -82,8 +113,12 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   // mas grande que el binario): conserva sus 20 MB. Va antes del parser general.
   app.use(RUTA_LECTOR, express.json({ limit: '20mb' }));
   app.use(RUTA_LECTOR, express.urlencoded({ extended: true, limit: '20mb' }));
-  // El resto, 4,5 MB: lo que Vercel deja pasar por peticion (CFG-14). Lo que
-  // pase de ahi es un 413 en castellano (error.middleware).
+  // Subidas e importaciones: 4,5 MB, lo que Vercel deja pasar por peticion
+  // (CFG-14). Van antes del parser general.
+  app.use(RUTA_SUBIDA, express.json({ limit: LIMITE_SUBIDA }));
+  app.use(RUTA_SUBIDA, express.urlencoded({ extended: true, limit: LIMITE_SUBIDA }));
+  // El resto, 1 MB (SEG-07). Lo que pase de ahi es un 413 en castellano con el
+  // limite de la ruta (error.middleware).
   app.use(express.json({ limit: LIMITE_CUERPO }));
   app.use(express.urlencoded({ extended: true, limit: LIMITE_CUERPO }));
   // IP y User-Agent de la peticion para la auditoria (SEG-14). Despues de los
