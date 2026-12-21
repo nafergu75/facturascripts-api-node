@@ -12,6 +12,8 @@ import { logger } from '../config/logger';
 import ILovePDFConfig from '../config/ilovepdf.config';
 import OCRPersistenceService from '../services/ocr-persistence.service';
 import { empresaDeLaRuta } from '../utils/empresa-de-la-ruta';
+import { parsePagination } from '../utils/pagination';
+import { tiposVisibles } from './ocr-sessions.controller';
 
 // Schemas de validación
 const ocrInvoiceSchema = z.object({
@@ -259,7 +261,10 @@ class OCRController {
   async getOCRStatus(req: Request, res: Response) {
     try {
       const companyId = empresaDeLaRuta(req);
-      const { limit = 10, offset = 0 } = req.query;
+      // AUTZB-04: limit con tope bajo (cada sesion trae sus documentos) y solo
+      // los tipos que puede leer quien pregunta, como en /ocr/sessions.
+      const { limit, offset } = parsePagination(req.query, { limit: 10, maxLimit: 50 });
+      const tipos = tiposVisibles(req, companyId);
 
       // Verificar que iLovePDF esté configurado
       try {
@@ -275,14 +280,15 @@ class OCRController {
       // de la plataforma y no de la empresa.
 
       // Obtener estadísticas de OCR
-      const stats = await OCRPersistenceService.getOCRStats(companyId);
+      const stats = await OCRPersistenceService.getOCRStats(companyId, undefined, tipos);
 
       // Obtener histórico reciente
       const recentSessions = await OCRPersistenceService.getSessionHistory(
         companyId,
         {
-          limit: Number(limit) || 10,
-          offset: Number(offset) || 0,
+          invoiceTypes: tipos,
+          limit,
+          offset,
         }
       );
 

@@ -30,7 +30,7 @@ function sinDatosInternos<T extends object>(sesion: T): Omit<T, (typeof CAMPOS_I
  * AUTZB-04: tipos de sesion que puede leer quien pregunta. Compras ve las de
  * gasto (expense), Ventas las de ingreso (income) y Contabilidad las dos.
  */
-function tiposVisibles(req: Request, companyId: string): string[] {
+export function tiposVisibles(req: Request, companyId: string): string[] {
   const user = req.user;
   if (!user) return [];
   const tipos: string[] = [];

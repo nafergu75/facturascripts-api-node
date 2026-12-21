@@ -211,6 +211,8 @@ export class OCRPersistenceService {
     options?: {
       status?: string;
       invoiceType?: string;
+      /** AUTZB-04: solo estos tipos (los que puede leer quien pregunta). */
+      invoiceTypes?: string[];
       limit?: number;
       offset?: number;
     }
@@ -224,6 +226,11 @@ export class OCRPersistenceService {
 
       if (options?.invoiceType) {
         where.invoiceType = options.invoiceType;
+      }
+
+      if (options?.invoiceTypes) {
+        const { invoiceType, invoiceTypes } = options;
+        where.invoiceType = { in: invoiceType ? invoiceTypes.filter((t) => t === invoiceType) : invoiceTypes };
       }
 
       const sessions = await prisma.oCRSession.findMany({
@@ -244,9 +251,14 @@ export class OCRPersistenceService {
   /**
    * Obtiene estadísticas de OCR por empresa
    */
-  async getOCRStats(companyId: string, exercisio?: number) {
+  async getOCRStats(companyId: string, exercisio?: number, invoiceTypes?: string[]) {
     try {
       const where: any = { companyId };
+
+      // AUTZB-04: solo los tipos que puede leer quien pregunta.
+      if (invoiceTypes) {
+        where.invoiceType = { in: invoiceTypes };
+      }
 
       if (exercisio) {
         // Filtrar por año fiscal (createdAt)

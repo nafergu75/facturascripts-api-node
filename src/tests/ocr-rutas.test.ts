@@ -115,4 +115,22 @@ describe('OCR iLovePDF: subida y estado', () => {
     expect(r.body.data).not.toHaveProperty('account');
     expect(r.body.data).not.toHaveProperty('diskUsage');
   });
+
+  it('AUTZB-04: /ocr/status con solo ventas:read no cuenta ni lista las de gasto, y limit va con tope', async () => {
+    jest.spyOn(ILovePDFConfig, 'validate').mockImplementation(() => undefined);
+    const app = express();
+    app.use('/companies/:companyId', (req, _res, next) => {
+      req.user = { userId: 'u1', roles: [], permisosPorEmpresa: { [EMPRESA]: ['ventas:read'] }, companies: [EMPRESA] } as AuthUser;
+      req.companyId = EMPRESA;
+      next();
+    }, ocrRoutes);
+    app.use(errorMiddleware);
+
+    const r = await request(app).get(`/companies/${EMPRESA}/ocr/status?limit=100000`);
+    expect(r.status).toBe(200);
+    expect(OCRPersistenceService.getOCRStats).toHaveBeenCalledWith(EMPRESA, undefined, ['income']);
+    const opciones = (OCRPersistenceService.getSessionHistory as jest.Mock).mock.calls[0][1];
+    expect(opciones.invoiceTypes).toEqual(['income']);
+    expect(opciones.limit).toBeLessThanOrEqual(50);
+  });
 });
