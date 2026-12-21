@@ -21,7 +21,7 @@ const v = (cambios: Partial<DatosValidacionCuentas> = {}) => validarCuentasAnual
 
 describe('validarCuentasAnuales', () => {
   it('T1 todo correcto: sin bloqueos ni avisos y con XBRL', () => {
-    expect(v()).toEqual({ bloqueos: [], avisos: [], xbrlPermitido: true, motivoSinXbrl: null });
+    expect(v()).toEqual({ bloqueos: [], bloqueosNoForzables: [], avisos: [], xbrlPermitido: true, motivoSinXbrl: null });
   });
 
   it('T2 ejercicio abierto: bloquea, pero el XBRL se puede generar para revisarlo', () => {
@@ -108,5 +108,13 @@ describe('validarCuentasAnuales', () => {
     const r = v({ estadoEjercicio: 'CERRADO_SIN_ASIENTOS' });
     expect(r.bloqueos).toEqual([]);
     expect(r.avisos).toEqual(['El ejercicio está marcado como cerrado sin asientos de cierre: se puede reabrir y sus cifras cambiar.']);
+  });
+
+  it('T13 la memoria incompleta es el unico bloqueo que el administrador puede forzar', () => {
+    expect(v({ pendientesMemoria: ['plantilla media'] }).bloqueosNoForzables).toEqual([]);
+    const r = v({ estadoEjercicio: 'ABIERTO', descuadre: 100, nif: '', pendientesMemoria: ['plantilla media'] });
+    expect(r.bloqueos).toHaveLength(4);
+    expect(r.bloqueosNoForzables).toHaveLength(3);
+    expect(r.bloqueosNoForzables.some((b) => b.startsWith('La memoria tiene'))).toBe(false);
   });
 });

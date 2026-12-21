@@ -79,6 +79,8 @@ router.put('/fiscal-years/:fyId/memoria', authorize('contabilidad:write'), annua
 router.get('/annual-accounts/:id/download', authorize('contabilidad:read'), annualAccountsController.descargar);
 router.get('/annual-accounts/:id/xbrl', authorize('contabilidad:read'), annualAccountsController.descargarXbrl);
 router.post('/annual-accounts/:id/filing', authorize('contabilidad:write'), soloSociedadEspanola, annualAccountsController.filing);
+// Solo el administrador de la empresa: la marca como lista asumiendo la memoria (queda en la auditoria).
+router.post('/annual-accounts/:id/forzar-lista', authorize('admin:empresa'), soloSociedadEspanola, annualAccountsController.forzarLista);
 router.post('/annual-accounts/:id/resolution', authorize('contabilidad:write'), soloSociedadEspanola, annualAccountsController.resolution);
 
 export default router;

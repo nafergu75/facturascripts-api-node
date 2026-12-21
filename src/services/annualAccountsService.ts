@@ -118,6 +118,7 @@ export const annualAccountsService = {
       xbrl: xbrl?.xml ?? null,
       avisosXbrl: xbrl?.avisos ?? [],
       bloqueos: v.bloqueos,
+      bloqueosNoForzables: v.bloqueosNoForzables,
       avisos,
       xbrlNoGenerado,
     };
@@ -241,6 +242,50 @@ export const annualAccountsService = {
         csv: datos.csv,
       },
     });
+  },
+
+  /**
+   * El administrador de la empresa marca como «Lista para presentar» (DRAFT ->
+   * READY) una version que la app deja en borrador SOLO por la memoria
+   * incompleta: la app no sabe si lo que falta aplica a la sociedad, y lo asume
+   * quien la marca. Lo demas no se fuerza: el ejercicio tiene que estar cerrado
+   * (se mira ahora, con sus fechas), el balance cuadrar y el NIF ser valido.
+   * Quien y cuando queda en dataJson.forzadaLista y en la auditoria (controlador).
+   */
+  async forzarLista(id: string, userId: string) {
+    const c = await this.obtener(id);
+    if (c.status !== 'DRAFT') throw conflict('Solo se puede marcar como lista una versión en borrador.');
+    if (!c.isLatestVersion) {
+      throw conflict(`Esta es la versión ${c.version} y hay una más reciente: usa la última versión de las cuentas.`);
+    }
+    const fy = await fiscalYearsService.obtener(c.fiscalYearId);
+    if ((await estadoEjercicioCuentas(fy)) === 'ABIERTO') {
+      throw conflict('El ejercicio no está cerrado: ciérralo y genera una versión nueva. Esto no se puede saltar.');
+    }
+    const datos = (c.dataJson ?? {}) as { bloqueos?: string[]; bloqueosNoForzables?: string[] } & Record<string, unknown>;
+    const bloqueos = datos.bloqueos ?? [];
+    // Versiones de antes de guardar bloqueosNoForzables: todo lo que no sea la memoria.
+    const noForzables = datos.bloqueosNoForzables ?? bloqueos.filter((b) => !b.startsWith('La memoria tiene'));
+    if (noForzables.length) throw conflict(`No se puede marcar como lista: ${noForzables.join(' ')}`);
+    const forzadaLista = { userId, fecha: new Date().toISOString(), bloqueos };
+    // El PDF del borrador empieza por «BORRADOR: NO PRESENTAR»: se rehace sin esa
+    // portada con lo guardado al generar (cifras y memoria de esa version).
+    const d = datos as { estados?: Parameters<typeof filasCuentasAnuales>[0]; memoria?: Parameters<typeof filasMemoria>[0]; ejercicio?: number };
+    let fichero: { filePath: string; hash: string } | null = null;
+    if (d.estados && d.memoria && d.ejercicio) {
+      const pdf = await generarPdfA(`Cuentas anuales ${d.ejercicio} - ${d.estados.sociedad?.denominacion || 'Empresa'}`, [
+        ...filasCuentasAnuales(d.estados, c.modelo as ModeloCuentas),
+        ...filasMemoria(d.memoria, d.ejercicio),
+      ]);
+      fichero = { filePath: await guardarArtefacto(c.companyId, c.fiscalYearId, `cuentas-anuales-${d.ejercicio}-v${c.version}.pdf`, pdf), hash: sha256(pdf) };
+    }
+    // Solo si sigue en borrador (dos clics a la vez no hacen nada raro).
+    const r = await prisma.annualAccounts.updateMany({
+      where: { id, status: 'DRAFT' },
+      data: { status: 'READY', ...(fichero ?? {}), dataJson: { ...datos, forzadaLista } as unknown as Prisma.InputJsonValue },
+    });
+    if (r.count !== 1) throw conflict('Esta versión ya no está en borrador.');
+    return { cuentas: await this.obtener(id), bloqueos };
   },
 
   /** Guarda la resolución del registrador (FILED -> APROBADO | DEFECTOS | RECHAZADO). */

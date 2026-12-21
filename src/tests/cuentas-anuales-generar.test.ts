@@ -209,4 +209,22 @@ describe('generar cuentas anuales: borrador o lista para presentar', () => {
     await expect(annualAccountsService.registrarPresentacion('aa1', {})).rejects.toMatchObject({ statusCode: 400 });
     expect(prisma.annualAccounts.update).not.toHaveBeenCalled();
   });
+
+  it('G10 el administrador la marca como lista (memoria incompleta): READY y el PDF se rehace sin la portada BORRADOR', async () => {
+    const { capitalTitulos: _sinTitulos, ...notas } = NOTAS_OK;
+    preparar({ notas, asientosCierre: 2 });
+    const r = await annualAccountsService.generar('fy1', 'PYME');
+    expect(r.status).toBe('DRAFT');
+    expect(pdf.mock.calls[0][1][0]).toEqual({ texto: 'BORRADOR: NO PRESENTAR' });
+    const creada = { ...guardado(), id: 'aa1', companyId: 'c1', fiscalYearId: 'fy1' };
+    (prisma.annualAccounts.findUnique as jest.Mock).mockResolvedValue(creada);
+    (prisma.annualAccounts.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    pdf.mockClear();
+    await annualAccountsService.forzarLista('aa1', 'u-admin');
+    expect(pdf).toHaveBeenCalledTimes(1);
+    expect(pdf.mock.calls[0][1][0].texto).not.toBe('BORRADOR: NO PRESENTAR');
+    const upd = (prisma.annualAccounts.updateMany as jest.Mock).mock.calls.at(-1)[0];
+    expect(upd.where).toEqual({ id: 'aa1', status: 'DRAFT' });
+    expect(upd.data).toMatchObject({ status: 'READY', filePath: 'c1/fy1/x.pdf', dataJson: { forzadaLista: { userId: 'u-admin' } } });
+  });
 });

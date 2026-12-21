@@ -43,6 +43,11 @@ export interface DatosValidacionCuentas {
 export interface ResultadoValidacionCuentas {
   /** Si hay alguno, la version se queda en DRAFT. */
   bloqueos: string[];
+  /**
+   * Los bloqueos que el administrador NO puede saltarse al marcarla como lista
+   * (todos menos la memoria incompleta: ejercicio abierto, descuadre, NIF).
+   */
+  bloqueosNoForzables: string[];
   /** Informan, no bloquean. */
   avisos: string[];
   /** false si descuadra (N o N-1) o el NIF no es valido. */
@@ -81,7 +86,10 @@ export function validarCuentasAnuales(d: DatosValidacionCuentas): ResultadoValid
     bloqueos.push(t);
     sinXbrl.push(t);
   }
-  // B5. Memoria incompleta.
+  // Hasta aqui, ninguno se puede forzar.
+  const bloqueosNoForzables = [...bloqueos];
+  // B5. Memoria incompleta: el administrador puede marcarla como lista bajo su
+  // responsabilidad (la app no sabe si la memoria esta completa de verdad).
   if (d.pendientesMemoria.length > 0) {
     bloqueos.push(`La memoria tiene ${d.pendientesMemoria.length} dato(s) pendiente(s): ${d.pendientesMemoria.join('; ')}.`);
   }
@@ -106,5 +114,5 @@ export function validarCuentasAnuales(d: DatosValidacionCuentas): ResultadoValid
     }
   }
 
-  return { bloqueos, avisos, xbrlPermitido: sinXbrl.length === 0, motivoSinXbrl: sinXbrl[0] ?? null };
+  return { bloqueos, bloqueosNoForzables, avisos, xbrlPermitido: sinXbrl.length === 0, motivoSinXbrl: sinXbrl[0] ?? null };
 }

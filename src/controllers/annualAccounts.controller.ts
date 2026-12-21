@@ -1,4 +1,5 @@
 import { asyncHandler } from '../utils/async-handler';
+import { badRequest } from '../utils/http-errors';
 import { sendOk } from '../utils/response';
 import { annualAccountsService } from '../services/annualAccountsService';
 import { fiscalYearsService } from '../services/fiscalYears.service';
@@ -72,6 +73,26 @@ export const annualAccountsController = {
     const actualizado = await annualAccountsService.registrarPresentacion(c.id, datos);
     await registrarAuditoria({ userId: req.user!.userId, companyId: c.companyId, action: 'FILE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: c.id });
     sendOk(res, actualizado);
+  }),
+
+  // POST /annual-accounts/:id/forzar-lista  body: { confirmo: true }  (admin:empresa)
+  // Marca como lista una version en borrador por la memoria incompleta; lo asume quien la marca.
+  forzarLista: asyncHandler(async (req, res) => {
+    const c = await annualAccountsService.obtener(req.params.id);
+    assertAccesoEmpresa(req.user, c.companyId);
+    if (((req.body ?? {}) as { confirmo?: unknown }).confirmo !== true) {
+      throw badRequest('Confirma que revisas tú la memoria: la aplicación no comprueba que esté completa.', { campo: 'confirmo' });
+    }
+    const r = await annualAccountsService.forzarLista(c.id, req.user!.userId);
+    await registrarAuditoria({
+      userId: req.user!.userId,
+      companyId: c.companyId,
+      action: 'FORCE_READY_ANNUAL_ACCOUNTS',
+      resourceType: 'ANNUAL_ACCOUNTS',
+      resourceId: c.id,
+      meta: { version: c.version, bloqueosAsumidos: r.bloqueos },
+    });
+    sendOk(res, r.cuentas);
   }),
 
   // POST /annual-accounts/:id/resolution  body: { status: 'APROBADO'|'DEFECTOS'|'RECHAZADO' }
