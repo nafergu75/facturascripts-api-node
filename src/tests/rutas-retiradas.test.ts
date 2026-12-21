@@ -56,12 +56,14 @@ const token = () =>
 
 type Metodo = 'get' | 'post' | 'put' | 'delete';
 
-async function estado(metodo: Metodo, ruta: string, conSesion = true): Promise<number> {
+async function respuesta(metodo: Metodo, ruta: string, conSesion = true) {
   let r = request(app)[metodo](ruta);
   if (conSesion) r = r.set('Authorization', `Bearer ${token()}`);
   if (metodo === 'post' || metodo === 'put') r = r.send({});
-  return (await r).status;
+  return r;
 }
+
+const estado = async (metodo: Metodo, ruta: string, conSesion = true): Promise<number> => (await respuesta(metodo, ruta, conSesion)).status;
 
 const RETIRADAS: Array<[Metodo, string]> = [
   // Stubs que solo respondian 501.
@@ -96,11 +98,20 @@ const RETIRADAS: Array<[Metodo, string]> = [
   ['post', '/companies/A/sugerencias/subcuenta-familia'],
   // Estado del OCR (la web no lo pide; las estadisticas van por /ocr/stats).
   ['get', '/companies/A/ocr/status'],
+  // Plantillas de documento en memoria: la web usa /series/plantillas.
+  ['get', '/companies/A/plantillas'],
+  ['get', '/companies/A/plantillas/tipo/FACTURA/predeterminada'],
+  ['get', '/companies/A/plantillas/p1'],
+  ['post', '/companies/A/plantillas'],
+  ['put', '/companies/A/plantillas/p1'],
+  ['delete', '/companies/A/plantillas/p1'],
 ];
 
 describe('rutas retiradas: 404 aunque entre un administrador', () => {
   it.each(RETIRADAS)('%s %s', async (metodo, ruta) => {
-    expect(await estado(metodo, ruta)).toBe(404);
+    // El 404 de «ruta no encontrada» (notFoundHandler), no el de un recurso que no existe.
+    const r = await respuesta(metodo, ruta);
+    expect(`${r.status} ${r.body?.message}`).toBe(`404 Ruta no encontrada: ${metodo.toUpperCase()} ${ruta}`);
   });
 });
 
@@ -116,6 +127,9 @@ const FICHEROS_RETIRADOS = [
   'services/reports.service.ts',
   // Solo lo usaban las rutas /sugerencias.
   'services/sugerenciasContables.service.ts',
+  // Solo los usaban las rutas /plantillas.
+  'services/plantillasDocumento.service.ts',
+  'domain/plantillas-documento.model.ts',
 ];
 
 /** Todos los .ts de src/, para buscar importaciones. */

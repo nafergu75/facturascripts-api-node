@@ -48,6 +48,7 @@ const como = (token: string) => ({
   post: (ruta: string, body: object = {}) => request(app).post(ruta).set('Authorization', `Bearer ${token}`).send(body),
   put: (ruta: string, body: object = {}) => request(app).put(ruta).set('Authorization', `Bearer ${token}`).send(body),
   patch: (ruta: string, body: object = {}) => request(app).patch(ruta).set('Authorization', `Bearer ${token}`).send(body),
+  delete: (ruta: string) => request(app).delete(ruta).set('Authorization', `Bearer ${token}`),
 });
 
 let G: { id: string; email: string };
@@ -199,7 +200,7 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
 
     it('8. ninguna personalización da config:write ni admin:empresa', async () => {
       await accesoU({ rol: 'contable', areas: TODO });
-      expect((await como(tokenU).post(`/companies/${E}/plantillas`, { nombre: 'x', tipoDocumento: 'factura' })).status).toBe(403);
+      expect((await como(tokenU).delete(`/companies/${E}/verifactu/certificado`)).status).toBe(403);
       expect((await como(tokenU).get(`/companies/${E}/chat-assistant/ajustes`)).status).toBe(403);
     });
 
@@ -207,7 +208,7 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
       const res = await como(tokenG).put(`/admin/usuarios/${G.id}/empresas/${E}`, { rol: 'contable', areas: { ...NADA, ventas: 'ver' } });
       expect(res.status).toBe(200);
       expect((await como(tokenG).get(`/companies/${E}/nominas`)).status).toBe(200);
-      expect((await como(tokenG).post(`/companies/${E}/plantillas`, {})).status).not.toBe(403);
+      expect((await como(tokenG).delete(`/companies/${E}/verifactu/certificado`)).status).not.toBe(403);
       const me = await como(tokenG).get('/auth/me');
       expect(me.body.data.user.permisosPorEmpresa[E]).toEqual(['*']);
     });
@@ -241,7 +242,7 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
       });
       const me = await como(tokenU).get('/auth/me');
       expect(me.body.data.user.permisosPorEmpresa[E]).toEqual(['nominas:read']);
-      expect((await como(tokenU).post(`/companies/${E}/plantillas`, {})).status).toBe(403);
+      expect((await como(tokenU).delete(`/companies/${E}/verifactu/certificado`)).status).toBe(403);
       expect((await como(tokenU).get(`/companies/${E}/clientes`)).status).toBe(403);
       expect((await como(tokenU).get('/admin/usuarios')).status).toBe(403);
     });
