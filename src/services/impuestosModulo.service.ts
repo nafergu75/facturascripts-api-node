@@ -1189,7 +1189,16 @@ async function propuestaSinGuardar303(companyId: string, periodo: Pick<PeriodoFi
   if (!anterior) return null;
   const { inicioEnApp } = await datosCalendarioEmpresa(companyId);
   if (antesDelInicio(anterior.ejercicio, anterior.periodo, inicioEnApp)) return null;
-  const d = await calcularModelo303(companyId, periodoFiscalDe(anterior), 0);
+  // Solo es un aviso: si el 303 anterior no se puede calcular (p. ej. 400 «sin
+  // modelos» de una empresa extranjera sin ventas españolas ese periodo), se
+  // queda en «sin-dato» y nunca bloquea el 303 del periodo actual.
+  let d: Awaited<ReturnType<typeof calcularModelo303>>;
+  try {
+    d = await calcularModelo303(companyId, periodoFiscalDe(anterior), 0);
+  } catch (e) {
+    logger.warn('303 anterior sin guardar: no se pudo calcular la propuesta de [110]', { companyId, periodo: `${anterior.periodo}/${anterior.ejercicio}`, error: e instanceof Error ? e.message : String(e) });
+    return null;
+  }
   const resultado = Number(d.casillasOficiales?.['71'] ?? d.resultadoFinal ?? d.resultado ?? 0) || 0;
   if (resultado >= 0) return null;
   const propuesta = Math.round(-resultado * 100) / 100;
