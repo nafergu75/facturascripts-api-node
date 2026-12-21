@@ -295,38 +295,6 @@ describe('SCOPED: Impuestos', () => {
   });
 });
 
-describe('SCOPED: Reports', () => {
-  const companyId = 'test-company-1';
-
-  it('GET /companies/:companyId/reports/balance', async () => {
-    const res = await request(app)
-      .get(`/companies/${companyId}/reports/balance`)
-      .query({ from: '2026-01-01', to: '2026-12-31' });
-    expect([401, 403, 404]).toContain(res.status);
-  });
-
-  it('GET /companies/:companyId/reports/profit-and-loss', async () => {
-    const res = await request(app)
-      .get(`/companies/${companyId}/reports/profit-and-loss`)
-      .query({ from: '2026-01-01', to: '2026-12-31' });
-    expect([401, 403, 404]).toContain(res.status);
-  });
-
-  it('GET /companies/:companyId/reports/income', async () => {
-    const res = await request(app).get(
-      `/companies/${companyId}/reports/income`
-    );
-    expect([401, 403, 404]).toContain(res.status);
-  });
-
-  it('GET /companies/:companyId/reports/expenses', async () => {
-    const res = await request(app).get(
-      `/companies/${companyId}/reports/expenses`
-    );
-    expect([401, 403, 404]).toContain(res.status);
-  });
-});
-
 describe('SCOPED: Chart of Accounts', () => {
   const companyId = 'test-company-1';
 

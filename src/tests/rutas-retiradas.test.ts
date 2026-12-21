@@ -72,6 +72,18 @@ const RETIRADAS: Array<[Metodo, string]> = [
   ['post', '/users'],
   ['put', '/users/u2'],
   ['delete', '/users/u2'],
+  // API heredada /reports: los informes de la web van por /informes-contables.
+  ['get', '/companies/A/reports/balance?from=2026-01-01&to=2026-12-31'],
+  ['get', '/companies/A/reports/profit-and-loss?from=2026-01-01&to=2026-12-31'],
+  ['get', '/companies/A/reports/ledger?accountCode=570&from=2026-01-01&to=2026-12-31'],
+  ['get', '/companies/A/reports/analytics/monthly?year=2026'],
+  ['get', '/companies/A/reports/analytics/by-customer?from=2026-01-01&to=2026-12-31'],
+  ['get', '/companies/A/reports/income'],
+  ['get', '/companies/A/reports/expenses'],
+  ['get', '/companies/A/reports/result'],
+  ['get', '/companies/A/reports/vat'],
+  ['get', '/companies/A/reports/retentions'],
+  ['get', '/companies/A/reports/treasury'],
 ];
 
 describe('rutas retiradas: 404 aunque entre un administrador', () => {

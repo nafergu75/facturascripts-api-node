@@ -34,7 +34,6 @@ import ingresosExtractorRoutes from './ingresos-extractor.routes';
 import chartOfAccountsRoutes from './chart-of-accounts.routes';
 import accountingClosureRoutes from './accounting-closure.routes';
 import { accountingEngineRoutes } from './accounting-engine.routes';
-import { reportsRoutes } from './reports.routes';
 import { informesContablesRoutes } from './informesContables.routes';
 import { taxRoutes } from './tax.routes';
 import chatAssistantRoutes from './chatAssistant.routes';
@@ -121,7 +120,6 @@ scoped.use('/ingresos-extractor', ingresosExtractorRoutes);
 scoped.use('/accounting/chart-of-accounts', chartOfAccountsRoutes);
 scoped.use('/accounting/closures', accountingClosureRoutes);
 scoped.use('/accounting', accountingEngineRoutes);
-scoped.use('/reports', reportsRoutes);
 scoped.use('/informes-contables', informesContablesRoutes);
 scoped.use('/tax', taxRoutes);
 // Historial de declaraciones (presentar, complementarias, numero): antes que las de cada modelo.
