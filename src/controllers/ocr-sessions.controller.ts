@@ -39,6 +39,19 @@ export function tiposVisibles(req: Request, companyId: string): string[] {
   return tipos;
 }
 
+/**
+ * AUTZB-04: tipos de sesion que puede tocar (reintentar, enviar al lector):
+ * compras:write las de gasto y ventas:write las de ingreso.
+ */
+export function tiposEscribibles(req: Request, companyId: string): string[] {
+  const user = req.user;
+  if (!user) return [];
+  const tipos: string[] = [];
+  if (autorizado(user, companyId, ['compras:write'])) tipos.push('expense');
+  if (autorizado(user, companyId, ['ventas:write'])) tipos.push('income');
+  return tipos;
+}
+
 class OcrSessionsController {
   /**
    * GET /companies/:companyId/ocr/sessions
@@ -201,7 +214,7 @@ class OcrSessionsController {
       const { sessionId } = req.params;
 
       const session = await prisma.oCRSession.findFirst({
-        where: { id: sessionId, companyId },
+        where: { id: sessionId, companyId, invoiceType: { in: tiposEscribibles(req, companyId) } },
       });
 
       if (!session) {
@@ -257,7 +270,7 @@ class OcrSessionsController {
       const { readerType } = req.body; // 'expense' o 'income'
 
       const session = await prisma.oCRSession.findFirst({
-        where: { id: sessionId, companyId },
+        where: { id: sessionId, companyId, invoiceType: { in: tiposEscribibles(req, companyId) } },
       });
 
       if (!session) {

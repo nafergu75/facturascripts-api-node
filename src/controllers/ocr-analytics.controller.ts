@@ -4,6 +4,7 @@ import { Request, Response } from 'express';
 import { prisma } from '../config/database';
 import { logger } from '../config/logger';
 import { empresaDeLaRuta } from '../utils/empresa-de-la-ruta';
+import { tiposVisibles } from './ocr-sessions.controller';
 
 
 class OCRAnalyticsController {
@@ -24,6 +25,8 @@ class OCRAnalyticsController {
       const todayCount = await prisma.oCRSession.count({
         where: {
           companyId,
+          // AUTZB-04: solo los tipos que puede leer (compras -> gasto, ventas -> ingreso).
+          invoiceType: { in: tiposVisibles(req, companyId) },
           createdAt: { gte: today },
         },
       });
@@ -32,6 +35,8 @@ class OCRAnalyticsController {
       const sessions = await prisma.oCRSession.findMany({
         where: {
           companyId,
+          // AUTZB-04: solo los tipos que puede leer (compras -> gasto, ventas -> ingreso).
+          invoiceType: { in: tiposVisibles(req, companyId) },
           createdAt: { gte: fromDate },
         },
         select: {
@@ -99,6 +104,8 @@ class OCRAnalyticsController {
       const sessions = await prisma.oCRSession.findMany({
         where: {
           companyId,
+          // AUTZB-04: solo los tipos que puede leer (compras -> gasto, ventas -> ingreso).
+          invoiceType: { in: tiposVisibles(req, companyId) },
           createdAt: {
             gte: fromDate,
             lte: toDate,
@@ -169,6 +176,8 @@ class OCRAnalyticsController {
       const sessions = await prisma.oCRSession.findMany({
         where: {
           companyId,
+          // AUTZB-04: solo los tipos que puede leer (compras -> gasto, ventas -> ingreso).
+          invoiceType: { in: tiposVisibles(req, companyId) },
           createdAt: {
             gte: fromDate,
             lte: toDate,
