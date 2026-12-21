@@ -262,12 +262,16 @@ export function comprobarNifSegunForma(tipoSociedad: string, nif: ResultadoNif, 
  * de su empresa real. Solo esa pareja puede repetir NIF: al editar una de las
  * dos no cuenta la otra, y al crear la de pruebas (`opciones.pruebasDe`, el id
  * de la real) no cuenta la real. Cualquier otra empresa con el NIF sigue dando 409.
+ *
+ * El nombre y el estado de la otra empresa solo van en el 409 con
+ * `opciones.detalle` (admin global): sin el, el texto es generico para que
+ * nadie con permiso en una sola empresa pueda sondear NIFs ajenos (AUTZB-02).
  */
 export async function comprobarNifLibre(
   tx: TransaccionBD,
   nif: string,
   excluirCompanyId?: string,
-  opciones: { pruebasDe?: string } = {},
+  opciones: { pruebasDe?: string; detalle?: boolean } = {},
 ): Promise<void> {
   const clave = nif.toUpperCase().replace(/[\s.-]/g, '');
   const filas = await tx.$queryRaw<Array<{ companyId: string }>>`
@@ -292,6 +296,12 @@ export async function comprobarNifLibre(
     select: { name: true, isActive: true },
   });
   if (!otra) return;
+  if (!opciones.detalle) {
+    throw conflict(
+      `Otra empresa de la plataforma ya tiene el NIF ${nif}. Revisa el NIF: dos empresas no pueden facturar con el mismo. Si es correcto, habla con el administrador.`,
+      { campo: 'nif' },
+    );
+  }
   const quien = `«${otra.name}»${otra.isActive ? '' : ' (desactivada)'}`;
   throw conflict(
     excluirCompanyId
@@ -422,8 +432,8 @@ export const legalConfigService = {
   async actualizar(
     companyId: string,
     datos: Record<string, unknown>,
-    /** Quien guarda y si es administrador de la empresa (lo decide el controlador, nunca el cuerpo). */
-    quien: { userId?: string; esAdministrador?: boolean } = {},
+    /** Quien guarda, si es administrador de la empresa y si es admin global (lo decide el controlador, nunca el cuerpo). */
+    quien: { userId?: string; esAdministrador?: boolean; esAdminGlobal?: boolean } = {},
   ) {
     const actual = await prisma.legalConfig.findUnique({
       where: { companyId },
@@ -600,7 +610,7 @@ export const legalConfigService = {
     try {
       return conMoneda(
         await prisma.$transaction(async (tx) => {
-          await comprobarNifLibre(tx, nifNuevo, companyId);
+          await comprobarNifLibre(tx, nifNuevo, companyId, { detalle: quien.esAdminGlobal === true });
           return guardar(tx);
         }),
       );

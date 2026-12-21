@@ -85,7 +85,7 @@ export async function crearEmpresaPruebas(realId: string, creadorId: string, aho
         throw conflict(`Esta empresa ya tiene su empresa de pruebas de VERI*FACTU: «${ya.name}».`, conCodigo(CODIGO_YA_TIENE_PRUEBAS, { empresaPruebasId: ya.id }));
       }
       // Ninguna otra empresa (salvo la real) puede tener ya ese NIF.
-      await comprobarNifLibre(tx, legal.nif!, undefined, { pruebasDe: realId });
+      await comprobarNifLibre(tx, legal.nif!, undefined, { pruebasDe: realId, detalle: true });
 
       const nueva = await tx.company.create({
         data: { name: nombreEmpresaPruebas(real.name), codigo: null, fsBaseUrl: '', fsApiKeyEnc: '', isActive: true, pruebasVerifactuDe: realId },

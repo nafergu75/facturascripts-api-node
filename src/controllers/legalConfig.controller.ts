@@ -15,6 +15,8 @@ export const legalConfigController = {
     const cfg = await legalConfigService.actualizar(req.companyId!, req.body ?? {}, {
       userId: req.user!.userId,
       esAdministrador: autorizado(req.user!, req.companyId, ['admin:empresa']),
+      // Solo el admin global ve que otra empresa tiene el NIF (AUTZB-02).
+      esAdminGlobal: req.user!.esAdminGlobal === true,
     });
     await registrarAuditoria({
       userId: req.user!.userId,

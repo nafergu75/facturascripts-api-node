@@ -338,7 +338,8 @@ export async function crearEmpresa(
   }
   try {
     const { empresa: c, conCreador } = await prisma.$transaction(async (tx) => {
-      if (datos) await comprobarNifLibre(tx, datos.nif);
+      // Ruta de admin global: puede ver que empresa tiene ya el NIF.
+      if (datos) await comprobarNifLibre(tx, datos.nif, undefined, { detalle: true });
       const empresa = await tx.company.create({
         data: { name: nombre, codigo, fsBaseUrl: '', fsApiKeyEnc: '', isActive: true },
       });

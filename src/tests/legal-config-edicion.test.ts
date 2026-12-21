@@ -81,9 +81,9 @@ const FORMULARIO = {
 /** Lo que se paso a la BD en el upsert (update). */
 const guardado = (): Record<string, unknown> => bd.legalConfig.upsert.mock.calls[0][0].update;
 
-const fallo = async (datos: Record<string, unknown>) => {
+const fallo = async (datos: Record<string, unknown>, quien: { esAdminGlobal?: boolean } = {}) => {
   try {
-    await legalConfigService.actualizar('E1', datos);
+    await legalConfigService.actualizar('E1', datos, quien);
     return {};
   } catch (e) {
     const err = e as { statusCode?: number; details?: { campo?: string }; message: string };
@@ -151,11 +151,25 @@ describe('libros obligatorios al editar', () => {
 });
 
 describe('NIF al editar', () => {
-  it('un NIF que ya tiene otra empresa: 409 con su nombre y no se guarda', async () => {
+  // AUTZB-02: quien solo tiene Contabilidad en una empresa no puede sondear NIFs
+  // ajenos para saber de que empresa de la plataforma son ni si esta desactivada.
+  it('sin ser admin global: 409 generico, sin el nombre ni el estado de la otra empresa', async () => {
+    bd.legalConfig.findUnique.mockResolvedValue({ pais: 'ES', tipoSociedad: 'SL', nif: 'B98492259', codigoPostal: '46001', provincia: 'Valencia' });
+    tx.$queryRaw.mockResolvedValueOnce([{ companyId: 'E-IFBIO' }]);
+    tx.company.findFirst.mockResolvedValueOnce({ name: 'IFBIOSOLUCIONES, S.A.', isActive: false });
+    const r = await fallo({ tipoSociedad: 'SA', nif: 'a-10952364' });
+    expect(r).toMatchObject({ status: 409, campo: 'nif' });
+    expect(r.mensaje).toMatch(/NIF A10952364/);
+    expect(r.mensaje).not.toMatch(/IFBIO/);
+    expect(r.mensaje).not.toMatch(/desactivada/);
+    expect(bd.legalConfig.upsert).not.toHaveBeenCalled();
+  });
+
+  it('un NIF que ya tiene otra empresa: el admin global ve el 409 con su nombre y no se guarda', async () => {
     bd.legalConfig.findUnique.mockResolvedValue({ pais: 'ES', tipoSociedad: 'SL', nif: 'B98492259', codigoPostal: '46001', provincia: 'Valencia' });
     tx.$queryRaw.mockResolvedValueOnce([{ companyId: 'E-IFBIO' }]);
     tx.company.findFirst.mockResolvedValueOnce({ name: 'IFBIOSOLUCIONES, S.A.', isActive: true });
-    const r = await fallo({ tipoSociedad: 'SA', nif: 'a-10952364' });
+    const r = await fallo({ tipoSociedad: 'SA', nif: 'a-10952364' }, { esAdminGlobal: true });
     expect(r).toMatchObject({ status: 409, campo: 'nif' });
     expect(r.mensaje).toMatch(/NIF A10952364: «IFBIOSOLUCIONES, S\.A\.»/);
     expect(bd.legalConfig.upsert).not.toHaveBeenCalled();
