@@ -77,14 +77,19 @@ export async function generarExtractoBancario(
   };
 }
 
-/** Exporta el extracto a CSV (separador ';', cabecera incluida). */
+/**
+ * Exporta el extracto a CSV (separador ';', cabecera incluida). ARI-16: importes
+ * con coma decimal y BOM UTF-8 delante, para que Excel en español lea bien los
+ * importes y las tildes al abrirlo con doble clic.
+ */
 export function exportarExtractoCSV(extracto: ExtractoBancario): string {
   const esc = (v: string) => (/[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  const imp = (n: number) => n.toFixed(2).replace('.', ',');
   const cab = 'fecha;concepto;referencia;cargo;abono;saldo';
   const filas = extracto.lineas.map((l) =>
-    [l.fecha, esc(l.concepto), esc(l.referencia ?? ''), l.cargo.toFixed(2), l.abono.toFixed(2), l.saldoAcumulado.toFixed(2)].join(';'),
+    [l.fecha, esc(l.concepto), esc(l.referencia ?? ''), imp(l.cargo), imp(l.abono), imp(l.saldoAcumulado)].join(';'),
   );
-  return [cab, ...filas].join('\r\n') + '\r\n';
+  return '\uFEFF' + [cab, ...filas].join('\r\n') + '\r\n';
 }
 
 /**

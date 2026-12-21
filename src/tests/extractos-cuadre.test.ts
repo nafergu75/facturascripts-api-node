@@ -20,10 +20,20 @@ describe('Extractos bancarios - export CSV', () => {
 
   it('genera cabecera + filas con saldo acumulado', () => {
     const csv = exportarExtractoCSV(extracto);
-    const lineas = csv.trim().split('\r\n');
+    const lineas = csv.replace(/^\uFEFF/, '').trim().split('\r\n');
     expect(lineas[0]).toBe('fecha;concepto;referencia;cargo;abono;saldo');
     expect(lineas).toHaveLength(3);
-    expect(lineas[1]).toContain('2026-01-05;Cobro cliente;;0.00;100.00;200.00');
+    // ARI-16: coma decimal, que es lo que Excel en español lee con el separador ';'.
+    expect(lineas[1]).toContain('2026-01-05;Cobro cliente;;0,00;100,00;200,00');
+  });
+
+  it('ARI-16: importes con coma decimal y BOM UTF-8 al principio', () => {
+    const csv = exportarExtractoCSV({
+      ...extracto,
+      lineas: [{ fecha: '2026-02-01', concepto: 'Pago', cargo: 1234.5, abono: 0, importe: -1234.5, saldoAcumulado: -1034.5, conciliado: false }],
+    });
+    expect(csv.startsWith('\uFEFFfecha;')).toBe(true);
+    expect(csv).toContain('2026-02-01;Pago;;1234,50;0,00;-1034,50');
   });
 
   it('escapa separadores con comillas', () => {
