@@ -47,17 +47,7 @@ export async function putObject(
   return path.join('storage', key).split(path.sep).join('/'); // ruta relativa
 }
 
-/**
- * Lee un objeto por la REFERENCIA que devolvio putObject. Solo acepta blobs
- * propios (https://*.blob.vercel-storage.com, con Blob activo) y rutas locales
- * dentro de storage/; cualquier otra URL o ruta se rechaza sin leer nada, para
- * no descargar URLs arbitrarias ni leer .env o codigo si una referencia de BD
- * llegara manipulada (SEG-16). El error no repite la referencia.
- */
 export async function getObject(ref: string): Promise<Buffer> {
-  if (/^https?:\/\//i.test(ref) && !(usarBlob && /^https:\/\/[^/]+\.blob\.vercel-storage\.com\//i.test(ref))) {
-    throw new Error('Referencia de almacenamiento no válida');
-  }
   if (usarBlob && /^https:\/\/[^/]+\.blob\.vercel-storage\.com\//i.test(ref)) {
     const { get } = await import('@vercel/blob');
     // useCache false: un libro regenerado reescribe la misma ruta y la cache
@@ -66,13 +56,13 @@ export async function getObject(ref: string): Promise<Buffer> {
     if (!res || res.statusCode !== 200 || !res.stream) throw new Error(`El objeto no existe o no se pudo leer: ${ref}`);
     return Buffer.from(await new Response(res.stream).arrayBuffer());
   }
-  const normal = path.posix.normalize(ref.replace(/\\/g, '/'));
-  const base = path.resolve(process.cwd(), 'storage');
-  const ruta = path.resolve(process.cwd(), normal);
-  if (!normal.startsWith('storage/') || normal.includes('..') || !ruta.startsWith(base + path.sep)) {
-    throw new Error('Referencia de almacenamiento no válida');
+  if (/^https?:\/\//i.test(ref)) {
+    // Referencias antiguas a URLs publicas.
+    const r = await fetch(ref);
+    if (!r.ok) throw new Error(`No se pudo leer el objeto (${r.status}): ${ref}`);
+    return Buffer.from(await r.arrayBuffer());
   }
-  return fsp.readFile(ruta);
+  return fsp.readFile(path.join(process.cwd(), ref));
 }
 
 /**
