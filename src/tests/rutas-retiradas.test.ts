@@ -21,6 +21,8 @@ jest.mock('../config/database', () => ({
 }));
 jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn(), auditarDescarga: jest.fn() }));
 
+import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
+import { join } from 'path';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
@@ -89,5 +91,29 @@ const RETIRADAS: Array<[Metodo, string]> = [
 describe('rutas retiradas: 404 aunque entre un administrador', () => {
   it.each(RETIRADAS)('%s %s', async (metodo, ruta) => {
     expect(await estado(metodo, ruta)).toBe(404);
+  });
+});
+
+/** Ficheros que se quedaron sin uso al retirar sus rutas (relativos a src/). */
+const FICHEROS_RETIRADOS = [
+  // Solo lo usaban las rutas /reports.
+  'services/reports.service.ts',
+];
+
+/** Todos los .ts de src/, para buscar importaciones. */
+function fuentes(dir = join(__dirname, '..')): string[] {
+  return readdirSync(dir).flatMap((f) => {
+    const ruta = join(dir, f);
+    return statSync(ruta).isDirectory() ? fuentes(ruta) : f.endsWith('.ts') ? [ruta] : [];
+  });
+}
+
+describe('ficheros retirados: no existen y nadie los importa', () => {
+  const codigo = fuentes().map((f) => [f, readFileSync(f, 'utf-8')] as const);
+  it.each(FICHEROS_RETIRADOS)('%s', (fichero) => {
+    expect(existsSync(join(__dirname, '..', fichero))).toBe(false);
+    const modulo = fichero.replace(/\.ts$/, '').split('/').pop()!;
+    const importan = codigo.filter(([, c]) => new RegExp(`['"][^'"]*/${modulo.replace(/\./g, '\\.')}['"]`).test(c)).map(([f]) => f);
+    expect(importan).toEqual([]);
   });
 });
