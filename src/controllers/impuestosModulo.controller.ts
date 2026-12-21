@@ -73,13 +73,14 @@ export const impuestosModuloController = {
   /**
    * Marcar como presentado: los modelos con historial (303, 111, 115, 202, 390,
    * 200, 347, 349, 180 y 190) pasan por el mismo camino que su pantalla y
-   * congelan lo presentado (B4); el justificante es opcional aquí.
+   * congelan lo presentado (B4). El justificante de la sede (número y fecha)
+   * es obligatorio, como en POST /presentado (ARI-10); en el 130, que no tiene
+   * historial, queda en la auditoría.
    */
   listoParaPresentar: asyncHandler(async (req, res) => {
+    const justificante = justificanteDe((req.body ?? {}) as Record<string, unknown>);
     const f = await filaPorId(req.companyId!, req.params.modeloId);
     if (hayHistorialDeclaraciones() && f.codigo in MODELOS_AEAT) {
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const justificante = body.justificante ? justificanteDe(body) : null;
       sendOk(res, await presentarDeclaracion(req.companyId!, req.user!.userId, f.codigo as CodigoAeat, f.ejercicio, f.periodo, justificante));
       return;
     }
@@ -90,7 +91,7 @@ export const impuestosModuloController = {
       action: 'MODELO_LISTO_PRESENTAR',
       resourceType: 'MODELO_IMPUESTO',
       resourceId: req.params.modeloId,
-      meta: { codigo: r.codigo, periodo: r.periodoEtiqueta },
+      meta: { codigo: r.codigo, periodo: r.periodoEtiqueta, justificante },
     });
     sendOk(res, r);
   }),
