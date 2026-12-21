@@ -3,7 +3,8 @@
  * ZIP sigue correspondiendo a los libros actuales. Si se deshizo el cierre o se
  * regeneraron los libros despues de prepararlo, anotar la presentacion responde
  * 409 y el expediente sigue CREATED (si no, los libros quedarian sin poder
- * regenerarse nunca).
+ * regenerarse nunca). Y un POST con ids no devuelve a PACKAGE_READY libros ya
+ * presentados o legalizados.
  */
 import { describe, it, expect, beforeAll } from '@jest/globals';
 import { prisma } from '../config/database';
@@ -47,12 +48,14 @@ describe('Presentar solo un expediente vigente', () => {
   let a: Awaited<ReturnType<typeof empresaConEjercicio>>;
   let b: Awaited<ReturnType<typeof empresaConEjercicio>>;
   let ok: Awaited<ReturnType<typeof empresaConEjercicio>>;
+  let leg: Awaited<ReturnType<typeof empresaConEjercicio>>;
 
   beforeAll(async () => {
     a = await empresaConEjercicio('a', 'PACKAGE_READY');
     await asientosCierre(a.companyId);
     b = await empresaConEjercicio('b', 'PACKAGE_READY');
     ok = await empresaConEjercicio('ok', 'PACKAGE_READY');
+    leg = await empresaConEjercicio('leg', 'ACCEPTED');
   });
 
   it('tras deshacer el cierre, anotar la presentacion responde 409 (abierto y vuelto a cerrar)', async () => {
@@ -85,5 +88,10 @@ describe('Presentar solo un expediente vigente', () => {
     const res = await legalizationService.actualizarPresentacion(ok.paqueteId, { status: 'FILED', filedAt: '2025-03-01' });
     expect(res.status).toBe('FILED');
     expect(await estadoLibro(ok.libroId)).toBe('FILED');
+  });
+
+  it('un POST con ids de libros legalizados no los devuelve a PACKAGE_READY', async () => {
+    await expect(legalizationService.crearPaquete(leg.fyId, [leg.libroId])).rejects.toMatchObject({ statusCode: 400 });
+    expect(await estadoLibro(leg.libroId)).toBe('ACCEPTED');
   });
 });
