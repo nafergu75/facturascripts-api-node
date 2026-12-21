@@ -40,6 +40,8 @@ export interface NotasMemoria {
   otraInformacion?: string | null;
   /** Numero y valor nominal de las acciones o participaciones (texto libre). */
   capitalTitulos?: string | null;
+  /** Entidad que concede cada subvencion y su finalidad (texto libre, nota 10). */
+  subvencionesDetalle?: string | null;
   /** Texto propio para una nota entera, por numero ('2', '3'...): sustituye al automatico. */
   textos?: Record<string, string>;
 }
@@ -386,7 +388,9 @@ export function generarMemoria(e: EntradaMemoria): Memoria {
       ? ['No figuran subvenciones, donaciones ni legados en la contabilidad del ejercicio ni del anterior.']
       : [
           `Saldo en el patrimonio neto al cierre: ${fmt(subv)} euros (${fmt(subvAnt)} en ${n - 1}). Imputadas a resultados en el ejercicio: ${fmt(imputadas)} euros.`,
-          falta('entidad que concede cada subvención y su finalidad'),
+          e.notas.subvencionesDetalle?.trim()
+            ? e.notas.subvencionesDetalle.trim().replace(/\.*$/, '.')
+            : falta('entidad que concede cada subvención y su finalidad'),
         ],
   );
 
@@ -447,6 +451,7 @@ export function limpiarNotasMemoria(datos: Record<string, unknown>): NotasMemori
     hechosPosteriores: txt(datos.hechosPosteriores),
     otraInformacion: txt(datos.otraInformacion),
     capitalTitulos: txt(datos.capitalTitulos),
+    subvencionesDetalle: txt(datos.subvencionesDetalle),
     textos,
   };
 }

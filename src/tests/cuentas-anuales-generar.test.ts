@@ -80,9 +80,9 @@ const NOTAS_OK: NotasMemoria & { capitalTitulos?: string } = {
 };
 
 /** Detalle como el de generarCuentasAnualesDetalle; el NIF va en los dos sitios (B4/XBRL y memoria). */
-function detalle({ nif = NIF_OK, descuadre }: { nif?: string; descuadre?: number } = {}) {
-  const saldos = saldosDelEjercicio(ASIENTOS, 2026);
-  const saldosAnterior = saldosDelEjercicio(ASIENTOS, 2025);
+function detalle({ nif = NIF_OK, descuadre, asientos = ASIENTOS }: { nif?: string; descuadre?: number; asientos?: AsientoSimple[] } = {}) {
+  const saldos = saldosDelEjercicio(asientos, 2026);
+  const saldosAnterior = saldosDelEjercicio(asientos, 2025);
   const est = calcularEstadosDesdeSaldos(saldos, saldosAnterior);
   const cuentas = {
     sociedad: { denominacion: 'Ejemplo SL', nif, domicilio: '', ejercicio: 2026, formaJuridica: 'Sociedad de Responsabilidad Limitada' },
@@ -96,7 +96,7 @@ function detalle({ nif = NIF_OK, descuadre }: { nif?: string; descuadre?: number
     sociedad: { ...SOCIEDAD, nif },
     saldos,
     saldosAnterior,
-    asientos: ASIENTOS.filter((a) => a.fecha.startsWith('2026')),
+    asientos: asientos.filter((a) => a.fecha.startsWith('2026')),
   };
 }
 
@@ -104,7 +104,7 @@ const create = prisma.annualAccounts.create as unknown as jest.Mock;
 const count = prisma.journalEntry.count as unknown as jest.Mock;
 const pdf = generarPdfA as unknown as jest.Mock;
 
-function preparar({ estado = 'CLOSED', notas = NOTAS_OK, asientosCierre = 0, ...d }: { estado?: string; notas?: object; asientosCierre?: number; nif?: string; descuadre?: number } = {}) {
+function preparar({ estado = 'CLOSED', notas = NOTAS_OK, asientosCierre = 0, ...d }: { estado?: string; notas?: object; asientosCierre?: number; nif?: string; descuadre?: number; asientos?: AsientoSimple[] } = {}) {
   (fiscalYearsService.obtener as jest.Mock).mockResolvedValue({ id: 'fy1', companyId: 'c1', label: '2026', fechaFin: '2026-12-31', estado, memoriaNotas: notas });
   (generarCuentasAnualesDetalle as jest.Mock).mockResolvedValue(detalle(d));
   count.mockResolvedValue(asientosCierre);
@@ -167,6 +167,20 @@ describe('generar cuentas anuales: borrador o lista para presentar', () => {
     const r = await annualAccountsService.generar('fy1', 'PYME');
     expect(guardado().status).toBe('DRAFT');
     expect(r.bloqueos.some((b: string) => b.includes('número y valor nominal'))).toBe(true);
+  });
+
+  it('G9 con una subvencion en la 130: sin la entidad y la finalidad DRAFT; con ellas READY', async () => {
+    const asientos = [...ASIENTOS, asiento('2026-02-01', [['5720001', 5000, 0], ['1300000', 0, 5000]])];
+    preparar({ asientos, asientosCierre: 2 });
+    const sin = await annualAccountsService.generar('fy1', 'PYME');
+    expect(sin.status).toBe('DRAFT');
+    expect(sin.bloqueos.some((b: string) => b.includes('entidad que concede cada subvención y su finalidad'))).toBe(true);
+    jest.clearAllMocks();
+    preparar({ asientos, asientosCierre: 2, notas: { ...NOTAS_OK, subvencionesDetalle: 'Subvención de la Generalitat Valenciana para maquinaria' } });
+    const con = await annualAccountsService.generar('fy1', 'PYME');
+    expect(con.bloqueos).toEqual([]);
+    expect(con.status).toBe('READY');
+    expect(guardado().status).toBe('READY');
   });
 
   it('G8 estado OPEN pero con asientos de cierre: el ejercicio esta cerrado y sale READY', async () => {

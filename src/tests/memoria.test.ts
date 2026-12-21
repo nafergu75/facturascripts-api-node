@@ -107,6 +107,18 @@ describe('memoria', () => {
     expect(notaN(conPunto, '7').parrafos[0]).toContain('3.000 participaciones de 1 €.');
   });
 
+  it('nota 10 con subvenciones: sin la entidad y la finalidad queda pendiente; con ellas, no (ARI-05)', () => {
+    const conSubvencion = [...ASIENTOS, asiento('2026-02-01', [['5720001', 5000, 0], ['1300000', 0, 5000]])];
+    const sinDato = generarMemoria(entrada(NOTAS_COMPLETAS, SOCIEDAD_COMPLETA, conSubvencion));
+    expect(sinDato.pendientes).toEqual(['entidad que concede cada subvención y su finalidad']);
+    const detalle = 'Subvención de 5.000 € de la Generalitat Valenciana para la compra de maquinaria';
+    const conDato = generarMemoria(entrada({ ...NOTAS_COMPLETAS, subvencionesDetalle: detalle }, SOCIEDAD_COMPLETA, conSubvencion));
+    expect(conDato.pendientes).toEqual([]);
+    expect(notaN(conDato, '10').parrafos).toContain(`${detalle}.`);
+    // Sin subvenciones el dato no se pide.
+    expect(notaN(generarMemoria(entrada(NOTAS_COMPLETAS, SOCIEDAD_COMPLETA)), '10').parrafos.join(' ')).not.toContain(PENDIENTE);
+  });
+
   it('un texto propio quita de pendientes los datos de esa nota, y solo de esa (ARI-05)', () => {
     const m = generarMemoria(entrada({ textos: { '12': 'Sin hechos posteriores.' } }));
     expect(m.pendientes).not.toContain('hechos posteriores al cierre, o indicar que no los hay');
@@ -198,6 +210,11 @@ describe('limpieza de entradas', () => {
   it('numero y valor nominal de las participaciones: texto recortado o null (ARI-05)', () => {
     expect(limpiarNotasMemoria({ capitalTitulos: '  3.000 part.  ' }).capitalTitulos).toBe('3.000 part.');
     expect(limpiarNotasMemoria({}).capitalTitulos).toBeNull();
+  });
+
+  it('entidad y finalidad de las subvenciones: texto recortado o null (ARI-05)', () => {
+    expect(limpiarNotasMemoria({ subvencionesDetalle: '  IVACE, maquinaria  ' }).subvencionesDetalle).toBe('IVACE, maquinaria');
+    expect(limpiarNotasMemoria({}).subvencionesDetalle).toBeNull();
   });
 
   it('configuracion legal: no deja tocar companyId ni id y valida formatos', () => {
