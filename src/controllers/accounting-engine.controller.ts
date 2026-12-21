@@ -9,7 +9,7 @@
  * - Registrar auditoría de todas las operaciones
  */
 
-import { badRequest, conflict, notFound, notImplemented } from '../utils/http-errors';
+import { badRequest, conflict, notFound } from '../utils/http-errors';
 import type { Prisma } from '@prisma/client';
 import type { PaginationParams } from '../utils/pagination';
 import { diaCompleto, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
@@ -760,36 +760,6 @@ export class AccountingEngineController {
         err
       );
     }
-  }
-
-  /**
-   * Recalcular un asiento (si factura fue modificada)
-   *
-   * Flujo:
-   * 1. Busca asiento anterior (POSTED o PENDING_REVIEW)
-   * 2. Crea reversión (líneas opuestas, estado POSTED inmediato)
-   * 3. Marca anterior como REVERSED
-   * 4. Genera nuevo asiento (PENDING_REVIEW) con datos corregidos
-   *
-   * TODO: Completar la generación del nuevo asiento llamando a contabilizar nuevamente
-   */
-  async recalcularAsiento(
-    companyId: string,
-    journalEntryId: string,
-    userId: string,
-  ): Promise<{
-    asientoReversado: string;
-    asientoNuevo: string;
-    estado: 'PENDING_REVIEW';
-  }> {
-    // Funcionalidad pendiente de implementar: la generación del nuevo asiento con
-    // las líneas corregidas requiere recuperar los datos actualizados de la factura
-    // y volver a pasar por el motor contable. Hasta que no esté completa, bloqueamos
-    // la ruta para evitar crear asientos vacíos que corrompen la contabilidad.
-    throw notImplemented(
-      'Recalcular asiento no está disponible en esta versión. ' +
-      'Para corregir un asiento, use "Ajustar línea" en el detalle del asiento.'
-    );
   }
 
   /**

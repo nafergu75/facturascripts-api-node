@@ -1,0 +1,73 @@
+// Rutas retiradas (decision del propietario, bloque 5) y rutas que piden sesion.
+//
+// Se quitan del servidor las rutas que nadie usa (la web no las llama) y las que
+// solo respondian 501: ahora dan 404 hasta con un administrador global. El plan
+// contable base deja de ser publico y los lectores de facturas siguen pidiendo
+// sesion (401 sin token).
+jest.mock('../config/database', () => ({
+  prisma: {
+    user: { findUnique: jest.fn(), findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
+    company: {
+      findUnique: jest.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id, name: `Empresa ${where.id}`, fsBaseUrl: '', isActive: true })),
+    },
+    revokedToken: {
+      findUnique: jest.fn(async () => null),
+      deleteMany: jest.fn(async () => ({ count: 0 })),
+      create: jest.fn(async ({ data }: { data: unknown }) => data),
+    },
+  },
+  connectDatabase: jest.fn(),
+  disconnectDatabase: jest.fn(),
+}));
+jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn(), auditarDescarga: jest.fn() }));
+
+import request from 'supertest';
+import { app } from '../app';
+import { prisma } from '../config/database';
+import { authService, huellaContrasena } from '../services/auth.service';
+
+const findUnique = prisma.user.findUnique as unknown as jest.Mock;
+const HASH = 'sal:hash-actual';
+
+beforeEach(() => {
+  // Administrador global y administrador de la empresa A: si la ruta existiera, pasaria.
+  findUnique.mockImplementation(async () => ({
+    id: 'u1',
+    email: 'u1@test.local',
+    createdAt: new Date('2026-01-01'),
+    isActive: true,
+    isGlobalAdmin: true,
+    passwordHash: HASH,
+    memberships: [{ companyId: 'A', role: 'admin', company: { id: 'A', codigo: 'A', name: 'A', isActive: true } }],
+  }));
+});
+
+const token = () =>
+  authService.generateToken({
+    userId: 'u1',
+    email: 'u1@test.local',
+    roles: ['admin'],
+    companies: ['A'],
+    rolesPorEmpresa: { A: ['admin'] },
+    huellaContrasena: huellaContrasena(HASH),
+  });
+
+type Metodo = 'get' | 'post' | 'put' | 'delete';
+
+async function estado(metodo: Metodo, ruta: string, conSesion = true): Promise<number> {
+  let r = request(app)[metodo](ruta);
+  if (conSesion) r = r.set('Authorization', `Bearer ${token()}`);
+  if (metodo === 'post' || metodo === 'put') r = r.send({});
+  return (await r).status;
+}
+
+const RETIRADAS: Array<[Metodo, string]> = [
+  // Stubs que solo respondian 501.
+  ['post', '/companies/A/accounting/journal-entries/x/recalculate'],
+];
+
+describe('rutas retiradas: 404 aunque entre un administrador', () => {
+  it.each(RETIRADAS)('%s %s', async (metodo, ruta) => {
+    expect(await estado(metodo, ruta)).toBe(404);
+  });
+});
