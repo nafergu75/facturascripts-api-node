@@ -139,7 +139,7 @@ export async function devolver(reserva: Reserva): Promise<void> {
 
 // ---------- Estado ----------
 
-/** Último estado del tope mensual visto por esta instancia (para /health, sin consultar la BD). */
+/** Último estado del tope mensual visto por esta instancia (para /health/detalle, sin consultar la BD). */
 let ultimoTopeMensualAgotado: boolean | null = null;
 export function topeMensualAgotadoEnCache(): boolean | null {
   return ultimoTopeMensualAgotado;

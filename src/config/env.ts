@@ -233,7 +233,7 @@ const carmen = leerCarmen();
 // puesto para todos los entornos. Fuera de Vercel (sin VERCEL_ENV) queda
 // cerrado. Va fuera de envSchema: un valor raro no tumba la API, solo deja el
 // candado cerrado y avisa en el log. En la fase F2 esta variable no se pone en
-// Vercel. /health enseña si esta abierto y el VERCEL_ENV que ve el servidor.
+// Vercel. /health/detalle enseña si esta abierto y el VERCEL_ENV que ve el servidor.
 
 export interface ConfigVerifactu {
   /** true: se puede enviar a la AEAT de verdad (produccion). */

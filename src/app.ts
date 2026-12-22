@@ -15,6 +15,7 @@ import { verifactuController } from './controllers/verifactu.controller';
 import { estadoOcr } from './config/azure';
 import { prisma } from './config/database';
 import { contextoPeticion } from './config/contextoPeticion';
+import { exigirSecretoCron } from './utils/cronSecreto';
 
 /** Rutas de Carmen (POST /companies/:companyId/chat-assistant...). */
 const RUTA_CARMEN = /^\/companies\/[^/]+\/chat-assistant(?:\/|$)/;
@@ -132,9 +133,22 @@ export function createApp(opciones: OpcionesApp = {}): Express {
     app.use(requestLoggerMiddleware);
   }
 
-  // Healthcheck global. Reporta PRESENCIA de variables de entorno (nunca el
-  // valor) para verificar tras desplegar en Vercel que la config se lee bien.
+  // Healthcheck global publico (CFG-19): solo dice que la API esta viva, sin
+  // describir la configuracion del servidor.
   app.get('/health', (_req, res) => {
+    res.status(200).json({ ok: true });
+  });
+
+  // Detalle del healthcheck (CFG-19): PRESENCIA de variables de entorno (nunca el
+  // valor) para verificar tras desplegar en Vercel que la config se lee bien.
+  // Protegido con Authorization: Bearer CRON_SECRET en tiempo constante: 503 si
+  // no hay secreto configurado, 401 sin cabecera o si no casa.
+  app.get('/health/detalle', (req, res, next) => {
+    try {
+      exigirSecretoCron(req);
+    } catch (err) {
+      return next(err);
+    }
     res.status(200).json({
       ok: true,
       status: 'up',
@@ -158,7 +172,7 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   // Vigilancia (CFG-06): la base responde. La llama la comprobacion programada
   // de GitHub Actions (.github/workflows/vigilancia.yml). Publica y sin detalle:
   // el mensaje de error puede llevar el host, asi que solo va al log su nombre.
-  // El limite global de 300/min ya la protege. /health no se toca.
+  // El limite global de 300/min ya la protege. /health y /health/detalle no se tocan.
   app.get('/health/bd', async (_req, res) => {
     const inicio = Date.now();
     const timeoutMs = opciones.timeoutBdMs ?? TIMEOUT_BD_MS;

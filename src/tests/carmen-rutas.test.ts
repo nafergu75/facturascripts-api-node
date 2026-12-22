@@ -381,8 +381,14 @@ describe('ajustes y estado de la IA', () => {
     }
   });
 
-  it('/health dice si la IA de Carmen está encendida, sin importes', async () => {
-    const res = await request(app).get('/health');
+  it('/health/detalle dice si la IA de Carmen está encendida, sin importes', async () => {
+    // CFG-19: el detalle va en /health/detalle con CRON_SECRET (sintetico).
+    const cfgCron = config as unknown as { cronSecret?: string };
+    const antes = cfgCron.cronSecret;
+    cfgCron.cronSecret = 'secreto-de-prueba-largo';
+    const res = await request(app).get('/health/detalle').set('Authorization', 'Bearer secreto-de-prueba-largo');
+    cfgCron.cronSecret = antes;
+    expect(res.status).toBe(200);
     expect(Object.keys(res.body.carmen).sort()).toEqual(['llmActivo', 'topeAgotado']);
     expect(res.body.carmen.llmActivo).toBe(false);
     expect([true, false, null]).toContain(res.body.carmen.topeAgotado);

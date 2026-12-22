@@ -125,8 +125,11 @@ vercel --prod           # producción (URL estable)
 ## 7. Verificar tras desplegar
 
 ```bash
-# 1) salud + que las env vars llegaron (deben salir en true)
+# 1) salud: /health es publico y solo devuelve { "ok": true }
 curl https://<proyecto>.vercel.app/health
+#    que las env vars llegaron (deben salir en true): /health/detalle pide
+#    CRON_SECRET; se lee de una variable de entorno, nunca se escribe aqui
+curl -H "Authorization: Bearer $CRON_SECRET" https://<proyecto>.vercel.app/health/detalle
 
 # 2) login (si corriste el seed: demo@empresa.com / demo1234)
 curl -X POST https://<proyecto>.vercel.app/auth/login \
@@ -139,7 +142,7 @@ curl https://<proyecto>.vercel.app/companies/1/income-reader/pending \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-`/health` devuelve `env: { DATABASE_URL: true, JWT_SECRET: true, ANTHROPIC_API_KEY: true, ... }`.
+`/health/detalle` devuelve `env: { DATABASE_URL: true, JWT_SECRET: true, ANTHROPIC_API_KEY: true, ... }`.
 Si algo sale `false`, falta esa variable en Vercel. (Nota: reporta si la variable
 EXISTE, no si es válida — `ANTHROPIC_API_KEY` saldrá `true` aunque sea placeholder;
 el OCR la trata como "sin clave" si no empieza por `sk-ant-` real.)

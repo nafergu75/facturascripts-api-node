@@ -2,7 +2,8 @@
  * Smoke test de Carmen contra un despliegue (Vercel) o un servidor local.
  *
  * Comprueba:
- *   - /health responde y dice si la IA de Carmen está encendida (sin importes);
+ *   - /health responde { ok: true }; con CRON_SECRET, /health/detalle dice si la
+ *     IA de Carmen está encendida (sin importes) (CFG-19);
  *   - una pregunta de datos se responde con los datos de la app (origen 'datos'),
  *     o con el aviso de permisos si el usuario no los tiene, sin pasar por la IA;
  *   - una pregunta frecuente se responde con su ficha y su fuente (origen 'faq');
@@ -11,6 +12,7 @@
  *
  * Uso (las credenciales SIEMPRE por variables de entorno, nunca en el código):
  *   CARMEN_EMAIL=... CARMEN_PASS=... node scripts/smoke-carmen.mjs https://tu-api.vercel.app
+ *   (opcional) CRON_SECRET=... para leer el detalle de /health/detalle.
  *
  * Sin dependencias (fetch de Node 18+). Exit 0 = OK, 1 = fallo.
  */
@@ -45,8 +47,15 @@ async function main() {
   console.log(`Smoke de Carmen contra ${BASE}`);
 
   const health = await llamar('GET', '/health');
-  if (health.status !== 200) abortar(`/health devuelve ${health.status}.`);
-  console.log(`  /health OK; carmen: ${JSON.stringify(health.json?.carmen ?? null)}`);
+  if (health.status !== 200 || health.json?.ok !== true) abortar(`/health devuelve ${health.status}.`);
+  // El detalle va aparte y pide CRON_SECRET (CFG-19); sin él, solo se comprueba ok.
+  if (process.env.CRON_SECRET) {
+    const detalle = await llamar('GET', '/health/detalle', { token: process.env.CRON_SECRET });
+    if (detalle.status !== 200) abortar(`/health/detalle devuelve ${detalle.status}.`);
+    console.log(`  /health OK; carmen: ${JSON.stringify(detalle.json?.carmen ?? null)}`);
+  } else {
+    console.log('  /health OK (sin CRON_SECRET no se lee el detalle de /health/detalle)');
+  }
 
   const login = await llamar('POST', '/auth/login', { body: { email: EMAIL, password: PASS } });
   if (login.status !== 200 || !login.json?.data?.token) abortar(`login falla (${login.status}).`);

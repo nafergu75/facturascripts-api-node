@@ -22,7 +22,7 @@ npm run dev
 Comprobación rápida:
 
 ```bash
-curl http://localhost:3000/health        # -> 200 { ok: true, ... }
+curl http://localhost:3000/health        # -> 200 { ok: true } (el detalle: /health/detalle con CRON_SECRET)
 curl http://localhost:3000/auth/health   # -> 200 { ok: true, ... }
 ```
 

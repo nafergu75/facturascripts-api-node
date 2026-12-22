@@ -52,7 +52,7 @@ export function modoLector(fuente: NodeJS.ProcessEnv = process.env): ModoLector 
   return 'auto';
 }
 
-/** Lo que muestra /health: solo si existe, nunca los valores. */
+/** Lo que muestra /health/detalle: solo si existe, nunca los valores. */
 export function estadoOcr(fuente: NodeJS.ProcessEnv = process.env): { azureConfigurado: boolean; lector: ModoLector } {
   return { azureConfigurado: leerAzure(fuente) !== null, lector: modoLector(fuente) };
 }
