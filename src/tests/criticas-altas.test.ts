@@ -1,14 +1,3 @@
-const fsClientMock = {
-  listWithMeta: jest.fn(),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
-
 import { clasificarOperacion, agregar303 } from '../services/impuestosCalculo.service';
 import { pagina3Modelo303 as generarPaginaModelo303_03 } from './aeat-ayudas';
 import { parsearFacturaeXML } from '../services/income-reader.service';

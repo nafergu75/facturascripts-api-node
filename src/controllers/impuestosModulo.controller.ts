@@ -13,7 +13,6 @@ import {
   guardarModeloManual,
   generarTxtModelo,
   generarPdfModelo,
-  exportarIngresosGastosExcel,
   calcularCasillasModelo,
   filaPorId,
   hayHistorialDeclaraciones,
@@ -233,21 +232,5 @@ export const impuestosModuloController = {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${modelo}${sub ? '_' + sub.replace(/\s+/g, '_') : ''}.pdf"`);
     res.status(200).send(pdf);
-  }),
-
-  /** Excel de ingresos/gastos del periodo (flujo de validacion del video). */
-  excelIngresosGastos: asyncHandler(async (req, res) => {
-    const ejercicio = parseEjercicio(req.query.ejercicio);
-    const periodo = req.query.periodo ? String(req.query.periodo) : undefined;
-    const buffer = await exportarIngresosGastosExcel(req.companyId!, { ejercicio, periodo });
-    await auditarDescarga(req, {
-      action: 'DOWNLOAD_INFORME_CONTABLE',
-      resourceType: 'INGRESOS_GASTOS',
-      resourceId: `ingresos_gastos_${ejercicio}${periodo ? '_' + periodo : ''}`,
-      meta: { formato: 'xlsx', ejercicio, periodo: periodo ?? null },
-    });
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="ingresos_gastos_${ejercicio}${periodo ? '_' + periodo : ''}.xlsx"`);
-    res.status(200).send(buffer);
   }),
 };

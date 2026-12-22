@@ -1,9 +1,7 @@
 import { randomUUID } from 'crypto';
-import * as XLSX from 'xlsx';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
 import { logger } from '../config/logger';
-import { getFsClientForCompany } from './facturascripts-client';
 import { listarCuentasBancarias } from './bancos.service';
 import { fichaModelo } from './impuestosTextos';
 import { generarPdfA } from '../utils/pdf-a';
@@ -850,22 +848,11 @@ export function periodoFiscalDe(fila: Pick<FilaModelo, 'ejercicio' | 'periodo'>)
 /** Configuracion de la empresa para el autorrelleno (NIF, razon social, IBAN). */
 export async function configuracionEmpresa(companyId: string): Promise<Casillas> {
   const out: Casillas = {};
-  // Primero los datos de la sociedad que guarda la app (Registro Mercantil >
-  // Datos para la memoria); si faltan, los de FacturaScripts.
+  // Los datos de la sociedad que guarda la app (Registro Mercantil > Datos para
+  // la memoria). SOB-03: ya no hay respaldo en FacturaScripts.
   const legal = tablaLista('legalConfig') ? await prisma.legalConfig.findUnique({ where: { companyId } }) : null;
   out.config_nif = legal?.nif ?? null;
   out.config_razon_social = legal?.denominacion ?? null;
-  if (!out.config_nif || !out.config_razon_social) {
-    try {
-      const fs = await getFsClientForCompany(companyId);
-      const { items } = await fs.listWithMeta('empresas', { limit: 1 });
-      const e = items[0] as Record<string, unknown> | undefined;
-      out.config_nif = out.config_nif || ((e?.cifnif as string) ?? null);
-      out.config_razon_social = out.config_razon_social || ((e?.nombre as string) ?? null);
-    } catch {
-      // Sin FacturaScripts: se queda con lo que haya.
-    }
-  }
   const cuentas = await listarCuentasBancarias(companyId);
   out.config_iban = cuentas.find((c) => c.activa)?.iban ?? null;
   // TODO: VAT intracomunitario (ROI), recargo de equivalencia y OSS desde la
@@ -1742,63 +1729,6 @@ export async function generarPdfModelo(companyId: string, modeloId: string): Pro
     nombre: `${fila.codigo}_${fila.ejercicio}_${fila.periodo}.pdf`,
     contenido: await generarPdfA(`Modelo ${fila.codigo} - ${fila.ejercicio} ${fila.periodo}`, lineas),
   };
-}
-
-// --- 4) Excel de ingresos y gastos (flujo de validacion del video) ---
-
-/**
- * Excel con los ingresos y gastos del periodo para revisar ANTES de presentar
- * (flujo del video: exportar -> revisar -> corregir facturas -> recalcular).
- * Hojas: "Ingresos" (facturas de venta) y "Gastos" (facturas de compra).
- */
-export async function exportarIngresosGastosExcel(
-  companyId: string,
-  filtro: { ejercicio: number; periodo?: string },
-): Promise<Buffer> {
-  const ej = filtro.ejercicio;
-  const per = (filtro.periodo ?? '0A').toUpperCase().replace('Q', '').replace(/^([1-4])$/, '$1T'); // 'Q1'->'1T'
-
-  // Rango de fechas: año completo (0A), trimestre (1T..4T) o MES (01..12).
-  let rango: { fechaInicio: string; fechaFin: string };
-  if (/^(0?[1-9]|1[0-2])$/.test(per) && per !== '1' && !per.endsWith('T')) {
-    const mes = per.padStart(2, '0');
-    const ultimoDia = new Date(ej, Number(mes), 0).getDate();
-    rango = { fechaInicio: `${ej}-${mes}-01`, fechaFin: `${ej}-${mes}-${String(ultimoDia).padStart(2, '0')}` };
-  } else {
-    const fila: FilaModelo = { id: '', companyId, codigo: '303', ejercicio: ej, periodo: per === '0A' ? '0A' : per, estado: 'vigente', casillas: null, datos: null, origen: null };
-    rango = periodoFiscalDe(fila);
-  }
-
-  const fs = await getFsClientForCompany(companyId);
-  const [ventas, compras] = await Promise.all([
-    fs.listWithMeta('facturaclientes', { 'filter[fecha_gte]': rango.fechaInicio, 'filter[fecha_lte]': rango.fechaFin, limit: 1000 }),
-    fs.listWithMeta('facturaproveedores', { 'filter[fecha_gte]': rango.fechaInicio, 'filter[fecha_lte]': rango.fechaFin, limit: 1000 }),
-  ]);
-
-  const filaDe = (f: Record<string, unknown>, tercero: string) => ({
-    Codigo: f.codigo ?? f.idfactura,
-    Fecha: f.fecha,
-    Tercero: f[tercero] ?? '',
-    Nombre: f.nombrecliente ?? f.nombre ?? '',
-    NIF: f.cifnif ?? '',
-    Base: Number(f.neto ?? 0),
-    IVA: Number(f.totaliva ?? 0),
-    IRPF: Number(f.totalirpf ?? 0),
-    Total: Number(f.total ?? 0),
-  });
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(
-    wb,
-    XLSX.utils.json_to_sheet((ventas.items as Array<Record<string, unknown>>).map((f) => filaDe(f, 'codcliente'))),
-    'Ingresos',
-  );
-  XLSX.utils.book_append_sheet(
-    wb,
-    XLSX.utils.json_to_sheet((compras.items as Array<Record<string, unknown>>).map((f) => filaDe(f, 'codproveedor'))),
-    'Gastos',
-  );
-  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }
 
 // id estable para memoria (tests): expone helper para localizar por codigo+periodo

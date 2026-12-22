@@ -16,7 +16,6 @@ import { nombresDeCuentas } from './cuentasLinea.service';
 import { cuentaResultado } from './puestaEnMarcha/puestaEnMarcha.service';
 import { PGC_BASE } from '../domain/pgc-model';
 import { aCentimos } from '../utils/money';
-import { getFsClientForCompany } from './facturascripts-client';
 import { prisma } from '../config/database';
 import type { DatosSociedad } from './memoria.service';
 import type { SaldosEjercicio } from './contabilidadDatos.service';
@@ -79,9 +78,9 @@ export async function generarCuentasAnualesDetalle(companyId: string, ejercicio:
 type LegalConfigFila = Awaited<ReturnType<typeof prisma.legalConfig.findUnique>>;
 
 /**
- * Denominacion y NIF de la sociedad. Prioridad: lo que el contable puso en la
- * configuracion legal; si falta, FacturaScripts; si tampoco, el nombre de la
- * empresa en la aplicacion. No lanza: si algo no se puede leer, cadena vacia.
+ * Denominacion y NIF de la sociedad: los de la configuracion legal; si falta la
+ * denominacion, el nombre de la empresa en la aplicacion (SOB-03: ya no se
+ * pregunta a FacturaScripts). No lanza: si algo no se puede leer, cadena vacia.
  */
 export async function identificacionSociedad(companyId: string): Promise<{ legal: LegalConfigFila; denominacion: string; nif: string }> {
   // Datos de la empresa: si no se pueden leer, el resto se genera igual.
@@ -94,20 +93,8 @@ export async function identificacionSociedad(companyId: string): Promise<{ legal
       .catch(() => null),
   ]);
 
-  let denominacion = legal?.denominacion ?? '';
-  let nif = legal?.nif ?? '';
-  if (!denominacion || !nif) {
-    try {
-      const fs = await getFsClientForCompany(companyId);
-      const { items } = await fs.listWithMeta('empresas', { limit: 1 });
-      const e = items[0] as Record<string, unknown> | undefined;
-      denominacion = denominacion || String(e?.nombre ?? '');
-      nif = nif || String(e?.cifnif ?? '');
-    } catch {
-      // Si FS no responde, se sigue con lo que haya.
-    }
-  }
-  denominacion = denominacion || empresa?.name || '';
+  const denominacion = legal?.denominacion || empresa?.name || '';
+  const nif = legal?.nif ?? '';
   return { legal: legal ?? null, denominacion, nif };
 }
 

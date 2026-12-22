@@ -13,7 +13,7 @@ import {
   calcularPyGModelo,
   PyGModelo,
 } from '../domain/modelos-cuentas-anuales';
-import { getFsClientForCompany } from './facturascripts-client';
+import { prisma } from '../config/database';
 import { fuenteEjercicioAnterior } from './fuenteEjercicioAnterior';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -212,17 +212,14 @@ export async function calcularModelo200(companyId: string, ejercicio: number): P
   const cuotaLiquida = round2(Math.max(0, cuotaIntegra - deduccionesBonificaciones));
   const cuotaADepositarODevolver = round2(cuotaLiquida - pagosFraccionadosRetenciones);
 
-  let nif = '';
-  let razonSocial = '';
-  try {
-    const fs = await getFsClientForCompany(companyId);
-    const { items } = await fs.listWithMeta('empresas', { limit: 1 });
-    const e = items[0] as Record<string, unknown> | undefined;
-    nif = String(e?.cifnif ?? '');
-    razonSocial = String(e?.nombre ?? '');
-  } catch {
-    // Si FS no responde, se deja vacio (no bloquea el resto del calculo).
-  }
+  // SOB-03: NIF y razon social de la configuracion legal de la empresa (antes se
+  // pedian a FacturaScripts y salian vacios). Si no se pueden leer, vacios: no
+  // bloquea el resto del calculo.
+  const legal = await Promise.resolve()
+    .then(() => prisma.legalConfig.findUnique({ where: { companyId }, select: { nif: true, denominacion: true } }))
+    .catch(() => null);
+  const nif = legal?.nif ?? '';
+  const razonSocial = legal?.denominacion ?? '';
 
   // PENDIENTE BLOQUEADO: este calculo es una aproximacion simplificada del Modelo
   // 200. Los siguientes apartados NO estan implementados y se devuelven en 0/valor

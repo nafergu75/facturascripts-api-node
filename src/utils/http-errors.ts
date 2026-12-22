@@ -22,11 +22,3 @@ export const conflict = (m = 'Conflict', d?: unknown) => new HttpError(409, m, d
 export const unprocessable = (m = 'Unprocessable Entity', d?: unknown) => new HttpError(422, m, d);
 export const notImplemented = (m = 'Esta función no está disponible.', d?: unknown) => new HttpError(501, m, d);
 export const internalError = (m = 'Internal Server Error', d?: unknown) => new HttpError(500, m, d);
-
-/** Error especifico al hablar con la API de FacturaScripts. */
-export class FacturaScriptsError extends HttpError {
-  constructor(statusCode: number, message: string, details?: unknown) {
-    super(statusCode, message, details);
-    this.name = 'FacturaScriptsError';
-  }
-}

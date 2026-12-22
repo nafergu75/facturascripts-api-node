@@ -1,34 +1,7 @@
-// FS mockeado: 1 asiento real (venta) -> 430 debe 363 / 700 haber 300 / 477 haber 63.
-const fsClientMock = {
-  listWithMeta: jest.fn(async (resource: string) => {
-    if (resource === 'asientos') {
-      return { items: [{ idasiento: 1, fecha: '10-06-2026', numero: 1, concepto: 'Factura venta F2026A1' }], total: 1 };
-    }
-    if (resource === 'partidas') {
-      return {
-        items: [
-          { codsubcuenta: '4300000000', debe: 363, haber: 0 },
-          { codsubcuenta: '7000000000', debe: 0, haber: 300 },
-          { codsubcuenta: '4770000000', debe: 0, haber: 63 },
-        ],
-        total: 3,
-      };
-    }
-    return { items: [], total: 0 };
-  }),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
 // Tras ADR-002 Paso 3, los estados financieros (cuentas anuales, Modelo 200, EFE)
 // leen los asientos de Prisma `journalEntry` (POSTED), no de FacturaScripts. El
-// asiento equivalente al mock FS de abajo: venta F2026A1 -> 430 debe 363 / 700
-// haber 300 / 477 haber 63.
+// asiento del mock de abajo: venta F2026A1 -> 430 debe 363 / 700 haber 300 /
+// 477 haber 63.
 jest.mock('../config/database', () => ({
   prisma: {
     // authMiddleware lee el usuario de la BD en cada peticion: admin de la empresa 1.

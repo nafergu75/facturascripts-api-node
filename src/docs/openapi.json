@@ -3362,50 +3362,6 @@
         }
       }
     },
-    "/companies/{companyId}/impuestos/ingresos-gastos/excel": {
-      "get": {
-        "tags": [
-          "Impuestos"
-        ],
-        "summary": "Excel de ingresos y gastos del periodo para validar antes de presentar",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "companyId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "ejercicio",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "periodo",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      }
-    },
     "/companies/{companyId}/impuestos/calculate": {
       "get": {
         "tags": [
@@ -8388,39 +8344,6 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/ingresos-gastos/excel": {
-      "get": {
-        "tags": [
-          "🏛️ Impuestos"
-        ],
-        "summary": "[AUTO] GET /ingresos-gastos/excel",
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "ok": {
-                      "type": "boolean"
-                    },
-                    "data": {
-                      "type": "object"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
         "security": [
           {
             "bearerAuth": []

@@ -26,7 +26,6 @@ jest.mock('../config/database', () => ({
     },
   },
 }));
-jest.mock('../services/facturascripts-client', () => ({ getFsClientForCompany: jest.fn(async () => { throw new Error('sin FS'); }) }));
 jest.mock('../services/bancos.service', () => ({
   listarCuentasBancarias: jest.fn(async () => [
     { id: 'cb1', companyId: 'e1', iban: 'ES91 2100 0418 4502 0005 1332', bancoNombre: 'Banco', subcuentaCodigo: '572000', activa: true },

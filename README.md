@@ -49,7 +49,7 @@ src/
   config/      env, logger, database (placeholder)
   routes/      definición de rutas por recurso
   controllers/ orquestan la petición HTTP
-  services/    lógica de dominio (+ facturascripts-client central)
+  services/    lógica de dominio
   domain/      modelos y tipos
   middleware/  auth (JWT), companyScope, validación, errores
   utils/       http-errors, response, password, pagination

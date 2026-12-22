@@ -1,35 +1,17 @@
-import { randomUUID } from 'crypto';
 import { prisma } from '../config/database';
-import { getFsClientForCompany } from './facturascripts-client';
 import { Cobro, EstadoCobro, EstadoCobroFactura } from '../domain/cobros.model';
-import { obtenerVencimiento, marcarComoLiquidado, crearVencimientos } from './vencimientos.service';
-import { crearAsientoTesoreria } from './asientos.service';
-import { subcuentaTercero } from './contabilidadReglas.service';
-import { obtenerReglas } from './reglasContables.service';
-import { comprobarFechaAbierta } from './periodos.service';
 import { hoyEspana } from '../utils/fechas';
 
 /**
- * Cobros PERSISTIDOS en Prisma (tabla Cobro). Fallback en memoria si la BD no
- * esta disponible (tests con prisma mockeado).
- *
- * CRITICA 1 (auditoria) — VIA UNICA DE COBRO: registrarCobro ya NO anota un
- * cobro "sin contabilidad". Crea un vencimiento ad-hoc y lo liquida via
- * registrarCobroVencimiento, que SIEMPRE genera el asiento de tesoreria
- * (572/570 <-> 430/400). Patron Quipu: conciliar/cobrar = documento Cobrado +
- * contabilidad coherente con bancos.
+ * Estado de cobro de las facturas a partir de los cobros guardados en Prisma
+ * (tabla Cobro). Fallback en memoria si la BD no esta disponible (tests con
+ * prisma mockeado). Los cobros se registran con cobrosPagos.registrarCobroFactura
+ * (SOB-03: se retiraron registrarCobro y registrarCobroVencimiento, que leian
+ * la factura de FacturaScripts).
  */
 const memoria: Cobro[] = [];
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 const dbOk = (): boolean => typeof (prisma as { cobro?: { findMany?: unknown } }).cobro?.findMany === 'function';
-
-async function guardarCobro(c: Omit<Cobro, 'id'>): Promise<void> {
-  if (dbOk()) {
-    await prisma.cobro.create({ data: c });
-    return;
-  }
-  memoria.push({ ...c, id: randomUUID() });
-}
 
 async function cobrosDeFactura(companyId: string, facturaId: string): Promise<Cobro[]> {
   if (dbOk()) {
@@ -98,13 +80,6 @@ export async function calcularEstadoCobro(
   return calcularEstadoCobroConCobros(factura, await cobrosDeFactura(companyId, facturaId), hoy);
 }
 
-/** Relee la factura de FS y recalcula su estado de cobro. */
-export async function recalcularEstadoCobroFactura(companyId: string, facturaId: string): Promise<EstadoCobroFactura> {
-  const fs = await getFsClientForCompany(companyId);
-  const factura = (await fs.getOne('facturaclientes', facturaId)) as Record<string, unknown>;
-  return calcularEstadoCobro(companyId, factura);
-}
-
 /** Anexa estadoCobro a un lote de facturas con UNA sola consulta de cobros. */
 export async function enriquecerFacturasConEstadoCobro<T extends Record<string, unknown>>(
   companyId: string,
@@ -115,80 +90,4 @@ export async function enriquecerFacturasConEstadoCobro<T extends Record<string, 
     const id = String(f.idfactura ?? f.codigo ?? '');
     return { ...f, ...calcularEstadoCobroConCobros(f, mapa.get(id) ?? []) };
   });
-}
-
-/**
- * CRITICA 1 — registrar un cobro directo sobre la factura. VIA UNICA: crea un
- * vencimiento ad-hoc por el importe y lo liquida (asiento de tesoreria incluido).
- *
- * @deprecated Lee la factura de FacturaScripts. La conciliacion ya usa
- * cobrosPagos.registrarCobroFactura (subcuenta del cliente). Sin llamadores.
- */
-export async function registrarCobro(
-  companyId: string,
-  facturaId: string,
-  importe: number,
-  fecha: string,
-  formaPago?: string,
-): Promise<EstadoCobroFactura> {
-  // Antes de crear nada: el asiento de tesoreria lleva esta fecha.
-  await comprobarFechaAbierta(companyId, fecha, 'registrar el cobro');
-  const [v] = await crearVencimientos(companyId, facturaId, 'cobro', [
-    { fecha, importe: round2(importe), formaPago: formaPago ?? 'CONTADO' },
-  ]);
-  const r = await registrarCobroVencimiento(companyId, v.id, fecha, formaPago);
-  return r.estado;
-}
-
-/**
- * @deprecated Codigo heredado de FacturaScripts (cuenta 430/400 inventada a
- * partir del codigo de tercero de FS). Usa cobrosPagos.registrarCobroFactura.
- *
- * Registra el cobro/pago de un VENCIMIENTO generando su asiento de tesoreria
- * (572/570 <-> 430/400) segun cuentasTesoreriaPorFormaPago, marca el vencimiento
- * liquidado, persiste el cobro y recalcula el estado de la factura.
- */
-export async function registrarCobroVencimiento(
-  companyId: string,
-  vencimientoId: string,
-  fecha: string,
-  formaPago?: string,
-): Promise<{ estado: EstadoCobroFactura; asientoTesoreria: unknown }> {
-  // Ni en un mes bloqueado ni en un ejercicio cerrado (como cobrosPagos).
-  await comprobarFechaAbierta(companyId, fecha, 'registrar el cobro o el pago');
-  const v = await obtenerVencimiento(companyId, vencimientoId);
-  const reglas = await obtenerReglas(companyId);
-
-  const fp = formaPago ?? v.formaPago;
-  const cuentaTesoreria = reglas.cuentasTesoreriaPorFormaPago[fp] ?? reglas.cuentaTesoreriaPorDefecto;
-
-  const fs = await getFsClientForCompany(companyId);
-  const esCobro = v.tipo === 'cobro';
-  const recurso = esCobro ? 'facturaclientes' : 'facturaproveedores';
-  const factura = (await fs.getOne(recurso, v.facturaId)) as Record<string, unknown>;
-  const codTercero = String((esCobro ? factura.codcliente : factura.codproveedor) ?? '');
-  const cuentaTercero = subcuentaTercero(
-    esCobro ? reglas.cuentaClientesPorDefecto : reglas.cuentaProveedoresPorDefecto,
-    codTercero,
-  );
-
-  // Cobro (venta): tesoreria al debe, cliente al haber. Pago (compra): al reves.
-  const concepto = `${esCobro ? 'Cobro' : 'Pago'} factura ${v.facturaId}`;
-  const lineas = esCobro
-    ? [
-        { subcuenta: cuentaTesoreria, debe: v.importe, haber: 0, concepto },
-        { subcuenta: cuentaTercero, debe: 0, haber: v.importe, concepto },
-      ]
-    : [
-        { subcuenta: cuentaTercero, debe: v.importe, haber: 0, concepto },
-        { subcuenta: cuentaTesoreria, debe: 0, haber: v.importe, concepto },
-      ];
-
-  const asientoTesoreria = await crearAsientoTesoreria(companyId, { fecha, descripcion: concepto, lineas });
-
-  await marcarComoLiquidado(companyId, vencimientoId, fecha);
-  if (esCobro) await guardarCobro({ companyId, facturaId: v.facturaId, importe: v.importe, fecha });
-
-  const estado = await calcularEstadoCobro(companyId, factura);
-  return { estado, asientoTesoreria };
 }

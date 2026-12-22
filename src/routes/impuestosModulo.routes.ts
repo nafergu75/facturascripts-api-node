@@ -52,8 +52,8 @@ router.get('/modelos/:modeloId/pdf', authorize('impuestos:read'), c.pdf);
 // Justificante PDF adjuntado al marcarlo como presentado fuera de la app (ARI-11).
 router.get('/modelos/:modeloId/justificante', authorize('impuestos:read'), c.justificanteFueraApp);
 
-// Excel de ingresos/gastos para validar antes de presentar. ?ejercicio=&periodo=Q1|1T|0A
-router.get('/ingresos-gastos/excel', authorize('impuestos:read'), c.excelIngresosGastos);
+// ARI-13: el Excel de ingresos/gastos (GET /ingresos-gastos/excel) se retiró:
+// leía las facturas de FacturaScripts y fallaba siempre.
 
 // Calculo directo de casillas oficiales (sin tocar borradores guardados).
 // ?model_type=303|111&year=2026&period=1T

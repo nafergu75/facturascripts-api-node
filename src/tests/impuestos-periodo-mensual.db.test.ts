@@ -4,17 +4,6 @@
  * el detalle del modelo con un 500. Se arregla antes de ofrecer la periodicidad
  * mensual en Configuracion.
  */
-const fsClientMock = {
-  listWithMeta: jest.fn().mockResolvedValue({ items: [], total: 0 }),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
-
 import { describe, it, expect, beforeAll } from '@jest/globals';
 import { prisma } from '../config/database';
 import {
