@@ -4,9 +4,9 @@ Estado a 22-12-2026, rama `fix/bloque6-cierre`. Revisado con `npm audit` (sin `-
 
 ## Decisión
 
-- **zod se queda en la 3** (`^3.23.8`, resuelve 3.25.x) y **@vercel/blob en la 2** (`^2.4.1`, resuelve 2.9.0). Las dos subidas (zod 4, @vercel/blob 3) son de versión mayor y cambian la API.
-- La subida se hará **con Dependabot después del bloque 6**: cuando abra la PR de la versión mayor, se revisa con la batería completa antes de fusionar. No se usa `npm audit fix --force`.
-- `src/tests/cfg15-dependencias-mayores.test.ts` falla si `package.json` o el lock pasan a otra versión mayor. Quien haga la subida actualiza a la vez ese test y este documento.
+- **zod está en la 4** (`^4.6.7`, resuelve 4.6.7; como mínimo 4.6.6, que corrige GHSA-mrhx-c7xc-m3w5) y **@vercel/blob en la 3** (`^3.0.1`, resuelve 3.0.1). Se subieron con la PR de Dependabot (zod 3 → 4 y @vercel/blob 2 → 3) y la batería completa, sin `npm audit fix --force`.
+- Cambios de código que pidió zod 4: `invalid_type_error`/`required_error` y `errorMap` pasan a `error` (con los mismos mensajes en castellano: si falta el campo, el de «falta»; si el tipo es otro, el de «tipo»), `z.record` lleva el esquema de la clave y en los avisos `too_big` el tipo está en `issue.origin`. @vercel/blob 3 no pidió cambios (`put`, `get` con `access: 'private'` y `useCache`, `del` y `list` siguen igual; pide Node 22 o superior y el proyecto usa Node 24).
+- `src/tests/cfg15-dependencias-mayores.test.ts` falla si `package.json` o el lock pasan a otra versión mayor, o si zod baja de la 4.6.6. Quien cambie la versión mayor actualiza a la vez ese test y este documento.
 
 ## Arreglos aplicados ahora (`npm audit fix`, sin `--force`)
 
@@ -24,12 +24,9 @@ Además se actualizan sus dependencias de datos (caniuse-lite, electron-to-chrom
 
 ## Avisos que quedan
 
-### Backend (`npm audit --omit=dev`: 4 altas, todas de la misma raíz)
+### Backend
 
-| Aviso | Por qué queda | ¿Alcanzable? |
-|---|---|---|
-| zod < 4.6.6 ([GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)): consumo de memoria al validar colecciones enormes con límites | El arreglo es zod 4 (mayor) | Poco. El cuerpo de las peticiones está limitado antes de llegar a zod: 1 MB en general (SEG-07), 16 KB en Carmen, 4,5 MB en subidas e importaciones y 20 MB solo en el lector de facturas (`src/app.ts`). Con esos topes no se puede mandar una colección del tamaño que hace falta para agotar la memoria de la función. |
-| @vercel/cli-config ≤ 0.3.5, @vercel/oidc 3.6.0 - 4.0.5, @vercel/blob 2.x | Arrastran una copia propia de zod 4.1.11 (`node_modules/@vercel/cli-config/node_modules/zod`). El arreglo es @vercel/blob 3 (mayor) | No. Esa copia de zod solo valida el fichero de configuración local de la CLI de Vercel, que @vercel/oidc lee para buscar un token cuando no hay variables de entorno. No recibe datos de los usuarios. En producción el token llega por `BLOB_READ_WRITE_TOKEN`. |
+Con zod 4.6.7 y @vercel/blob 3.0.1 desaparecen los cuatro avisos altos de zod (el de zod < 4.6.6, GHSA-mrhx-c7xc-m3w5, y los de @vercel/cli-config, @vercel/oidc y @vercel/blob 2, que arrastraban una copia propia de zod 4.1.11). Ya no queda ninguna copia de zod anterior a la 4.6.6 en el lock.
 
 En desarrollo no queda nada más tras el arreglo.
 

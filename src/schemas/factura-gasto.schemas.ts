@@ -33,12 +33,12 @@ export function esFechaReal(s: string): boolean {
 
 const fecha = (nombre: string) =>
   z
-    .string({ required_error: `Falta ${nombre}.`, invalid_type_error: `${nombre[0].toUpperCase()}${nombre.slice(1)} tiene que ser una fecha AAAA-MM-DD.` })
+    .string({ error: (iss) => (iss.input === undefined ? `Falta ${nombre}.` : `${nombre[0].toUpperCase()}${nombre.slice(1)} tiene que ser una fecha AAAA-MM-DD.`) })
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'La fecha tiene que ser AAAA-MM-DD.')
     .refine(esFechaReal, 'Esa fecha no existe.');
 
 const numero = (nombre: string) =>
-  z.number({ required_error: `Falta ${nombre}.`, invalid_type_error: `${nombre[0].toUpperCase()}${nombre.slice(1)} tiene que ser un número.` }).finite();
+  z.number({ error: (iss) => (iss.input === undefined ? `Falta ${nombre}.` : `${nombre[0].toUpperCase()}${nombre.slice(1)} tiene que ser un número.`) }).finite();
 
 /** Con inversion del sujeto pasivo las lineas van al 0 % (tambien la usa el servicio con la marca heredada o conservada). */
 export const TEXTO_ISP_LINEAS_AL_0 = 'Con inversión del sujeto pasivo el proveedor no cobra IVA: pon las líneas al 0 %. El IVA lo calcula la app al tipo indicado.';
@@ -52,7 +52,7 @@ export const MENSAJE_INMOVILIZADO_SOLO_COMPRAS =
 
 const LineaSchema = z.object({
   descripcion: z
-    .string({ required_error: 'Falta la descripción de la línea.', invalid_type_error: 'Falta la descripción de la línea.' })
+    .string({ error: 'Falta la descripción de la línea.' })
     .trim()
     .min(1, 'Falta la descripción de la línea.')
     .max(500, 'La descripción de la línea es demasiado larga (500 caracteres como mucho).'),
@@ -89,9 +89,9 @@ const ProveedorSchema = z
   .object(
     {
       id: z.string().trim().min(1).optional(),
-      nuevo: z.record(z.unknown()).optional(),
+      nuevo: z.record(z.string(), z.unknown()).optional(),
     },
-    { required_error: 'Elige el proveedor de la factura.', invalid_type_error: 'Elige el proveedor de la factura.' },
+    { error: 'Elige el proveedor de la factura.' },
   )
   .refine((p) => !!p.id !== !!p.nuevo, 'Elige un proveedor dado de alta o da de alta uno nuevo.');
 
@@ -124,15 +124,15 @@ const TramoSchema = z.object({
 const LineasCompletas = (nombre: string) =>
   z.object({
     lineas: z
-      .array(LineaSchema, { required_error: `Faltan las líneas de ${nombre}.`, invalid_type_error: `Faltan las líneas de ${nombre}.` })
+      .array(LineaSchema, { error: `Faltan las líneas de ${nombre}.` })
       .min(1, `Faltan las líneas de ${nombre}.`)
       .max(200, 'Una factura admite como mucho 200 líneas.'),
   });
 
 /** Bloque de un abono o rectificativa de proveedor (domain/rectificativa-gasto.model.ts). */
 const RectificativaSchema = z.object({
-  tipo: z.enum(TIPOS_RECTIFICATIVA, { errorMap: () => ({ message: 'Elige si la rectificativa es por diferencias o por sustitución.' }) }),
-  causa: z.string({ required_error: 'Elige la causa de la rectificación.', invalid_type_error: 'Elige la causa de la rectificación.' }),
+  tipo: z.enum(TIPOS_RECTIFICATIVA, { error: 'Elige si la rectificativa es por diferencias o por sustitución.' }),
+  causa: z.string({ error: 'Elige la causa de la rectificación.' }),
   motivo: z.string().trim().max(500, 'El motivo es demasiado largo (500 caracteres como mucho).').optional(),
   originales: z.array(OriginalSchema).max(50, 'Una rectificativa puede rectificar como mucho 50 facturas.').default([]),
   periodo: z
@@ -159,10 +159,7 @@ export type RectificativaBody = Omit<z.infer<typeof RectificativaSchema>, 'causa
 export const FacturaGastoSchema = z.object({
   proveedor: ProveedorSchema,
   numeroFacturaProveedor: z
-    .string({
-      required_error: 'Escribe el número que puso el proveedor en su factura.',
-      invalid_type_error: 'Escribe el número que puso el proveedor en su factura.',
-    })
+    .string({ error: 'Escribe el número que puso el proveedor en su factura.' })
     .trim()
     .min(1, 'Escribe el número que puso el proveedor en su factura.')
     .max(60, 'El número de factura del proveedor es demasiado largo (60 caracteres como mucho).'),
@@ -170,11 +167,11 @@ export const FacturaGastoSchema = z.object({
   fechaRegistro: fecha('la fecha de registro').optional(),
   fechaVencimiento: fecha('el vencimiento').optional(),
   tipoGasto: z.enum(TIPOS_GASTO, {
-    errorMap: () => ({ message: 'Elige el tipo de gasto: compras, profesionales, alquileres o suministros.' }),
+    error: 'Elige el tipo de gasto: compras, profesionales, alquileres o suministros.',
   }),
   cuentaGasto: z.string().regex(RE_CUENTA_GASTO_O_INMOVILIZADO, MENSAJE_CUENTA_GASTO).optional(),
   lineas: z
-    .array(LineaSchema, { required_error: 'La factura necesita al menos una línea.', invalid_type_error: 'La factura necesita al menos una línea.' })
+    .array(LineaSchema, { error: 'La factura necesita al menos una línea.' })
     .min(1, 'La factura necesita al menos una línea.')
     .max(200, 'Una factura admite como mucho 200 líneas.'),
   observaciones: z.string().max(2000, 'Las observaciones son demasiado largas (2.000 caracteres como mucho).').optional(),
@@ -214,7 +211,7 @@ export const FacturaGastoSchema = z.object({
   moneda: z.preprocess(
     (v) => (v === null || (typeof v === 'string' && v.trim() === '') ? undefined : typeof v === 'string' ? v.trim().toUpperCase() : v),
     z
-      .string({ invalid_type_error: 'La moneda tiene que ser un código ISO de tres letras (EUR, USD, GBP...).' })
+      .string({ error: (iss) => (iss.input === undefined ? undefined : 'La moneda tiene que ser un código ISO de tres letras (EUR, USD, GBP...).') })
       .regex(/^[A-Z]{3}$/, 'La moneda tiene que ser un código ISO de tres letras (EUR, USD, GBP...).')
       .optional(),
   ),
@@ -410,7 +407,7 @@ const LineaDuaSchema = z.object({
   descripcion: z.preprocess(
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z
-      .string({ invalid_type_error: 'La descripción de la línea tiene que ser un texto.' })
+      .string({ error: (iss) => (iss.input === undefined ? undefined : 'La descripción de la línea tiene que ser un texto.') })
       .trim()
       .max(500, 'La descripción de la línea es demasiado larga (500 caracteres como mucho).')
       .optional(),
@@ -420,11 +417,11 @@ const LineaDuaSchema = z.object({
     .max(1e10, 'La base imponible del DUA es demasiado grande.'),
   tipoIva: numero('el IVA').refine((v) => (TIPOS_IVA_DUA as readonly number[]).includes(v), 'En un DUA el IVA tiene que ser 4, 5, 10 o 21 %.'),
   cuota: numero('la cuota del DUA').optional(),
-  tipoRetencion: z.literal(0, { errorMap: () => ({ message: 'Un DUA no lleva retención de IRPF.' }) }).optional(),
+  tipoRetencion: z.literal(0, { error: 'Un DUA no lleva retención de IRPF.' }).optional(),
 });
 
 const LineasDuaSchema = z
-  .array(LineaDuaSchema, { required_error: 'El DUA necesita al menos una línea.', invalid_type_error: 'El DUA necesita al menos una línea.' })
+  .array(LineaDuaSchema, { error: 'El DUA necesita al menos una línea.' })
   .min(1, 'El DUA necesita al menos una línea.')
   .max(200, 'Un DUA admite como mucho 200 líneas.');
 

@@ -12,7 +12,7 @@ import { anioEspana } from '../../utils/fechas';
 const dosDecimales = (v: number) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
 
 export const importe = z
-  .number({ invalid_type_error: 'tiene que ser un número', required_error: 'es obligatorio' })
+  .number({ error: (iss) => (iss.input === undefined ? 'es obligatorio' : 'tiene que ser un número') })
   .finite('tiene que ser un número')
   .nonnegative('no puede ser negativo')
   .refine(dosDecimales, 'tiene como máximo dos decimales');
@@ -22,20 +22,20 @@ const fechaValida = (s: string) => {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 };
 export const fecha = z
-  .string({ invalid_type_error: 'tiene que ser una fecha AAAA-MM-DD' })
+  .string({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser una fecha AAAA-MM-DD') })
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'tiene que ser una fecha AAAA-MM-DD')
   .refine(fechaValida, 'no es una fecha válida');
 
 /** De 1990 al año que viene (hora de España), como en el resto de la app (utils/anios). */
 export const ejercicio = z
-  .number({ invalid_type_error: 'tiene que ser un número' })
+  .number({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser un número') })
   .int('tiene que ser un año')
   .min(ANIO_MINIMO, 'año no válido')
   .refine((a) => a <= anioEspana() + 1, 'año no válido');
-export const mes = z.number({ invalid_type_error: 'tiene que ser un número' }).int('tiene que ser un mes de 1 a 12').min(1, 'tiene que ser un mes de 1 a 12').max(12, 'tiene que ser un mes de 1 a 12');
+export const mes = z.number({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser un número') }).int('tiene que ser un mes de 1 a 12').min(1, 'tiene que ser un mes de 1 a 12').max(12, 'tiene que ser un mes de 1 a 12');
 
 const nif = z
-  .string({ required_error: 'es obligatorio', invalid_type_error: 'tiene que ser un texto' })
+  .string({ error: (iss) => (iss.input === undefined ? 'es obligatorio' : 'tiene que ser un texto') })
   .transform((v) => normalizarNif(v))
   .superRefine((v, ctx) => {
     const e = errorNifPersona(v);
@@ -55,7 +55,7 @@ const naf = z
 
 const textoOpcional = (max: number) =>
   z
-    .string({ invalid_type_error: 'tiene que ser un texto' })
+    .string({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser un texto') })
     .max(max, `como máximo ${max} caracteres`)
     .nullable()
     .optional()
@@ -63,13 +63,13 @@ const textoOpcional = (max: number) =>
 
 const camposEmpleado = {
   nif,
-  nombre: z.string({ required_error: 'es obligatorio', invalid_type_error: 'tiene que ser un texto' }).trim().min(1, 'es obligatorio').max(120, 'como máximo 120 caracteres'),
-  apellidos: z.string({ invalid_type_error: 'tiene que ser un texto' }).trim().max(120, 'como máximo 120 caracteres').optional(),
+  nombre: z.string({ error: (iss) => (iss.input === undefined ? 'es obligatorio' : 'tiene que ser un texto') }).trim().min(1, 'es obligatorio').max(120, 'como máximo 120 caracteres'),
+  apellidos: z.string({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser un texto') }).trim().max(120, 'como máximo 120 caracteres').optional(),
   naf,
   fechaAlta: fecha.nullable().optional(),
   fechaBaja: fecha.nullable().optional(),
-  tipoContrato: z.enum(TIPOS_CONTRATO, { errorMap: () => ({ message: `tiene que ser ${TIPOS_CONTRATO.join(', ')}` }) }).optional(),
-  jornadaParcial: z.boolean({ invalid_type_error: 'tiene que ser sí o no' }).optional(),
+  tipoContrato: z.enum(TIPOS_CONTRATO, { error: () => `tiene que ser ${TIPOS_CONTRATO.join(', ')}` }).optional(),
+  jornadaParcial: z.boolean({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser sí o no') }).optional(),
   grupoCotizacion: z.number().int().min(1, 'de 1 a 11').max(11, 'de 1 a 11').nullable().optional(),
   porcentajeIrpfActual: z.number().min(0, 'de 0 a 100').max(100, 'de 0 a 100').refine(dosDecimales, 'como máximo dos decimales').nullable().optional(),
   // La clave D se suprimió en 2013: no se admite.
@@ -77,7 +77,7 @@ const camposEmpleado = {
   subclave190: z.string().regex(/^\d{2}$/, 'dos dígitos').nullable().optional(),
   provincia: z.string().regex(/^(0[1-9]|[1-4]\d|5[0-3]|98|99)$/, 'código de provincia de dos dígitos (01-52, 53 La Palma, 98 extranjero)').nullable().optional(),
   anioNacimiento: z.number().int().min(1900, 'año no válido').max(2100, 'año no válido').nullable().optional(),
-  situacionFamiliar: z.union([z.literal(1), z.literal(2), z.literal(3)], { errorMap: () => ({ message: 'tiene que ser 1, 2 o 3' }) }).nullable().optional(),
+  situacionFamiliar: z.union([z.literal(1), z.literal(2), z.literal(3)], { error: 'tiene que ser 1, 2 o 3' }).nullable().optional(),
   nifConyuge: z
     .string()
     .nullable()
@@ -88,7 +88,7 @@ const camposEmpleado = {
       const e = errorNifPersona(v);
       if (e) ctx.addIssue({ code: z.ZodIssueCode.custom, message: e });
     }),
-  discapacidad: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)], { errorMap: () => ({ message: 'tiene que ser 0, 1, 2 o 3' }) }).nullable().optional(),
+  discapacidad: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)], { error: 'tiene que ser 0, 1, 2 o 3' }).nullable().optional(),
   movilidadGeografica: z.boolean().nullable().optional(),
   activo: z.boolean().optional(),
   observaciones: textoOpcional(2000),
@@ -106,7 +106,7 @@ const camposImporte = {
   dietasExentas: importe.optional(),
   especieValoracion: importe.optional(),
   ingresoACuenta: importe.optional(),
-  ingresoACuentaRepercutido: z.boolean({ invalid_type_error: 'tiene que ser sí o no' }).optional(),
+  ingresoACuentaRepercutido: z.boolean({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser sí o no') }).optional(),
   indemnizacionExenta: importe.optional(),
   indemnizacionSujeta: importe.optional(),
   ssTrabajador: importe.optional(),
@@ -119,10 +119,10 @@ const camposImporte = {
 };
 
 const camposNomina = {
-  empleadoId: z.string({ required_error: 'es obligatorio' }).min(1, 'es obligatorio'),
+  empleadoId: z.string({ error: (iss) => (iss.input === undefined ? 'es obligatorio' : undefined) }).min(1, 'es obligatorio'),
   ejercicio,
   mes,
-  tipo: z.enum(TIPOS_NOMINA, { errorMap: () => ({ message: `tiene que ser ${TIPOS_NOMINA.join(', ')}` }) }).optional(),
+  tipo: z.enum(TIPOS_NOMINA, { error: () => `tiene que ser ${TIPOS_NOMINA.join(', ')}` }).optional(),
   ejercicioDevengo: ejercicio.nullable().optional(),
   fechaPago: fecha.optional(),
   porcentajeIrpf: z.number().min(0, 'de 0 a 100').max(100, 'de 0 a 100').refine(dosDecimales, 'como máximo dos decimales').nullable().optional(),
@@ -148,13 +148,13 @@ export const seleccionSchema = z
 
 // --- Pagos (liquidos, seguros sociales y 111) ---
 
-const id = z.string({ invalid_type_error: 'tiene que ser un texto' }).min(1, 'es obligatorio').max(64, 'no es un identificador válido');
+const id = z.string({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser un texto') }).min(1, 'es obligatorio').max(64, 'no es un identificador válido');
 const medioPago = {
   /** Fecha del pago; por defecto, hoy (o la del movimiento del banco). */
   fecha: fecha.optional(),
   cuentaBancariaId: id.optional(),
   /** true: en efectivo (570). */
-  caja: z.boolean({ invalid_type_error: 'tiene que ser sí o no' }).optional(),
+  caja: z.boolean({ error: (iss) => (iss.input === undefined ? undefined : 'tiene que ser sí o no') }).optional(),
   /** Movimiento del extracto (un cargo) que se concilia con el pago. */
   movimientoId: id.optional(),
 };
@@ -167,7 +167,7 @@ export const anularPagoSchema = z
   .object({ nominaIds: z.array(z.string().min(1)).max(5000).optional(), fecha: fecha.optional(), motivo: textoOpcional(500) })
   .strict();
 
-const tipoSS = z.enum(['NORMAL', 'COMPLEMENTARIA'], { errorMap: () => ({ message: 'tiene que ser NORMAL o COMPLEMENTARIA' }) });
+const tipoSS = z.enum(['NORMAL', 'COMPLEMENTARIA'], { error: 'tiene que ser NORMAL o COMPLEMENTARIA' });
 
 export const segurosSocialesSchema = z
   .object({
