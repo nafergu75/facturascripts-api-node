@@ -118,13 +118,31 @@ describe('Auth / login (BD via Prisma)', () => {
 
   // AUT-10: los hashes del formato antiguo (sal:hash, parametros por defecto de
   // Node) siguen entrando y se rehacen con los parametros vigentes al entrar.
-  describe('AUT-10 · migracion del hash antiguo al entrar', () => {
+  describe('AUT-10 · migracion del hash antiguo al entrar (fase 2)', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const crypto = require('crypto') as typeof import('crypto');
     const hashAntiguo = (plain: string) => {
       const sal = crypto.randomBytes(16).toString('hex');
       return `${sal}:${crypto.scryptSync(plain, sal, 64).toString('hex')}`;
     };
+    const envOriginal = process.env.PASSWORD_HASH_FORMATO;
+    beforeEach(() => {
+      process.env.PASSWORD_HASH_FORMATO = 'scrypt';
+    });
+    afterAll(() => {
+      if (envOriginal === undefined) delete process.env.PASSWORD_HASH_FORMATO;
+      else process.env.PASSWORD_HASH_FORMATO = envOriginal;
+    });
+
+    it('en la fase 1 (sin PASSWORD_HASH_FORMATO) entra con el hash antiguo y no lo toca', async () => {
+      delete process.env.PASSWORD_HASH_FORMATO;
+      const antiguo = hashAntiguo('demo1234');
+      findUnique.mockResolvedValue({ ...demoUser, passwordHash: antiguo });
+      updateMany.mockReset();
+      const r = await authService.login({ email: 'demo@empresa.com', password: 'demo1234' });
+      expect(updateMany).not.toHaveBeenCalled();
+      expect((jwt.decode(r.token) as { pwd?: string }).pwd).toBe(huellaContrasena(antiguo));
+    });
 
     it('contrasena buena: entra, guarda el hash nuevo solo si sigue el antiguo y el token lleva la huella del nuevo', async () => {
       const antiguo = hashAntiguo('demo1234');
@@ -134,7 +152,7 @@ describe('Auth / login (BD via Prisma)', () => {
       expect(updateMany).toHaveBeenCalledTimes(1);
       const { where, data } = updateMany.mock.calls[0][0];
       expect(where).toEqual({ id: 'u1', passwordHash: antiguo });
-      expect(data.passwordHash).toMatch(/^scrypt\$131072\$8\$1\$/);
+      expect(data.passwordHash).toMatch(/^scrypt\$16384\$8\$5\$/);
       const pwd = (jwt.decode(r.token) as { pwd?: string }).pwd;
       expect(pwd).toBe(huellaContrasena(data.passwordHash));
     });
@@ -165,8 +183,8 @@ describe('Auth / login (BD via Prisma)', () => {
       try {
         await expect(authService.login({ email: 'demo@empresa.com', password: 'mala' })).rejects.toMatchObject({ statusCode: 401 });
         expect(updateMany).not.toHaveBeenCalled();
-        // El antiguo (N=16384) y el ficticio con los parametros vigentes.
-        expect(espia.mock.calls.map((c) => (c[3] as { N: number }).N)).toEqual([16384, 2 ** 17]);
+        // El antiguo (p=1) y el ficticio con los parametros vigentes (p=5).
+        expect(espia.mock.calls.map((c) => (c[3] as { p: number }).p)).toEqual([1, 5]);
       } finally {
         espia.mockRestore();
       }

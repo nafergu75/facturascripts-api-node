@@ -12,9 +12,25 @@ import { promisify } from 'util';
  *
  * Formato antiguo (usuarios dados de alta antes de AUT-10): `salHex:hashHex`,
  * con los parametros por defecto de Node (N=16384, r=8, p=1) y la sal usada
- * como texto. Sigue validando, y el login lo rehace con los parametros
- * vigentes (verificarYMigrar).
+ * como texto. Sigue validando.
+ *
+ * DESPLIEGUE EN DOS FASES (AUT-10). El codigo anterior (main hasta el bloque 6)
+ * solo entiende `sal:hash`: si se escribiera `scrypt$` y luego se volviera a
+ * esa version, esos usuarios no podrian entrar. Por eso:
+ *   - Fase 1 (por defecto, PASSWORD_HASH_FORMATO sin poner o 'antiguo'): se
+ *     LEEN los dos formatos, pero se ESCRIBE el antiguo y el login no rehace
+ *     nada. Volver atras desde aqui no deja a nadie fuera.
+ *   - Fase 2 (PASSWORD_HASH_FORMATO=scrypt, en un despliegue posterior, cuando
+ *     la fase 1 ya este en produccion y sea el punto de vuelta): se escribe
+ *     `scrypt$` y el login rehace los antiguos (verificarYMigrar).
  */
+
+export type FormatoHash = 'antiguo' | 'scrypt';
+
+/** Formato con el que se ESCRIBEN los hashes (fase del despliegue). Se lee en cada llamada. */
+export function formatoHashVigente(fuente: NodeJS.ProcessEnv = process.env): FormatoHash {
+  return fuente.PASSWORD_HASH_FORMATO?.trim().toLowerCase() === 'scrypt' ? 'scrypt' : 'antiguo';
+}
 
 export interface ParametrosScrypt {
   N: number;
@@ -23,13 +39,12 @@ export interface ParametrosScrypt {
 }
 
 /**
- * Parametros vigentes: el minimo de OWASP (Password Storage Cheat Sheet) para
- * scrypt. Medido en la maquina de desarrollo (Node 24, 12 hilos): 342 ms por
- * hash y 128 MiB de memoria de scrypt (pico de RSS ~175 MiB con uno, ~560 MiB
- * con cuatro a la vez, que es el tamano del pool de libuv). En Vercel puede
- * tardar algo mas.
+ * Parametros del formato `scrypt$` (fase 2): la alternativa de OWASP (Password
+ * Storage Cheat Sheet) N=2^14, r=8, p=5. Cuesta lo mismo de CPU que N=2^17,
+ * p=1, pero pide 16 MiB por hash (128*N*r) en vez de 128 MiB: varios inicios
+ * de sesion a la vez en la misma funcion serverless no agotan la memoria.
  */
-export const PARAMETROS_SCRYPT: Readonly<ParametrosScrypt> = Object.freeze({ N: 2 ** 17, r: 8, p: 1 });
+export const PARAMETROS_SCRYPT: Readonly<ParametrosScrypt> = Object.freeze({ N: 2 ** 14, r: 8, p: 5 });
 
 /** Parametros por defecto de Node: los del formato antiguo sal:hash. */
 const PARAMETROS_ANTIGUOS: Readonly<ParametrosScrypt> = Object.freeze({ N: 16384, r: 8, p: 1 });
@@ -111,15 +126,35 @@ export function parametrosDelHash(stored: string): ParametrosScrypt | null {
   return leido ? { ...leido.params } : null;
 }
 
-/** ¿Hay que rehacer este hash? Si es del formato antiguo o sus parametros no son los vigentes. */
-export function necesitaRehash(stored: string, vigentes: ParametrosScrypt = PARAMETROS_SCRYPT): boolean {
+/**
+ * ¿Hay que rehacer este hash? Solo en la fase 2 (formato 'scrypt'): si es del
+ * formato antiguo o sus parametros no son los vigentes. En la fase 1 nunca.
+ */
+export function necesitaRehash(
+  stored: string,
+  vigentes: ParametrosScrypt = PARAMETROS_SCRYPT,
+  formato: FormatoHash = formatoHashVigente(),
+): boolean {
+  if (formato !== 'scrypt') return false;
   const leido = leerHash(stored);
   if (!leido) return false;
   if (leido.antiguo) return true;
   return leido.params.N !== vigentes.N || leido.params.r !== vigentes.r || leido.params.p !== vigentes.p;
 }
 
-export async function hashPassword(plain: string, params: ParametrosScrypt = PARAMETROS_SCRYPT): Promise<string> {
+/**
+ * Hash de una contrasena. Sin `params`, con el formato de la fase vigente: en
+ * la fase 1 el antiguo `salHex:hashHex` (identico al de main: sal de 16 bytes
+ * en hex usada como texto, N=16384, r=8, p=1, 64 bytes), en la fase 2
+ * `scrypt$` con PARAMETROS_SCRYPT. Con `params` explicitos, siempre `scrypt$`.
+ */
+export async function hashPassword(plain: string, params?: ParametrosScrypt, formato: FormatoHash = formatoHashVigente()): Promise<string> {
+  if (!params && formato !== 'scrypt') {
+    const sal = randomBytes(LONGITUD_SAL).toString('hex');
+    const hash = await scryptAsync(plain, sal, PARAMETROS_ANTIGUOS);
+    return `${sal}:${hash.toString('hex')}`;
+  }
+  params = params ?? PARAMETROS_SCRYPT;
   if (!parametrosValidos(params)) throw new Error('Parametros de scrypt no validos.');
   const salt = randomBytes(LONGITUD_SAL);
   const hash = await scryptAsync(plain, salt, params);
@@ -135,11 +170,12 @@ export async function verifyPassword(plain: string, stored: string): Promise<boo
 }
 
 /**
- * Hash que no es de nadie, con los parametros vigentes: sal y "hash"
- * aleatorios, sin calcular nada al cargar el modulo. Verificar contra el hace
- * el mismo trabajo que contra el hash de un usuario real ya migrado.
+ * Hashes que no son de nadie, uno por formato: sal y "hash" aleatorios, sin
+ * calcular nada al cargar el modulo. Verificar contra el de la fase vigente
+ * hace el mismo trabajo que contra el hash de un usuario real.
  */
-const HASH_FICTICIO = [
+const HASH_FICTICIO_ANTIGUO = `${randomBytes(LONGITUD_SAL).toString('hex')}:${randomBytes(LONGITUD_HASH).toString('hex')}`;
+const HASH_FICTICIO_SCRYPT = [
   'scrypt',
   PARAMETROS_SCRYPT.N,
   PARAMETROS_SCRYPT.r,
@@ -154,26 +190,29 @@ const HASH_FICTICIO = [
  * usuario o esta desactivado: asi tarda lo mismo y el tiempo no delata que
  * correos tienen cuenta.
  */
-export async function verificarContraFicticio(plain: string): Promise<false> {
-  await verifyPassword(plain, HASH_FICTICIO);
+export async function verificarContraFicticio(plain: string, formato: FormatoHash = formatoHashVigente()): Promise<false> {
+  await verifyPassword(plain, formato === 'scrypt' ? HASH_FICTICIO_SCRYPT : HASH_FICTICIO_ANTIGUO);
   return false;
 }
 
 /**
- * Verificacion del login (AUT-10). Si la contrasena es buena y el hash no es
- * del formato vigente, devuelve `nuevoHash` con los parametros vigentes para
- * que quien llama lo guarde. Con un hash antiguo y la contrasena mala se hace
- * ademas el trabajo de un hash vigente (verificarContraFicticio): asi una
- * cuenta sin migrar no responde mucho antes que un correo sin cuenta (AUT-07).
+ * Verificacion del login (AUT-10). En la fase 1 solo verifica. En la fase 2,
+ * si la contrasena es buena y el hash no es del formato vigente, devuelve
+ * `nuevoHash` para que quien llama lo guarde; con la contrasena mala hace
+ * ademas el trabajo de un hash vigente (verificarContraFicticio). Asi una
+ * cuenta sin migrar no responde antes que un correo sin cuenta (AUT-07); tarda
+ * algo mas (el antiguo, p=1, mas el vigente, p=5), y deja de notarse segun se
+ * migran las cuentas.
  */
 export async function verificarYMigrar(plain: string, stored: string): Promise<{ ok: boolean; nuevoHash?: string }> {
+  const formato = formatoHashVigente();
   const ok = await verifyPassword(plain, stored);
-  if (!necesitaRehash(stored)) return { ok };
+  if (!necesitaRehash(stored, PARAMETROS_SCRYPT, formato)) return { ok };
   if (!ok) {
-    await verificarContraFicticio(plain);
+    await verificarContraFicticio(plain, formato);
     return { ok: false };
   }
-  return { ok: true, nuevoHash: await hashPassword(plain) };
+  return { ok: true, nuevoHash: await hashPassword(plain, undefined, formato) };
 }
 
 /** Sin caracteres que se confunden al dictarlos o copiarlos a mano (0/O, 1/l/I). */

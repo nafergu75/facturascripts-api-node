@@ -392,7 +392,8 @@ export const authService = {
       await fallo('credenciales', true);
       throw unauthorized('Credenciales invalidas.');
     }
-    // AUT-10: hash del formato antiguo (o con otros parametros) => se rehace ya.
+    // AUT-10, fase 2 (PASSWORD_HASH_FORMATO=scrypt): hash del formato antiguo (o con
+    // otros parametros) => se rehace ya. En la fase 1 nunca hay nuevoHash.
     if (verificacion.nuevoHash) {
       user.passwordHash = await guardarHashMigrado(user.id, user.passwordHash, verificacion.nuevoHash);
     }

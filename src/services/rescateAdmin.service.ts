@@ -120,7 +120,10 @@ export async function rescatarUsuario(db: PrismaClient, correo: string, ahora: D
   const email = normalizarCorreo(correo);
   // Se genera y se hashea fuera de la transaccion: scrypt tarda.
   const contrasena = generarContrasenaProvisional();
-  const passwordHash = await hashPassword(contrasena);
+  // Siempre el formato antiguo sal:hash, sea cual sea PASSWORD_HASH_FORMATO en la
+  // maquina que lo lanza: lo entiende cualquier version del backend (antes y
+  // despues de AUT-10). En la fase 2 el login lo rehace al entrar.
+  const passwordHash = await hashPassword(contrasena, undefined, 'antiguo');
   const caducaEl = caducidadContrasenaProvisional(ahora);
 
   const usuario = await db.$transaction(async (tx) => {

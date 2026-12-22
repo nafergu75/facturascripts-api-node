@@ -86,6 +86,23 @@ cambiar una variable hay que volver a desplegar.
   vuelvas a un backend anterior a ese cambio: no sabría leer los datos movidos.
 - **Orden al revertir**: frontend → backend → (solo si hace falta) base, el
   inverso al del despliegue.
+- **Contraseñas (AUT-10), dos fases**. La versión anterior al bloque 6 solo
+  entiende hashes `sal:hash`; un hash `scrypt$...` le parece una contraseña
+  mala. Por eso:
+  1. **Fase 1** (bloque 6, sin `PASSWORD_HASH_FORMATO`): lee los dos formatos,
+     escribe `sal:hash` y no rehace nada al entrar. Desde aquí se puede volver a
+     la versión anterior sin dejar a nadie fuera.
+  2. **Fase 2**, en un despliegue posterior y solo con la fase 1 ya en
+     producción: `PASSWORD_HASH_FORMATO=scrypt` en Vercel (Production) y
+     redesplegar. Escribe `scrypt$16384$8$5$...` y rehace los antiguos al entrar.
+     Si hay que revertir, se vuelve **a la fase 1, nunca a una versión anterior
+     a ella**: la fase 1 entiende los dos formatos. Al rehacer el hash cambia la
+     huella de la contraseña, así que el primer inicio de sesión de cada usuario
+     tras la fase 2 cierra sus otras sesiones abiertas (una sola vez): avísalo.
+  El script de rescate y el seed escriben siempre `sal:hash`, sea cual sea la
+  variable en tu terminal: los entiende cualquier versión.
+  Antes de cualquiera de las dos: dos administradores globales activos y el
+  script de rescate de la misma versión que esté en producción.
 
 ---
 
@@ -395,7 +412,7 @@ desde el panel y este script queda solo para la emergencia.
 Qué hace, para el correo que le pases:
 
 1. Genera una contraseña provisional fuerte (16 caracteres, la misma función que el panel).
-2. Guarda solo su hash (scrypt con los parámetros en el hash, AUT-10).
+2. Guarda solo su hash, con el formato de la fase vigente de AUT-10 (`sal:hash` en la fase 1; `scrypt$` con los parámetros en el hash en la fase 2).
 3. La marca como provisional: vale 7 días y, al entrar, la app obliga a poner una propia.
 4. Cierra **todas** sus sesiones: los tokens de acceso y de refresco llevan la
    huella del hash de la contraseña y el servidor la compara en cada petición,

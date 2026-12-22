@@ -118,7 +118,14 @@ describeBd('rescate de administrador (BD real)', () => {
 
     const ahora = new Date('2026-12-21T10:00:00Z');
     const lineas: string[] = [];
-    const codigo = await main([email, '--confirmar'], { DATABASE_URL: url }, { crearBd, escribir: (l) => lineas.push(l), ahora });
+    // Aunque la terminal tenga la fase 2 puesta, el rescate escribe sal:hash (lo entiende cualquier version).
+    process.env.PASSWORD_HASH_FORMATO = 'scrypt';
+    let codigo: number;
+    try {
+      codigo = await main([email, '--confirmar'], { DATABASE_URL: url }, { crearBd, escribir: (l) => lineas.push(l), ahora });
+    } finally {
+      delete process.env.PASSWORD_HASH_FORMATO;
+    }
     expect(codigo).toBe(SALIDA_RESCATE.BIEN);
 
     // La contrasena sale en la consola exactamente una vez.
@@ -129,9 +136,10 @@ describeBd('rescate de administrador (BD real)', () => {
     expect(salida.split(nueva).length - 1).toBe(1);
     expect(salida).not.toContain(url);
 
-    // Hash nuevo (formato AUT-10), provisional y con caducidad de 7 dias.
+    // Hash de la fase vigente (fase 1 de AUT-10: sal:hash, el que entiende
+    // tambien el codigo anterior), provisional y con caducidad de 7 dias.
     const u = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
-    expect(u.passwordHash.startsWith('scrypt$')).toBe(true);
+    expect(u.passwordHash).toMatch(/^[0-9a-f]{32}:[0-9a-f]{128}$/);
     expect(await verifyPassword(nueva, u.passwordHash)).toBe(true);
     expect(await verifyPassword(contrasenaInicial, u.passwordHash)).toBe(false);
     expect(u.debeCambiarContrasena).toBe(true);
