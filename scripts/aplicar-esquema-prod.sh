@@ -147,6 +147,10 @@ MARCAS=(
   # Despues, los datos: scripts/migrar-cifrado-empleados.ts (lo lanza Ignacio).
   'Numero de afiliacion cifrado (SEG-06)'
   'Discapacidad cifrada (SEG-06)'
+  # ARI-08: fecha de formulacion y de aprobacion por la junta del ejercicio.
+  # SQL exacto en prisma/arreglos/2026-12-21-ARI-08.sql (aditivo, columnas nullable).
+  'Fecha de formulacion de las cuentas anuales'
+  'Fecha de aprobacion de las cuentas por la junta'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {

@@ -459,7 +459,8 @@ export async function ejecutarCierreEjercicio(
         estado: 'CLOSED',
         closingDate: plazos.closingDate,
         legalizationDeadline: plazos.legalizationDeadline,
-        accountsDepositDeadline: plazos.accountsDepositDeadline,
+        // ARI-08: con la aprobacion de la junta ya anotada, el deposito es un mes despues.
+        accountsDepositDeadline: calcularPlazos(plazos.closingDate, fy.fechaAprobacionJunta).accountsDepositDeadline,
         asientosBloqueados: true,
       },
     });

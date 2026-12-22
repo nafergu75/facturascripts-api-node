@@ -1,6 +1,7 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { fiscalYearsService } from '../services/fiscalYears.service';
+import { conPlazos } from '../domain/registroMercantil.model';
 import { booksService } from '../services/booksService';
 import { annualAccountsService } from '../services/annualAccountsService';
 import { assertAccesoEmpresa } from '../services/registroMercantil.helpers';
@@ -53,16 +54,37 @@ export const fiscalYearsController = {
     throw conflict(MENSAJE_CIERRE_EN_OTRA_PANTALLA, { enlace: `/dashboard/contabilidad/cierre-ejercicio?ejercicio=${fy.label}` });
   }),
 
+  /** PUT /fiscal-years/:fyId/fechas-cuentas (ARI-08): formulación y aprobación por la junta. */
+  guardarFechasCuentas: asyncHandler(async (req, res) => {
+    const fy = await fiscalYearsService.obtener(req.params.fyId);
+    assertAccesoEmpresa(req.user, fy.companyId);
+    const r = await fiscalYearsService.guardarFechasCuentas(fy.id, req.body);
+    await registrarAuditoria({
+      userId: req.user!.userId,
+      companyId: fy.companyId,
+      action: 'UPDATE_ANNUAL_ACCOUNTS_DATES',
+      resourceType: 'FISCAL_YEAR',
+      resourceId: fy.id,
+      meta: { ejercicio: fy.label, fechaFormulacion: r.fechaFormulacion, fechaAprobacionJunta: r.fechaAprobacionJunta },
+    });
+    sendOk(res, r);
+  }),
+
   deadlines: asyncHandler(async (req, res) => {
     const fy = await fiscalYearsService.obtener(req.params.fyId);
     assertAccesoEmpresa(req.user, fy.companyId);
     const [libros, cuentas] = await Promise.all([booksService.listar(fy.id), annualAccountsService.listar(fy.id)]);
+    const plazos = conPlazos(fy);
     sendOk(res, {
       fiscalYearId: fy.id,
       estado: fy.estado,
       closingDate: fy.closingDate,
+      fechaFormulacion: fy.fechaFormulacion,
+      fechaAprobacionJunta: fy.fechaAprobacionJunta,
+      formulationDeadline: plazos.formulationDeadline,
+      approvalDeadline: plazos.approvalDeadline,
       legalizationDeadline: fy.legalizationDeadline,
-      accountsDepositDeadline: fy.accountsDepositDeadline,
+      accountsDepositDeadline: plazos.accountsDepositDeadline,
       estadosLibrosPosibles: ESTADOS_LIBRO,
       estadosCuentasPosibles: ESTADOS_CUENTAS,
       libros: libros.map((b) => ({ id: b.id, type: b.type, status: b.status })),

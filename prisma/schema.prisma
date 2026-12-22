@@ -1727,7 +1727,11 @@ model FiscalYear {
   estado                  String                @default("OPEN") // OPEN | CLOSED
   closingDate             String? // YYYY-MM-DD (se fija al cerrar)
   legalizationDeadline    String? // cierre + 4 meses
-  accountsDepositDeadline String? // cierre + 7 meses
+  accountsDepositDeadline String? // aprobacion de la junta + 1 mes; sin ella, cierre + 7 meses
+  /// Fecha de formulacion de las cuentas anuales (AAAA-MM-DD) (ARI-08)
+  fechaFormulacion        String?               @db.VarChar(10)
+  /// Fecha de aprobacion de las cuentas por la junta (AAAA-MM-DD) (ARI-08)
+  fechaAprobacionJunta    String?               @db.VarChar(10)
   asientosBloqueados      Boolean               @default(false)
   /// APP = la contabilidad de este año esta en la app; EXTERNA = la llevo la gestoria
   /// en su programa y en la app es solo de lectura (Traer la contabilidad de 2026).

@@ -1,0 +1,33 @@
+-- ARI-08 (21-12-2026, rama fix/bloque6-cierre): fecha de formulacion de las
+-- cuentas anuales y fecha de aprobacion por la junta en el ejercicio
+-- (PUT /fiscal-years/:fyId/fechas-cuentas). Con la aprobacion, el deposito pasa
+-- a vencer un mes despues; sin ella sigue siendo cierre + 7 meses.
+-- NO aplicado en produccion.
+--
+-- Es lo que `prisma migrate diff` saca desde el esquema anterior y lo que
+-- aplica scripts/aplicar-esquema-prod.sh (marcas ARI-08 en MARCAS), escrito con
+-- IF NOT EXISTS (TiDB y MariaDB lo admiten): scripts/aplicar-arreglos-datos.sh
+-- ejecuta todos los .sql de esta carpeta despues del esquema y este no debe
+-- fallar ni hacer nada si las columnas ya existen.
+--
+-- Riesgo: bajo. Solo AÑADE dos columnas NULL (sin default que reescribir). Las
+-- filas existentes quedan con las dos fechas a NULL, que es "sin anotar": los
+-- plazos se calculan igual que antes. En TiDB el ADD COLUMN nullable es
+-- instantaneo (solo metadatos).
+--
+-- Reversible (si hiciera falta volver atras, perdiendo solo las fechas anotadas):
+--   ALTER TABLE `FiscalYear` DROP COLUMN `fechaAprobacionJunta`, DROP COLUMN `fechaFormulacion`;
+-- Ojo: un ejercicio con aprobacion anotada guarda accountsDepositDeadline =
+-- aprobacion + 1 mes; el codigo anterior lo muestra tal cual (no lo recalcula).
+-- El codigo anterior no lee estas columnas, asi que puede convivir con ellas.
+--
+-- Consultas previas, de SOLO LECTURA:
+--   SELECT COUNT(*) FROM `FiscalYear`;
+--   SELECT COLUMN_NAME FROM information_schema.COLUMNS
+--    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'FiscalYear'
+--      AND COLUMN_NAME IN ('fechaFormulacion', 'fechaAprobacionJunta');
+--   (si ya aparecen las dos columnas, ejecutarlo no cambia nada)
+
+-- AlterTable
+ALTER TABLE `FiscalYear` ADD COLUMN IF NOT EXISTS `fechaFormulacion` VARCHAR(10) NULL,
+    ADD COLUMN IF NOT EXISTS `fechaAprobacionJunta` VARCHAR(10) NULL;
