@@ -29,6 +29,24 @@ describe('CFG-21 licencias y proveedores', () => {
     expect(doc).not.toMatch(/^\|\s*iLovePDF/m);
   });
 
+  it('la fila de Anthropic dice en qué casos recibe el documento completo (no solo el texto tapado)', () => {
+    const fila = leer('PROVEEDORES_DATOS.md').split(/\r?\n/).find((l) => /^\|\s*Anthropic/.test(l)) ?? '';
+    expect(fila).not.toBe('');
+    // Los extractores y el lector de ingresos mandan siempre el PDF o la imagen a Claude.
+    for (const caso of ['/extraer-ia', '/extract', 'lector de ingresos', '/lecturas']) {
+      expect(fila).toContain(caso);
+    }
+    expect(fila).toMatch(/PDF o la imagen completos?/);
+    // En /lecturas también sin Azure, si Azure falla o a los 45 s.
+    expect(fila).toMatch(/no hay Azure/);
+    expect(fila).toMatch(/Azure falla/);
+    expect(fila).toMatch(/45 s/);
+    // Solo el complemento manda el texto con los datos tapados.
+    expect(fila).toMatch(/complemento/);
+    // La frase antigua prometía menos de lo que el código envía.
+    expect(fila).not.toMatch(/con Azure, solo el texto/);
+  });
+
   it('el README enlaza PROVEEDORES_DATOS.md', () => {
     expect(leer('README.md')).toMatch(/\]\((?:\.\/)?PROVEEDORES_DATOS\.md\)/);
   });
