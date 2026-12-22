@@ -26,8 +26,12 @@ externas de `src/`).
   (`www2.agenciatributaria.gob.es/.../ValidarQR`). Lo abre quien recibe la
   factura desde su móvil; el backend no hace esa llamada.
 - `FS_API_URL` y `FS_API_KEY` (FacturaScripts) siguen declaradas en
-  `src/config/env.ts`, pero ningún servicio las usa: no se envían datos a
-  FacturaScripts.
+  `src/config/env.ts`. El backend en ejecución no las usa: ningún servicio
+  envía datos a FacturaScripts. Solo las leen los scripts manuales de
+  migración y comprobación (`scripts/migrate-fs-to-prisma.ts`,
+  `scripts/check-fs-duplicates.ts` y `scripts/smoke-test.sh`), que llaman a
+  la API de FacturaScripts indicada en `FS_API_URL` (por defecto, localhost)
+  cuando alguien los lanza a mano.
 - La bandeja OCR de iLovePDF se retiró (SOB-04): ya no se envía nada a iLovePDF.
 - `xlsx` se descarga de `cdn.sheetjs.com` al instalar dependencias; no recibe
   datos en ejecución.

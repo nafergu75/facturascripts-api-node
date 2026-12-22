@@ -144,6 +144,7 @@ describe('limpieza del repositorio (bloque 5)', () => {
       '.vercelignore',
       'LICENSE',
       'MIGRATION.md', // guia del script migrate:fs (package.json)
+      'PROVEEDORES_DATOS.md', // lista de proveedores, CFG-21, enlazado desde README.md
       'README-DEPLOY.md', // enlazado desde README.md
       'README.md',
       'jest.config.js',
