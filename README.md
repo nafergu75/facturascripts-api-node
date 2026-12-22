@@ -42,6 +42,13 @@ Documentación interactiva (Swagger UI), solo fuera de producción: http://local
 
 Ver [`.env.example`](.env.example) y [`docs/SEGURIDAD_Y_SECRETOS.md`](docs/SEGURIDAD_Y_SECRETOS.md).
 
+## Proveedores y licencias
+
+- Proveedores externos que reciben datos y para qué: [`PROVEEDORES_DATOS.md`](PROVEEDORES_DATOS.md).
+- Fuentes incrustadas en los PDF/A, con su licencia al lado: Roboto (Apache 2.0,
+  `src/assets/pdfa/Roboto-LICENSE.txt`) y Geist (SIL OFL 1.1,
+  `src/assets/pdfa/Geist-OFL.txt`).
+
 ## Estructura
 
 ```
