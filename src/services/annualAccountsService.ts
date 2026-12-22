@@ -102,10 +102,20 @@ export const annualAccountsService = {
     // XBRL para importar en D2 (taxonomia PGC2007 v1.6.0). El modelo normal pide
     // mas desglose del que hay aqui: para ese no se genera. Tampoco si D2 lo iba
     // a rechazar (balance descuadrado o NIF no valido).
-    const xbrl =
-      modelo !== 'NORMAL' && v.xbrlPermitido
-        ? generarXbrl({ modelo, ejercicio, nif: estados.sociedad.nif, saldos: detalle.saldos, saldosAnterior: detalle.saldosAnterior })
-        : null;
+    // Los contextos llevan las fechas del ejercicio configurado (ARI-06).
+    let xbrl: ReturnType<typeof generarXbrl> | null = null;
+    if (modelo !== 'NORMAL' && v.xbrlPermitido) {
+      const rango = await rangoFechasEjercicio(fy);
+      xbrl = generarXbrl({
+        modelo,
+        ejercicio,
+        nif: estados.sociedad.nif,
+        fechaInicio: rango.gte.toISOString().slice(0, 10),
+        fechaFin: new Date(rango.lt.getTime() - 86_400_000).toISOString().slice(0, 10),
+        saldos: detalle.saldos,
+        saldosAnterior: detalle.saldosAnterior,
+      });
+    }
     // Con descuadre (B2/B3) no hay XBRL, asi que su aviso «no cuadra» no se repite aqui.
     const avisos = [...v.avisos, ...(xbrl?.avisos ?? [])];
     const xbrlNoGenerado = modelo !== 'NORMAL' && !v.xbrlPermitido ? v.motivoSinXbrl : null;

@@ -197,8 +197,36 @@ export interface EntradaXbrl {
   modelo: ModeloXbrl;
   ejercicio: number;
   nif: string;
+  /** Fechas del ejercicio (YYYY-MM-DD). Sin ellas, o si no son validas, año natural de `ejercicio`. */
+  fechaInicio?: string | null;
+  fechaFin?: string | null;
   saldos: SaldosEjercicio;
   saldosAnterior: SaldosEjercicio;
+}
+
+const FECHA_ISO = /^\d{4}-\d{2}-\d{2}$/;
+const fechaValida = (f: string | null | undefined): f is string =>
+  !!f && FECHA_ISO.test(f) && new Date(`${f}T00:00:00Z`).toISOString().slice(0, 10) === f;
+const sumarDias = (iso: string, dias: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + dias * 86_400_000).toISOString().slice(0, 10);
+/** Mismo dia un año antes; el 29-02 pasa al 28-02. */
+function anioAntes(iso: string): string {
+  const [a, m, d] = iso.split('-').map(Number);
+  const f = new Date(Date.UTC(a - 1, m - 1, d));
+  return (f.getUTCMonth() === m - 1 ? f : new Date(Date.UTC(a - 1, m, 0))).toISOString().slice(0, 10);
+}
+
+/**
+ * Periodos de los contextos: los del ejercicio (fechaInicio/fechaFin) y, para la
+ * columna N-1, los doce meses anteriores a su inicio. Antes iban fijos al año
+ * natural y un ejercicio partido (01-07 a 30-06) salia con fechas que no eran
+ * las suyas (ARI-06). Con un ejercicio natural el resultado es el mismo de antes.
+ */
+function periodosXbrl(e: EntradaXbrl) {
+  const natural = !(fechaValida(e.fechaInicio) && fechaValida(e.fechaFin) && e.fechaInicio < e.fechaFin);
+  const inicio = natural ? `${e.ejercicio}-01-01` : (e.fechaInicio as string);
+  const fin = natural ? `${e.ejercicio}-12-31` : (e.fechaFin as string);
+  const finAnterior = sumarDias(inicio, -1);
+  return { actual: { inicio, fin }, anterior: { inicio: anioAntes(inicio), fin: finAnterior } };
 }
 
 /** Instancia XBRL con el ejercicio y el anterior (columnas N y N-1). */
@@ -216,9 +244,11 @@ export function generarXbrl(e: EntradaXbrl): { xml: string; avisos: string[] } {
 ${periodo}
     </xbrli:period>
   </xbrli:context>`;
-  const instante = (anio: number) => `      <xbrli:instant>${anio}-12-31</xbrli:instant>`;
-  const duracion = (anio: number) => `      <xbrli:startDate>${anio}-01-01</xbrli:startDate>
-      <xbrli:endDate>${anio}-12-31</xbrli:endDate>`;
+  const periodos = periodosXbrl(e);
+  const p = (anio: number) => (anio === n ? periodos.actual : periodos.anterior);
+  const instante = (anio: number) => `      <xbrli:instant>${p(anio).fin}</xbrli:instant>`;
+  const duracion = (anio: number) => `      <xbrli:startDate>${p(anio).inicio}</xbrli:startDate>
+      <xbrli:endDate>${p(anio).fin}</xbrli:endDate>`;
 
   const hechos: string[] = [];
   const emitir = (m: Map<string, number>, ctx: string) => {

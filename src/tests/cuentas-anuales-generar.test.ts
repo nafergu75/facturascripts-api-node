@@ -126,6 +126,18 @@ describe('generar cuentas anuales: borrador o lista para presentar', () => {
     expect(count.mock.calls[0][0].where).toEqual(expect.objectContaining({ companyId: 'c1', estado: 'POSTED' }));
   });
 
+  it('G1b ejercicio partido (ARI-06): el XBRL lleva las fechas del ejercicio, no las del año natural', async () => {
+    preparar({ estado: 'CLOSED', asientosCierre: 2 });
+    (fiscalYearsService.obtener as jest.Mock).mockResolvedValue({ id: 'fy1', companyId: 'c1', label: '2027', fechaInicio: '2026-07-01', fechaFin: '2027-06-30', estado: 'CLOSED', memoriaNotas: NOTAS_OK });
+    await annualAccountsService.generar('fy1', 'PYME');
+    const xml = guardado().dataJson.xbrl as string;
+    expect(xml).toContain('<xbrli:instant>2027-06-30</xbrli:instant>');
+    expect(xml).toContain('<xbrli:instant>2026-06-30</xbrli:instant>');
+    expect(xml).toContain('<xbrli:startDate>2026-07-01</xbrli:startDate>');
+    expect(xml).toContain('<xbrli:startDate>2025-07-01</xbrli:startDate>');
+    expect(xml).not.toContain('-12-31<');
+  });
+
   it('G2 cerrado y completo: READY, sin bloqueos, con el XBRL del NIF de la sociedad', async () => {
     preparar({ estado: 'CLOSED', asientosCierre: 2 });
     const r = await annualAccountsService.generar('fy1', 'PYME');
