@@ -99,6 +99,13 @@ describe('FIS-13: nota del libro de recibidas', () => {
     );
   });
 
+  // La 477 va por fecha del asiento y las filas por fecha de imputación del IVA: si la
+  // factura imputa el IVA a otro trimestre, las filas pueden llevar más que la 477.
+  it('no da un importe negativo cuando las filas llevan más autoliquidado que la 477 del periodo', () => {
+    expect(notaLibroRecibidas({ autoliquidado: 0, noDeducible: 0, noDeducibleAutoliquidado: 0, autoliquidadoEnFilas: 210 })).toBeNull();
+    expect(notaLibroRecibidas({ autoliquidado: 63, noDeducible: 0, noDeducibleAutoliquidado: 0, autoliquidadoEnFilas: 210 })).toBeNull();
+  });
+
   it('avisa de la parte no deducible del autoliquidado que llevan las filas', () => {
     expect(notaLibroRecibidas({ autoliquidado: 210, noDeducible: 0, noDeducibleAutoliquidado: 105, autoliquidadoEnFilas: 210 })).toBe(
       'Del IVA autoliquidado, 105,00 € no es deducible: está en la 477 y en el IVA devengado del 303, pero no en la 472 ni en el IVA deducible del 303.',

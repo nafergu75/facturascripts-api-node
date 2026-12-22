@@ -78,7 +78,9 @@ export function notaLibroRecibidas(d: {
         : `${base}: está en la 472 (y en la 477) y en el 303.`,
     );
   } else if (enFilas) {
-    if (fuera) {
+    // La 477 va por fecha del asiento y las filas por fecha de imputación del IVA, así que
+    // en un periodo las filas pueden llevar más que la 477: entonces no hay nada fuera.
+    if (fuera > 0) {
       partes.push(
         `Las cuotas no incluyen ${eur(fuera)} de IVA autoliquidado de facturas anotadas en el libro sin él (adquisiciones intracomunitarias e inversión del sujeto pasivo): está en la 477 y en el 303.`,
       );
