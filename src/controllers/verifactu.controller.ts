@@ -103,11 +103,22 @@ export const verifactuController = {
   /**
    * GET y POST /cron/verifactu-verificacion (Bearer CRON_SECRET): recalcula la
    * cadena de cada empresa y anota CADENA_ROTA si algo no cuadra (spec 6.7).
-   * Responde solo cuentas, sin ids de empresa: si `conProblemas` > 0, hay que avisar.
+   * Responde solo cuentas, sin ids de empresa. Si `conProblemas` > 0 responde
+   * 500 (con el mismo resumen): el planificador externo (cron-job.org) solo
+   * mira el codigo HTTP, y con un 200 no avisaria de una cadena rota.
    */
   cronVerificacion: asyncHandler(async (req, res) => {
     exigirSecretoCron(req);
-    sendOk(res, await verificarCadenas());
+    const resumen = await verificarCadenas();
+    if (resumen.conProblemas > 0) {
+      res.status(500).json({
+        ok: false,
+        message: 'La verificación de VERI*FACTU ha encontrado problemas: revisa la bitácora de cada empresa.',
+        data: resumen,
+      });
+      return;
+    }
+    sendOk(res, resumen);
   }),
 
   /**

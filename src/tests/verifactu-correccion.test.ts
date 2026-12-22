@@ -3,7 +3,8 @@
  *  - indicadores de la subsanacion y de la anulacion (spec verifactu, 7.1);
  *  - comprobaciones puras de la verificacion: cabeza de la cadena y QR del PDF;
  *  - /cron/verifactu-verificacion (GET y POST): 503 sin CRON_SECRET, 401 si no
- *    casa y el resumen sin ids de empresa si casa;
+ *    casa y el resumen sin ids de empresa si casa: 200 si todo cuadra y 500 si
+ *    hay problemas, para que el planificador externo avise (solo mira el codigo);
  *  - rutas de la ficha: registros (ventas:read) y subsanar (config:write).
  */
 jest.mock('../services/verifactu/verificacion.service', () => ({
@@ -137,9 +138,25 @@ describe('/cron/verifactu-verificacion', () => {
       expect((await request(servidor)[metodo]('/cron/verifactu-verificacion').set('Authorization', 'secreto-de-prueba-largo')).status).toBe(401);
       expect(verificar).not.toHaveBeenCalled();
       const ok = await request(servidor)[metodo]('/cron/verifactu-verificacion').set('Authorization', 'Bearer secreto-de-prueba-largo');
-      expect(ok.status).toBe(200);
+      expect(ok.status).toBe(500);
       expect(verificar).toHaveBeenCalledTimes(1);
+      expect(ok.body.ok).toBe(false);
+      expect(ok.body.message).toMatch(/problemas/);
       expect(ok.body.data).toEqual({ cadenas: 3, registros: 40, conProblemas: 1, problemas: 2 });
+    } finally {
+      cfg.cronSecret = antes;
+    }
+  });
+
+  it('200 con el resumen cuando todas las cadenas cuadran', async () => {
+    const antes = cfg.cronSecret;
+    const servidor = createApp();
+    verificar.mockResolvedValue({ cadenas: 3, registros: 40, conProblemas: 0, problemas: 0 });
+    try {
+      cfg.cronSecret = 'secreto-de-prueba-largo';
+      const ok = await request(servidor).get('/cron/verifactu-verificacion').set('Authorization', 'Bearer secreto-de-prueba-largo');
+      expect(ok.status).toBe(200);
+      expect(ok.body).toEqual({ ok: true, data: { cadenas: 3, registros: 40, conProblemas: 0, problemas: 0 } });
     } finally {
       cfg.cronSecret = antes;
     }
