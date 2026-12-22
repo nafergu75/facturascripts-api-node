@@ -221,6 +221,14 @@ export async function revertirAsiento(
     if (count !== 1) throw enCarrera();
     resultado = { revertido: original.numeroAsiento, contraasiento: null };
   } else {
+    // Con el periodo cerrado el original no cambia de estado: si ya tiene un
+    // contraasiento vivo (referencia REV <numero>), una segunda anulacion
+    // posterior (p. ej. en serie, con una sola conexion) seria un duplicado.
+    const yaAnulado = await tx.journalEntryLine.findFirst({
+      where: { companyId, referencia: `REV ${original.numeroAsiento}`, entry: { estado: { not: 'REVERSED' } } },
+      select: { id: true },
+    });
+    if (yaAnulado) throw enCarrera();
     // Primero la marca (el original sigue en su estado): la segunda anulacion
     // espera al bloqueo de la fila y, al ver otro updatedAt, no cuenta nada.
     const { count } = await tx.journalEntry.updateMany({
