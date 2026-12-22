@@ -12,11 +12,9 @@ import {
 } from './fiscalYears.service';
 
 /**
- * Periodos contables PERSISTIDOS en Prisma (tabla Periodo). Si la BD no esta
- * disponible (tests con prisma mockeado, arranque sin MySQL) se usa un fallback
- * en memoria para no bloquear el resto de la API.
+ * Periodos contables PERSISTIDOS en Prisma (tabla Periodo). Sin almacen en
+ * memoria (CAL-14): sin BD, falla como el resto de la API.
  */
-const memoria = new Map<string, PeriodoContable>();
 
 /**
  * Cliente con el que se consulta: el compartido o el de la transaccion en
@@ -25,10 +23,8 @@ const memoria = new Map<string, PeriodoContable>();
  * transaccion (ver config/guardaTransaccion).
  */
 type Db = ClienteBD | TransaccionBD;
-const key = (companyId: string, ejercicio: number, mes: number): string => `${companyId}:${ejercicio}:${mes}`;
 
 type PeriodoDb = { id: string; companyId: string; ejercicio: number; mes: number; estado: string; fechaApertura: string | null; fechaCierre: string | null };
-const dbOk = (): boolean => typeof (prisma as { periodo?: { findMany?: unknown } }).periodo?.findMany === 'function';
 const aDom = (p: PeriodoDb): PeriodoContable => ({
   id: p.id,
   companyId: p.companyId,
@@ -46,45 +42,31 @@ const aDom = (p: PeriodoDb): PeriodoContable => ({
  * (empresa, ejercicio, mes) y no dan un 500.
  */
 export async function listarPeriodos(companyId: string, ejercicio: number): Promise<PeriodoContable[]> {
-  if (dbOk()) {
-    let existentes = await prisma.periodo.findMany({ where: { companyId, ejercicio } });
-    // MySQL 8 y TiDB pueden abortar uno de los INSERT simultaneos con un
-    // conflicto de escritura o un interbloqueo (P2034) aunque lleve
-    // skipDuplicates: se vuelve a leer y, si aun faltan meses, se reintenta.
-    for (let intento = 0; existentes.length < 12; intento++) {
-      const hay = new Set(existentes.map((p) => p.mes));
-      const fechaApertura = new Date().toISOString();
-      const faltan = Array.from({ length: 12 }, (_, i) => i + 1).filter((mes) => !hay.has(mes));
-      try {
-        await prisma.periodo.createMany({
-          data: faltan.map((mes) => ({ companyId, ejercicio, mes, estado: 'abierto', fechaApertura })),
-          skipDuplicates: true,
-        });
-      } catch (e) {
-        const conflicto = e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || e.code === 'P2002');
-        if (!conflicto || intento >= 3) throw e;
-        await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
-      }
-      existentes = await prisma.periodo.findMany({ where: { companyId, ejercicio } });
+  let existentes = await prisma.periodo.findMany({ where: { companyId, ejercicio } });
+  // MySQL 8 y TiDB pueden abortar uno de los INSERT simultaneos con un
+  // conflicto de escritura o un interbloqueo (P2034) aunque lleve
+  // skipDuplicates: se vuelve a leer y, si aun faltan meses, se reintenta.
+  for (let intento = 0; existentes.length < 12; intento++) {
+    const hay = new Set(existentes.map((p) => p.mes));
+    const fechaApertura = new Date().toISOString();
+    const faltan = Array.from({ length: 12 }, (_, i) => i + 1).filter((mes) => !hay.has(mes));
+    try {
+      await prisma.periodo.createMany({
+        data: faltan.map((mes) => ({ companyId, ejercicio, mes, estado: 'abierto', fechaApertura })),
+        skipDuplicates: true,
+      });
+    } catch (e) {
+      const conflicto = e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || e.code === 'P2002');
+      if (!conflicto || intento >= 3) throw e;
+      await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
     }
-    const porMes = new Map(existentes.map((p) => [p.mes, p]));
-    const out: PeriodoContable[] = [];
-    for (let mes = 1; mes <= 12; mes++) {
-      const p = porMes.get(mes);
-      if (p) out.push(aDom(p));
-    }
-    return out;
+    existentes = await prisma.periodo.findMany({ where: { companyId, ejercicio } });
   }
-  // Fallback memoria
+  const porMes = new Map(existentes.map((p) => [p.mes, p]));
   const out: PeriodoContable[] = [];
   for (let mes = 1; mes <= 12; mes++) {
-    const k = key(companyId, ejercicio, mes);
-    let p = memoria.get(k);
-    if (!p) {
-      p = { id: k, companyId, ejercicio, mes, estado: 'abierto', fechaApertura: new Date().toISOString() };
-      memoria.set(k, p);
-    }
-    out.push(p);
+    const p = porMes.get(mes);
+    if (p) out.push(aDom(p));
   }
   return out;
 }
@@ -97,17 +79,11 @@ export async function cambiarEstadoPeriodo(
 ): Promise<PeriodoContable> {
   await listarPeriodos(companyId, ejercicio); // asegura que existen
   const fechaCierre = nuevoEstado === 'cerrado' ? new Date().toISOString() : undefined;
-  if (dbOk()) {
-    const p = await prisma.periodo.update({
-      where: { companyId_ejercicio_mes: { companyId, ejercicio, mes } },
-      data: { estado: nuevoEstado, ...(fechaCierre ? { fechaCierre } : {}) },
-    });
-    return aDom(p);
-  }
-  const p = memoria.get(key(companyId, ejercicio, mes))!;
-  p.estado = nuevoEstado;
-  if (fechaCierre) p.fechaCierre = fechaCierre;
-  return p;
+  const p = await prisma.periodo.update({
+    where: { companyId_ejercicio_mes: { companyId, ejercicio, mes } },
+    data: { estado: nuevoEstado, ...(fechaCierre ? { fechaCierre } : {}) },
+  });
+  return aDom(p);
 }
 
 /**
@@ -121,13 +97,9 @@ export async function estadoPeriodoEnFecha(companyId: string, fecha: string, db:
   if (!m) return null;
   const ejercicio = Number(m[1]);
   const mes = Number(m[2]);
-  if (typeof (db as { periodo?: { findUnique?: unknown } }).periodo?.findUnique === 'function') {
-    if (mes < 1 || mes > 12) return null;
-    const p = await db.periodo.findUnique({ where: { companyId_ejercicio_mes: { companyId, ejercicio, mes } }, select: { estado: true } });
-    return (p?.estado as EstadoPeriodo | undefined) ?? 'abierto';
-  }
-  const periodos = await listarPeriodos(companyId, ejercicio);
-  return periodos.find((p) => p.mes === mes)?.estado ?? null;
+  if (mes < 1 || mes > 12) return null;
+  const p = await db.periodo.findUnique({ where: { companyId_ejercicio_mes: { companyId, ejercicio, mes } }, select: { estado: true } });
+  return (p?.estado as EstadoPeriodo | undefined) ?? 'abierto';
 }
 
 const ddmmaaaa = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}`;

@@ -99,7 +99,7 @@ import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.servi
  *    SE GUARDA AUTOMATICAMENTE y PISA cualquier edicion manual previa.
  *  - "Guardar" = conserva la edicion manual (origen 'manual-mixto'); los totales
  *    dependientes NO se recalculan (el usuario los ajusta a mano, como en el video).
- * Persistencia Prisma (tabla ModeloImpuesto) con fallback en memoria (tests).
+ * Persistencia Prisma (tabla ModeloImpuesto). Sin almacen en memoria (CAL-14).
  */
 
 type Casillas = Record<string, number | string | null>;
@@ -119,9 +119,6 @@ interface FilaModelo {
   justificanteNombre?: string | null;
 }
 
-const memoria = new Map<string, FilaModelo>();
-const dbOk = (): boolean =>
-  typeof (prisma as { modeloImpuesto?: { findMany?: unknown } }).modeloImpuesto?.findMany === 'function';
 
 // --- Calendario fiscal (plazos AEAT) ---
 
@@ -227,9 +224,6 @@ export interface DatosCalendarioEmpresa {
   inicioIndicado: boolean;
 }
 
-const tablaLista = (nombre: string) =>
-  typeof (prisma as unknown as Record<string, { findUnique?: unknown } | undefined>)[nombre]?.findUnique === 'function';
-
 /**
  * Esquema sin aplicar (tabla o columna que falta: P2021/P2022). Es la misma
  * condicion que consultaNominas (nominas/fiscal.ts): si cambia una, cambiar la otra.
@@ -289,12 +283,10 @@ export async function inicioImplicito(companyId: string): Promise<string | null>
 
 export async function datosCalendarioEmpresa(companyId: string, opciones: { sinInicio?: boolean } = {}): Promise<DatosCalendarioEmpresa> {
   const [fila, cfg, guardadas] = await Promise.all([
-    tablaLista('ajustesFiscales') ? prisma.ajustesFiscales.findUnique({ where: { companyId } }) : null,
-    tablaLista('legalConfig') ? prisma.legalConfig.findUnique({ where: { companyId }, select: { tipoSociedad: true } }) : null,
+    prisma.ajustesFiscales.findUnique({ where: { companyId } }),
+    prisma.legalConfig.findUnique({ where: { companyId }, select: { tipoSociedad: true } }),
     // Sin la tabla de vigencias (esquema sin aplicar): la vigencia implicita de antes.
-    tablaLista('ajustesFiscalesVigencia')
-      ? prisma.ajustesFiscalesVigencia.findMany({ where: { companyId }, orderBy: { desde: 'asc' } }).catch(sinTablaComo(companyId, []))
-      : [],
+    prisma.ajustesFiscalesVigencia.findMany({ where: { companyId }, orderBy: { desde: 'asc' } }).catch(sinTablaComo(companyId, [])),
   ]);
   const ajustes = ajustesFiscalesDeFila(fila);
   const vigencias: VigenciaRegimen[] = guardadas.length
@@ -304,7 +296,7 @@ export async function datosCalendarioEmpresa(companyId: string, opciones: { sinI
       : [];
   const indicado = fila?.inicioEnApp || null;
   // El inicio deducido solo hace falta para el calendario (sinInicio: solo el regimen).
-  const inicioEnApp = indicado ?? (dbOk() && !opciones.sinInicio ? await inicioImplicito(companyId) : null);
+  const inicioEnApp = indicado ?? (!opciones.sinInicio ? await inicioImplicito(companyId) : null);
   return { ajustes, vigencias, autonomo: cfg?.tipoSociedad === 'AUTONOMO', inicioEnApp, inicioIndicado: !!indicado };
 }
 
@@ -335,9 +327,6 @@ export async function calendarioDeEmpresa(
   return opciones.respetarInicio === false ? todas : todas.filter((e) => !antesDelInicio(ejercicio, e.periodo, d.inicioEnApp));
 }
 
-const clave = (companyId: string, codigo: string, ejercicio: number, periodo: string): string =>
-  `${companyId}:${codigo}:${ejercicio}:${periodo}`;
-
 /**
  * Crea (si faltan) las filas vacias del calendario del ejercicio, sin importes,
  * con el regimen de cada periodo y sin los anteriores al inicio en la app.
@@ -350,21 +339,13 @@ async function asegurarCalendario(companyId: string, ejercicio: number): Promise
   const deseado = await calendarioDeEmpresa(companyId, ejercicio);
   // Solo se anaden las que faltan y no se solapan con otra fila del mismo modelo
   // (p. ej. el 1T trimestral que ya existia cuando se paso a IVA mensual).
-  if (dbOk()) {
-    const existentes = await prisma.modeloImpuesto.findMany({ where: { companyId, ejercicio }, select: { codigo: true, periodo: true } });
-    const faltan = filasQueFaltan(ejercicio, deseado, existentes);
-    if (faltan.length) {
-      await prisma.modeloImpuesto.createMany({
-        data: faltan.map(({ codigo, periodo }) => ({ companyId, codigo, ejercicio, periodo, estado: 'vigente' })),
-        skipDuplicates: true,
-      });
-    }
-    return;
-  }
-  const existentes = [...memoria.values()].filter((f) => f.companyId === companyId && f.ejercicio === ejercicio);
-  for (const { codigo, periodo } of filasQueFaltan(ejercicio, deseado, existentes)) {
-    const k = clave(companyId, codigo, ejercicio, periodo);
-    memoria.set(k, { id: k, companyId, codigo, ejercicio, periodo, estado: 'vigente', casillas: null, datos: null, origen: null });
+  const existentes = await prisma.modeloImpuesto.findMany({ where: { companyId, ejercicio }, select: { codigo: true, periodo: true } });
+  const faltan = filasQueFaltan(ejercicio, deseado, existentes);
+  if (faltan.length) {
+    await prisma.modeloImpuesto.createMany({
+      data: faltan.map(({ codigo, periodo }) => ({ companyId, codigo, ejercicio, periodo, estado: 'vigente' })),
+      skipDuplicates: true,
+    });
   }
 }
 
@@ -446,12 +427,10 @@ export async function calendarioResultante(
   aplicarDesde?: string,
 ): Promise<{ modelos: ModeloPrevisto[] } & Omit<CambioCalendario, 'ejercicio'>> {
   const anio = Number(hoy.slice(0, 4));
-  const filas: FilaPlan[] = dbOk()
-    ? await prisma.modeloImpuesto.findMany({
-        where: { companyId, ejercicio },
-        select: { id: true, codigo: true, ejercicio: true, periodo: true, estado: true, origen: true },
-      })
-    : [...memoria.values()].filter((f) => f.companyId === companyId && f.ejercicio === ejercicio);
+  const filas: FilaPlan[] = await prisma.modeloImpuesto.findMany({
+    where: { companyId, ejercicio },
+    select: { id: true, codigo: true, ejercicio: true, periodo: true, estado: true, origen: true },
+  });
   // Lo pendiente de periodos que acaban antes del inicio en la app (indicado o
   // deducido) no sale: no se creara ni cuenta como pendiente.
   const { inicioEnApp } = await datosCalendarioEmpresa(companyId);
@@ -492,7 +471,6 @@ export async function aplicarCambioCalendario(
   aplicarDesde?: string,
 ): Promise<CambioCalendario[]> {
   const anio = Number(hoy.slice(0, 4));
-  if (!dbOk()) return [{ ejercicio: anio, aplicadoDesde: `${anio}-01-01`, borradas: 0, creadas: 0, borradasVencidas: 0 }];
   const filas = await prisma.modeloImpuesto.findMany({
     where: { companyId, ejercicio: { gte: anio } },
     select: { id: true, codigo: true, ejercicio: true, periodo: true, estado: true, origen: true },
@@ -559,53 +537,35 @@ async function cargarFila(companyId: string, modeloId: string, opts: { crear?: b
   if (modeloId.startsWith(PREFIJO_VIRTUAL)) {
     const v = await deIdVirtual(companyId, modeloId);
     if (!v) throw notFound('Modelo de impuesto no encontrado.');
-    if (dbOk()) {
-      const clavePrisma = { companyId_codigo_ejercicio_periodo: { companyId, ...v } };
-      let f = await prisma.modeloImpuesto.findUnique({ where: clavePrisma });
-      if (!f && opts.crear) {
-        try {
-          f = await prisma.modeloImpuesto.create({ data: { companyId, ...v, estado: 'vigente' } });
-        } catch {
-          f = await prisma.modeloImpuesto.findUniqueOrThrow({ where: clavePrisma });
-        }
+    const clavePrisma = { companyId_codigo_ejercicio_periodo: { companyId, ...v } };
+    let f = await prisma.modeloImpuesto.findUnique({ where: clavePrisma });
+    if (!f && opts.crear) {
+      try {
+        f = await prisma.modeloImpuesto.create({ data: { companyId, ...v, estado: 'vigente' } });
+      } catch {
+        f = await prisma.modeloImpuesto.findUniqueOrThrow({ where: clavePrisma });
       }
-      return f ? { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null } : filaVirtual(companyId, v.codigo, v.ejercicio, v.periodo);
     }
-    const k = clave(companyId, v.codigo, v.ejercicio, v.periodo);
-    const f = memoria.get(k);
-    if (f) return f;
-    if (!opts.crear) return filaVirtual(companyId, v.codigo, v.ejercicio, v.periodo);
-    const nueva = { ...filaVirtual(companyId, v.codigo, v.ejercicio, v.periodo), id: k };
-    memoria.set(k, nueva);
-    return nueva;
+    return f ? { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null } : filaVirtual(companyId, v.codigo, v.ejercicio, v.periodo);
   }
-  if (dbOk()) {
-    const f = await prisma.modeloImpuesto.findUnique({ where: { id: modeloId } });
-    if (!f || f.companyId !== companyId) throw notFound('Modelo de impuesto no encontrado.');
-    return { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null };
-  }
-  const f = [...memoria.values()].find((x) => x.id === modeloId && x.companyId === companyId);
-  if (!f) throw notFound('Modelo de impuesto no encontrado.');
-  return f;
+  const f = await prisma.modeloImpuesto.findUnique({ where: { id: modeloId } });
+  if (!f || f.companyId !== companyId) throw notFound('Modelo de impuesto no encontrado.');
+  return { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null };
 }
 
 async function guardarFila(fila: FilaModelo): Promise<void> {
-  if (dbOk()) {
-    await prisma.modeloImpuesto.update({
-      where: { id: fila.id },
-      data: {
-        estado: fila.estado,
-        casillas: (fila.casillas ?? undefined) as never,
-        datos: (fila.datos ?? undefined) as never,
-        origen: fila.origen,
-        // undefined no toca la columna; null la vacía.
-        justificanteRef: fila.justificanteRef,
-        justificanteNombre: fila.justificanteNombre,
-      },
-    });
-    return;
-  }
-  memoria.set(clave(fila.companyId, fila.codigo, fila.ejercicio, fila.periodo), fila);
+  await prisma.modeloImpuesto.update({
+    where: { id: fila.id },
+    data: {
+      estado: fila.estado,
+      casillas: (fila.casillas ?? undefined) as never,
+      datos: (fila.datos ?? undefined) as never,
+      origen: fila.origen,
+      // undefined no toca la columna; null la vacía.
+      justificanteRef: fila.justificanteRef,
+      justificanteNombre: fila.justificanteNombre,
+    },
+  });
 }
 
 /** Fila sin presentar ni omitir de un periodo que acaba antes del inicio en la app. */
@@ -656,13 +616,8 @@ export async function listarModelosImpuesto(
   if (!(await esEmpresaEspanolaFiscal(companyId))) return [];
   // La excepcion de B6 (ver arriba): las filas vacias del calendario.
   await asegurarCalendario(companyId, ejercicio);
-  let filas: FilaModelo[];
-  if (dbOk()) {
-    const rows = await prisma.modeloImpuesto.findMany({ where: { companyId, ejercicio } });
-    filas = rows.map((f) => ({ ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null }));
-  } else {
-    filas = [...memoria.values()].filter((f) => f.companyId === companyId && f.ejercicio === ejercicio);
-  }
+  const rows = await prisma.modeloImpuesto.findMany({ where: { companyId, ejercicio } });
+  const filas: FilaModelo[] = rows.map((f) => ({ ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null }));
   // Lo que acaba antes del inicio en la app y sigue sin presentar no cuenta
   // como pendiente: lo presento otro (la gestoria) antes de usar la app.
   const { inicioEnApp } = await datosCalendarioEmpresa(companyId);
@@ -786,7 +741,6 @@ export async function marcarEjercicioPresentadoFueraApp(
   hoy: string = hoyEspana(),
 ): Promise<{ ejercicio: number; marcados: ModeloImpuestoResumen[] }> {
   if (!(await esEmpresaEspanolaFiscal(companyId))) throw conflict(MENSAJE_SIN_MODELOS);
-  if (!dbOk()) throw conflict('No se puede marcar el ejercicio sin la base de datos.');
   const terminado = (periodo: string) => (rangoPeriodo(ejercicio, periodo)?.fin ?? '9999-12-31') < hoy;
   const deseado = (await calendarioDeEmpresa(companyId, ejercicio, { respetarInicio: false })).filter((e) => terminado(e.periodo));
   const ids = await prisma.$transaction(async (tx) => {
@@ -810,8 +764,8 @@ export async function marcarEjercicioPresentadoFueraApp(
   return { ejercicio, marcados };
 }
 
-/** true si la BD tiene la tabla del historial de declaraciones (no en los tests en memoria). */
-export const hayHistorialDeclaraciones = (): boolean => dbOk() && typeof (prisma as { declaracionAeat?: { findMany?: unknown } }).declaracionAeat?.findMany === 'function';
+/** true si la BD tiene la tabla del historial de declaraciones (no en los tests que la simulan). */
+export const hayHistorialDeclaraciones = (): boolean => typeof (prisma as { declaracionAeat?: { findMany?: unknown } }).declaracionAeat?.findMany === 'function';
 /** "No presentado": vuelve a la lista principal (vigente/expirado por fecha). */
 export const marcarModeloNoPresentado = (companyId: string, modeloId: string) => cambiarEstado(companyId, modeloId, 'vigente');
 
@@ -850,7 +804,7 @@ export async function configuracionEmpresa(companyId: string): Promise<Casillas>
   const out: Casillas = {};
   // Los datos de la sociedad que guarda la app (Registro Mercantil > Datos para
   // la memoria). SOB-03: ya no hay respaldo en FacturaScripts.
-  const legal = tablaLista('legalConfig') ? await prisma.legalConfig.findUnique({ where: { companyId } }) : null;
+  const legal = await prisma.legalConfig.findUnique({ where: { companyId } });
   out.config_nif = legal?.nif ?? null;
   out.config_razon_social = legal?.denominacion ?? null;
   const cuentas = await listarCuentasBancarias(companyId);
@@ -1148,11 +1102,8 @@ export function periodoAnterior303(periodo: Pick<PeriodoFiscal, 'ejercicio' | 'p
 }
 
 async function fila303Guardada(companyId: string, ejercicio: number, periodo: string): Promise<FilaModelo | null> {
-  if (dbOk()) {
-    const f = await prisma.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo: '303', ejercicio, periodo } } });
-    return f ? { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null } : null;
-  }
-  return memoria.get(clave(companyId, '303', ejercicio, periodo)) ?? null;
+  const f = await prisma.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo: '303', ejercicio, periodo } } });
+  return f ? { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null } : null;
 }
 
 /**
@@ -1422,8 +1373,8 @@ const eurosTexto = (n: number) => `${n.toLocaleString('es-ES', { minimumFraction
  * este periodo (van al de la original) emitidas despues de presentarlo.
  */
 export async function avisosAbonosTrasPresentar(companyId: string, periodo: PeriodoFiscal): Promise<string[]> {
-  // Sin BD (o sin la tabla, en los tests que la simulan): sin avisos.
-  if (!dbOk() || typeof (prisma as unknown as { expenseInvoice?: { findMany?: unknown } }).expenseInvoice?.findMany !== 'function') return [];
+  // Sin la tabla (en los tests que la simulan): sin avisos.
+  if (typeof (prisma as unknown as { expenseInvoice?: { findMany?: unknown } }).expenseInvoice?.findMany !== 'function') return [];
   const presentado = await prisma.modeloImpuesto.findFirst({
     where: { companyId, codigo: '303', ejercicio: periodo.ejercicio, periodo: periodo.periodo, estado: 'presentado' },
     select: { id: true },
@@ -1585,13 +1536,8 @@ const datosDeRetenciones = (codigo: '111' | '115', d: unknown): DatosModelo111 |
 
 /** Fila de ModeloImpuesto de un modelo y periodo, sin crearla: si no existe, una vigente sin id. */
 async function filaDePeriodoSoloLectura(companyId: string, codigo: string, ejercicio: number, periodo: string): Promise<FilaModelo> {
-  if (dbOk()) {
-    const f = await prisma.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo, ejercicio, periodo } } });
-    if (f) return { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null };
-  } else {
-    const f = memoria.get(clave(companyId, codigo, ejercicio, periodo));
-    if (f) return f;
-  }
+  const f = await prisma.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo, ejercicio, periodo } } });
+  if (f) return { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null };
   return { id: '', companyId, codigo, ejercicio, periodo, estado: 'vigente', casillas: null, datos: null, origen: null };
 }
 
@@ -1731,7 +1677,7 @@ export async function generarPdfModelo(companyId: string, modeloId: string): Pro
   };
 }
 
-// id estable para memoria (tests): expone helper para localizar por codigo+periodo
+// Localiza un modelo por codigo y periodo (lo usan los tests).
 export async function buscarModelo(companyId: string, ejercicio: number, codigo: string, periodo: string): Promise<ModeloImpuestoResumen | undefined> {
   const todos = [
     ...(await listarModelosImpuesto(companyId, ejercicio, 'activos')),
@@ -1740,7 +1686,6 @@ export async function buscarModelo(companyId: string, ejercicio: number, codigo:
   ];
   return todos.find((m) => m.codigo === codigo && m.periodo === periodo);
 }
-void randomUUID; // (reservado para ids en almacenes futuros)
 
 // --- Solo lectura (Carmen) ---
 
@@ -1761,16 +1706,11 @@ export async function calendarioFiscalSoloLectura(companyId: string, hoy: string
   if (!(await esEmpresaEspanolaFiscal(companyId))) return [];
   const anio = Number(hoy.slice(0, 4));
   const ejercicios = [anio - 1, anio];
-  let filas: FilaModelo[];
-  if (dbOk()) {
-    const rows = await prisma.modeloImpuesto.findMany({
-      where: { companyId, ejercicio: { in: ejercicios } },
-      select: { id: true, companyId: true, codigo: true, ejercicio: true, periodo: true, estado: true, casillas: true, origen: true },
-    });
-    filas = rows.map((f) => ({ ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: null }));
-  } else {
-    filas = [...memoria.values()].filter((f) => f.companyId === companyId && ejercicios.includes(f.ejercicio));
-  }
+  const rows = await prisma.modeloImpuesto.findMany({
+    where: { companyId, ejercicio: { in: ejercicios } },
+    select: { id: true, companyId: true, codigo: true, ejercicio: true, periodo: true, estado: true, casillas: true, origen: true },
+  });
+  const filas: FilaModelo[] = rows.map((f) => ({ ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: null }));
   const out: ModeloCalendarioLectura[] = [];
   const datos = await datosCalendarioEmpresa(companyId);
   for (const ejercicio of ejercicios) {
@@ -1796,13 +1736,9 @@ export async function modeloGuardadoSoloLectura(
   ejercicio: number,
   periodo: string,
 ): Promise<{ id: string; estado: string; casillas: Casillas | null; origen: string | null } | null> {
-  if (dbOk()) {
-    const f = await prisma.modeloImpuesto.findUnique({
-      where: { companyId_codigo_ejercicio_periodo: { companyId, codigo, ejercicio, periodo } },
-      select: { id: true, estado: true, casillas: true, origen: true },
-    });
-    return f ? { ...f, casillas: (f.casillas as Casillas | null) ?? null } : null;
-  }
-  const f = memoria.get(clave(companyId, codigo, ejercicio, periodo));
-  return f ? { id: f.id, estado: f.estado, casillas: f.casillas, origen: f.origen } : null;
+  const f = await prisma.modeloImpuesto.findUnique({
+    where: { companyId_codigo_ejercicio_periodo: { companyId, codigo, ejercicio, periodo } },
+    select: { id: true, estado: true, casillas: true, origen: true },
+  });
+  return f ? { ...f, casillas: (f.casillas as Casillas | null) ?? null } : null;
 }

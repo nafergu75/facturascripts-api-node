@@ -10,6 +10,8 @@ jest.mock('../config/database', () => ({
   prisma: {
     legalConfig: { findUnique: jest.fn(async () => ({ nif, denominacion: 'Ejemplo, S.L.' })) },
     ajustesFiscales: { findUnique: jest.fn(async () => ajustes) },
+    // CAL-14: el servicio ya no mira si la tabla existe; sin vigencias guardadas.
+    ajustesFiscalesVigencia: { findMany: jest.fn(async () => []) },
     modeloImpuesto: {
       findMany: jest.fn(async () => []),
       // El 303 del 1T (periodo anterior) dejo cuotas a compensar.

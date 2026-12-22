@@ -1,16 +1,13 @@
-import { randomUUID } from 'crypto';
 import { prisma } from '../config/database';
 import { FacturaContable } from '../domain/factura.model';
 import { Vencimiento, TipoVencimiento } from '../domain/vencimientos.model';
 import { notFound } from '../utils/http-errors';
 
 /**
- * Vencimientos PERSISTIDOS en Prisma (tabla Vencimiento). Fallback en memoria si
- * la BD no esta disponible (tests con prisma mockeado).
+ * Vencimientos PERSISTIDOS en Prisma (tabla Vencimiento). Sin almacen en
+ * memoria (CAL-14).
  */
-const memoria: Vencimiento[] = [];
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
-const dbOk = (): boolean => typeof (prisma as { vencimiento?: { findMany?: unknown } }).vencimiento?.findMany === 'function';
 
 type VencimientoDb = { id: string; companyId: string; facturaId: string; tipo: string; numero: number; fecha: string; importe: number; formaPago: string; estado: string; fechaLiquidacion: string | null };
 const aDom = (v: VencimientoDb): Vencimiento => ({
@@ -64,13 +61,7 @@ export async function crearVencimientos(
       formaPago: it.formaPago,
       estado: 'pendiente' as const,
     };
-    if (dbOk()) {
-      creados.push(aDom(await prisma.vencimiento.create({ data: base })));
-    } else {
-      const v: Vencimiento = { ...base, id: randomUUID() };
-      memoria.push(v);
-      creados.push(v);
-    }
+    creados.push(aDom(await prisma.vencimiento.create({ data: base })));
   }
   return creados;
 }
@@ -79,40 +70,21 @@ export async function listarVencimientos(
   companyId: string,
   filtro: { facturaId?: string; estado?: Vencimiento['estado'] } = {},
 ): Promise<Vencimiento[]> {
-  if (dbOk()) {
-    const rows = await prisma.vencimiento.findMany({
-      where: { companyId, ...(filtro.facturaId ? { facturaId: filtro.facturaId } : {}), ...(filtro.estado ? { estado: filtro.estado } : {}) },
-      orderBy: [{ fecha: 'asc' }, { numero: 'asc' }],
-    });
-    return rows.map(aDom);
-  }
-  return memoria.filter(
-    (v) =>
-      v.companyId === companyId &&
-      (!filtro.facturaId || v.facturaId === filtro.facturaId) &&
-      (!filtro.estado || v.estado === filtro.estado),
-  );
+  const rows = await prisma.vencimiento.findMany({
+    where: { companyId, ...(filtro.facturaId ? { facturaId: filtro.facturaId } : {}), ...(filtro.estado ? { estado: filtro.estado } : {}) },
+    orderBy: [{ fecha: 'asc' }, { numero: 'asc' }],
+  });
+  return rows.map(aDom);
 }
 
 export async function obtenerVencimiento(companyId: string, vencimientoId: string): Promise<Vencimiento> {
-  if (dbOk()) {
-    const v = await prisma.vencimiento.findUnique({ where: { id: vencimientoId } });
-    if (!v || v.companyId !== companyId) throw notFound('Vencimiento no encontrado.');
-    return aDom(v);
-  }
-  const v = memoria.find((x) => x.id === vencimientoId && x.companyId === companyId);
-  if (!v) throw notFound('Vencimiento no encontrado.');
-  return v;
+  const v = await prisma.vencimiento.findUnique({ where: { id: vencimientoId } });
+  if (!v || v.companyId !== companyId) throw notFound('Vencimiento no encontrado.');
+  return aDom(v);
 }
 
 export async function marcarComoLiquidado(companyId: string, vencimientoId: string, fecha: string): Promise<Vencimiento> {
-  if (dbOk()) {
-    await obtenerVencimiento(companyId, vencimientoId); // valida pertenencia
-    const v = await prisma.vencimiento.update({ where: { id: vencimientoId }, data: { estado: 'liquidado', fechaLiquidacion: fecha } });
-    return aDom(v);
-  }
-  const v = await obtenerVencimiento(companyId, vencimientoId);
-  v.estado = 'liquidado';
-  v.fechaLiquidacion = fecha;
-  return v;
+  await obtenerVencimiento(companyId, vencimientoId); // valida pertenencia
+  const v = await prisma.vencimiento.update({ where: { id: vencimientoId }, data: { estado: 'liquidado', fechaLiquidacion: fecha } });
+  return aDom(v);
 }

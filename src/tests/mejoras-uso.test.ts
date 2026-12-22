@@ -46,7 +46,7 @@ jest.mock('../config/database', () => {
 });
 
 import { crearSerie, obtenerSeriePorDefecto, listarSeries, resolverCodSerieFactura } from '../services/series.service';
-import { calcularEstadoCobroConCobros } from '../services/cobros.service';
+import { calcularPendiente, estadoTrasCobros } from '../services/cobrosPagos.service';
 import { buscarClientes } from '../services/clientes.service';
 
 describe('Feature 1 - Series de factura', () => {
@@ -73,16 +73,17 @@ describe('Feature 1 - Series de factura', () => {
 
 // Feature 2 (subcuentas de gasto) va contra la BD real: subcuentas-empresa.db.test.ts.
 
+// CAL-14: el estado de cobro lo calcula cobrosPagos.service (el que usan las
+// facturas al registrar un cobro); cobros.service.ts se retiro.
 describe('Feature 3 - Estado de cobro', () => {
   it('pendiente sin cobros', () => {
-    const e = calcularEstadoCobroConCobros({ idfactura: 'F1', total: 121 }, [], '2026-06-10');
-    expect(e.estadoCobro).toBe('pendiente');
-    expect(e.importePendiente).toBe(121);
+    const f = { totalFactura: 121, fechaVencimiento: '2026-12-31' };
+    expect(estadoTrasCobros('INGRESO', f, 0, '2026-06-10')).toBe('PENDING');
+    expect(calcularPendiente('INGRESO', f.totalFactura, 'PENDING', 0)).toBe(121);
   });
 
   it('vencida si pasa el vencimiento y sigue pendiente', () => {
-    const e = calcularEstadoCobroConCobros({ idfactura: 'F2', total: 100, vencimiento: '2026-01-01' }, [], '2026-06-10');
-    expect(e.estadoCobro).toBe('vencida');
+    expect(estadoTrasCobros('INGRESO', { totalFactura: 100, fechaVencimiento: '2026-01-01' }, 0, '2026-06-10')).toBe('OVERDUE');
   });
 });
 
