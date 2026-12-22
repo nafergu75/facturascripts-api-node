@@ -149,6 +149,10 @@ model ModeloImpuesto {
   /// Datos de calculo completos (DatosModeloXXX) para generar el TXT.
   datos         Json?
   origen        String? // autorrelleno | manual-mixto
+  /// Justificante PDF del presentado fuera de la app (referencia del storage) (ARI-11)
+  justificanteRef    String?  @db.VarChar(1024)
+  /// Nombre saneado del justificante del presentado fuera de la app (ARI-11)
+  justificanteNombre String?  @db.VarChar(160)
   actualizadoEn DateTime @updatedAt
 
   @@unique([companyId, codigo, ejercicio, periodo])

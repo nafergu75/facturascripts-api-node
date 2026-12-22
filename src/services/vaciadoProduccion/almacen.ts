@@ -48,6 +48,7 @@ export const PREFIJOS_APP = [
   'arranque/', // ficheros de la gestoria de «Traer la contabilidad de 2026»
   'extractor-ia/', // extractor de facturas antiguo
   'facturas/', // facturas archivadas en JSON y PDF renombrados del extractor
+  'impuestos/', // justificantes de modelos presentados fuera de la app (ARI-11)
   'income-documents/', // lector de ingresos antiguo
   'lecturas/', // lector de facturas (Azure y Claude)
   'nominas/', // PDF de nominas y seguros sociales
@@ -198,6 +199,7 @@ export const REFERENCIAS_EN_BD: ReadonlyArray<{ tabla: string; columna: string; 
   { tabla: 'LegalizationPackage', columna: 'zipPath', que: 'ZIP de legalización' },
   { tabla: 'LegalizationPackage', columna: 'diligencePath', que: 'diligencias del Registro' },
   { tabla: 'AnnualAccounts', columna: 'filePath', que: 'cuentas anuales' },
+  { tabla: 'ModeloImpuesto', columna: 'justificanteRef', que: 'justificantes de modelos presentados fuera de la app' },
 ];
 
 export interface ReferenciasBd {

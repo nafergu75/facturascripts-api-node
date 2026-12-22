@@ -31,6 +31,8 @@ export interface ModeloImpuestoResumen {
   diasDesdeVencimiento?: number;
   /** Si hay casillas guardadas (borrador autorrelleno o manual). */
   tieneBorrador: boolean;
+  /** Si al marcarlo como presentado fuera de la app se adjuntó el justificante en PDF (ARI-11). */
+  tieneJustificante?: boolean;
   /** fuera-app: marcado como presentado fuera de la app (gestoría, sede...), sin historial. */
   origen?: 'autorrelleno' | 'manual-mixto' | 'fuera-app';
   /** true: la app no lo calcula (hoy, el 130): se rellena a mano. */

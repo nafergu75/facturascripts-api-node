@@ -7,6 +7,8 @@ import { getFsClientForCompany } from './facturascripts-client';
 import { listarCuentasBancarias } from './bancos.service';
 import { fichaModelo } from './impuestosTextos';
 import { generarPdfA } from '../utils/pdf-a';
+import { getObject, putObject } from '../utils/storage';
+import { nombreSeguro } from '../utils/nombre-seguro';
 import {
   EstadoModeloImpuesto,
   ModeloImpuestoDetalle,
@@ -114,6 +116,9 @@ interface FilaModelo {
   casillas: Casillas | null;
   datos: unknown | null;
   origen: string | null;
+  /** Justificante PDF del presentado fuera de la app (ARI-11): referencia del storage y nombre saneado. */
+  justificanteRef?: string | null;
+  justificanteNombre?: string | null;
 }
 
 const memoria = new Map<string, FilaModelo>();
@@ -595,6 +600,9 @@ async function guardarFila(fila: FilaModelo): Promise<void> {
         casillas: (fila.casillas ?? undefined) as never,
         datos: (fila.datos ?? undefined) as never,
         origen: fila.origen,
+        // undefined no toca la columna; null la vacía.
+        justificanteRef: fila.justificanteRef,
+        justificanteNombre: fila.justificanteNombre,
       },
     });
     return;
@@ -632,6 +640,7 @@ function aResumen(f: FilaModelo, hoy: string): ModeloImpuestoResumen {
     diasHastaVencimiento: dias >= 0 ? dias : undefined,
     diasDesdeVencimiento: dias < 0 ? -dias : undefined,
     tieneBorrador: !!f.casillas,
+    tieneJustificante: !!f.justificanteRef,
     origen: (f.origen as 'autorrelleno' | 'manual-mixto' | 'fuera-app' | null) ?? undefined,
     ...(RELLENO_MANUAL.has(f.codigo) ? { rellenoManual: true } : {}),
   };
@@ -671,8 +680,13 @@ export async function listarModelosImpuesto(
 async function cambiarEstado(companyId: string, modeloId: string, estado: EstadoModeloImpuesto): Promise<ModeloImpuestoResumen> {
   const fila = await cargarFila(companyId, modeloId, { crear: true });
   fila.estado = estado;
-  // Deshacer «presentado fuera de la app» lo deja como estaba: sin origen.
-  if (estado === 'vigente' && fila.origen === ORIGEN_FUERA_APP) fila.origen = null;
+  // Deshacer «presentado fuera de la app» lo deja como estaba: sin origen ni
+  // justificante (ARI-11). El fichero no se borra del almacenamiento.
+  if (estado === 'vigente' && fila.origen === ORIGEN_FUERA_APP) {
+    fila.origen = null;
+    fila.justificanteRef = null;
+    fila.justificanteNombre = null;
+  }
   await guardarFila(fila);
   return aResumen(fila, hoyEspana());
 }
@@ -701,21 +715,64 @@ export async function filaPorId(
 /** Origen de las filas que se marcaron como presentadas fuera de la app. */
 export const ORIGEN_FUERA_APP = 'fuera-app';
 
+/** Tamaño máximo del justificante: el límite de una petición en Vercel. */
+export const MAX_JUSTIFICANTE_FUERA_APP = 4 * 1024 * 1024;
+
+/** Justificante que llega con «presentado fuera de la app» (ARI-11). */
+export interface JustificanteFueraApp {
+  buffer: Buffer;
+  /** Nombre que manda el cliente: se sanea antes de usarlo. */
+  nombre: string;
+}
+
+/** El justificante tiene que ser un PDF (cabecera %PDF-) de 4 MB como mucho. */
+function comprobarJustificantePdf(buf: Buffer): void {
+  if (buf.length > MAX_JUSTIFICANTE_FUERA_APP) throw badRequest('El justificante ocupa más de 4 MB.', { campo: 'justificante' });
+  if (buf.length < 5 || buf.subarray(0, 5).toString('latin1') !== '%PDF-') {
+    throw badRequest('El justificante tiene que ser un PDF.', { campo: 'justificante' });
+  }
+}
+
 /**
  * Marca un modelo como presentado fuera de la app (por la gestoría o en la
  * sede, sin pasar por la app): deja de contar como pendiente. No guarda
- * historial, justificante ni instantánea, y no toca sus casillas: el 390, el
- * 190 y el 303 siguiente, al no tener lo presentado, lo calculan como siempre.
- * «No presentado» lo deshace. 409 si ya está presentado.
+ * historial ni instantánea, y no toca sus casillas: el 390, el 190 y el 303
+ * siguiente, al no tener lo presentado, lo calculan como siempre. Se puede
+ * adjuntar, de forma opcional, el justificante en PDF (ARI-11); se comprueba
+ * antes de cambiar nada. «No presentado» lo deshace. 409 si ya está presentado.
  */
-export async function marcarPresentadoFueraApp(companyId: string, modeloId: string): Promise<ModeloImpuestoResumen> {
+export async function marcarPresentadoFueraApp(
+  companyId: string,
+  modeloId: string,
+  justificante?: JustificanteFueraApp,
+): Promise<ModeloImpuestoResumen> {
+  if (justificante) comprobarJustificantePdf(justificante.buffer);
   const fila = await cargarFila(companyId, modeloId, { crear: true });
   const r = aResumen(fila, hoyEspana());
   if (fila.estado === 'presentado') throw conflict(`El ${fila.codigo} de ${r.periodoEtiqueta} ya está marcado como presentado.`);
+  if (justificante) {
+    const nombre = nombreSeguro(justificante.nombre);
+    const key = `impuestos/justificantes/${nombreSeguro(companyId)}/${fila.ejercicio}/${fila.codigo}-${fila.periodo}/${randomUUID()}-${nombre}`;
+    fila.justificanteRef = await putObject(key, justificante.buffer, 'application/pdf');
+    fila.justificanteNombre = nombre;
+  } else {
+    fila.justificanteRef = null;
+    fila.justificanteNombre = null;
+  }
   fila.estado = 'presentado';
   fila.origen = ORIGEN_FUERA_APP;
   await guardarFila(fila);
   return aResumen(fila, hoyEspana());
+}
+
+/**
+ * Justificante adjuntado al marcar el modelo como presentado fuera de la app
+ * (ARI-11). 404 si el modelo es de otra empresa o no tiene justificante.
+ */
+export async function descargarJustificanteFueraApp(companyId: string, modeloId: string): Promise<{ nombre: string; contenido: Buffer }> {
+  const fila = await cargarFila(companyId, modeloId);
+  if (fila.origen !== ORIGEN_FUERA_APP || !fila.justificanteRef) throw notFound('Este modelo no tiene justificante adjunto.');
+  return { nombre: fila.justificanteNombre || 'justificante.pdf', contenido: await getObject(fila.justificanteRef) };
 }
 
 /**

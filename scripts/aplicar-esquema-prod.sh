@@ -151,6 +151,10 @@ MARCAS=(
   # SQL exacto en prisma/arreglos/2026-12-21-ARI-08.sql (aditivo, columnas nullable).
   'Fecha de formulacion de las cuentas anuales'
   'Fecha de aprobacion de las cuentas por la junta'
+  # ARI-11: justificante PDF opcional del modelo presentado fuera de la app.
+  # SQL exacto en prisma/arreglos/2026-12-21-ARI-11.sql (aditivo, columnas nullable).
+  'Justificante PDF del presentado fuera de la app'
+  'Nombre saneado del justificante del presentado fuera de la app'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {
