@@ -970,7 +970,12 @@ function autoliquidacionGasto(
   f: FacturaConLineas,
   s: { nifCif: string; pais?: string | null },
   cuentaDe: (l: LineaGuardada) => string,
-): { autoliquidacion?: Array<ReturnType<typeof autoliquidacionPorTipo>[number] & { cuotaDeducible?: number }>; noDeduciblePorCuenta: Map<string, number> } {
+): {
+  autoliquidacion?: Array<ReturnType<typeof autoliquidacionPorTipo>[number] & { cuotaDeducible?: number }>;
+  /** FIS-13: que se autoliquida y el desglose de las lineas que no (para el libro de recibidas). */
+  libroAutoliquidacion?: { clase: 'INTRACOMUNITARIA' | 'ISP'; sinAutoliquidar: ReturnType<typeof desgloseIvaPorTipo> };
+  noDeduciblePorCuenta: Map<string, number>;
+} {
   const noDeduciblePorCuenta = new Map<string, number>();
   // DUA (VFIS-N1): el IVA lo liquido la aduana; nunca se autoliquida, aunque el acreedor sea de la UE
   // (sin esto, un transitario aleman lo haria intracomunitaria por su pais).
@@ -997,11 +1002,18 @@ function autoliquidacionGasto(
     const nd = parteNoDeducibleCentimos(autoC, pct);
     if (nd !== 0) noDeduciblePorCuenta.set(cuentaDe(g), (noDeduciblePorCuenta.get(cuentaDe(g)) ?? 0) + nd);
   });
+  // FIS-13: las lineas que no se autoliquidan (las mismas que salta autoliquidacionPorTipo), por su tipo.
+  const sinAutoliquidar = desgloseIvaPorTipo(
+    f.lineas
+      .filter((_, i) => aCentimos(lineas[i].ivaImporte) !== 0 || aCentimos(lineas[i].baseLine) === 0)
+      .map((l) => ({ tipoIva: l.tipoIva, baseLine: Number(l.baseLine), ivaImporte: Number(l.ivaImporte) })),
+  );
   return {
     autoliquidacion: autoliquidacionPorTipo(lineas).map((a) => {
       const ded = deduciblePorTipo.get(a.tipoIva) ?? aCentimos(a.cuota);
       return ded !== aCentimos(a.cuota) ? { ...a, cuotaDeducible: ded / 100 } : a;
     }),
+    libroAutoliquidacion: { clase: intra ? 'INTRACOMUNITARIA' : 'ISP', sinAutoliquidar },
     noDeduciblePorCuenta,
   };
 }
@@ -1036,7 +1048,7 @@ export function datosContablesGasto(
   }
   // Autoliquidacion (misma clasificacion que el 303 en su fecha contable): el IVA
   // que autoliquida la empresa va a la 472 (la parte deducible) y a la 477 (entero).
-  const { autoliquidacion, noDeduciblePorCuenta } = autoliquidacionGasto(f, s, cuentaDe);
+  const { autoliquidacion, libroAutoliquidacion, noDeduciblePorCuenta } = autoliquidacionGasto(f, s, cuentaDe);
   for (const [c, nd] of noDeduciblePorCuenta) porCuenta.set(c, (porCuenta.get(c) ?? 0) + nd);
   // DUA (VFIS-N1): el libro de IVA lleva la base del DUA y su cuota; el asiento, solo la cuota (472 contra el acreedor).
   const dua = f.importacionDua === true;
@@ -1071,6 +1083,7 @@ export function datosContablesGasto(
     // Adquisicion intracomunitaria, al tipo de la factura (tipoIvaIntra) o al 21 %;
     // inversion del sujeto pasivo, al tipo marcado.
     ...(autoliquidacion ? { autoliquidacion } : {}),
+    ...(autoliquidacion && libroAutoliquidacion ? { libroAutoliquidacion } : {}),
     ...(noDeduciblePorTipo.size ? { ivaNoDeducible: [...noDeduciblePorTipo].map(([tipoIva, c]) => ({ tipoIva, cuota: c / 100 })) } : {}),
     estadoAsiento: extra.estadoAsiento,
     ...(extra.rectifica !== undefined ? { rectifica: extra.rectifica } : {}),
@@ -1930,6 +1943,9 @@ export async function anularGasto(
             baseImponible: -Number(v.baseImponible),
             tipoIva: v.tipoIva,
             cuotaIva: -Number(v.cuotaIva),
+            // FIS-13: la marca de la fila (AUTOLIQ_*), que tambien la distingue en la clave unica.
+            tipoOperacion: v.tipoOperacion,
+            causaExencion: v.causaExencion,
             asientoId: c.id,
             observaciones: `Anulación de la factura del ${ddmmaaaa(fechaOriginal)}`,
           },

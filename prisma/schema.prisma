@@ -710,6 +710,10 @@ model VATBook {
 
   // Un apunte por tipo de IVA: una factura 21% + 10% son dos filas.
   @@unique([companyId, tipoLibro, numeroFactura, tipoIva])
+  // FIS-13: y por tipo de operacion (la cuota autoliquidada de una compra va
+  // con su marca, AUTOLIQ_*). La de arriba se mantiene hasta que el propietario
+  // la retire en TiDB (prisma/arreglos/2026-12-21-FIS-13.sql).
+  @@unique([companyId, tipoLibro, numeroFactura, tipoIva, tipoOperacion])
   @@index([companyId])
   @@index([fechaFactura])
   @@index([tipoLibro])

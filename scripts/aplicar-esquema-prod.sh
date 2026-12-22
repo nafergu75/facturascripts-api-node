@@ -155,6 +155,10 @@ MARCAS=(
   # SQL exacto en prisma/arreglos/2026-12-21-ARI-11.sql (aditivo, columnas nullable).
   'Justificante PDF del presentado fuera de la app'
   'Nombre saneado del justificante del presentado fuera de la app'
+  # FIS-13: clave unica de VATBook con tipoOperacion (la cuota autoliquidada va con su marca).
+  # SQL exacto en prisma/arreglos/2026-12-21-FIS-13.sql (aditivo, indice nuevo; la retirada
+  # de la clave anterior es decision del propietario y va solo comentada en ese fichero).
+  'FIS-13: y por tipo de operacion'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {

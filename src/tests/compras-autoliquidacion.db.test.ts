@@ -94,10 +94,10 @@ describe('asiento de una adquisición intracomunitaria', () => {
     expect(m.casillasOficiales?.['37']).toBe(231.01);
     expect(await saldo(E, '472', '2027-01-01', '2027-03-31')).toBe(231.01);
     expect(await saldo(E, '477', '2027-01-01', '2027-03-31')).toBe(-231.01);
-    // El libro de recibidas lleva la fila al 0 % y da aparte el IVA autoliquidado (el que falta para cuadrar con la 472).
+    // FIS-13: el libro de recibidas lleva la cuota autoliquidada en la fila (marcada), y cuadra con la 472.
     const libro = await taxDocumentsService.obtenerLibroIVARecibidas(E, 'Q1-2027');
-    expect(libro).toMatchObject({ totalCuotas: 0, autoliquidado: 231.01 });
-    expect(libro.nota).toBe('Las cuotas no incluyen 231,01 € de IVA autoliquidado (adquisiciones intracomunitarias e inversión del sujeto pasivo): está en la 472 (y en la 477) y en el 303.');
+    expect(libro).toMatchObject({ totalCuotas: 231.01, autoliquidado: 231.01, autoliquidadoEnFilas: 231.01 });
+    expect(libro.nota).toBeNull();
   });
 
   it('una compra nacional no lleva autoliquidación', async () => {
@@ -174,7 +174,7 @@ describe('asiento de una compra con inversión del sujeto pasivo', () => {
     expect(await saldo(E, '472', '2027-01-01', '2027-03-31')).toBe(210);
     expect(await saldo(E, '477', '2027-01-01', '2027-03-31')).toBe(-210);
     const libro = await taxDocumentsService.obtenerLibroIVARecibidas(E, 'Q1-2027');
-    expect(libro).toMatchObject({ totalCuotas: 0, autoliquidado: 210 });
+    expect(libro).toMatchObject({ totalCuotas: 210, autoliquidado: 210, autoliquidadoEnFilas: 210 });
   });
 
   it('la cuota se redondea por línea, igual en el asiento y en el 303', async () => {

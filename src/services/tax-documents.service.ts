@@ -136,8 +136,10 @@ export class TaxDocumentsService {
     facturas: any[];
     totalBases: number;
     totalCuotas: number;
-    /** IVA autoliquidado de las compras del trimestre (adquisiciones intracomunitarias e inversion del sujeto pasivo): no va en las filas. */
+    /** IVA autoliquidado de las compras del trimestre (adquisiciones intracomunitarias e inversion del sujeto pasivo), el de la 477. */
     autoliquidado: number;
+    /** FIS-13: la parte de `autoliquidado` que llevan las filas (marcadas AUTOLIQ_* en tipoOperacion); el resto, de filas grabadas antes, no. */
+    autoliquidadoEnFilas: number;
     /** IVA no deducible que llevan las cuotas de las filas (FIS-04): no esta en la 472 ni en el 303. */
     noDeducible: number;
     nota: string | null;
@@ -165,8 +167,10 @@ export class TaxDocumentsService {
     // o un asiento anulado no cuentan. Sin ninguno, el libro esta vacio. Asi
     // el libro cuadra con la 472 y con el 303, salvo:
     // - el IVA autoliquidado de las adquisiciones intracomunitarias: el asiento
-    //   lo lleva a la 472 y a la 477 y el 303 a [10]/[11] y [36]/[37], pero las
-    //   filas del libro van con su tipo (0 %). Ese total se da aparte (autoliquidado);
+    //   lo lleva a la 472 y a la 477 y el 303 a [10]/[11] y [36]/[37]. Desde
+    //   FIS-13 va en las filas, con su marca (AUTOLIQ_*); las grabadas antes van
+    //   con su tipo (0 %) y sin el. Se da el total (autoliquidado) y lo que ya
+    //   llevan las filas (autoliquidadoEnFilas);
     // - el IVA no deducible (FIS-04): las filas llevan la cuota entera de la
     //   factura (art. 64 RIVA) y la 472 y el 303, solo la parte deducible. Se da
     //   aparte (noDeducible) y, del autoliquidado, la parte no deducible va en la nota.
@@ -193,6 +197,10 @@ export class TaxDocumentsService {
       : [];
     const autoliquidadoC = lineas477.reduce((a, l) => a + Math.round(Number(l.haber) * 100) - Math.round(Number(l.debe) * 100), 0);
     const autoliquidado = autoliquidadoC / 100;
+    const autoliquidadoEnFilasC = facturas
+      .filter((f) => f.tipoOperacion?.startsWith('AUTOLIQ_'))
+      .reduce((a, f) => a + Math.round(Number(f.cuotaIva) * 100), 0);
+    const autoliquidadoEnFilas = autoliquidadoEnFilasC / 100;
     // FIS-04: lo autoliquidado que llego a la 472 (la parte deducible) y el IVA no deducible de las filas.
     const lineas472Auto = autoliquidadoC
       ? await prisma.journalEntryLine.findMany({
@@ -212,8 +220,9 @@ export class TaxDocumentsService {
     return {
       periodo: period,
       autoliquidado,
+      autoliquidadoEnFilas,
       noDeducible,
-      nota: notaLibroRecibidas({ autoliquidado, noDeducible, noDeducibleAutoliquidado: noDeducibleAutoliquidadoC / 100 }),
+      nota: notaLibroRecibidas({ autoliquidado, noDeducible, noDeducibleAutoliquidado: noDeducibleAutoliquidadoC / 100, autoliquidadoEnFilas }),
       facturas: facturas.map((f) => ({
         fecha: f.fechaFactura,
         // El numero que puso el proveedor; el de registro (G-12) aparte.
@@ -275,7 +284,8 @@ export class TaxDocumentsService {
       period
     );
 
-    const cuotaAIngresar = emitidas.totalCuotas - recibidas.totalCuotas;
+    // FIS-13: el autoliquidado que llevan las filas de recibidas no esta en emitidas: no resta.
+    const cuotaAIngresar = emitidas.totalCuotas - (recibidas.totalCuotas - recibidas.autoliquidadoEnFilas);
 
     return {
       periodo: period,
