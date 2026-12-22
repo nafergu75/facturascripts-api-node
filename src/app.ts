@@ -37,7 +37,7 @@ export const LIMITE_SUBIDA = '4.5mb';
  * o formulario y conservan los 4,5 MB (SEG-07): extractos (treasury y bancos),
  * importaciones (nominas, productos), puesta en marcha, arranque, archivo,
  * cierres (base64 y /upload), certificado VERI*FACTU, logo e imagenes de la
- * factura, OCR y la diligencia de legalizacion (base64). Las de multipart no
+ * factura y la diligencia de legalizacion (base64). Las de multipart no
  * pasan por estos parsers, pero quedan aqui por si mandan JSON. La barra final
  * va en un lookahead, como en RUTA_LECTOR.
  */
@@ -55,7 +55,6 @@ const RUTA_SUBIDA = new RegExp(
       'verifactu/certificado',
       'legal-config/logo',
       'ajustes-facturacion/imagenes',
-      'ocr',
     ].join('|') +
     ')|/legalization-packages/[^/]+/diligence)(?=/|$)',
 );

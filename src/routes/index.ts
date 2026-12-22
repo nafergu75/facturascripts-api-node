@@ -45,9 +45,6 @@ import puestaEnMarchaRoutes from './puestaEnMarcha.routes';
 import arranqueRoutes from './arranque.routes';
 import inmovilizadoRoutes from './inmovilizado.routes';
 import { avisoModelosGestoria } from '../middleware/avisoGestoria.middleware';
-import ocrRoutes from './ocr.routes';
-import ocrSessionsRoutes from './ocr-sessions.routes';
-import ocrAnalyticsRoutes from './ocr-analytics.routes';
 import declaracionesAeatRoutes from './declaraciones-aeat.routes';
 import taxModelsRoutes from './tax-models.routes';
 import borradoresAeatRoutes from './borradores-aeat.routes';
@@ -139,9 +136,6 @@ scoped.use('/usuarios', usuariosEmpresaRoutes);
 scoped.use('/verifactu', verifactuRoutes);
 scoped.use('/movements', movementsRoutes);
 scoped.use('/archivo', archivoRoutes);
-scoped.use('', ocrRoutes);
-scoped.use('', ocrSessionsRoutes);
-scoped.use('', ocrAnalyticsRoutes);
 
 router.use('/companies/:companyId', scoped);
 

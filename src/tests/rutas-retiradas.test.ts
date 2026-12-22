@@ -100,6 +100,19 @@ const RETIRADAS: Array<[Metodo, string]> = [
   ['post', '/companies/A/sugerencias/subcuenta-familia'],
   // Estado del OCR (la web no lo pide; las estadisticas van por /ocr/stats).
   ['get', '/companies/A/ocr/status'],
+  // Bandeja OCR de iLovePDF (SOB-04 / SOB-09): retirada entera. La lectura de
+  // facturas va por /invoice-extractor, /income-reader y los extractores.
+  ['post', '/companies/A/ocr/invoices'],
+  ['post', '/companies/A/ocr/cleanup'],
+  ['get', '/companies/A/ocr/sessions'],
+  ['get', '/companies/A/ocr/sessions/s1'],
+  ['get', '/companies/A/ocr/stats'],
+  ['post', '/companies/A/ocr/sessions/s1/retry'],
+  ['post', '/companies/A/ocr/sessions/s1/send-to-reader'],
+  ['get', '/companies/A/analytics/kpis'],
+  ['get', '/companies/A/analytics/timeline'],
+  ['get', '/companies/A/analytics/distribution'],
+  ['get', '/companies/A/analytics/global'],
   // Plantillas de documento en memoria: la web usa /series/plantillas.
   ['get', '/companies/A/plantillas'],
   ['get', '/companies/A/plantillas/tipo/FACTURA/predeterminada'],
@@ -167,6 +180,17 @@ const FICHEROS_RETIRADOS = [
   // Solo los usaban las rutas /plantillas.
   'services/plantillasDocumento.service.ts',
   'domain/plantillas-documento.model.ts',
+  // Bandeja OCR de iLovePDF (SOB-04 / SOB-09): rutas, controladores y su pila.
+  'routes/ocr.routes.ts',
+  'routes/ocr-sessions.routes.ts',
+  'routes/ocr-analytics.routes.ts',
+  'controllers/ocr.controller.ts',
+  'controllers/ocr-sessions.controller.ts',
+  'controllers/ocr-analytics.controller.ts',
+  'services/ilovepdf.service.ts',
+  'services/ocr-persistence.service.ts',
+  'config/ilovepdf.config.ts',
+  'utils/pdfTextExtractor.ts',
 ];
 
 /** Todos los .ts de src/, para buscar importaciones. */
