@@ -21,6 +21,7 @@ import { cabeceraAux, cierreAux, programaAeat, type ProgramaAeat } from '../aeat
 import { errorNifDeclarante, ibanAeat, nifAeat, textoAeat } from '../aeat/common/normalizacion';
 import { AVISO_PRORRATA_NO_APLICADA } from '../aeat/oficial/modelo390';
 import { badRequest } from '../utils/http-errors';
+import { porcentajeEnteroSuperior } from '../utils/money';
 
 /**
  * Tipos de declaración que ofrece la app (Nota 1 de la página 1). La cuenta
@@ -267,7 +268,7 @@ export function prorrataDelPeriodo303(datos: DatosModelo303): number {
     sinDerecho +
     cent(datos.noSujetasLocalizacion) +
     cent(datos.inversionSujetoPasivo);
-  return total > 0 ? Math.min(100, Math.ceil(((total - sinDerecho) * 100) / total)) : 0;
+  return porcentajeEnteroSuperior(total - sinDerecho, total);
 }
 
 /**

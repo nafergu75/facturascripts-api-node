@@ -16,6 +16,20 @@ export function cuadraEnCentimos(debe: number, haber: number): boolean {
 }
 
 /**
+ * Porcentaje entero redondeado al entero superior (prorrata, art. 104.Dos.2
+ * LIVA), con `parte` y `total` en centimos enteros. Se calcula con restos de
+ * enteros: en coma flotante 60000 / 100000 * 100 da 60,000000000000014 y
+ * Math.ceil lo subia a 61. Tope 100; 0 si el total no es positivo.
+ */
+export function porcentajeEnteroSuperior(parte: number, total: number): number {
+  if (!(total > 0) || !(parte > 0)) return 0;
+  const p = BigInt(Math.round(parte)) * 100n;
+  const t = BigInt(Math.round(total));
+  const pct = p / t + (p % t === 0n ? 0n : 1n);
+  return Math.min(100, Number(pct));
+}
+
+/**
  * Redondeo SIMETRICO a `decimales` (mitad lejos de cero): redondear(-1.005, 2)
  * es -1.01, igual que 1.005 da 1.01. Antes de redondear se corrige el error de
  * representacion binaria con 15 cifras significativas (1.005 * 100 da
