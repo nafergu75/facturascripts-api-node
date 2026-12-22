@@ -125,7 +125,13 @@ MARCAS=(
   'pruebaConexionOk'
   'pruebaConexionTipo'
   'pruebaConexionMensaje'
+  # Desde aqui (CFG-17), cada grupo de marcas va precedido de un comentario que
+  # nombra su SQL en prisma/arreglos; lo comprueba scripts/comprobar-sql-esquema.js
+  # en el CI. Procedimiento en prisma/arreglos/README.md.
+  # Bloque 2, FIS-02: SQL en prisma/arreglos/2026-12-20-bloque2-tipo-iva-isp.sql (aplicado el 20-12).
   'tipoIvaIsp'
+  # Bloque 3, FIS-04, FIS-06, VFIS-N1, CFG-09 y ARI-14: SQL en
+  # prisma/arreglos/2026-12-21-bloque3-importacion-limite-intento-indices.sql (aplicado el 21-12).
   'tipoIvaIntra'
   'importacionDua'
   'porcentajeDeducible'
@@ -136,6 +142,7 @@ MARCAS=(
   # VFIS-N1: diferimiento del IVA de importacion. El SQL que saca la vista previa:
   #   ALTER TABLE `LegalConfig` ADD COLUMN `difiereIvaImportacion` BOOLEAN NOT NULL DEFAULT false;
   # Idempotente: si la columna ya existe, la vista previa no lo vuelve a proponer.
+  # Bloque 5: SQL en prisma/arreglos/2026-12-21-bloque5-difiere-iva-importacion.sql (aplicado el 21-12).
   'difiereIvaImportacion'
   # SEG-14: IP y User-Agent en la auditoria y su indice por empresa y fecha.
   # SQL exacto en prisma/arreglos/2026-12-21-SEG-14.sql (aditivo, columnas nullable).

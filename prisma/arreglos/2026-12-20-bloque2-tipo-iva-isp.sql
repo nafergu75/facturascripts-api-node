@@ -1,0 +1,22 @@
+-- Bloque 2 (20-12-2026, rama fix/bloque2-contabilidad, commit 8dd702b): FIS-02 /
+-- MC-04, inversion del sujeto pasivo en las compras. Tipo de IVA autoliquidado
+-- de la factura de gasto con ISP (ExpenseInvoice.tipoIvaIsp).
+-- YA APLICADO EN PRODUCCION (TiDB, base `conta`) el 20-12-2026, a mano en el SQL
+-- Editor y comprobado con SHOW COLUMNS (CHANGELOG_BLOQUE2.md, apartado 3).
+-- Se versiona aqui despues (CFG-17 / CAL-10, 22-12-2026).
+--
+-- Es lo que saca `prisma migrate diff` entre el esquema de 8dd702b^ y el de
+-- 8dd702b, escrito con IF NOT EXISTS: scripts/aplicar-arreglos-datos.sh ejecuta
+-- todos los .sql de esta carpeta en cada despliegue y en produccion este no
+-- cambia nada (la columna ya existe). Marca en MARCAS: 'tipoIvaIsp'.
+--
+-- Riesgo: bajo. Solo AÑADE una columna NULL; en TiDB es instantaneo.
+-- Reversible (perdiendo el tipo ISP anotado en las compras):
+--   ALTER TABLE `ExpenseInvoice` DROP COLUMN `tipoIvaIsp`;
+--
+-- Consulta previa, de SOLO LECTURA:
+--   SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS
+--    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ExpenseInvoice' AND COLUMN_NAME = 'tipoIvaIsp';
+
+-- AlterTable
+ALTER TABLE `ExpenseInvoice` ADD COLUMN IF NOT EXISTS `tipoIvaIsp` INTEGER NULL;
