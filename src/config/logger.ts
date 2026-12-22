@@ -1,5 +1,3 @@
-import { config } from './env';
-
 type Level = 'info' | 'warn' | 'error' | 'debug';
 
 /**
@@ -36,8 +34,10 @@ export function redactar(valor: unknown, profundidad = 0, vistos: WeakSet<object
 }
 
 function log(level: Level, message: string, meta?: unknown): void {
-  // En tests silenciamos todo salvo errores para no ensuciar la salida.
-  if (config.isTest && level !== 'error') return;
+  // En tests silenciamos todo salvo errores para no ensuciar la salida. Se mira
+  // process.env y no config/env: env.ts escribe sus avisos con este logger y
+  // una importacion en los dos sentidos dejaria el logger sin definir al cargar.
+  if (process.env.NODE_ENV === 'test' && level !== 'error') return;
 
   const ts = new Date().toISOString();
   const line = `[${ts}] ${level.toUpperCase()} ${message}`;

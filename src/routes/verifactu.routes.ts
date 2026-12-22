@@ -19,6 +19,11 @@ router.get('/red-seguridad', authorize('ventas:read'), verifactuController.estad
 router.get('/envios', authorize('ventas:read'), verifactuController.envios);
 router.post('/envios/reintentar', authorize('config:write'), verifactuController.reintentarEnvios);
 
+// Registros de una factura y su subsanacion (spec 7.2, auditoria F5-03): los ve
+// quien ve las ventas; la subsanacion la pide quien puede reintentar los envios.
+router.get('/facturas/:facturaId/registros', authorize('ventas:read'), verifactuController.registrosFactura);
+router.post('/facturas/:facturaId/subsanar', authorize('config:write'), verifactuController.subsanar);
+
 // Exclusion SII o FORAL (spec 9.2): solo un administrador de la empresa, con
 // rastro en AuditLog. Marcar el SII en los ajustes fiscales no basta para abrir la red.
 router.get('/exclusion', authorize('admin:empresa'), verifactuController.leerExclusion);

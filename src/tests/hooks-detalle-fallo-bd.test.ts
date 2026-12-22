@@ -19,6 +19,7 @@ import { Prisma } from '@prisma/client';
 import { AccountingEngineController, QUE_HACER_CONTABILIZAR } from '../controllers/accounting-engine.controller';
 import { AccountingHooksService } from '../services/accounting-hooks.service';
 import { errorFalloBD } from '../utils/errores-bd';
+import { logger } from '../config/logger';
 
 const TEXTO_PRISMA = 'Invalid `prisma.journalEntry.create()` invocation: Transaction API error: Transaction already closed: A query cannot be executed on an expired transaction.';
 
@@ -26,11 +27,9 @@ it('compra: la auditoria HOOK_EXPENSE_INVOICE_CONFIRMED_ERROR guarda el texto de
   const caducada = new Prisma.PrismaClientKnownRequestError(TEXTO_PRISMA, { code: 'P2028', clientVersion: Prisma.prismaVersion.client });
   // «Contabilizar» ya lo devuelve traducido (503 con la causa en castellano).
   jest.spyOn(AccountingEngineController.prototype, 'contabilizarFacturaGasto').mockRejectedValueOnce(errorFalloBD(caducada, QUE_HACER_CONTABILIZAR, 'contabilizar la factura de gasto g1'));
-  const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
   await new AccountingHooksService().onExpenseInvoiceConfirmed('c1', 'g1');
 
   expect(auditoria).toEqual([expect.objectContaining({ action: 'HOOK_EXPENSE_INVOICE_CONFIRMED_ERROR', meta: { error: TEXTO_PRISMA } })]);
-  expect(error).toHaveBeenCalledWith(`❌ Error contabilizando gasto g1: ${TEXTO_PRISMA}`);
-  error.mockRestore();
+  expect(logger.error).toHaveBeenCalledWith(`Error contabilizando gasto g1: ${TEXTO_PRISMA}`);
 });

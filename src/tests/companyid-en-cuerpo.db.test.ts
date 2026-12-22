@@ -59,7 +59,10 @@ import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { chartOfAccountsService } from '../services/chart-of-accounts.service';
 
 /** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
-const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
+let HASH_PRUEBA = '';
+beforeAll(async () => {
+  HASH_PRUEBA = await hashPassword(randomBytes(18).toString('base64url'));
+});
 
 function hostDeLaBd(): string {
   try {

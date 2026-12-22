@@ -7,6 +7,7 @@ import {
   hashPassword,
   MENSAJE_PROVISIONAL_CADUCADA,
   verificarContraFicticio,
+  verificarYMigrar,
   verifyPassword,
 } from '../utils/password';
 import { badRequest, conflict, unauthorized } from '../utils/http-errors';
@@ -152,8 +153,9 @@ export type MotivoFalloLogin = 'credenciales' | 'provisional_caducada' | 'empres
 /**
  * Deja rastro de un inicio de sesion fallido (AUT-03, CFG-06): LOGIN_FALLIDO en
  * AuditLog (accion distinta de LOGIN, que es la que usa el «ultimo acceso»).
- * Nunca la contrasena. Con un correo sin usuario se guarda solo el dominio y
- * una huella corta, no el correo en claro (minimizacion, decision D2).
+ * Nunca la contrasena ni el correo en claro (SEG-14): con usuario basta su
+ * userId; con un correo sin usuario, el dominio y una huella corta
+ * (minimizacion, decision D2). La IP y el User-Agent van en sus columnas.
  *
  * `cuenta`: el fallo suma a los limites por cuenta (solo la contrasena
  * erronea): por correo + IP (LOGIN_CUENTA_IP) y por correo (LOGIN_CUENTA).
@@ -174,7 +176,7 @@ async function registrarFalloLogin(p: {
   try {
     const email = normalizarSujeto(p.email);
     const quien: Record<string, string> = p.userId
-      ? { email }
+      ? {}
       : { dominio: email.split('@')[1] ?? '', emailHash: createHash('sha256').update(email).digest('hex').slice(0, 16) };
     const bloqueos: Array<{ ambito: string; hasta: Date }> = [];
     if (p.cuenta) {
@@ -192,9 +194,10 @@ async function registrarFalloLogin(p: {
       }
     }
     const base = { userId: p.userId ?? USUARIO_DESCONOCIDO, companyId: undefined, resourceType: 'AUTH', resourceId: p.userId };
-    await registrarAuditoria({ ...base, action: 'LOGIN_FALLIDO', meta: { motivo: p.motivo, ip: p.ctx.ip, ...quien } });
+    const origen = { ip: p.ctx.ip };
+    await registrarAuditoria({ ...base, action: 'LOGIN_FALLIDO', meta: { motivo: p.motivo, ...quien } }, origen);
     for (const b of bloqueos) {
-      await registrarAuditoria({ ...base, action: 'LOGIN_BLOQUEADO', meta: { ip: p.ctx.ip, ambito: b.ambito, hasta: b.hasta.toISOString(), ...quien } });
+      await registrarAuditoria({ ...base, action: 'LOGIN_BLOQUEADO', meta: { ambito: b.ambito, hasta: b.hasta.toISOString(), ...quien } }, origen);
     }
   } catch (err) {
     logger.warn('[auth] no se ha podido registrar un inicio de sesion fallido', { error: (err as { name?: string })?.name ?? 'Error' });
@@ -348,6 +351,25 @@ async function usuarioDelLogin(email: string) {
   return prisma.user.findUnique({ where: { id: String(filas[0].id) }, include: incluir });
 }
 
+/**
+ * Guarda el hash rehecho con los parametros vigentes (AUT-10) y devuelve el que
+ * queda en la BD, que es el que firma la huella del token. Solo se cambia si
+ * sigue estando el antiguo: si otro login lo acaba de migrar, o la contrasena
+ * ha cambiado entre medias, no se pisa y se usa el que haya. Si falla la BD, el
+ * login sigue con el antiguo (se migrara en el siguiente).
+ */
+async function guardarHashMigrado(userId: string, antiguo: string, nuevo: string): Promise<string> {
+  try {
+    const r = await prisma.user.updateMany({ where: { id: userId, passwordHash: antiguo }, data: { passwordHash: nuevo } });
+    if (r.count === 1) return nuevo;
+    const ahora = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
+    return ahora?.passwordHash ?? antiguo;
+  } catch (err) {
+    logger.warn('[auth] no se ha podido guardar el hash de contrasena migrado', { error: (err as { name?: string })?.name ?? 'Error' });
+    return antiguo;
+  }
+}
+
 export const authService = {
   async login(input: LoginInput, ctx: ContextoLogin = {}): Promise<LoginResult> {
     // AUT-14: correo en minusculas y sin espacios, como lo guarda el alta.
@@ -359,14 +381,21 @@ export const authService = {
     const fallo = (motivo: MotivoFalloLogin, cuenta: boolean) =>
       registrarFalloLogin({ email, userId: user?.id, motivo, ctx, cuenta });
 
-    // TODO: passwords hasheadas con scrypt (utils/password). Migrable a bcrypt.
+    // Contrasenas hasheadas con scrypt y los parametros en el hash (utils/password, AUT-10).
     // Sin usuario o desactivado se calcula scrypt igual (AUT-07): el tiempo de
     // respuesta no puede delatar que correos tienen cuenta.
-    const contrasenaBuena =
-      user && user.isActive ? verifyPassword(input.password ?? '', user.passwordHash) : verificarContraFicticio(input.password ?? '');
-    if (!user || !user.isActive || !contrasenaBuena) {
+    const verificacion =
+      user && user.isActive
+        ? await verificarYMigrar(input.password ?? '', user.passwordHash)
+        : { ok: await verificarContraFicticio(input.password ?? '') };
+    if (!user || !user.isActive || !verificacion.ok) {
       await fallo('credenciales', true);
       throw unauthorized('Credenciales invalidas.');
+    }
+    // AUT-10, fase 2 (PASSWORD_HASH_FORMATO=scrypt): hash del formato antiguo (o con
+    // otros parametros) => se rehace ya. En la fase 1 nunca hay nuevoHash.
+    if (verificacion.nuevoHash) {
+      user.passwordHash = await guardarHashMigrado(user.id, user.passwordHash, verificacion.nuevoHash);
     }
     // La contrasena es buena: los intentos reservados por los limites por cuenta
     // se devuelven ya, asi los fallos de mas abajo no suman (solo cuenta probar contrasenas).
@@ -615,7 +644,7 @@ export const authService = {
     // cuenta la actual erronea. Por HTTP el intento ya esta reservado
     // (limiteCompartido) y se queda; en una llamada directa se suma aqui, con
     // la misma clave que la ruta (`usuario:<id>`).
-    if (!verifyPassword(actual ?? '', user.passwordHash)) {
+    if (!(await verifyPassword(actual ?? '', user.passwordHash))) {
       if (!reserva) {
         try {
           await sumarIntento(CAMBIO_USUARIO.ambito, `usuario:${userId}`, CAMBIO_USUARIO.ventanaMs);
@@ -629,13 +658,14 @@ export const authService = {
     // la actual», el de una nueva que no vale o el 409 no cuentan como probar contrasenas.
     await devolverIntento(reserva);
     conCampo('nueva', () => validarContrasena(nueva, user.email));
-    if (verifyPassword(nueva, user.passwordHash)) {
+    if (await verifyPassword(nueva, user.passwordHash)) {
       throw badRequest('La nueva contraseña tiene que ser distinta de la actual.', { campo: 'nueva' });
     }
 
+    const nuevoHash = await hashPassword(nueva);
     const r = await prisma.user.updateMany({
       where: { id: userId, passwordHash: user.passwordHash },
-      data: { passwordHash: hashPassword(nueva), debeCambiarContrasena: false, contrasenaProvisionalHasta: null },
+      data: { passwordHash: nuevoHash, debeCambiarContrasena: false, contrasenaProvisionalHasta: null },
     });
     if (r.count === 0) throw conflict('Tu contraseña acaba de cambiar desde otro sitio. Vuelve a entrar.');
 

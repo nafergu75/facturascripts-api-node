@@ -19,6 +19,9 @@ import { dispararEnvio, PRESUPUESTO_CRON_MS, resumenSinDatos } from '../services
 import { estadoEnvios, reintentarEnvios } from '../services/verifactu/estadoEnvios.service';
 import { autorizado } from '../services/rbac.service';
 import { exigirSecretoCron } from '../utils/cronSecreto';
+import { generarSubsanacion, registrosParaPantalla } from '../services/verifactu/correccion.service';
+import { verificarCadenas } from '../services/verifactu/verificacion.service';
+import { logger } from '../config/logger';
 
 /** Estado del interruptor con el email de quien lo cambio (no su id). */
 async function conQuien(estado: EstadoInterruptor) {
@@ -95,6 +98,53 @@ export const verifactuController = {
   cronEnvio: asyncHandler(async (req, res) => {
     exigirSecretoCron(req);
     sendOk(res, resumenSinDatos(await enviarPendientes({ presupuestoMs: PRESUPUESTO_CRON_MS })));
+  }),
+
+  /**
+   * GET y POST /cron/verifactu-verificacion (Bearer CRON_SECRET): recalcula la
+   * cadena de cada empresa y anota CADENA_ROTA si algo no cuadra (spec 6.7).
+   * Responde solo cuentas, sin ids de empresa: si `conProblemas` > 0, hay que avisar.
+   */
+  cronVerificacion: asyncHandler(async (req, res) => {
+    exigirSecretoCron(req);
+    sendOk(res, await verificarCadenas());
+  }),
+
+  /**
+   * GET /companies/:companyId/verifactu/facturas/:facturaId/registros (ventas:read):
+   * los registros de la factura con su estado, el codigo y el texto de la AEAT
+   * si los rechazo, y si se puede subsanar. Sin XML ni contenido.
+   */
+  registrosFactura: asyncHandler(async (req, res) => {
+    sendOk(res, await registrosParaPantalla(prisma, req.companyId!, String(req.params.facturaId)));
+  }),
+
+  /**
+   * POST /companies/:companyId/verifactu/facturas/:facturaId/subsanar (config:write),
+   * { descripcionOperacion? }: genera el alta de subsanacion (spec 7.2) y la
+   * envia en segundo plano. La factura no cambia.
+   */
+  subsanar: asyncHandler(async (req, res) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const companyId = req.companyId!;
+    const facturaId = String(req.params.facturaId);
+    const r = await prisma.$transaction((tx) =>
+      generarSubsanacion(tx, {
+        companyId,
+        facturaId,
+        descripcionOperacion: typeof b.descripcionOperacion === 'string' ? b.descripcionOperacion : null,
+        usuarioId: req.user!.userId,
+      }),
+    );
+    try {
+      await prisma.verifactuBitacora.create({
+        data: { companyId, tipo: 'SUBSANACION_GENERADA', usuarioId: req.user!.userId, detalle: { registroId: r.id, numeroEnCadena: r.numeroEnCadena, rechazoPrevio: r.rechazoPrevio } },
+      });
+    } catch (e) {
+      logger.error(`[verifactu] subsanación: no se ha podido anotar en la bitácora (empresa ${companyId})`, { detalle: String((e as Error)?.message ?? e) });
+    }
+    dispararEnvio(companyId);
+    sendOk(res, { id: r.id, numeroEnCadena: r.numeroEnCadena, rechazoPrevio: r.rechazoPrevio, estadoEnvio: r.estadoEnvio });
   }),
 
   /** GET /companies/:companyId/verifactu/red-seguridad: si la red bloquea la emision y el aviso previo. */

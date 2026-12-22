@@ -8,8 +8,9 @@ module.exports = {
   // Cierra el cliente Prisma de cada fichero al acabarlo (ver jest.cerrar-bd.ts).
   setupFilesAfterEnv: ['<rootDir>/src/tests/jest.cerrar-bd.ts'],
   clearMocks: true,
-  // Cierra conexiones Prisma abiertas al final (evita que Jest se quede colgado).
-  forceExit: true,
+  // Sin forceExit (CAL-16): jest.cerrar-bd.ts cierra Prisma al acabar cada fichero y
+  // la suite termina sola. Si vuelve a quedarse colgada, buscar el handle con
+  // `npx jest --detectOpenHandles <ficheros>` en vez de taparlo con forceExit.
   // Timeout por test: 30s (las operaciones de BD pueden tardar en CI).
   testTimeout: 30000,
 };

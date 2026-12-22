@@ -125,7 +125,13 @@ MARCAS=(
   'pruebaConexionOk'
   'pruebaConexionTipo'
   'pruebaConexionMensaje'
+  # Desde aqui (CFG-17), cada grupo de marcas va precedido de un comentario que
+  # nombra su SQL en prisma/arreglos; lo comprueba scripts/comprobar-sql-esquema.js
+  # en el CI. Procedimiento en prisma/arreglos/README.md.
+  # Bloque 2, FIS-02: SQL en prisma/arreglos/2026-12-20-bloque2-tipo-iva-isp.sql (aplicado el 20-12).
   'tipoIvaIsp'
+  # Bloque 3, FIS-04, FIS-06, VFIS-N1, CFG-09 y ARI-14: SQL en
+  # prisma/arreglos/2026-12-21-bloque3-importacion-limite-intento-indices.sql (aplicado el 21-12).
   'tipoIvaIntra'
   'importacionDua'
   'porcentajeDeducible'
@@ -136,7 +142,30 @@ MARCAS=(
   # VFIS-N1: diferimiento del IVA de importacion. El SQL que saca la vista previa:
   #   ALTER TABLE `LegalConfig` ADD COLUMN `difiereIvaImportacion` BOOLEAN NOT NULL DEFAULT false;
   # Idempotente: si la columna ya existe, la vista previa no lo vuelve a proponer.
+  # Bloque 5: SQL en prisma/arreglos/2026-12-21-bloque5-difiere-iva-importacion.sql (aplicado el 21-12).
   'difiereIvaImportacion'
+  # SEG-14: IP y User-Agent en la auditoria y su indice por empresa y fecha.
+  # SQL exacto en prisma/arreglos/2026-12-21-SEG-14.sql (aditivo, columnas nullable).
+  'IP del cliente de la peticion'
+  'User-Agent del cliente cortado a 255'
+  'Consulta de la auditoria por empresa y fecha'
+  # SEG-06: NAF y discapacidad de los trabajadores cifrados en reposo.
+  # SQL exacto en prisma/arreglos/2026-12-21-SEG-06.sql (aditivo, columnas nullable).
+  # Despues, los datos: scripts/migrar-cifrado-empleados.ts (lo lanza Ignacio).
+  'Numero de afiliacion cifrado (SEG-06)'
+  'Discapacidad cifrada (SEG-06)'
+  # ARI-08: fecha de formulacion y de aprobacion por la junta del ejercicio.
+  # SQL exacto en prisma/arreglos/2026-12-21-ARI-08.sql (aditivo, columnas nullable).
+  'Fecha de formulacion de las cuentas anuales'
+  'Fecha de aprobacion de las cuentas por la junta'
+  # ARI-11: justificante PDF opcional del modelo presentado fuera de la app.
+  # SQL exacto en prisma/arreglos/2026-12-21-ARI-11.sql (aditivo, columnas nullable).
+  'Justificante PDF del presentado fuera de la app'
+  'Nombre saneado del justificante del presentado fuera de la app'
+  # FIS-13: clave unica de VATBook con tipoOperacion (la cuota autoliquidada va con su marca).
+  # SQL exacto en prisma/arreglos/2026-12-21-FIS-13.sql (aditivo, indice nuevo; la retirada
+  # de la clave anterior es decision del propietario y va solo comentada en ese fichero).
+  'FIS-13: y por tipo de operacion'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {

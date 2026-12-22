@@ -1,0 +1,35 @@
+-- ARI-11 (21-12-2026, rama fix/bloque6-cierre): justificante PDF opcional al
+-- marcar un modelo como «presentado fuera de la app»
+-- (POST /companies/:companyId/impuestos/modelos/:modeloId/presentado-fuera-app,
+-- multipart, campo "justificante") y su descarga
+-- (GET .../impuestos/modelos/:modeloId/justificante). El fichero va al storage
+-- (Vercel Blob privado en produccion) bajo impuestos/justificantes/<empresa>/...;
+-- en la base solo se guarda su referencia y el nombre saneado.
+-- NO aplicado en produccion.
+--
+-- Es lo que `prisma migrate diff` saca desde el esquema anterior y lo que
+-- aplica scripts/aplicar-esquema-prod.sh (marcas ARI-11 en MARCAS), escrito con
+-- IF NOT EXISTS (TiDB y MariaDB lo admiten): scripts/aplicar-arreglos-datos.sh
+-- ejecuta todos los .sql de esta carpeta despues del esquema y este no debe
+-- fallar ni hacer nada si las columnas ya existen.
+--
+-- Riesgo: bajo. Solo AÑADE dos columnas NULL (sin default que reescribir). Las
+-- filas existentes quedan sin justificante (NULL), que es lo que hay hoy. En
+-- TiDB el ADD COLUMN nullable es instantaneo (solo metadatos).
+--
+-- Reversible (si hiciera falta volver atras, perdiendo solo la referencia a los
+-- justificantes subidos; los PDF seguirian en el storage, sin enlazar):
+--   ALTER TABLE `ModeloImpuesto` DROP COLUMN `justificanteRef`, DROP COLUMN `justificanteNombre`;
+-- El codigo anterior no lee estas columnas, asi que puede convivir con ellas.
+--
+-- Consultas previas, de SOLO LECTURA:
+--   SELECT COUNT(*) FROM `ModeloImpuesto`;
+--   SELECT COUNT(*) FROM `ModeloImpuesto` WHERE `origen` = 'fuera-app';
+--   SELECT COLUMN_NAME FROM information_schema.COLUMNS
+--    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ModeloImpuesto'
+--      AND COLUMN_NAME IN ('justificanteRef', 'justificanteNombre');
+--   (si ya aparecen las dos columnas, ejecutarlo no cambia nada)
+
+-- AlterTable
+ALTER TABLE `ModeloImpuesto` ADD COLUMN IF NOT EXISTS `justificanteNombre` VARCHAR(160) NULL,
+    ADD COLUMN IF NOT EXISTS `justificanteRef` VARCHAR(1024) NULL;

@@ -98,7 +98,7 @@ describe('crearAsientoConApuntes valida el asiento antes de grabarlo', () => {
     const original = await crearAsientoConApuntes(E, { fecha: FECHA, concepto: 'Para anular', apuntes: [ap('6290010', 30, 0), ap('572', 0, 30)], origen: 'TESORERIA' });
     await prisma.chartOfAccounts.update({ where: { companyId_codigo: { companyId: E, codigo: '6290010' } }, data: { activo: false } });
     const rev = await prisma.$transaction((tx) =>
-      revertirAsiento(tx, E, String(original.asiento.idasiento), { abierto: false, fechaAnulacion: '2026-07-01', origen: 'TESORERIA', invoiceType: 'PRUEBA', invoiceId: 'x' }),
+      revertirAsiento(tx, E, String(original.asiento.idasiento), { abierto: false, fechaAnulacion: '2026-07-01', origen: 'TESORERIA', invoiceType: 'PRUEBA', invoiceId: 'x', userId: 'prueba', motivo: 'Prueba' }),
     );
     expect(rev.contraasiento).not.toBeNull();
     const lineas = await prisma.journalEntryLine.findMany({ where: { entryId: rev.contraasiento!.id } });

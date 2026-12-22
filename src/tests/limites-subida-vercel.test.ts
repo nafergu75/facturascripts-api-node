@@ -5,8 +5,8 @@
  * API. Las rutas anunciaban 10, 15 o 50 MB y, al pasarse de su limite, multer
  * acababa en un 500 «Error interno del servidor». Ahora los ficheros sueltos
  * tienen 4 MB como mucho y el exceso es un 413 con el motivo en castellano. El
- * JSON general baja a 4,5 MB; el lector de facturas conserva su limite para el
- * archivo en base64.
+ * JSON general baja a 4,5 MB (1 MB desde SEG-07, salvo las subidas); el lector
+ * de facturas conserva su limite para el archivo en base64.
  */
 import { readFileSync } from 'fs';
 import path from 'path';
@@ -81,9 +81,17 @@ describe('CFG-14 cuerpo JSON', () => {
     expect(r.body.message).toMatch(/demasiado grande/i);
   });
 
-  it('un JSON de 3 MB a una ruta normal sigue pasando el parser (luego pide sesion)', async () => {
+  it('un JSON de 3 MB a una ruta normal ya no pasa: el limite general es 1 MB (SEG-07)', async () => {
     const r = await request(createApp())
       .post(`/companies/${EMPRESA}/facturas`)
+      .set('Content-Type', 'application/json')
+      .send(json(3 * MB));
+    expect(r.status).toBe(413);
+  });
+
+  it('un JSON de 3 MB a una ruta de subida sigue pasando el parser (luego pide sesion)', async () => {
+    const r = await request(createApp())
+      .post(`/companies/${EMPRESA}/treasury/bank-accounts/cta1/statements`)
       .set('Content-Type', 'application/json')
       .send(json(3 * MB));
     expect(r.status).toBe(401);

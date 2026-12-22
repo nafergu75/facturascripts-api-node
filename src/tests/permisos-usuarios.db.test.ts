@@ -75,7 +75,7 @@ async function usuarioDePrueba(nombre: string, acceso?: { companyId: string; rol
   const u = await prisma.user.create({
     data: {
       email: `${nombre}-${SUFIJO}@test.local`,
-      passwordHash: hashPassword(CONTRASENA),
+      passwordHash: await hashPassword(CONTRASENA),
       ...(acceso ? { memberships: { create: { companyId: acceso.companyId, role: acceso.role } } } : {}),
     },
     select: { id: true, email: true },
@@ -92,7 +92,7 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
     // Empresa nueva sin plan de la gestoria: se confirma de antemano el aviso del primer cliente o proveedor.
     for (const id of [E, E2]) await exigirPlanAnteriorAntesDeAlta(id, true, 'test');
     G = await prisma.user.create({
-      data: { email: `g-${SUFIJO}@test.local`, passwordHash: hashPassword(CONTRASENA), isGlobalAdmin: true, debeCambiarContrasena: false },
+      data: { email: `g-${SUFIJO}@test.local`, passwordHash: await hashPassword(CONTRASENA), isGlobalAdmin: true, debeCambiarContrasena: false },
       select: { id: true, email: true },
     });
     tokenG = await tokenConHuella(G.id);
@@ -420,7 +420,7 @@ describeBd('permisos a medida y contraseña provisional (BD real)', () => {
       const espia = jest.spyOn(prisma.user, 'updateMany').mockResolvedValueOnce({ count: 0 } as never);
       await expect(authService.cambiarContrasena(P.id, propia, nuevaContrasena())).rejects.toMatchObject({ statusCode: 409 });
       espia.mockRestore();
-      expect(verifyPassword(propia, (await prisma.user.findUniqueOrThrow({ where: { id: P.id } })).passwordHash)).toBe(true);
+      expect(await verifyPassword(propia, (await prisma.user.findUniqueOrThrow({ where: { id: P.id } })).passwordHash)).toBe(true);
     });
 
     it('25. sin cambio obligatorio también sirve (lo usará Configuración)', async () => {

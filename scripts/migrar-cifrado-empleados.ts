@@ -1,0 +1,27 @@
+/**
+ * SEG-06: cifra el NAF y la discapacidad de los trabajadores que siguen en claro
+ * (altas anteriores al cambio) y pone a NULL las columnas en claro. Lo aplica
+ * Ignacio a mano, DESPUES de aplicar el esquema (columnas nafEnc y
+ * discapacidadEnc, prisma/arreglos/2026-12-21-SEG-06.sql) y de desplegar el
+ * codigo que las lee. Procedimiento en docs/SEGURIDAD_Y_SECRETOS.md,
+ * «Cifrado de datos personales en reposo».
+ *
+ *   DATABASE_URL=... ENCRYPTION_KEY=<la de la app> \
+ *     npx ts-node scripts/migrar-cifrado-empleados.ts --simular   (no escribe: dice cuantos cambiaria)
+ *   DATABASE_URL=... ENCRYPTION_KEY=<la de la app> \
+ *     npx ts-node scripts/migrar-cifrado-empleados.ts             (cifra)
+ *
+ * Idempotente: una segunda pasada no cambia nada. No imprime valores. La
+ * ENCRYPTION_KEY tiene que ser la MISMA que usa la app: con otra, la app no
+ * podria leer lo cifrado. La logica esta en src/services/nominas/migrarCifradoEmpleados.ts.
+ */
+import { PrismaClient } from '@prisma/client';
+import { main } from '../src/services/nominas/migrarCifradoEmpleados';
+
+main(process.argv.slice(2), process.env, () => new PrismaClient())
+  .then((codigo) => process.exit(codigo))
+  .catch((e) => {
+    // Sin el detalle: podria llevar la URL de la base.
+    process.stdout.write(`ERROR inesperado: ${e instanceof Error ? e.name : 'error'}\n`);
+    process.exit(1);
+  });

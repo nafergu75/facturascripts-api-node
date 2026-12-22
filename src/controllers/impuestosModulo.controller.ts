@@ -13,12 +13,12 @@ import {
   guardarModeloManual,
   generarTxtModelo,
   generarPdfModelo,
-  exportarIngresosGastosExcel,
   calcularCasillasModelo,
   filaPorId,
   hayHistorialDeclaraciones,
   marcarEjercicioPresentadoFueraApp,
   marcarPresentadoFueraApp,
+  descargarJustificanteFueraApp,
   ORIGEN_FUERA_APP,
 } from '../services/impuestosModulo.service';
 import { anularUltimaPresentacion, justificanteDe, MODELOS_AEAT, type CodigoAeat } from '../services/declaracionesAeat/declaraciones.service';
@@ -123,18 +123,38 @@ export const impuestosModuloController = {
     sendOk(res, await marcarModeloNoPresentado(req.companyId!, req.params.modeloId));
   }),
 
-  /** POST /modelos/:modeloId/presentado-fuera-app: lo presentó otro (gestoría, sede); deja de estar pendiente. */
+  /**
+   * POST /modelos/:modeloId/presentado-fuera-app: lo presentó otro (gestoría,
+   * sede); deja de estar pendiente. Opcional (ARI-11): multipart con el
+   * justificante en PDF en el campo "justificante".
+   */
   presentadoFueraApp: asyncHandler(async (req, res) => {
-    const r = await marcarPresentadoFueraApp(req.companyId!, req.params.modeloId);
+    const archivo = (req as { file?: { buffer: Buffer; originalname?: string } }).file;
+    const justificante = archivo ? { buffer: archivo.buffer, nombre: archivo.originalname || 'justificante.pdf' } : undefined;
+    const r = await marcarPresentadoFueraApp(req.companyId!, req.params.modeloId, justificante);
     await registrarAuditoria({
       userId: req.user!.userId,
       companyId: req.companyId,
       action: 'MODELO_PRESENTADO_FUERA_APP',
       resourceType: 'MODELO_IMPUESTO',
       resourceId: r.id,
-      meta: { codigo: r.codigo, periodo: r.periodoEtiqueta },
+      meta: { codigo: r.codigo, periodo: r.periodoEtiqueta, justificante: !!r.tieneJustificante },
     });
     sendOk(res, r);
+  }),
+
+  /** GET /modelos/:modeloId/justificante: el PDF adjuntado al marcarlo como presentado fuera de la app (ARI-11). */
+  justificanteFueraApp: asyncHandler(async (req, res) => {
+    const { nombre, contenido } = await descargarJustificanteFueraApp(req.companyId!, req.params.modeloId);
+    await auditarDescarga(req, {
+      action: 'DOWNLOAD_JUSTIFICANTE_FUERA_APP',
+      resourceType: 'MODELO_IMPUESTO',
+      resourceId: req.params.modeloId,
+      meta: { nombre },
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
+    res.status(200).send(contenido);
   }),
 
   /** POST /ejercicios/:ejercicio/presentado-fuera-app: todo lo ya terminado del ejercicio, presentado fuera de la app. */
@@ -212,21 +232,5 @@ export const impuestosModuloController = {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${modelo}${sub ? '_' + sub.replace(/\s+/g, '_') : ''}.pdf"`);
     res.status(200).send(pdf);
-  }),
-
-  /** Excel de ingresos/gastos del periodo (flujo de validacion del video). */
-  excelIngresosGastos: asyncHandler(async (req, res) => {
-    const ejercicio = parseEjercicio(req.query.ejercicio);
-    const periodo = req.query.periodo ? String(req.query.periodo) : undefined;
-    const buffer = await exportarIngresosGastosExcel(req.companyId!, { ejercicio, periodo });
-    await auditarDescarga(req, {
-      action: 'DOWNLOAD_INFORME_CONTABLE',
-      resourceType: 'INGRESOS_GASTOS',
-      resourceId: `ingresos_gastos_${ejercicio}${periodo ? '_' + periodo : ''}`,
-      meta: { formato: 'xlsx', ejercicio, periodo: periodo ?? null },
-    });
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="ingresos_gastos_${ejercicio}${periodo ? '_' + periodo : ''}.xlsx"`);
-    res.status(200).send(buffer);
   }),
 };

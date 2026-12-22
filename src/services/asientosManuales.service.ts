@@ -22,7 +22,7 @@ import { TEXTO_SUSTITUIDO } from '../domain/asientosCierre';
 import { comprobarFechaAbierta } from './periodos.service';
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
 import { crearAsientoConApuntes } from './asientos.service';
-import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento } from './nominas/tesoreria';
+import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, validarDatosAnulacion } from './nominas/tesoreria';
 import { registrarAuditoria } from './auditoria.service';
 
 const EN_BORRADOR = ['DRAFT', 'PENDING_REVIEW'];
@@ -186,6 +186,8 @@ export async function anularAsientoManual(
   opciones: { fecha?: string | null; motivo?: string | null },
   userId: string,
 ): Promise<{ revertido: string | null; contraasiento: { id: string; numero: string } | null }> {
+  // MC-07: quien y por que, obligatorios (400 sin motivo), antes de mirar el asiento.
+  const datosAnulacion = validarDatosAnulacion({ userId, motivo: opciones.motivo });
   const asiento = await leerAsiento(companyId, journalEntryId);
   if (asiento.estado === 'SUSTITUIDO') throw conflict(TEXTO_SUSTITUIDO, { estado: asiento.estado });
   if (asiento.invoiceType === TIPO_MANUAL_ANULADO || asiento.estado === 'REVERSED') throw conflict('El asiento ya está anulado.');
@@ -227,6 +229,7 @@ export async function anularAsientoManual(
           origen: 'AJUSTE_MANUAL',
           invoiceType: TIPO_MANUAL_ANULACION,
           invoiceId: journalEntryId,
+          ...datosAnulacion,
         });
       }, OPCIONES_TX),
     );
@@ -241,7 +244,7 @@ export async function anularAsientoManual(
     meta: {
       numeroAsiento: asiento.numeroAsiento,
       estadoAnterior: asiento.estado,
-      motivo: String(opciones.motivo ?? '').slice(0, 500) || null,
+      motivo: datosAnulacion.motivo,
       contraasiento: resultado.contraasiento,
     },
   });

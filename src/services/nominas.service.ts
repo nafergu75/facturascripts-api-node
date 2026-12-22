@@ -57,6 +57,7 @@ import {
   type LecturaNominas,
 } from './nominas/lector';
 import { nominaActualizarSchema, nominaCrearSchema, parsear, type NominaActualizar } from './nominas/esquemas';
+import { cifrarNaf } from './nominas/cifradoEmpleado';
 import { consultor111, textoTrimestre, trimestre111 } from './nominas/tesoreria';
 import { coberturaSegurosSociales } from './nominas/segurosSociales';
 import {
@@ -578,6 +579,8 @@ export async function confirmarImportacion(
   }
   const filas = vista.filas;
   const loteImportacionId = randomUUID();
+  // SEG-06: el NAF se guarda cifrado, y cifrarV1 no va dentro de la transaccion: se cifra antes.
+  const nafEncDe = new Map(filas.map((f) => [f, cifrarNaf(companyId, f.naf)]));
 
   const r = await conReintento(() =>
     prisma.$transaction(async (tx) => {
@@ -596,7 +599,7 @@ export async function confirmarImportacion(
           nif: f.nif,
           nombre: (f.nombre || f.apellidos).slice(0, 120),
           apellidos: f.nombre ? f.apellidos.slice(0, 120) : '',
-          naf: f.naf,
+          nafEnc: nafEncDe.get(f) ?? null,
           porcentajeIrpfActual: f.porcentajeIrpf,
           observaciones: 'Dado de alta al importar las nóminas de la gestoría.',
         });
@@ -605,7 +608,7 @@ export async function confirmarImportacion(
       // NAF y % de IRPF de los que ya existian y no los tenian.
       for (const f of filas) {
         if (!f.naf || nuevos.some((n) => n.nif === f.nif)) continue;
-        await tx.empleado.updateMany({ where: { companyId, nif: f.nif, naf: null }, data: { naf: f.naf } });
+        await tx.empleado.updateMany({ where: { companyId, nif: f.nif, naf: null, nafEnc: null }, data: { nafEnc: nafEncDe.get(f)! } });
       }
 
       // Nominas que ya hay para esas claves (otra importacion pudo colarse entre la vista previa y esto).

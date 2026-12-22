@@ -36,8 +36,8 @@ export async function main(): Promise<void> {
     where: { email: 'demo@empresa.com' },
     // Re-ejecutar el seed no pisa la contrasena ni reactiva la cuenta (AUT-08),
     // salvo SEED_RESET_DEMO=1.
-    update: actualizacionDemo(process.env, hashPassword(password)),
-    create: { email: 'demo@empresa.com', passwordHash: hashPassword(password), isActive: true },
+    update: actualizacionDemo(process.env, await hashPassword(password, undefined, 'antiguo')),
+    create: { email: 'demo@empresa.com', passwordHash: await hashPassword(password, undefined, 'antiguo'), isActive: true },
   });
 
   await prisma.membership.upsert({

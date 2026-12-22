@@ -146,7 +146,7 @@ export async function desconciliarMovimientoConCuenta(
   companyId: string,
   movimientoId: string,
   userId: string,
-  opciones: { fecha?: string } = {},
+  opciones: { fecha?: string; motivo?: string | null } = {},
 ): Promise<{ movimientoConciliado: false; asientoRevertido: string | null; contraasiento: Reversion['contraasiento'] }> {
   const mov = await obtenerMovimiento(companyId, movimientoId);
   const referencia = mov.referencia ?? '';
@@ -174,6 +174,8 @@ export async function desconciliarMovimientoConCuenta(
         origen: 'TESORERIA',
         invoiceType: TIPO_CONCILIACION_CUENTA_ANULADA,
         invoiceId: movimientoId,
+        userId,
+        motivo: opciones.motivo?.trim() || 'Deshacer la conciliación del movimiento bancario contra una cuenta',
       });
       if (!rev.revertido && !rev.contraasiento) throw conflict('La conciliación se ha deshecho mientras tanto: vuelve a cargar el movimiento.');
       // Con contraasiento el original sigue POSTED: deja de contar como la conciliacion del movimiento.

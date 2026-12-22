@@ -27,7 +27,10 @@ import { conNotaDelCertificado, NOTAS_CONEXION, probarConexion } from '../servic
 import { crearCa, crearCertificado, pkcs12, sujetoRepresentante, type CertificadoPrueba } from './ayuda-certificados';
 
 /** Hash de los usuarios de prueba: sus tokens llevan su huella (`pwd`), como los del login. */
-const HASH_PRUEBA = hashPassword(randomBytes(18).toString('base64url'));
+let HASH_PRUEBA = '';
+beforeAll(async () => {
+  HASH_PRUEBA = await hashPassword(randomBytes(18).toString('base64url'));
+});
 
 jest.setTimeout(120_000);
 

@@ -14,6 +14,7 @@ import { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { enServerless } from '../utils/paths';
+import { logger } from '../config/logger';
 
 interface RequestLog {
   timestamp: string;
@@ -32,8 +33,7 @@ const requestLogFile = path.join(logsDir, 'requests.jsonl');
 
 function escribirLinea(linea: string): void {
   if (enServerless()) {
-    // eslint-disable-next-line no-console
-    console.log(linea);
+    logger.info(linea);
     return;
   }
   try {
@@ -110,7 +110,7 @@ export function analyzeRequestLogs(): Map<string, { method: string; count: numbe
   const routeUsage = new Map<string, { method: string; count: number; lastSeen: string }>();
 
   if (!fs.existsSync(requestLogFile)) {
-    console.warn(`No logs found at ${requestLogFile}`);
+    logger.warn(`No hay registro de peticiones en ${requestLogFile}`);
     return routeUsage;
   }
 

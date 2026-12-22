@@ -10,6 +10,8 @@ jest.mock('../config/database', () => ({
   prisma: {
     legalConfig: { findUnique: jest.fn(async () => ({ nif, denominacion: 'Ejemplo, S.L.' })) },
     ajustesFiscales: { findUnique: jest.fn(async () => ajustes) },
+    // CAL-14: el servicio ya no mira si la tabla existe; sin vigencias guardadas.
+    ajustesFiscalesVigencia: { findMany: jest.fn(async () => []) },
     modeloImpuesto: {
       findMany: jest.fn(async () => []),
       // El 303 del 1T (periodo anterior) dejo cuotas a compensar.
@@ -26,7 +28,6 @@ jest.mock('../config/database', () => ({
     },
   },
 }));
-jest.mock('../services/facturascripts-client', () => ({ getFsClientForCompany: jest.fn(async () => { throw new Error('sin FS'); }) }));
 jest.mock('../services/bancos.service', () => ({
   listarCuentasBancarias: jest.fn(async () => [
     { id: 'cb1', companyId: 'e1', iban: 'ES91 2100 0418 4502 0005 1332', bancoNombre: 'Banco', subcuentaCodigo: '572000', activa: true },

@@ -3,6 +3,8 @@ import { expenseInvoicesController } from '../controllers/expense-invoices.contr
 import { authorize } from '../middleware/authorize.middleware';
 import { exigirPlanAnterior } from '../middleware/planAnterior.middleware';
 import { pagosController } from '../controllers/cobrosPagos.controller';
+import { validarCuerpo } from '../middleware/validation.middleware';
+import { anularCobroPagoSchema, cobroPagoSchema } from '../schemas/entradas.schemas';
 
 const router = Router({ mergeParams: true });
 
@@ -37,8 +39,8 @@ router.patch('/:id/estado', authorize('compras:write'), expenseInvoicesControlle
 // Pagos de la factura (parciales o totales), cada uno con su asiento 400/410
 // contra 572/570. Anular deja el pago ANULADO y su asiento REVERSED.
 router.get('/:id/pagos', authorize('compras:read', 'contabilidad:read'), pagosController.listar);
-router.post('/:id/pagos', authorize('compras:write', 'contabilidad:write'), pagosController.registrar);
-router.post('/:id/pagos/:cobroId/anular', authorize('compras:write', 'contabilidad:write'), pagosController.anular);
+router.post('/:id/pagos', authorize('compras:write', 'contabilidad:write'), validarCuerpo(cobroPagoSchema), pagosController.registrar);
+router.post('/:id/pagos/:cobroId/anular', authorize('compras:write', 'contabilidad:write'), validarCuerpo(anularCobroPagoSchema), pagosController.anular);
 
 // Abonos de proveedor: aplicar el abono :id a otra factura (o a una de fuera de
 // la app) y anular una aplicacion. Sobre un abono, POST /:id/pagos registra la

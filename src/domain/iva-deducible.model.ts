@@ -55,19 +55,41 @@ const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits:
  * Nota del libro de facturas recibidas. Las filas van con la cuota entera de
  * la factura (art. 64 RIVA), y la 472 y el 303 solo con la parte deducible: la
  * nota dice cuanto IVA no deducible llevan las cuotas. El autoliquidado
- * (intracomunitarias e inversion del sujeto pasivo) no va en las filas; si
- * parte no es deducible, la 472 y el deducible del 303 solo llevan el resto.
- * Importes en euros; null si no hay nada que decir.
+ * (intracomunitarias e inversion del sujeto pasivo) va en las filas marcadas
+ * desde FIS-13 (`autoliquidadoEnFilas`); el de las filas grabadas antes no va
+ * en ellas. Si parte no es deducible, la 472 y el deducible del 303 solo
+ * llevan el resto. Importes en euros; null si no hay nada que decir.
  */
-export function notaLibroRecibidas(d: { autoliquidado: number; noDeducible: number; noDeducibleAutoliquidado: number }): string | null {
+export function notaLibroRecibidas(d: {
+  autoliquidado: number;
+  noDeducible: number;
+  noDeducibleAutoliquidado: number;
+  /** FIS-13: la parte de `autoliquidado` que ya llevan las filas (marcadas AUTOLIQ_*). */
+  autoliquidadoEnFilas?: number;
+}): string | null {
   const partes: string[] = [];
-  if (d.autoliquidado) {
+  const enFilas = d.autoliquidadoEnFilas ?? 0;
+  const fuera = Math.round((d.autoliquidado - enFilas) * 100) / 100;
+  if (!enFilas && d.autoliquidado) {
     const base = `Las cuotas no incluyen ${eur(d.autoliquidado)} de IVA autoliquidado (adquisiciones intracomunitarias e inversión del sujeto pasivo)`;
     partes.push(
       d.noDeducibleAutoliquidado
         ? `${base}: está en la 477 y en el IVA devengado del 303; en la 472 y en el IVA deducible del 303, solo la parte deducible (${eur(d.noDeducibleAutoliquidado)} no lo son).`
         : `${base}: está en la 472 (y en la 477) y en el 303.`,
     );
+  } else if (enFilas) {
+    // La 477 va por fecha del asiento y las filas por fecha de imputación del IVA, así que
+    // en un periodo las filas pueden llevar más que la 477: entonces no hay nada fuera.
+    if (fuera > 0) {
+      partes.push(
+        `Las cuotas no incluyen ${eur(fuera)} de IVA autoliquidado de facturas anotadas en el libro sin él (adquisiciones intracomunitarias e inversión del sujeto pasivo): está en la 477 y en el 303.`,
+      );
+    }
+    if (d.noDeducibleAutoliquidado) {
+      partes.push(
+        `Del IVA autoliquidado, ${eur(d.noDeducibleAutoliquidado)} no es deducible: está en la 477 y en el IVA devengado del 303, pero no en la 472 ni en el IVA deducible del 303.`,
+      );
+    }
   }
   if (d.noDeducible) partes.push(`Las cuotas incluyen ${eur(d.noDeducible)} de IVA no deducible: no está en la 472 ni en el 303.`);
   return partes.length ? partes.join(' ') : null;

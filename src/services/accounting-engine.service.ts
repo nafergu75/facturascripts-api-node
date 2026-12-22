@@ -374,6 +374,47 @@ export async function contabilizarFacturaIngreso(
   return { asientoId: asiento.id, lineas };
 }
 
+/** Marca (VATBook.tipoOperacion) de las filas de recibidas con IVA autoliquidado (FIS-13). */
+export const TIPO_OPERACION_AUTOLIQUIDADA = {
+  INTRACOMUNITARIA: 'AUTOLIQ_INTRACOMUNITARIA',
+  ISP: 'AUTOLIQ_ISP',
+} as const;
+
+const OBSERVACION_AUTOLIQUIDADA = {
+  INTRACOMUNITARIA: 'IVA autoliquidado: adquisición intracomunitaria.',
+  ISP: 'IVA autoliquidado: inversión del sujeto pasivo.',
+} as const;
+
+/**
+ * Filas del libro de recibidas (FIS-13): las lineas que no se autoliquidan, por
+ * tipo, y una fila por tipo autoliquidado con su base, la cuota autoliquidada
+ * (la de la 477 y del 303) y su marca. Si no hay autoliquidacion, si las bases
+ * no suman lo mismo que el desglose o si un tipo autoliquidado coincide con el
+ * de lineas con cuota del proveedor (facturas antiguas: chocaria con la clave
+ * unica anterior), el libro de siempre.
+ */
+function filasLibroRecibidas(
+  apuntes: DesgloseIva[],
+  autoliquidacion: DesgloseIva[],
+  libro: { clase: 'INTRACOMUNITARIA' | 'ISP'; sinAutoliquidar: DesgloseIva[] } | undefined,
+): Array<DesgloseIva & { tipoOperacion?: string; observacion?: string }> {
+  if (!libro || !autoliquidacion.length) return apuntes;
+  const base = (xs: DesgloseIva[]) => xs.reduce((a, x) => a + aCentimos(x.base), 0);
+  const normales = libro.sinAutoliquidar.filter((a) => aCentimos(a.base) !== 0 || aCentimos(a.cuota) !== 0);
+  const tipos = new Set(normales.map((a) => a.tipoIva));
+  if (base(normales) + base(autoliquidacion) !== base(apuntes) || autoliquidacion.some((a) => tipos.has(a.tipoIva))) return apuntes;
+  return [
+    ...normales,
+    ...autoliquidacion.map((a) => ({
+      tipoIva: a.tipoIva,
+      base: a.base,
+      cuota: a.cuota,
+      tipoOperacion: TIPO_OPERACION_AUTOLIQUIDADA[libro.clase],
+      observacion: OBSERVACION_AUTOLIQUIDADA[libro.clase],
+    })),
+  ];
+}
+
 /** dd/mm/aaaa de una fecha AAAA-MM-DD (sin pasar por Date: sin desfase de huso). */
 const ddmmaaaa = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}`;
 
@@ -445,6 +486,14 @@ export async function contabilizarFacturaGasto(
      * cuadra con los modelos. No cambia lo que se debe al proveedor.
      */
     autoliquidacion?: Array<DesgloseIva & { cuotaDeducible?: number }>;
+    /**
+     * FIS-13: libro de recibidas con la cuota autoliquidada. `clase` marca las
+     * filas de `autoliquidacion` (tipoOperacion AUTOLIQ_INTRACOMUNITARIA o
+     * AUTOLIQ_ISP) y `sinAutoliquidar` es el desglose de las lineas que no se
+     * autoliquidan. Sin el (o si no cuadra con `desgloseIva`), el libro de
+     * siempre: una fila por tipo de las lineas, sin la cuota autoliquidada.
+     */
+    libroAutoliquidacion?: { clase: 'INTRACOMUNITARIA' | 'ISP'; sinAutoliquidar: DesgloseIva[] };
     /**
      * Parte NO deducible de la cuota soportada de la factura, por tipo (FIS-04:
      * lineas con un % deducible menor de 100). Va como mas gasto (en
@@ -619,20 +668,24 @@ export async function contabilizarFacturaGasto(
     .slice(0, 500);
   if (!sinLibroIva && apuntesIva.length) {
     await db.vATBook.createMany({
-      data: apuntesIva.map((a) => ({
-        companyId,
-        tipoLibro: 'RECIBIDAS',
-        numeroFactura: invoiceData.numeroFactura,
-        numeroFacturaEmisor: numeroProveedor,
-        fechaFactura: new Date(invoiceData.fechaLibroIva ?? invoiceData.fechaEmision),
-        ...(observacionesLibro ? { observaciones: observacionesLibro } : {}),
-        nifTercero: invoiceData.proveedorNif,
-        nombreTercero: invoiceData.proveedorNombre,
-        baseImponible: a.base,
-        tipoIva: a.tipoIva,
-        cuotaIva: a.cuota,
-        asientoId: asiento.id,
-      })),
+      data: filasLibroRecibidas(apuntesIva, autoliquidacion, invoiceData.libroAutoliquidacion).map((a) => {
+        const observaciones = [observacionesLibro, a.observacion].filter(Boolean).join(' ').slice(0, 500);
+        return {
+          companyId,
+          tipoLibro: 'RECIBIDAS',
+          numeroFactura: invoiceData.numeroFactura,
+          numeroFacturaEmisor: numeroProveedor,
+          fechaFactura: new Date(invoiceData.fechaLibroIva ?? invoiceData.fechaEmision),
+          ...(observaciones ? { observaciones } : {}),
+          nifTercero: invoiceData.proveedorNif,
+          nombreTercero: invoiceData.proveedorNombre,
+          baseImponible: a.base,
+          tipoIva: a.tipoIva,
+          cuotaIva: a.cuota,
+          ...(a.tipoOperacion ? { tipoOperacion: a.tipoOperacion } : {}),
+          asientoId: asiento.id,
+        };
+      }),
     });
   }
 
@@ -911,7 +964,7 @@ export async function obtenerAnalisisPorCategoria(
   // Pendiente: requiere mapeo de JournalEntryLine a terceros (cliente/proveedor)
   // via invoiceId → Customer/Supplier. La estructura de datos está disponible
   // pero la agregación no está implementada.
-  throw notImplemented('Análisis por categoría pendiente de implementación.');
+  throw notImplemented('El análisis por categoría no está disponible.');
 }
 
 export const accountingEngineService = {

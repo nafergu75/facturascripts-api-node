@@ -61,7 +61,7 @@ async function usuario(nombre: string, accesos: Array<[string, Rol]>, extra: { i
   return prisma.user.create({
     data: {
       email: correo(nombre),
-      passwordHash: hashPassword(CONTRASENA),
+      passwordHash: await hashPassword(CONTRASENA),
       isGlobalAdmin: extra.isGlobalAdmin ?? false,
       memberships: { create: accesos.map(([companyId, role]) => ({ companyId, role })) },
     },
@@ -268,7 +268,7 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       expect(bd.isGlobalAdmin).toBe(false);
       expect(bd.debeCambiarContrasena).toBe(true);
       expect(bd.passwordHash).not.toContain(contrasenaProvisional);
-      expect(verifyPassword(contrasenaProvisional, bd.passwordHash)).toBe(true);
+      expect(await verifyPassword(contrasenaProvisional, bd.passwordHash)).toBe(true);
       const dias = (bd.contrasenaProvisionalHasta!.getTime() - Date.now()) / 86_400_000;
       expect(dias).toBeGreaterThan(DIAS_CONTRASENA_PROVISIONAL - 0.01);
       expect(dias).toBeLessThanOrEqual(DIAS_CONTRASENA_PROVISIONAL);
@@ -516,8 +516,8 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       expect(new Date(contrasenaProvisionalHasta).getTime()).toBeGreaterThan(Date.now() + (DIAS_CONTRASENA_PROVISIONAL - 1) * 86_400_000);
       const bd = await prisma.user.findUniqueOrThrow({ where: { id: soloA.id } });
       expect(bd.debeCambiarContrasena).toBe(true);
-      expect(verifyPassword(contrasenaProvisional, bd.passwordHash)).toBe(true);
-      expect(verifyPassword(CONTRASENA, bd.passwordHash)).toBe(false);
+      expect(await verifyPassword(contrasenaProvisional, bd.passwordHash)).toBe(true);
+      expect(await verifyPassword(CONTRASENA, bd.passwordHash)).toBe(false);
       const [log] = await auditoria('UPDATE_USUARIO', soloA.id);
       expect(log).toMatchObject({ userId: adminA.id, companyId: A });
       expect(log.meta).toMatchObject({ contrasenaRestablecida: true, contrasenaGenerada: true });

@@ -7,6 +7,7 @@ import fs from 'fs';
 import request from 'supertest';
 import { createApp } from '../app';
 import { config } from '../config/env';
+import { logger } from '../config/logger';
 
 const nodeEnvOriginal = config.nodeEnv;
 const requestLogOriginal = process.env.REQUEST_LOG;
@@ -15,7 +16,8 @@ let espiaLog: jest.SpyInstance;
 let espiaFichero: jest.SpyInstance;
 
 beforeEach(() => {
-  espiaLog = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  // En Vercel la linea va al logger (SOB-14); fuera, al fichero logs/requests.jsonl.
+  espiaLog = jest.spyOn(logger, 'info').mockImplementation(() => undefined);
   espiaFichero = jest.spyOn(fs, 'appendFileSync').mockImplementation(() => undefined);
   jest.spyOn(fs, 'mkdirSync').mockImplementation(() => undefined);
 });

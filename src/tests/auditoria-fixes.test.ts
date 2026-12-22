@@ -1,14 +1,3 @@
-// Mocks para los servicios que tocan FS/BD (solo se usan en el bloque tesoreria).
-const fsClientMock = {
-  listWithMeta: jest.fn(),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
 // Asiento de tesoreria migrado a Prisma: capturamos las lineas creadas para asertar.
 // El motor graba cabecera y apuntes juntos (createMany anidado) en una transaccion
 // y comprueba las cuentas en el plan: el mock pasa cada apunte a mockJournalLineCreate.
@@ -37,8 +26,6 @@ import { FacturaContable } from '../domain/factura.model';
 import { reglasPorDefecto } from '../domain/reglas-contables.model';
 import { generarAsientoVentaDesdeFactura, generarAsientoCompraDesdeFactura } from '../services/contabilidadReglas.service';
 import { obtenerLineasIvaDesdeFactura } from '../services/asientos.service';
-import { crearVencimientos } from '../services/vencimientos.service';
-import { registrarCobroVencimiento } from '../services/cobros.service';
 
 const reglas = reglasPorDefecto();
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -110,26 +97,5 @@ describe('Hallazgo 1 - Desglose de IVA por tipo (no tipo medio)', () => {
     expect(desglose).toHaveLength(2);
     expect(desglose.find((d) => d.tipoIva === 21)).toMatchObject({ base: 1000, cuota: 210 });
     expect(desglose.find((d) => d.tipoIva === 10)).toMatchObject({ base: 500, cuota: 50 });
-  });
-});
-
-describe('Hallazgo 2 - Vencimiento -> asiento de tesoreria', () => {
-  it('liquidar cobro genera asiento 572 debe / 430 haber y deja el vencimiento liquidado', async () => {
-    fsClientMock.getOne.mockResolvedValue({ codcliente: '1', idfactura: 'F1' });
-    fsClientMock.listWithMeta.mockResolvedValue({ items: [{ codejercicio: '2026', idempresa: 1, longsubcuenta: 10 }], total: 1 });
-    fsClientMock.create.mockImplementation((recurso: string) =>
-      recurso === 'asientos' ? Promise.resolve({ idasiento: 1 }) : Promise.resolve({ idsubcuenta: 1, idcuenta: 1 }),
-    );
-
-    const [v] = await crearVencimientos('coT', 'F1', 'cobro', [{ fecha: '2026-03-01', importe: 1210, formaPago: 'TRANSFERENCIA' }]);
-    const r = await registrarCobroVencimiento('coT', v.id, '2026-03-15', 'TRANSFERENCIA');
-
-    // Se creo el asiento de tesoreria (Prisma) con 572 (transferencia) al debe y 430 al haber.
-    const lineas = mockJournalLineCreate.mock.calls.map((c) => c[0].data) as Array<Record<string, any>>;
-    const debe572 = lineas.find((l) => String(l.accountCode).startsWith('572'));
-    const haber430 = lineas.find((l) => String(l.accountCode).startsWith('430'));
-    expect(debe572!.debe).toBe(1210);
-    expect(haber430!.haber).toBe(1210);
-    expect(r.estado).toBeDefined();
   });
 });

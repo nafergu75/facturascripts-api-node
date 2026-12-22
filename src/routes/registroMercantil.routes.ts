@@ -29,6 +29,12 @@ function empresaDelRecurso(cargar: (id: string) => Promise<{ companyId: string }
     try {
       const recurso = await cargar(id);
       if (!recurso) throw notFound('Recurso no encontrado.');
+      // Un recurso de otra empresa responde como uno inexistente (AUTZB-10):
+      // un 403 confirmaria que el id existe.
+      const u = req.user;
+      if (u && !u.esAdminGlobal && !u.companies.includes(recurso.companyId)) {
+        throw notFound('Recurso no encontrado.');
+      }
       assertAccesoEmpresa(req.user, recurso.companyId);
       req.companyId = recurso.companyId;
       next();
@@ -58,6 +64,8 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 *
 // Ya no cierra: responde 409 y remite a Contabilidad > Cierre y traspaso de saldos.
 router.post('/fiscal-years/:fyId/close', authorize('contabilidad:write'), fiscalYearsController.cerrar);
 router.get('/fiscal-years/:fyId/deadlines', authorize('contabilidad:read'), fiscalYearsController.deadlines);
+// ARI-08: fecha de formulacion y de aprobacion por la junta (el deposito vence un mes despues).
+router.put('/fiscal-years/:fyId/fechas-cuentas', authorize('contabilidad:write'), soloSociedadEspanola, fiscalYearsController.guardarFechasCuentas);
 
 // --- Libros contables y societarios ---
 router.post('/fiscal-years/:fyId/books/generate', authorize('contabilidad:write'), soloSociedadEspanola, booksController.generar);

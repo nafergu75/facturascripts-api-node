@@ -1,0 +1,105 @@
+/**
+ * README-DEPLOY: la guia de despliegue y operacion tiene las secciones
+ * obligatorias, documenta todas las variables de entorno que usa la API y no
+ * lleva ningun secreto (ni URL con credenciales). Solo lee ficheros.
+ */
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+const RAIZ = join(__dirname, '..', '..');
+const leer = (f: string) => readFileSync(join(RAIZ, f), 'utf8');
+
+const README = leer('README-DEPLOY.md');
+const TITULOS = README.split(/\r?\n/).filter((l) => /^#{1,3} /.test(l)).map((l) => l.replace(/^#+ /, '').trim());
+
+describe('README-DEPLOY.md: secciones obligatorias', () => {
+  const OBLIGATORIAS = [
+    'Orden de despliegue',
+    'Cómo revertir',
+    'Variables de entorno',
+    'Rotación de secretos',
+    'Restauración de copias',
+    'Qué presenta la app y qué solo genera',
+    'Limitaciones conocidas',
+    'Tests',
+    'Scripts de operación',
+    'Rescate de administrador',
+    'Seguridad y conformidad',
+  ];
+  it.each(OBLIGATORIAS)('tiene la sección «%s»', (titulo) => {
+    expect(TITULOS.some((t) => t === titulo || t.startsWith(`${titulo} `) || t.startsWith(`${titulo}:`))).toBe(true);
+  });
+
+  it('documenta todas las variables de .env.example', () => {
+    const nombres = new Set<string>();
+    for (const linea of leer('.env.example').split(/\r?\n/)) {
+      const m = /^#?\s*([A-Z][A-Z0-9_]{2,})=/.exec(linea);
+      if (m) nombres.add(m[1]);
+    }
+    expect(nombres.size).toBeGreaterThan(10);
+    const faltan = [...nombres].filter((n) => !README.includes(`\`${n}\``));
+    expect(faltan).toEqual([]);
+  });
+
+  it('documenta las variables que lee src/config/env.ts', () => {
+    const env = leer('src/config/env.ts');
+    const nombres = new Set<string>();
+    for (const m of env.matchAll(/^\s{2}([A-Z][A-Z0-9_]{2,}):/gm)) nombres.add(m[1]);
+    for (const m of env.matchAll(/(?:fuente|vars)\.([A-Z][A-Z0-9_]{2,})/g)) nombres.add(m[1]);
+    expect(nombres.has('JWT_SECRET')).toBe(true);
+    const faltan = [...nombres].filter((n) => !README.includes(`\`${n}\``));
+    expect(faltan).toEqual([]);
+  });
+
+  it('recoge las reglas de produccion y los scripts reales', () => {
+    for (const texto of [
+      'sslaccept=strict',
+      '32 caracteres',
+      'scripts/rotar-encryption-key.ts',
+      '--simular',
+      'scripts/rescatar-admin.ts',
+      'scripts/aplicar-esquema-prod.sh',
+      'scripts/aplicar-arreglos-datos.sh',
+      'pentest',
+      '/health/detalle',
+    ]) {
+      expect(README).toContain(texto);
+    }
+  });
+});
+
+describe('README-DEPLOY.md: sin secretos', () => {
+  const PATRONES: Array<[string, RegExp]> = [
+    ['URL de base de datos con usuario y contraseña', /\b(?:mysql|mariadb|postgres(?:ql)?|mongodb(?:\+srv)?|redis):\/\/[^\s:@/'"`]+:[^\s@/'"`]+@/i],
+    ['clave sk- (Anthropic u OpenAI)', /\bsk-(?:ant-)?[A-Za-z0-9_-]{8,}/],
+    ['clave de AWS', /\bAKIA[0-9A-Z]{16}\b/],
+    ['clave privada', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+    ['token de Vercel Blob', /vercel_blob_rw_[A-Za-z0-9]{6,}/i],
+    ['token de GitHub', /\bgh[pousr]_[A-Za-z0-9]{20,}/],
+    ['secreto hexadecimal de 32 bytes', /\b[0-9a-fA-F]{64}\b/],
+    ['Bearer con un valor literal', /Bearer\s+(?!\$|<)[A-Za-z0-9._~+/=-]{16,}/],
+    ['contraseña demo publicada', /demo1234/],
+  ];
+  it.each(PATRONES)('no contiene %s', (_nombre, patron) => {
+    expect(patron.test(README)).toBe(false);
+  });
+
+  it('los patrones detectan lo que deben (control del propio test)', () => {
+    // Ejemplos sinteticos, montados por partes para que ningun escaner de secretos los tome por reales.
+    const ejemplos = [
+      ['mysql://usuario', 'contrasena@host:4000/conta'].join(':'),
+      ['sk', 'ant', 'api03', 'abcdefghij'].join('-'),
+      'AKIA' + 'X'.repeat(16),
+      ['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' '),
+      ['vercel', 'blob', 'rw', 'abcdef123'].join('_'),
+      'ghp' + '_' + 'x'.repeat(24),
+      'a'.repeat(64),
+      'Bearer ' + 'x'.repeat(20),
+      'demo' + '1234',
+    ];
+    PATRONES.forEach(([, patron], i) => expect(patron.test(ejemplos[i])).toBe(true));
+    // Lo que el README si puede llevar.
+    expect(PATRONES[0][1].test('mysql://root@127.0.0.1:3306/conta_test')).toBe(false);
+    expect(PATRONES[7][1].test('Bearer $CRON_SECRET')).toBe(false);
+  });
+});

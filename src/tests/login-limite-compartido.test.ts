@@ -79,12 +79,16 @@ const CLAVE = 'Demo-1234-larga';
 const demoUser = {
   id: 'u1',
   email: 'demo@empresa.com',
-  passwordHash: hashPassword(CLAVE),
+  passwordHash: '',
   isActive: true,
   isGlobalAdmin: false,
   debeCambiarContrasena: false,
   memberships: [{ companyId: '1', role: 'admin', company: { id: '1', codigo: 'DEMO', name: 'Empresa Demo', isActive: true } }],
 };
+
+beforeAll(async () => {
+  demoUser.passwordHash = await hashPassword(CLAVE);
+});
 
 function cargarApp(): Express {
   let app: Express | undefined;
@@ -142,6 +146,8 @@ describe('login: bloqueo por cuenta compartido entre instancias (PoC 6)', () => 
     expect(mockAuditCreate).toHaveBeenCalledTimes(11);
     const bloqueo = auditorias('LOGIN_BLOQUEADO')[0];
     expect(bloqueo.userId).toBe('u1');
+    expect(bloqueo.ip).toBe(atacante);
+    expect(JSON.stringify(bloqueo)).not.toContain('demo@empresa.com');
     expect(typeof (bloqueo.meta as { hasta?: unknown }).hasta).toBe('string');
   });
 
@@ -180,16 +186,20 @@ describe('login: bloqueo por cuenta compartido entre instancias (PoC 6)', () => 
 });
 
 describe('login: registro de los fallos (AuditLog)', () => {
-  it('usuario existente: LOGIN_FALLIDO con motivo, ip y correo, sin la contrasena', async () => {
-    const res = await login(A, { email: 'demo@empresa.com', password: 'mala-123' }, '203.0.113.7');
+  it('usuario existente: LOGIN_FALLIDO con motivo, IP y User-Agent en sus columnas, sin la contrasena ni el correo (SEG-14)', async () => {
+    const res = await login(A, { email: 'demo@empresa.com', password: 'mala-123' }, '203.0.113.7').set('User-Agent', 'navegador-prueba/2.0');
     expect(res.status).toBe(401);
     expect(res.body.message).toBe('Credenciales invalidas.');
     const [fila] = auditorias('LOGIN_FALLIDO');
     expect(fila).toMatchObject({ userId: 'u1', action: 'LOGIN_FALLIDO', resourceType: 'AUTH', resourceId: 'u1' });
     expect(fila.companyId ?? null).toBeNull();
-    expect(fila.meta).toEqual({ motivo: 'credenciales', ip: '203.0.113.7', email: 'demo@empresa.com' });
-    expect(JSON.stringify(fila.meta)).not.toContain('mala-123');
-    expect(JSON.stringify(fila.meta)).not.toContain('password');
+    expect(fila.ip).toBe('203.0.113.7');
+    expect(fila.userAgent).toBe('navegador-prueba/2.0');
+    // El userId ya dice quien es: el correo en claro sobra (minimizacion).
+    expect(fila.meta).toEqual({ motivo: 'credenciales' });
+    expect(JSON.stringify(fila)).not.toContain('mala-123');
+    expect(JSON.stringify(fila)).not.toContain('password');
+    expect(JSON.stringify(fila)).not.toContain('demo@empresa.com');
   });
 
   it('usuario inexistente: userId "-", dominio y huella corta, sin el correo en claro', async () => {
@@ -204,7 +214,9 @@ describe('login: registro de los fallos (AuditLog)', () => {
     expect(meta.dominio).toBe('desconocido.es');
     expect(meta.emailHash).toMatch(/^[0-9a-f]{16}$/);
     expect(meta).not.toHaveProperty('email');
-    expect(JSON.stringify(meta)).not.toContain('nadie@');
+    expect(JSON.stringify(fila)).not.toContain('nadie@');
+    expect(JSON.stringify(fila)).not.toContain('mala-123');
+    expect(typeof fila.ip).toBe('string');
   });
 
   it('contrasena buena sin acceso a la empresa: 401 auditado, pero no suma a la cuenta', async () => {

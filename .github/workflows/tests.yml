@@ -78,6 +78,11 @@ jobs:
       - name: Instalar dependencias
         run: npm ci
 
+      # CFG-17: cada marca de MARCAS (aplicar-esquema-prod.sh) tiene su SQL en
+      # prisma/arreglos y cada SQL de esquema su marca. Solo lee ficheros.
+      - name: SQL de esquema versionado
+        run: node scripts/comprobar-sql-esquema.js
+
       - name: Crear las tablas en la base de pruebas
         run: npx prisma db push --skip-generate --accept-data-loss
 

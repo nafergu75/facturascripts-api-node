@@ -1,14 +1,3 @@
-// Mock de la factoria FS para buscarClientes.
-const fsClientMock = {
-  listWithMeta: jest.fn(),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
 // Asiento migrado a Prisma: capturamos journalEntry.create para asertar.
 const mockJECreate = jest.fn(() => Promise.resolve({ id: 'je-test', numeroAsiento: 'TES-00001', descripcion: '', estado: 'POSTED', origen: 'TESORERIA' }));
 // Clientes migrado a Prisma: buscarClientes usa prisma.customer.findMany.
@@ -57,7 +46,7 @@ jest.mock('../config/database', () => {
 });
 
 import { crearSerie, obtenerSeriePorDefecto, listarSeries, resolverCodSerieFactura } from '../services/series.service';
-import { calcularEstadoCobroConCobros, registrarCobro } from '../services/cobros.service';
+import { calcularPendiente, estadoTrasCobros } from '../services/cobrosPagos.service';
 import { buscarClientes } from '../services/clientes.service';
 
 describe('Feature 1 - Series de factura', () => {
@@ -84,36 +73,17 @@ describe('Feature 1 - Series de factura', () => {
 
 // Feature 2 (subcuentas de gasto) va contra la BD real: subcuentas-empresa.db.test.ts.
 
+// CAL-14: el estado de cobro lo calcula cobrosPagos.service (el que usan las
+// facturas al registrar un cobro); cobros.service.ts se retiro.
 describe('Feature 3 - Estado de cobro', () => {
   it('pendiente sin cobros', () => {
-    const e = calcularEstadoCobroConCobros({ idfactura: 'F1', total: 121 }, [], '2026-06-10');
-    expect(e.estadoCobro).toBe('pendiente');
-    expect(e.importePendiente).toBe(121);
+    const f = { totalFactura: 121, fechaVencimiento: '2026-12-31' };
+    expect(estadoTrasCobros('INGRESO', f, 0, '2026-06-10')).toBe('PENDING');
+    expect(calcularPendiente('INGRESO', f.totalFactura, 'PENDING', 0)).toBe(121);
   });
 
   it('vencida si pasa el vencimiento y sigue pendiente', () => {
-    const e = calcularEstadoCobroConCobros({ idfactura: 'F2', total: 100, vencimiento: '2026-01-01' }, [], '2026-06-10');
-    expect(e.estadoCobro).toBe('vencida');
-  });
-
-  it('parcial y luego cobrada al registrar cobros (via unica con asiento)', async () => {
-    // El cobro unificado crea vencimiento + asiento de tesoreria: mockear FS.
-    fsClientMock.getOne.mockResolvedValue({ idfactura: 'F3', total: 200, codcliente: '1' });
-    fsClientMock.listWithMeta.mockResolvedValue({ items: [{ codejercicio: '2026', idempresa: 1, longsubcuenta: 10 }], total: 1 });
-    fsClientMock.create.mockImplementation((recurso: string) =>
-      recurso === 'asientos' ? Promise.resolve({ idasiento: 7 }) : Promise.resolve({ idsubcuenta: 1, idcuenta: 1 }),
-    );
-
-    mockJECreate.mockClear();
-    const parcial = await registrarCobro('co', 'F3', 50, '2026-03-01');
-    expect(parcial.estadoCobro).toBe('parcial');
-    expect(parcial.importeCobrado).toBe(50);
-    const total = await registrarCobro('co', 'F3', 150, '2026-03-05');
-    expect(total.estadoCobro).toBe('cobrada');
-    expect(total.importePendiente).toBe(0);
-    expect(total.fechaUltimoCobro).toBe('2026-03-05');
-    // VIA UNICA: el cobro directo TAMBIEN ha generado 2 asientos de tesoreria (Prisma).
-    expect(mockJECreate).toHaveBeenCalledTimes(2);
+    expect(estadoTrasCobros('INGRESO', { totalFactura: 100, fechaVencimiento: '2026-01-01' }, 0, '2026-06-10')).toBe('OVERDUE');
   });
 });
 

@@ -94,6 +94,18 @@ export interface OpcionesPanel {
    * sin las nóminas y `nominasIncluidas` lo dice.
    */
   incluirNominas: boolean;
+  /**
+   * AUTZB-04: el detalle de los gastos por proveedor (dato de Compras): solo
+   * con Compras o Contabilidad. Sin él (p. ej. solo Tesorería) no se leen las
+   * facturas de gasto. Por defecto, sí.
+   */
+  incluirProveedores?: boolean;
+}
+
+/** AUTZB-04: qué lados de las últimas facturas puede ver quien pregunta. */
+export interface VerUltimasFacturas {
+  ventas: boolean;
+  gastos: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -401,14 +413,17 @@ export async function ingresosPorClientePanel(companyId: string, p: PeriodoPanel
 /** Gastos del periodo por proveedor (sin las compras de inmovilizado), más «Personal (nóminas)», de mayor a menor. */
 export async function gastosPorProveedorPanel(companyId: string, p: PeriodoPanel, op: OpcionesPanel): Promise<FilaTerceroPanel[]> {
   const rango = { desde: p.desde, hasta: p.hasta };
+  const conProveedores = op.incluirProveedores !== false;
   const [todos, inmovilizado, nominas] = await Promise.all([
-    prisma.expenseInvoice.groupBy({
-      by: ['supplierId'],
-      where: whereGastosResumen(companyId, rango),
-      _sum: { baseTotal: true },
-      _count: { _all: true },
-    }),
-    inmovilizadoDeGastos(companyId, rango),
+    conProveedores
+      ? prisma.expenseInvoice.groupBy({
+          by: ['supplierId'],
+          where: whereGastosResumen(companyId, rango),
+          _sum: { baseTotal: true },
+          _count: { _all: true },
+        })
+      : Promise.resolve([]),
+    conProveedores ? inmovilizadoDeGastos(companyId, rango) : Promise.resolve({ porFactura: [], base: 0, facturasSolo: 0 }),
     op.incluirNominas ? nominasPorMes(companyId, p) : Promise.resolve(new Map<number, { centimos: number; nominas: number }>()),
   ]);
   // Sin las compras de inmovilizado; fuera el proveedor que solo tiene eso.
@@ -495,48 +510,59 @@ export function limiteUltimas(v: unknown): number {
  * antigua (por fecha de factura y, a igual fecha, por alta), con los mismos
  * filtros que el resto del panel. Con `anio`, solo las de ese año.
  */
-export async function ultimasFacturasPanel(companyId: string, limite: number, anio?: number | null, hoy = hoyEspana()): Promise<UltimaFacturaPanel[]> {
+export async function ultimasFacturasPanel(
+  companyId: string,
+  limite: number,
+  anio?: number | null,
+  ver: VerUltimasFacturas = { ventas: true, gastos: true },
+  hoy = hoyEspana(),
+): Promise<UltimaFacturaPanel[]> {
   const rango = anio ? { desde: `${anio}-01-01`, hasta: `${anio}-12-31` } : undefined;
   const orden = [{ fechaEmision: 'desc' as const }, { createdAt: 'desc' as const }];
+  // AUTZB-04: cada lado solo si el usuario lo puede ver (Ventas / Compras o Contabilidad).
   const [ventas, gastos] = await Promise.all([
-    prisma.incomeInvoice.findMany({
-      where: whereVentasResumen(companyId, rango),
-      orderBy: orden,
-      take: limite,
-      select: {
-        id: true,
-        numeroCompleto: true,
-        fechaEmision: true,
-        fechaVencimiento: true,
-        estado: true,
-        baseTotal: true,
-        ivaTotal: true,
-        totalFactura: true,
-        esRectificativa: true,
-        createdAt: true,
-        customer: { select: { id: true, nombreFiscal: true } },
-      },
-    }),
-    prisma.expenseInvoice.findMany({
-      where: whereGastosResumen(companyId, rango),
-      orderBy: orden,
-      take: limite,
-      select: {
-        id: true,
-        numeroCompleto: true,
-        numeroFacturaProveedor: true,
-        fechaEmision: true,
-        fechaVencimiento: true,
-        estado: true,
-        estadoPago: true,
-        tipoGasto: true,
-        baseTotal: true,
-        totalFactura: true,
-        esRectificativa: true,
-        createdAt: true,
-        supplier: { select: { id: true, nombreFiscal: true } },
-      },
-    }),
+    ver.ventas
+      ? prisma.incomeInvoice.findMany({
+          where: whereVentasResumen(companyId, rango),
+          orderBy: orden,
+          take: limite,
+          select: {
+            id: true,
+            numeroCompleto: true,
+            fechaEmision: true,
+            fechaVencimiento: true,
+            estado: true,
+            baseTotal: true,
+            ivaTotal: true,
+            totalFactura: true,
+            esRectificativa: true,
+            createdAt: true,
+            customer: { select: { id: true, nombreFiscal: true } },
+          },
+        })
+      : Promise.resolve([]),
+    ver.gastos
+      ? prisma.expenseInvoice.findMany({
+          where: whereGastosResumen(companyId, rango),
+          orderBy: orden,
+          take: limite,
+          select: {
+            id: true,
+            numeroCompleto: true,
+            numeroFacturaProveedor: true,
+            fechaEmision: true,
+            fechaVencimiento: true,
+            estado: true,
+            estadoPago: true,
+            tipoGasto: true,
+            baseTotal: true,
+            totalFactura: true,
+            esRectificativa: true,
+            createdAt: true,
+            supplier: { select: { id: true, nombreFiscal: true } },
+          },
+        })
+      : Promise.resolve([]),
   ]);
   // Lo cobrado y lo pendiente de cada venta salen del mismo cálculo que
   // «Cobros de clientes» (abonos, sustituciones, cobros con fecha futura y

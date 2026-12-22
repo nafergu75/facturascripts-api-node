@@ -45,9 +45,6 @@ import puestaEnMarchaRoutes from './puestaEnMarcha.routes';
 import arranqueRoutes from './arranque.routes';
 import inmovilizadoRoutes from './inmovilizado.routes';
 import { avisoModelosGestoria } from '../middleware/avisoGestoria.middleware';
-import ocrRoutes from './ocr.routes';
-import ocrSessionsRoutes from './ocr-sessions.routes';
-import ocrAnalyticsRoutes from './ocr-analytics.routes';
 import declaracionesAeatRoutes from './declaraciones-aeat.routes';
 import taxModelsRoutes from './tax-models.routes';
 import borradoresAeatRoutes from './borradores-aeat.routes';
@@ -56,6 +53,7 @@ import tiposCambioRoutes from './tiposCambio.routes';
 import ajustesFacturacionRoutes from './ajustesFacturacion.routes';
 import ajustesFiscalesRoutes from './ajustesFiscales.routes';
 import miembrosRoutes from './miembros.routes';
+import auditoriaRoutes from './auditoria.routes';
 import usuariosEmpresaRoutes from './usuariosEmpresa.routes';
 import verifactuRoutes from './verifactu.routes';
 
@@ -132,13 +130,12 @@ scoped.use('/anios', aniosRoutes);
 scoped.use('/ajustes-facturacion', ajustesFacturacionRoutes);
 scoped.use('/ajustes-fiscales', ajustesFiscalesRoutes);
 scoped.use('/miembros', miembrosRoutes);
+// Consulta de la auditoria de la empresa, solo su administrador (SEG-14).
+scoped.use('/auditoria', auditoriaRoutes);
 scoped.use('/usuarios', usuariosEmpresaRoutes);
 scoped.use('/verifactu', verifactuRoutes);
 scoped.use('/movements', movementsRoutes);
 scoped.use('/archivo', archivoRoutes);
-scoped.use('', ocrRoutes);
-scoped.use('', ocrSessionsRoutes);
-scoped.use('', ocrAnalyticsRoutes);
 
 router.use('/companies/:companyId', scoped);
 

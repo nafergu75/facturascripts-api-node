@@ -1,0 +1,38 @@
+-- SEG-06 (21-12-2026, rama fix/bloque6-cierre): NAF y discapacidad de los
+-- trabajadores cifrados en reposo (cifrarV1, contexto empleado:<companyId>:<campo>).
+-- NO aplicado en produccion.
+--
+-- Es lo que `prisma migrate diff` saca desde el esquema anterior y lo que
+-- aplica scripts/aplicar-esquema-prod.sh (marcas SEG-06 en MARCAS), escrito con
+-- IF NOT EXISTS (TiDB y MariaDB lo admiten): scripts/aplicar-arreglos-datos.sh
+-- ejecuta todos los .sql de esta carpeta despues del esquema y este no debe
+-- fallar ni hacer nada si las columnas ya existen.
+--
+-- Esto SOLO crea las columnas. Los datos que ya estan en claro (naf,
+-- discapacidad) los cifra despues scripts/migrar-cifrado-empleados.ts, que
+-- lanza Ignacio a mano (procedimiento en docs/SEGURIDAD_Y_SECRETOS.md,
+-- «Cifrado de datos personales en reposo»). Hasta entonces la app lee la
+-- columna en claro si la cifrada esta vacia: no se rompe nada.
+--
+-- Riesgo: bajo. Solo AÑADE dos columnas NULL (sin default que reescribir). Las
+-- filas existentes quedan con nafEnc y discapacidadEnc a NULL. En TiDB el ADD
+-- COLUMN nullable es instantaneo (solo metadatos). Las columnas en claro NO se
+-- borran ni se renombran.
+--
+-- Reversible ANTES de migrar los datos (perdiendo solo lo cifrado por la app
+-- nueva: las altas y ediciones hechas desde el despliegue):
+--   ALTER TABLE `Empleado` DROP COLUMN `nafEnc`, DROP COLUMN `discapacidadEnc`;
+-- DESPUES de migrar, NO: los valores solo estarian en las columnas cifradas.
+-- El codigo anterior no lee estas columnas; con el codigo anterior desplegado
+-- sobre datos ya cifrados, el NAF y la discapacidad saldrian vacios.
+--
+-- Consultas previas, de SOLO LECTURA:
+--   SELECT COUNT(*) FROM `Empleado`;
+--   SELECT COUNT(*) FROM `Empleado` WHERE `naf` IS NOT NULL OR `discapacidad` IS NOT NULL;
+--   SELECT COLUMN_NAME FROM information_schema.COLUMNS
+--    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Empleado' AND COLUMN_NAME IN ('nafEnc', 'discapacidadEnc');
+--   (si ya aparecen las dos columnas, ejecutarlo no cambia nada)
+
+-- AlterTable
+ALTER TABLE `Empleado` ADD COLUMN IF NOT EXISTS `discapacidadEnc` VARCHAR(255) NULL,
+    ADD COLUMN IF NOT EXISTS `nafEnc` VARCHAR(255) NULL;

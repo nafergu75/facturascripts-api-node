@@ -20,7 +20,7 @@ import dr390v102 from '../../domain/aeat/dr390-v102.json';
 import dr390e2026 from '../../domain/aeat/dr390-2026.json';
 import { elegirDiseno, type TablaDisenos } from '../../domain/aeat/disenosPorEjercicio';
 import type { DesgloseIva, VolumenOperaciones390 } from '../../domain/impuestos.model';
-import { aCentimos, importeTexto } from '../../utils/money';
+import { aCentimos, importeTexto, porcentajeEnteroSuperior } from '../../utils/money';
 import { CampoOficial, exigirDiseno, PaginaOficial, RegistroAeat } from './diseno';
 import { errorNifDeclarante, nifAeat, textoAeat } from '../common/normalizacion';
 
@@ -64,6 +64,14 @@ const posiciones390 = (desde: number): Posiciones390 => {
   if (!p) throw new Error(`Faltan las posiciones del 390 para el diseño de ${desde}.`);
   return p;
 };
+
+/**
+ * Texto que impide el fichero porque la app no aplica la prorrata: el 390 lo
+ * da siempre que hay exentas sin derecho a deducción, y el 303 (FIS-12) cuando
+ * además la prorrata baja del 100 %. Mismo literal en los dos.
+ */
+export const AVISO_PRORRATA_NO_APLICADA =
+  'Hay operaciones exentas sin derecho a deducción, así que habría que aplicar la prorrata. La app no la aplica (ni en los 303 ni en el 390): el IVA deducible de la página 3 va al 100 % y no casaría con la prorrata de la página 7. Revisa con tu asesor si esas operaciones cuentan para la prorrata y, si es así, presenta el 390 desde el formulario de la sede.';
 
 export const TITULOS_390: Record<string, string> = {
   '01000': 'Página 1. Sujeto pasivo, devengo, datos estadísticos y representantes',
@@ -454,13 +462,11 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
         .importe('115', eur(total))
         .importe('116', eur(conDerecho))
         .texto('117', 'G') // [117] tipo de prorrata (así sale también en la pantalla)
-        .entero('118', total > 0 ? Math.min(100, Math.ceil((conDerecho / total) * 100)) * 100 : 0);
+        .entero('118', porcentajeEnteroSuperior(conDerecho, total) * 100);
       // La página 3 deduce el IVA al 100 %, como los 303 (la app no aplica la
       // prorrata en los 303 ni en los asientos): con prorrata no casaría con la
       // página 7, así que no se da el fichero.
-      errores.push(
-        'Hay operaciones exentas sin derecho a deducción, así que habría que aplicar la prorrata. La app no la aplica (ni en los 303 ni en el 390): el IVA deducible de la página 3 va al 100 % y no casaría con la prorrata de la página 7. Revisa con tu asesor si esas operaciones cuentan para la prorrata y, si es así, presenta el 390 desde el formulario de la sede.',
-      );
+      errores.push(AVISO_PRORRATA_NO_APLICADA);
     }
     paginas.push(['07000', p7]);
   }

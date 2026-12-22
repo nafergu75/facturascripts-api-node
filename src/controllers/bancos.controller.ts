@@ -1,6 +1,7 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
+import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { importarMovimientosDesdeCSV, listarCuentasBancarias, listarMovimientos } from '../services/bancos.service';
 import { treasuryService } from '../services/treasury.service';
 import {
@@ -16,8 +17,8 @@ export const bancosController = {
   // Mismo alta que Tesoreria > Cuentas bancarias (POST /treasury/bank-accounts): IBAN
   // comprobado, sin repetidos y con su subcuenta 572 (la indicada o la siguiente libre).
   crearCuenta: asyncHandler(async (req, res) => {
-    const { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial } = req.body ?? {};
-    sendOk(res, await treasuryService.crearCuentaBancaria(req.companyId!, { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial }), undefined, 201);
+    const { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial, moneda } = req.body ?? {};
+    sendOk(res, await treasuryService.crearCuentaBancaria(req.companyId!, { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial, moneda }), undefined, 201);
   }),
   importarCsv: asyncHandler(async (req, res) => {
     const csv = typeof req.body === 'string' ? req.body : (req.body?.csv as string);
@@ -26,7 +27,9 @@ export const bancosController = {
     sendOk(res, { importados: movs.length, movimientos: movs }, undefined, 201);
   }),
   listarMovs: asyncHandler(async (req, res) => {
-    sendOk(res, await listarMovimientos(req.companyId!, req.query.cuentaId as string | undefined));
+    // CAL-13: la lista sigue siendo un array, pero con tope (?skip=&take=, 1000 como mucho).
+    const pagina = parseSkipTake(req.query, { takePorDefecto: TOPE_MOVIMIENTOS, takeMaximo: TOPE_MOVIMIENTOS });
+    sendOk(res, await listarMovimientos(req.companyId!, req.query.cuentaId as string | undefined, pagina));
   }),
 
   // Patron Quipu: validar conciliacion movimiento<->factura = cobro contabilizado.

@@ -1,4 +1,6 @@
+import { parseSkipTake } from '../utils/skipTake';
 import { asyncHandler } from '../utils/async-handler';
+import { logger } from '../config/logger';
 import { sendOk, sendMessage } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { incomeInvoicesService, CrearFacturaIngresoDTO, ESTADOS_COBRO } from '../services/income-invoices.service';
@@ -65,7 +67,7 @@ async function contabilizar(companyId: string, invoiceId: string): Promise<Resul
   try {
     r = await accountingHooksService.onIncomeInvoiceConfirmed(companyId, invoiceId);
   } catch (err) {
-    console.error(`Aviso: no se pudo contabilizar automáticamente la factura ${invoiceId}:`, detalleFalloBD(err) ?? (err instanceof Error ? err.message : String(err)));
+    logger.error(`Aviso: no se pudo contabilizar automáticamente la factura ${invoiceId}: ${detalleFalloBD(err) ?? (err instanceof Error ? err.message : String(err))}`);
     r = { contabilizada: false, motivo: motivoSinAsiento(err) };
   }
   await archivarVentaSinRomper(companyId, invoiceId);
@@ -254,8 +256,8 @@ export const incomeInvoicesController = {
       hasta: req.query.hasta as string | undefined,
       tipoOperacion: req.query.tipoOperacion as string | undefined,
       moneda: req.query.moneda as string | undefined,
-      skip: req.query.skip ? Number(req.query.skip) : 0,
-      take: req.query.take ? Number(req.query.take) : 20,
+      // CAL-13: skip/take acotados (take 1..500, 20 por defecto); un valor que no es numero da 400.
+      ...parseSkipTake(req.query, { takePorDefecto: 20 }),
     });
 
     sendOk(res, resultado);

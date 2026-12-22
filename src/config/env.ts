@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { logger } from './logger';
 
 dotenv.config();
 
@@ -20,7 +21,7 @@ const envSchema = z.object({
   // Clave de cifrado AES-256-GCM: 32 bytes en hex (64 caracteres)
   ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY debe ser 64 caracteres hex (32 bytes)'),
 
-  // Secreto JWT de la capa Node
+  // Secreto JWT de la capa Node. Longitud y texto de ejemplo: problemaJwtSecret (AUT-12).
   JWT_SECRET: z.string().min(1),
 
   // FacturaScripts por defecto (solo lo usa el seed; en runtime cada empresa trae los suyos)
@@ -41,28 +42,51 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().optional(),
 });
 
+/** Longitud minima de JWT_SECRET (32 bytes de azar: 64 caracteres hexadecimales o 43 en base64). */
+export const JWT_SECRET_MINIMO = 32;
+
+/** Textos de relleno tipicos de un .env de ejemplo. */
+const TEXTO_DE_EJEMPLO = /cambia|change[-_ ]?me|ejemplo|example|placeholder|x{6,}/i;
+
+/** Valores de JWT_SECRET publicados en el repo (ejemplos y valores por defecto de scripts y tests). */
+const SECRETOS_CONOCIDOS = new Set([
+  'cambia-esto-por-un-secreto-largo-y-aleatorio', // .env.example
+  'test-secret', // antiguo jest.setup
+  'solo-para-migrar-subcuentas', // scripts/migrar-subcuentas-terceros.sh
+  'no-se-usa',
+]);
+
+/**
+ * AUT-12 / SEG-10. 'corto' si JWT_SECRET mide menos de 32 caracteres, 'ejemplo'
+ * si es un texto de ejemplo o un valor publicado, null si vale. Un secreto corto
+ * o conocido deja fabricar tokens de cualquiera (con su huella `pwd` aparte).
+ */
+export function problemaJwtSecret(secreto: string | undefined): 'corto' | 'ejemplo' | null {
+  const s = secreto ?? '';
+  if (s.trim().length < JWT_SECRET_MINIMO) return 'corto';
+  if (SECRETOS_CONOCIDOS.has(s.trim()) || TEXTO_DE_EJEMPLO.test(s)) return 'ejemplo';
+  return null;
+}
+
 const parsed = envSchema.safeParse(process.env);
 
 if (!parsed.success) {
-  // eslint-disable-next-line no-console
-  console.error('Variables de entorno invalidas:', parsed.error.flatten().fieldErrors);
+  // Solo los nombres de las variables: los mensajes de zod pueden citar el valor.
+  logger.error(`Variables de entorno invalidas: ${Object.keys(parsed.error.flatten().fieldErrors).join(', ')}`);
   throw new Error('Configuracion de entorno invalida. Revisa tu archivo .env (ver .env.example).');
 }
 
 const env = parsed.data;
 
-/** Longitud minima recomendada de JWT_SECRET (32 bytes de azar: 64 caracteres hexadecimales o 43 en base64). */
-export const JWT_SECRET_MINIMO = 32;
-// Un secreto corto se puede adivinar por fuerza bruta con un solo token. No se
-// rechaza al arrancar (tumbaria la API si el de produccion fuera corto): se
-// avisa en el log, sin escribir el valor, y se cambia en el panel de Vercel.
-if (env.NODE_ENV === 'production' && env.JWT_SECRET.length < JWT_SECRET_MINIMO) {
-  // eslint-disable-next-line no-console
-  console.error(`AVISO DE SEGURIDAD: JWT_SECRET tiene menos de ${JWT_SECRET_MINIMO} caracteres. Genera uno nuevo (openssl rand -hex 32) y cambialo.`);
+// AUT-12: un JWT_SECRET corto o de ejemplo impide arrancar en todos los
+// entornos, produccion incluida (el propietario confirmo el 21-12-2026 que el
+// secreto de Vercel cumple). El error cita el motivo, nunca el valor.
+const problemaJwt = problemaJwtSecret(env.JWT_SECRET);
+if (problemaJwt) {
+  const motivo = problemaJwt === 'corto' ? `no cumple el minimo de ${JWT_SECRET_MINIMO} caracteres` : 'es un texto de ejemplo';
+  logger.error(`JWT_SECRET ${motivo}. Genera uno nuevo (openssl rand -hex 32).`);
+  throw new Error(`Configuracion de entorno invalida: JWT_SECRET ${motivo}. Revisa tu archivo .env (ver .env.example).`);
 }
-
-/** Textos de relleno tipicos de un .env de ejemplo. */
-const TEXTO_DE_EJEMPLO = /cambia|change[-_ ]?me|ejemplo|example|placeholder|x{6,}/i;
 
 /**
  * true si la URL de la BD exige TLS con el certificado verificado. Con Prisma 5 y
@@ -94,10 +118,7 @@ export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[]
       'AVISO DE SEGURIDAD: DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (Prisma ignora ssl= y sslmode=).',
     );
   }
-  // CFG-13: el texto de ejemplo de .env.example, o una variable que falta.
-  if (TEXTO_DE_EJEMPLO.test(fuente.JWT_SECRET ?? '')) {
-    avisos.push('AVISO DE SEGURIDAD: JWT_SECRET parece el texto de ejemplo de .env.example. Genera uno nuevo (openssl rand -hex 32) y cambialo.');
-  }
+  // JWT_SECRET corto o de ejemplo ya no se avisa: impide arrancar (AUT-12).
   if (!fuente.CORS_ORIGIN?.trim()) {
     avisos.push('AVISO DE CONFIGURACION: falta CORS_ORIGIN. La API solo admite los origenes de localhost: pon los dominios del frontend.');
   }
@@ -107,8 +128,7 @@ export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[]
   return avisos;
 }
 
-// eslint-disable-next-line no-console
-for (const aviso of avisosEntorno(process.env)) console.error(aviso);
+for (const aviso of avisosEntorno(process.env)) logger.error(aviso);
 
 // ---------------- Carmen y tareas programadas ----------------
 //
@@ -162,12 +182,11 @@ function sinVacias(fuente: NodeJS.ProcessEnv): Record<string, string> {
 
 export function leerCarmen(fuente: NodeJS.ProcessEnv = process.env): { carmen: ConfigCarmen; cronSecret: string | undefined } {
   const vars = sinVacias(fuente);
-  /* eslint-disable no-console */
   // Interruptor general de la IA: solo 'true' (sin mirar mayusculas ni espacios) la enciende.
   const interruptor = (vars.CARMEN_LLM_ACTIVO ?? 'false').trim().toLowerCase();
   let llmActivo = interruptor === 'true';
   if (interruptor !== 'true' && interruptor !== 'false') {
-    console.error(`CARMEN_LLM_ACTIVO no vale 'true' ni 'false': la IA de Carmen queda apagada.`);
+    logger.error(`CARMEN_LLM_ACTIVO no vale 'true' ni 'false': la IA de Carmen queda apagada.`);
   }
 
   const leidas = carmenSchema.safeParse(vars);
@@ -176,17 +195,16 @@ export function leerCarmen(fuente: NodeJS.ProcessEnv = process.env): { carmen: C
     opciones = leidas.data;
   } else {
     // Se usan los valores por defecto, pero la IA se apaga: nada de gasto con una configuracion dudosa.
-    console.error('Variables de Carmen invalidas (se usan las de por defecto y la IA queda apagada):', Object.keys(leidas.error.flatten().fieldErrors).join(', '));
+    logger.error('Variables de Carmen invalidas (se usan las de por defecto y la IA queda apagada):', Object.keys(leidas.error.flatten().fieldErrors).join(', '));
     llmActivo = false;
   }
 
   // Vercel Cron manda "Authorization: Bearer <CRON_SECRET>". Corto = sin configurar.
   let cronSecret: string | undefined = vars.CRON_SECRET;
   if (cronSecret !== undefined && cronSecret.length < 16) {
-    console.error('CRON_SECRET tiene menos de 16 caracteres: las tareas programadas quedan sin configurar (responden 503).');
+    logger.error('CRON_SECRET tiene menos de 16 caracteres: las tareas programadas quedan sin configurar (responden 503).');
     cronSecret = undefined;
   }
-  /* eslint-enable no-console */
 
   return {
     carmen: {
@@ -215,7 +233,7 @@ const carmen = leerCarmen();
 // puesto para todos los entornos. Fuera de Vercel (sin VERCEL_ENV) queda
 // cerrado. Va fuera de envSchema: un valor raro no tumba la API, solo deja el
 // candado cerrado y avisa en el log. En la fase F2 esta variable no se pone en
-// Vercel. /health enseña si esta abierto y el VERCEL_ENV que ve el servidor.
+// Vercel. /health/detalle enseña si esta abierto y el VERCEL_ENV que ve el servidor.
 
 export interface ConfigVerifactu {
   /** true: se puede enviar a la AEAT de verdad (produccion). */
@@ -226,14 +244,12 @@ export function leerVerifactu(fuente: NodeJS.ProcessEnv = process.env): ConfigVe
   const v = fuente.VERIFACTU_PRODUCCION;
   if (v === undefined || v === '') return { produccion: false };
   if (v !== 'si') {
-    // eslint-disable-next-line no-console
-    console.error('VERIFACTU_PRODUCCION solo admite "si": queda apagado (no se envía nada a la AEAT de verdad).');
+    logger.error('VERIFACTU_PRODUCCION solo admite "si": queda apagado (no se envía nada a la AEAT de verdad).');
     return { produccion: false };
   }
   if (fuente.NODE_ENV !== 'production') return { produccion: false };
   if (fuente.VERCEL_ENV !== 'production') {
-    // eslint-disable-next-line no-console
-    console.error(`VERIFACTU_PRODUCCION=si fuera del despliegue de produccion de Vercel (VERCEL_ENV=${fuente.VERCEL_ENV ?? 'sin definir'}): queda apagado.`);
+    logger.error(`VERIFACTU_PRODUCCION=si fuera del despliegue de produccion de Vercel (VERCEL_ENV=${fuente.VERCEL_ENV ?? 'sin definir'}): queda apagado.`);
     return { produccion: false };
   }
   return { produccion: true };

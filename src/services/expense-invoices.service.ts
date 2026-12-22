@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, HttpError, notFound, unprocessable } from '../utils/http-errors';
+import { parsePageLimit } from '../utils/skipTake';
 import { aCentimos } from '../utils/money';
 import { hoyEspana, vencimientoPorDefecto } from '../utils/fechas';
 import { PGC_BASE } from '../domain/pgc-model';
@@ -60,6 +61,7 @@ import { esSubcuentaGenerica } from './terceros/numeracion';
 import { nombresDeCuentas, problemaCuentasLinea } from './cuentasLinea.service';
 import { logger } from '../config/logger';
 import { errorFalloBD, QUE_HACER_GASTO_YA_REGISTRADO } from '../utils/errores-bd';
+import { avisoMonedaGasto } from '../domain/divisas';
 
 /**
  * DTOs para creación y manipulación de facturas de gasto
@@ -968,7 +970,12 @@ function autoliquidacionGasto(
   f: FacturaConLineas,
   s: { nifCif: string; pais?: string | null },
   cuentaDe: (l: LineaGuardada) => string,
-): { autoliquidacion?: Array<ReturnType<typeof autoliquidacionPorTipo>[number] & { cuotaDeducible?: number }>; noDeduciblePorCuenta: Map<string, number> } {
+): {
+  autoliquidacion?: Array<ReturnType<typeof autoliquidacionPorTipo>[number] & { cuotaDeducible?: number }>;
+  /** FIS-13: que se autoliquida y el desglose de las lineas que no (para el libro de recibidas). */
+  libroAutoliquidacion?: { clase: 'INTRACOMUNITARIA' | 'ISP'; sinAutoliquidar: ReturnType<typeof desgloseIvaPorTipo> };
+  noDeduciblePorCuenta: Map<string, number>;
+} {
   const noDeduciblePorCuenta = new Map<string, number>();
   // DUA (VFIS-N1): el IVA lo liquido la aduana; nunca se autoliquida, aunque el acreedor sea de la UE
   // (sin esto, un transitario aleman lo haria intracomunitaria por su pais).
@@ -995,11 +1002,18 @@ function autoliquidacionGasto(
     const nd = parteNoDeducibleCentimos(autoC, pct);
     if (nd !== 0) noDeduciblePorCuenta.set(cuentaDe(g), (noDeduciblePorCuenta.get(cuentaDe(g)) ?? 0) + nd);
   });
+  // FIS-13: las lineas que no se autoliquidan (las mismas que salta autoliquidacionPorTipo), por su tipo.
+  const sinAutoliquidar = desgloseIvaPorTipo(
+    f.lineas
+      .filter((_, i) => aCentimos(lineas[i].ivaImporte) !== 0 || aCentimos(lineas[i].baseLine) === 0)
+      .map((l) => ({ tipoIva: l.tipoIva, baseLine: Number(l.baseLine), ivaImporte: Number(l.ivaImporte) })),
+  );
   return {
     autoliquidacion: autoliquidacionPorTipo(lineas).map((a) => {
       const ded = deduciblePorTipo.get(a.tipoIva) ?? aCentimos(a.cuota);
       return ded !== aCentimos(a.cuota) ? { ...a, cuotaDeducible: ded / 100 } : a;
     }),
+    libroAutoliquidacion: { clase: intra ? 'INTRACOMUNITARIA' : 'ISP', sinAutoliquidar },
     noDeduciblePorCuenta,
   };
 }
@@ -1034,7 +1048,7 @@ export function datosContablesGasto(
   }
   // Autoliquidacion (misma clasificacion que el 303 en su fecha contable): el IVA
   // que autoliquida la empresa va a la 472 (la parte deducible) y a la 477 (entero).
-  const { autoliquidacion, noDeduciblePorCuenta } = autoliquidacionGasto(f, s, cuentaDe);
+  const { autoliquidacion, libroAutoliquidacion, noDeduciblePorCuenta } = autoliquidacionGasto(f, s, cuentaDe);
   for (const [c, nd] of noDeduciblePorCuenta) porCuenta.set(c, (porCuenta.get(c) ?? 0) + nd);
   // DUA (VFIS-N1): el libro de IVA lleva la base del DUA y su cuota; el asiento, solo la cuota (472 contra el acreedor).
   const dua = f.importacionDua === true;
@@ -1069,6 +1083,7 @@ export function datosContablesGasto(
     // Adquisicion intracomunitaria, al tipo de la factura (tipoIvaIntra) o al 21 %;
     // inversion del sujeto pasivo, al tipo marcado.
     ...(autoliquidacion ? { autoliquidacion } : {}),
+    ...(autoliquidacion && libroAutoliquidacion ? { libroAutoliquidacion } : {}),
     ...(noDeduciblePorTipo.size ? { ivaNoDeducible: [...noDeduciblePorTipo].map(([tipoIva, c]) => ({ tipoIva, cuota: c / 100 })) } : {}),
     estadoAsiento: extra.estadoAsiento,
     ...(extra.rectifica !== undefined ? { rectifica: extra.rectifica } : {}),
@@ -1314,7 +1329,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
 
   const prov = await prepararProveedor(companyId, bruto.proveedor);
   // Empresa no establecida en Espana: sin IVA español ni retenciones (como en ventas).
-  const { espanola } = await perfilEmpresa(companyId);
+  const { espanola, monedaCuenta } = await perfilEmpresa(companyId);
   const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: true, empresaEspanola: espanola, altaNueva: true });
   // Abono o rectificativa: enlaces con lo que rectifica y herencia de la original (puede cambiar las lineas y el tipo de gasto).
   const rect = v.rectificativa ? await prepararRectificativa(companyId, v, prov.existente?.id ?? null) : null;
@@ -1448,7 +1463,12 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   const factura = await obtenerDetalle(companyId, grabada.id).catch((e: unknown) => {
     throw errorFalloBD(e, QUE_HACER_GASTO_YA_REGISTRADO, `leer la factura de gasto ${grabada.id} recién registrada`, { facturaYaRegistradaId: grabada.id }) ?? e;
   });
-  const avisos = [...(rect?.avisos ?? v.avisos ?? []), ...(confirmado303 ? [avisoRectificar303(confirmado303)] : []), ...avisoInmovilizado(!!rect, lineas)];
+  const avisos = [
+    ...(rect?.avisos ?? v.avisos ?? []),
+    ...(confirmado303 ? [avisoRectificar303(confirmado303)] : []),
+    ...avisoInmovilizado(!!rect, lineas),
+    ...avisoMonedaGasto(v.moneda, monedaCuenta),
+  ];
   return { factura: avisos.length ? { ...factura, avisos } : factura, asientoId: resultado.asientoId, proveedorCreado };
 }
 
@@ -1639,7 +1659,7 @@ export async function editarGasto(
   }
   if (esDua) await comprobarDuaSinDiferimiento(companyId);
   const prov = await prepararProveedor(companyId, bruto.proveedor);
-  const { espanola } = await perfilEmpresa(companyId);
+  const { espanola, monedaCuenta } = await perfilEmpresa(companyId);
   const v = validarFacturaGasto(bruto, { paisProveedor: prov.pais, permitirSerie: false, empresaEspanola: espanola });
   const rect = v.rectificativa ? await prepararRectificativa(companyId, v, prov.existente?.id ?? null, { excluirId: id }) : null;
   const { lineas, baseTotal, ivaTotal, retencionTotal, totalFactura, cabecera } = lineasParaGuardar(v);
@@ -1816,7 +1836,12 @@ export async function editarGasto(
   const nuevaMarca = confirmado303 && marca303 !== actual.rectificar303ConfirmadoEn ? confirmado303 : null;
   if (nuevaMarca) await marcarRectificar303(companyId, id, nuevaMarca, ivaTotal, ctx.userId);
   const detalle = await obtenerDetalle(companyId, id);
-  const avisos = [...(rect?.avisos ?? v.avisos ?? []), ...(nuevaMarca ? [avisoRectificar303(nuevaMarca)] : []), ...avisoInmovilizado(!!rect, lineas)];
+  const avisos = [
+    ...(rect?.avisos ?? v.avisos ?? []),
+    ...(nuevaMarca ? [avisoRectificar303(nuevaMarca)] : []),
+    ...avisoInmovilizado(!!rect, lineas),
+    ...avisoMonedaGasto(v.moneda, monedaCuenta),
+  ];
   return avisos.length ? { ...detalle, avisos } : detalle;
 }
 
@@ -1918,6 +1943,9 @@ export async function anularGasto(
             baseImponible: -Number(v.baseImponible),
             tipoIva: v.tipoIva,
             cuotaIva: -Number(v.cuotaIva),
+            // FIS-13: la marca de la fila (AUTOLIQ_*), que tambien la distingue en la clave unica.
+            tipoOperacion: v.tipoOperacion,
+            causaExencion: v.causaExencion,
             asientoId: c.id,
             observaciones: `Anulación de la factura del ${ddmmaaaa(fechaOriginal)}`,
           },
@@ -2146,8 +2174,8 @@ const texto = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
  * pago) y totales del conjunto filtrado completo (sin anuladas).
  */
 async function listarGastos(companyId: string, filtros: FiltrosGastos = {}): Promise<ListadoGastos> {
-  const page = Math.max(1, Math.floor(Number(filtros.page) || 1));
-  const limit = Math.min(100, Math.max(1, Math.floor(Number(filtros.limit) || 25)));
+  // CAL-13: limit 1..100 (25 por defecto), page >= 1; un valor que no es numero da 400.
+  const { page, limit } = parsePageLimit(filtros, { takePorDefecto: 25, takeMaximo: 100 });
   const q = texto(filtros.q);
   const estado = texto(filtros.estado);
   const pago = texto(filtros.pago);

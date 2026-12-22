@@ -71,9 +71,9 @@ export const comprasService: CompanyScopedService = {
     throw notImplemented('El alta de facturas de gasto es POST /expense-invoices.');
   },
   async update(): Promise<unknown> {
-    throw notImplemented('Edición de compras no implementada.');
+    throw notImplemented('Las compras se corrigen en PUT /expense-invoices/:id.');
   },
   async remove(): Promise<void> {
-    throw notImplemented('Borrado de compras no implementado.');
+    throw notImplemented('Las compras no se borran: se anulan con POST /expense-invoices/:id/anular.');
   },
 };

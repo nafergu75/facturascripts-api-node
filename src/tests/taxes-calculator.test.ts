@@ -38,17 +38,6 @@ jest.mock('../config/database', () => ({
   connectDatabase: jest.fn(),
   disconnectDatabase: jest.fn(),
 }));
-const fsClientMock = {
-  listWithMeta: jest.fn().mockResolvedValue({ items: [], total: 0 }),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
-
 import { agregar303, calcularModelo111 } from '../services/impuestosCalculo.service';
 import { pagina1Modelo303 as generarFicheroModelo303 } from './aeat-ayudas';
 import { FacturaFiscal, PeriodoFiscal } from '../domain/impuestos.model';
@@ -143,15 +132,7 @@ describe('Modelo 303 — casillas oficiales por tipo de IVA', () => {
 
 describe('Modelo 111 — trabajo + profesionales', () => {
   it('suma nominas del trimestre y facturas de profesionales con IRPF', async () => {
-    // Profesional: base 1000, retencion 15% -> 150 (cabecera FS totalirpf/neto)
-    fsClientMock.listWithMeta.mockResolvedValueOnce({
-      items: [
-        { codproveedor: 'PRO1', neto: 1000, totalirpf: 150, fecha: '15-05-2026' },
-        { codproveedor: 'PRO2', neto: 400, totalirpf: 0, fecha: '20-05-2026' }, // sin retencion: no cuenta
-      ],
-      total: 2,
-    });
-
+    // Profesional: base 1000, retencion 15% -> 150 (expenseInvoice del mock de Prisma).
     const d = await calcularModelo111('co-111', periodo2T);
     // Trabajo (nominas pagadas en abril y mayo): [01] 3 perceptores distintos
     // (no 6 nominas ni 2 meses), [02] 4000, [03] 600. La de junio pagada en

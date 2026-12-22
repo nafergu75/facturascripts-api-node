@@ -2,7 +2,6 @@
  * Un mes bloqueado (p. ej. con su 303 presentado) tampoco se toca por los
  * caminos que antes no lo miraban, sobre BD real:
  *  - conciliar un movimiento con una cuenta o con una factura;
- *  - registrar un cobro de vencimiento (cobros.service);
  *  - la puesta en marcha (apertura, diario y sus anulaciones);
  *  - el antiguo POST /accounting/closures/generar-asiento, que ahora responde 409.
  */
@@ -12,7 +11,6 @@ import request from 'supertest';
 import { prisma } from '../config/database';
 import { cambiarEstadoPeriodo } from '../services/periodos.service';
 import { conciliarMovimientoConCuenta, conciliarMovimientoConFactura } from '../services/conciliacionConfirmar.service';
-import { registrarCobro, registrarCobroVencimiento } from '../services/cobros.service';
 import { anularDiarioImportado, previsualizarApertura, previsualizarDiario } from '../services/puestaEnMarcha/puestaEnMarcha.service';
 import { leerDiario } from '../services/puestaEnMarcha/lectorContable';
 import accountingClosureRoutes from '../routes/accounting-closure.routes';
@@ -46,12 +44,6 @@ describe('conciliacion y cobros', () => {
 
   it('conciliar con una factura un movimiento de un mes bloqueado: 400 antes de registrar el cobro', async () => {
     await expect(conciliarMovimientoConFactura(EMPRESA, ids.movMarzo2, 'fact-1')).rejects.toThrow(/bloqueado/);
-    expect(await prisma.vencimiento.count({ where: { companyId: EMPRESA } })).toBe(0);
-  });
-
-  it('registrar un cobro con fecha de un mes bloqueado: 400 sin crear el vencimiento', async () => {
-    await expect(registrarCobro(EMPRESA, 'fact-1', 100, '2026-03-20')).rejects.toThrow(/bloqueado/);
-    await expect(registrarCobroVencimiento(EMPRESA, 'venc-x', '2026-03-20')).rejects.toThrow(/bloqueado/);
     expect(await prisma.vencimiento.count({ where: { companyId: EMPRESA } })).toBe(0);
   });
 });

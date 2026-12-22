@@ -23,6 +23,8 @@ export interface AsientoSimple {
   tipo?: TipoAsiento;
   /** Origen del asiento (TESORERIA, NOMINA_PAGO...): ordena los cobros y pagos del dia. */
   origen?: string | null;
+  /** Fecha de creacion (ISO): desempata el orden dentro del dia (MC-06). */
+  creado?: string;
   lineas: LineaAsientoSimple[];
 }
 
@@ -109,6 +111,7 @@ async function leerAsientos(where: Record<string, unknown>): Promise<AsientoSimp
     concepto: a.descripcion,
     tipo: tipoAsiento((a as { origen?: string | null }).origen, a.descripcion),
     origen: (a as { origen?: string | null }).origen ?? null,
+    ...(a.createdAt ? { creado: a.createdAt.toISOString() } : {}),
     lineas: a.lineas.map((l) => ({
       subcuenta: l.accountCode,
       debe: Number(l.debe ?? 0),

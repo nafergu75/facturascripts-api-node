@@ -86,7 +86,7 @@ export const nominasConexionesController = {
     const ejercicio = ejercicioDe(req);
     const mes = mesDe(req);
     const d = parsear(anularPagoSchema, req.body);
-    const r = await anularPagoNominas(req.companyId!, ejercicio, mes, d);
+    const r = await anularPagoNominas(req.companyId!, ejercicio, mes, { ...d, userId: req.user?.userId });
     await auditar(req, 'ANULAR_PAGO_NOMINAS', `${ejercicio}-${String(mes).padStart(2, '0')}`, {
       motivo: d.motivo ?? null,
       nominas: r.nominas,
@@ -124,7 +124,7 @@ export const nominasConexionesController = {
     const ejercicio = ejercicioDe(req);
     const mes = mesDe(req);
     const d = parsear(anularPagoSegurosSocialesSchema, req.body);
-    const r = await anularPagoSegurosSociales(req.companyId!, ejercicio, mes, d);
+    const r = await anularPagoSegurosSociales(req.companyId!, ejercicio, mes, { ...d, userId: req.user?.userId });
     await auditar(req, 'ANULAR_PAGO_SEGUROS_SOCIALES', `${ejercicio}-${String(mes).padStart(2, '0')}`, { motivo: d.motivo ?? null, revertido: r.asientoRevertido, contraasiento: r.contraasiento?.numero ?? null });
     sendOk(res, r);
   }),
@@ -181,7 +181,7 @@ export const nominasConexionesController = {
   anularPago111: asyncHandler(async (req, res) => {
     const periodo = periodo111De(req);
     const d = parsear(anularPago111Schema, req.body);
-    const r = await anularPagoModelo111(req.companyId!, periodo.ejercicio, periodo.periodo, d);
+    const r = await anularPagoModelo111(req.companyId!, periodo.ejercicio, periodo.periodo, { ...d, userId: req.user?.userId });
     await auditar(req, 'ANULAR_PAGO_MODELO_111', `${periodo.ejercicio}-${periodo.periodo}`, { motivo: d.motivo ?? null, revertido: r.asientoRevertido, contraasiento: r.contraasiento?.numero ?? null });
     sendOk(res, r);
   }),

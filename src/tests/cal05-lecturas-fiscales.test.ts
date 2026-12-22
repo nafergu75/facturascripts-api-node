@@ -21,7 +21,6 @@ const mockPrisma: Record<string, Record<string, jest.Mock>> = {
   nomina: { findFirst: jest.fn() },
 };
 jest.mock('../config/database', () => ({ prisma: mockPrisma }));
-jest.mock('../services/facturascripts-client', () => ({ getFsClientForCompany: jest.fn(async () => { throw new Error('sin FS'); }) }));
 const mockListarCuentas = jest.fn();
 jest.mock('../services/bancos.service', () => ({ listarCuentasBancarias: (...a: unknown[]) => mockListarCuentas(...a) }));
 jest.mock('../services/impuestosCalculo.service', () => ({

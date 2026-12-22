@@ -206,6 +206,18 @@ export const FacturaGastoSchema = z.object({
    * Con true, las lineas son las del DUA (validarDua); sin el, una factura normal.
    */
   importacionDua: z.boolean().optional(),
+  /**
+   * MC-11: moneda en la que viene la factura (ISO, tres letras). No se guarda:
+   * los importes van en la moneda de la contabilidad. Si es otra, la respuesta
+   * lleva un aviso (la app no calcula diferencias de cambio). '' o null = sin moneda.
+   */
+  moneda: z.preprocess(
+    (v) => (v === null || (typeof v === 'string' && v.trim() === '') ? undefined : typeof v === 'string' ? v.trim().toUpperCase() : v),
+    z
+      .string({ invalid_type_error: 'La moneda tiene que ser un código ISO de tres letras (EUR, USD, GBP...).' })
+      .regex(/^[A-Z]{3}$/, 'La moneda tiene que ser un código ISO de tres letras (EUR, USD, GBP...).')
+      .optional(),
+  ),
 });
 
 /**

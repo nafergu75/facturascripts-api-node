@@ -15,8 +15,15 @@ export const notFoundHandler: RequestHandler = (req, res) => {
 
 /** Fichero por encima del limite de multer de la ruta (4 MB en las subidas de documentos). */
 export const MENSAJE_FICHERO_GRANDE = 'El fichero pesa demasiado: el máximo son 4 MB por fichero. Redúcelo o comprímelo antes de subirlo.';
-/** Cuerpo JSON o de formulario por encima del limite del parser. */
-export const MENSAJE_CUERPO_GRANDE = 'La petición es demasiado grande: el máximo son 4,5 MB.';
+/**
+ * Cuerpo JSON o de formulario por encima del limite del parser. El limite
+ * cambia por ruta (SEG-07: 1 MB en general, 4,5 MB en las subidas): se dice el
+ * de la ruta, que body-parser deja en err.limit (bytes).
+ */
+export function mensajeCuerpoGrande(limiteBytes?: unknown): string {
+  const mb = typeof limiteBytes === 'number' && limiteBytes > 0 ? Math.round((limiteBytes / (1024 * 1024)) * 10) / 10 : null;
+  return mb === null ? 'La petición es demasiado grande.' : `La petición es demasiado grande: el máximo son ${String(mb).replace('.', ',')} MB.`;
+}
 
 /**
  * CFG-14: los limites de subida (multer) y del cuerpo (body-parser) son un 413
@@ -24,7 +31,8 @@ export const MENSAJE_CUERPO_GRANDE = 'La petición es demasiado grande: el máxi
  */
 function traducirLimite(err: unknown): HttpError | null {
   if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') return new HttpError(413, MENSAJE_FICHERO_GRANDE);
-  if ((err as { type?: unknown } | null)?.type === 'entity.too.large') return new HttpError(413, MENSAJE_CUERPO_GRANDE);
+  const e = err as { type?: unknown; limit?: unknown } | null;
+  if (e?.type === 'entity.too.large') return new HttpError(413, mensajeCuerpoGrande(e.limit));
   return null;
 }
 

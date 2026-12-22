@@ -22,7 +22,7 @@ npm run dev
 Comprobación rápida:
 
 ```bash
-curl http://localhost:3000/health        # -> 200 { ok: true, ... }
+curl http://localhost:3000/health        # -> 200 { ok: true } (el detalle: /health/detalle con CRON_SECRET)
 curl http://localhost:3000/auth/health   # -> 200 { ok: true, ... }
 ```
 
@@ -42,6 +42,13 @@ Documentación interactiva (Swagger UI), solo fuera de producción: http://local
 
 Ver [`.env.example`](.env.example) y [`docs/SEGURIDAD_Y_SECRETOS.md`](docs/SEGURIDAD_Y_SECRETOS.md).
 
+## Proveedores y licencias
+
+- Proveedores externos que reciben datos y para qué: [`PROVEEDORES_DATOS.md`](PROVEEDORES_DATOS.md).
+- Fuentes incrustadas en los PDF/A, con su licencia al lado: Roboto (Apache 2.0,
+  `src/assets/pdfa/Roboto-LICENSE.txt`) y Geist (SIL OFL 1.1,
+  `src/assets/pdfa/Geist-OFL.txt`).
+
 ## Estructura
 
 ```
@@ -49,7 +56,7 @@ src/
   config/      env, logger, database (placeholder)
   routes/      definición de rutas por recurso
   controllers/ orquestan la petición HTTP
-  services/    lógica de dominio (+ facturascripts-client central)
+  services/    lógica de dominio
   domain/      modelos y tipos
   middleware/  auth (JWT), companyScope, validación, errores
   utils/       http-errors, response, password, pagination

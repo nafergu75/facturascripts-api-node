@@ -14,6 +14,8 @@ import { chatAssistantController } from './controllers/chatAssistant.controller'
 import { verifactuController } from './controllers/verifactu.controller';
 import { estadoOcr } from './config/azure';
 import { prisma } from './config/database';
+import { contextoPeticion } from './config/contextoPeticion';
+import { exigirSecretoCron } from './utils/cronSecreto';
 
 /** Rutas de Carmen (POST /companies/:companyId/chat-assistant...). */
 const RUTA_CARMEN = /^\/companies\/[^/]+\/chat-assistant(?:\/|$)/;
@@ -25,8 +27,38 @@ const RUTA_CARMEN = /^\/companies\/[^/]+\/chat-assistant(?:\/|$)/;
  */
 const RUTA_LECTOR = /^\/companies\/[^/]+\/(?:income-reader|invoice-extractor|gastos-extractor|ingresos-extractor)(?=\/|$)/;
 
-/** Tope del cuerpo JSON y de formulario fuera del lector: el de Vercel (~4,5 MB). */
-export const LIMITE_CUERPO = '4.5mb';
+/** Tope del cuerpo JSON y de formulario de una ruta normal (SEG-07). */
+export const LIMITE_CUERPO = '1mb';
+
+/** Tope de las subidas e importaciones: el de Vercel (~4,5 MB, CFG-14). */
+export const LIMITE_SUBIDA = '4.5mb';
+
+/**
+ * Rutas de subida e importacion que reciben ficheros o datos grandes como JSON
+ * o formulario y conservan los 4,5 MB (SEG-07): extractos (treasury y bancos),
+ * importaciones (nominas, productos), puesta en marcha, arranque, archivo,
+ * cierres (base64 y /upload), certificado VERI*FACTU, logo e imagenes de la
+ * factura y la diligencia de legalizacion (base64). Las de multipart no
+ * pasan por estos parsers, pero quedan aqui por si mandan JSON. La barra final
+ * va en un lookahead, como en RUTA_LECTOR.
+ */
+const RUTA_SUBIDA = new RegExp(
+  '^(?:/companies/[^/]+/(?:' +
+    [
+      'archivo',
+      'arranque',
+      'puesta-en-marcha',
+      'nominas/importar',
+      'productos/importar',
+      'treasury/bank-accounts/[^/]+/statements',
+      'bancos/cuentas/[^/]+/importar-csv',
+      'accounting/closures',
+      'verifactu/certificado',
+      'legal-config/logo',
+      'ajustes-facturacion/imagenes',
+    ].join('|') +
+    ')|/legalization-packages/[^/]+/diligence)(?=/|$)',
+);
 
 const parserCarmen = express.json({ limit: '16kb' });
 const jsonCarmen: RequestHandler = (req, res, next) =>
@@ -81,10 +113,17 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   // mas grande que el binario): conserva sus 20 MB. Va antes del parser general.
   app.use(RUTA_LECTOR, express.json({ limit: '20mb' }));
   app.use(RUTA_LECTOR, express.urlencoded({ extended: true, limit: '20mb' }));
-  // El resto, 4,5 MB: lo que Vercel deja pasar por peticion (CFG-14). Lo que
-  // pase de ahi es un 413 en castellano (error.middleware).
+  // Subidas e importaciones: 4,5 MB, lo que Vercel deja pasar por peticion
+  // (CFG-14). Van antes del parser general.
+  app.use(RUTA_SUBIDA, express.json({ limit: LIMITE_SUBIDA }));
+  app.use(RUTA_SUBIDA, express.urlencoded({ extended: true, limit: LIMITE_SUBIDA }));
+  // El resto, 1 MB (SEG-07). Lo que pase de ahi es un 413 en castellano con el
+  // limite de la ruta (error.middleware).
   app.use(express.json({ limit: LIMITE_CUERPO }));
   app.use(express.urlencoded({ extended: true, limit: LIMITE_CUERPO }));
+  // IP y User-Agent de la peticion para la auditoria (SEG-14). Despues de los
+  // parsers: su callback llega desde el stream, fuera de cualquier contexto.
+  app.use(contextoPeticion);
 
   // Logger de requests para detección de endpoints muertos
   // Guarda en logs/requests.jsonl: timestamp, method, path, statusCode, duration.
@@ -94,9 +133,22 @@ export function createApp(opciones: OpcionesApp = {}): Express {
     app.use(requestLoggerMiddleware);
   }
 
-  // Healthcheck global. Reporta PRESENCIA de variables de entorno (nunca el
-  // valor) para verificar tras desplegar en Vercel que la config se lee bien.
+  // Healthcheck global publico (CFG-19): solo dice que la API esta viva, sin
+  // describir la configuracion del servidor.
   app.get('/health', (_req, res) => {
+    res.status(200).json({ ok: true });
+  });
+
+  // Detalle del healthcheck (CFG-19): PRESENCIA de variables de entorno (nunca el
+  // valor) para verificar tras desplegar en Vercel que la config se lee bien.
+  // Protegido con Authorization: Bearer CRON_SECRET en tiempo constante: 503 si
+  // no hay secreto configurado, 401 sin cabecera o si no casa.
+  app.get('/health/detalle', (req, res, next) => {
+    try {
+      exigirSecretoCron(req);
+    } catch (err) {
+      return next(err);
+    }
     res.status(200).json({
       ok: true,
       status: 'up',
@@ -120,7 +172,7 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   // Vigilancia (CFG-06): la base responde. La llama la comprobacion programada
   // de GitHub Actions (.github/workflows/vigilancia.yml). Publica y sin detalle:
   // el mensaje de error puede llevar el host, asi que solo va al log su nombre.
-  // El limite global de 300/min ya la protege. /health no se toca.
+  // El limite global de 300/min ya la protege. /health y /health/detalle no se tocan.
   app.get('/health/bd', async (_req, res) => {
     const inicio = Date.now();
     const timeoutMs = opciones.timeoutBdMs ?? TIMEOUT_BD_MS;
@@ -147,7 +199,7 @@ export function createApp(opciones: OpcionesApp = {}): Express {
     try {
       setupSwagger(app, '/docs');
     } catch (err) {
-      console.warn('Swagger setup failed (non-critical):', (err as Error).message);
+      logger.warn(`No se pudo montar la documentacion Swagger (no es critico): ${(err as Error).message}`);
     }
   }
 
@@ -158,6 +210,10 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   // externo, que suele usar POST; la purga diaria de arriba hace de red de seguridad.
   app.get('/cron/verifactu-envio', verifactuController.cronEnvio);
   app.post('/cron/verifactu-envio', verifactuController.cronEnvio);
+  // Verificacion diaria de la cadena de VERI*FACTU (spec 6.7). Tampoco va en
+  // vercel.json: anadir un cron es decision del propietario (plan de Vercel).
+  app.get('/cron/verifactu-verificacion', verifactuController.cronVerificacion);
+  app.post('/cron/verifactu-verificacion', verifactuController.cronVerificacion);
 
   // Rutas de la API
   app.use('/', routes);

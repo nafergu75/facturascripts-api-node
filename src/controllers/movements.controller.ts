@@ -25,9 +25,15 @@ import type { Request } from 'express';
  * personal) solo con permiso de Nominas o de Contabilidad (que ya lo ve en la
  * 640 y la 642); con solo Tesoreria, los gastos van sin nominas y se avisa.
  */
+const puede = (req: Request, companyId: string, permisos: string[]) => !!req.user && autorizado(req.user, companyId, permisos);
 const opcionesPanel = (req: Request, companyId: string): OpcionesPanel => ({
-  incluirNominas: !!req.user && autorizado(req.user, companyId, ['nominas:read', 'contabilidad:read']),
+  incluirNominas: puede(req, companyId, ['nominas:read', 'contabilidad:read']),
+  // AUTZB-04: el detalle por proveedor es de Compras; con solo Tesoreria no sale.
+  incluirProveedores: puede(req, companyId, ['compras:read', 'contabilidad:read']),
 });
+/** AUTZB-04: las facturas de venta con Ventas o Contabilidad; las de gasto con Compras o Contabilidad. */
+const verVentas = (req: Request, companyId: string) => puede(req, companyId, ['ventas:read', 'contabilidad:read']);
+const verGastos = (req: Request, companyId: string) => puede(req, companyId, ['compras:read', 'contabilidad:read']);
 
 export const MENSAJE_MOVIMIENTOS_RETIRADOS = 'Los movimientos ya no se anotan ni se cambian a mano: registra la factura de venta o de gasto.';
 
@@ -139,7 +145,8 @@ export const movementsController = {
    */
   getIngresosPorCliente: asyncHandler(async (req, res) => {
     const companyId = req.companyId ?? req.params.companyId;
-    sendOk(res, await ingresosPorClientePanel(companyId, periodoPanel(req.query)));
+    // AUTZB-04: con solo Tesoreria, sin el detalle de ventas por cliente.
+    sendOk(res, verVentas(req, companyId) ? await ingresosPorClientePanel(companyId, periodoPanel(req.query)) : []);
   }),
 
   /** GET /stats/gastos-por-proveedor?anio=2026[&trimestre | &mes]: base de los gastos por proveedor, y las nominas. */
@@ -157,6 +164,9 @@ export const movementsController = {
   getUltimasFacturas: asyncHandler(async (req, res) => {
     const companyId = req.companyId ?? req.params.companyId;
     const anio = req.query.anio === undefined || String(req.query.anio).trim() === '' ? null : ejercicioOActual(req.query.anio, { campo: 'anio' });
-    sendOk(res, await ultimasFacturasPanel(companyId, limiteUltimas(req.query.limit), anio));
+    sendOk(
+      res,
+      await ultimasFacturasPanel(companyId, limiteUltimas(req.query.limit), anio, { ventas: verVentas(req, companyId), gastos: verGastos(req, companyId) }),
+    );
   }),
 };

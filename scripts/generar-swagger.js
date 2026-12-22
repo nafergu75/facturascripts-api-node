@@ -118,7 +118,6 @@ ep(B + '/impuestos/modelos/{modeloId}/listo-para-presentar', 'post', 'Impuestos'
 ep(B + '/impuestos/modelos/{modeloId}/no-presentado', 'post', 'Impuestos', 'Volver a la lista principal');
 ep(B + '/impuestos/modelos/{modeloId}/txt', 'get', 'Impuestos', 'TXT AEAT del modelo (diseno BOE, ISO-8859-1)');
 ep(B + '/impuestos/modelos/{modeloId}/pdf', 'get', 'Impuestos', 'Copia en PDF del modelo');
-ep(B + '/impuestos/ingresos-gastos/excel', 'get', 'Impuestos', 'Excel de ingresos y gastos del periodo para validar antes de presentar', { query: ['ejercicio', 'periodo'] });
 ep(B + '/impuestos/calculate', 'get', 'Impuestos', 'Casillas oficiales calculadas desde facturas (303: filas [01]-[09] por tipo de IVA; 111: trabajo+profesionales)', { query: ['model_type', 'year', 'period'] });
 ep(B + '/impuestos/generate-pdf', 'post', 'Impuestos', 'PDF a partir de un JSON de casillas (p.ej. editadas en el front)', { body: { modelo: '303', ejercicio: 2026, periodo: '1T', casillas: { '01_base_devengada_21': 1000 } } });
 

@@ -3,6 +3,7 @@ import { sendOk } from '../utils/response';
 import { treasuryService } from '../services/treasury.service';
 import { importarExtractoArchivo } from '../services/bancos.service';
 import { badRequest } from '../utils/http-errors';
+import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
 
 export const treasuryController = {
   resumen: asyncHandler(async (req, res) => {
@@ -29,7 +30,9 @@ export const treasuryController = {
 
   listarMovimientos: asyncHandler(async (req, res) => {
     const estado = req.query.estado ? String(req.query.estado) : undefined;
-    sendOk(res, await treasuryService.listarMovimientos(req.companyId!, req.params.accountId, estado));
+    // CAL-13: sigue siendo un array (la conciliacion lo espera asi), con tope: ?skip=&take=, 1000 como mucho.
+    const pagina = parseSkipTake(req.query, { takePorDefecto: TOPE_MOVIMIENTOS, takeMaximo: TOPE_MOVIMIENTOS });
+    sendOk(res, await treasuryService.listarMovimientos(req.companyId!, req.params.accountId, estado, pagina));
   }),
 
   subirExtracto: asyncHandler(async (req, res) => {

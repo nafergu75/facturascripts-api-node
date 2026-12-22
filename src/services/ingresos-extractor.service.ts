@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
+import { logger } from '../config/logger';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { aCentimos, importeTexto } from '../utils/money';
 import { hoyEspana } from '../utils/fechas';
@@ -421,8 +422,7 @@ export async function contabilizarVentaLeida(companyId: string, facturaId: strin
     const asiento = await prisma.journalEntry.findFirst({ where: { id: r.journalEntryId, companyId }, select: { estado: true } });
     return { contabilizada: true, asientoId: r.journalEntryId, asientoEnBorrador: asiento?.estado !== 'POSTED' };
   } catch (err) {
-    // eslint-disable-next-line no-console
-    console.error(`Aviso: no se pudo contabilizar la factura ${facturaId} del lector:`, detalleFalloBD(err) ?? (err instanceof Error ? err.message : String(err)));
+    logger.error(`Aviso: no se pudo contabilizar la factura ${facturaId} del lector: ${detalleFalloBD(err) ?? (err instanceof Error ? err.message : String(err))}`);
     // Un fallo de la base de datos, en castellano (no el texto de Prisma).
     return { contabilizada: false, motivoSinAsiento: motivoSinAsiento(err) };
   }
@@ -617,8 +617,7 @@ export const ingresosExtractorService = {
       // Lo ya dado por bueno arriba (el NIF leido, con un cliente elegido) no lo frena.
       await invoiceExtractorService.confirmar(companyId, documentId, [...sinNifLeido]);
     } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error('ingresos-extractor: no se pudo archivar el PDF', err);
+      logger.error(`ingresos-extractor: no se pudo archivar el PDF del documento ${documentId}`, err);
     }
     await prisma.incomeReaderDocument.update({
       where: { id: documentId },

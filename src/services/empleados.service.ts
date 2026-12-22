@@ -14,6 +14,7 @@ import {
   parsear,
   type EmpleadoActualizar,
 } from './nominas/esquemas';
+import { datosCifradosEmpleado, leerDiscapacidad, leerNaf } from './nominas/cifradoEmpleado';
 
 type FilaEmpleado = Awaited<ReturnType<typeof prisma.empleado.findFirstOrThrow>>;
 
@@ -27,7 +28,8 @@ export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoDTO {
     nombre: e.nombre,
     apellidos: e.apellidos,
     nombreCompleto: nombreCompleto(e),
-    naf: e.naf,
+    // SEG-06: cifrados en reposo (o en claro si son anteriores).
+    naf: leerNaf(e),
     fechaAlta: e.fechaAlta,
     fechaBaja: e.fechaBaja,
     tipoContrato: e.tipoContrato,
@@ -40,7 +42,7 @@ export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoDTO {
     anioNacimiento: e.anioNacimiento,
     situacionFamiliar: e.situacionFamiliar,
     nifConyuge: e.nifConyuge,
-    discapacidad: e.discapacidad,
+    discapacidad: leerDiscapacidad(e),
     movilidadGeografica: e.movilidadGeografica,
     subcuenta465: e.subcuenta465,
     activo: e.activo,
@@ -101,7 +103,6 @@ export async function crearEmpleado(companyId: string, body: unknown): Promise<E
         nif: d.nif,
         nombre: d.nombre,
         apellidos: d.apellidos ?? '',
-        naf: d.naf ?? null,
         fechaAlta: d.fechaAlta ?? null,
         fechaBaja: d.fechaBaja ?? null,
         tipoContrato: d.tipoContrato ?? 'INDEFINIDO',
@@ -114,10 +115,11 @@ export async function crearEmpleado(companyId: string, body: unknown): Promise<E
         anioNacimiento: d.anioNacimiento ?? null,
         situacionFamiliar: d.situacionFamiliar ?? null,
         nifConyuge: d.nifConyuge ?? null,
-        discapacidad: d.discapacidad ?? null,
         movilidadGeografica: d.movilidadGeografica ?? null,
         activo: d.activo ?? !d.fechaBaja,
         observaciones: d.observaciones ?? null,
+        // SEG-06: NAF y discapacidad, solo cifrados (las columnas en claro a NULL).
+        ...datosCifradosEmpleado(companyId, { naf: d.naf ?? null, discapacidad: d.discapacidad ?? null }),
       },
     });
     return aEmpleadoDTO(e);
@@ -140,6 +142,15 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
   for (const [k, v] of Object.entries(d)) {
     if (v !== undefined) (data as Record<string, unknown>)[k] = k === 'apellidos' ? (v ?? '') : v;
   }
+  // SEG-06: NAF y discapacidad, solo cifrados. Lo que siga en claro de antes se
+  // cifra tambien en cualquier edicion (aunque no se toque ese campo).
+  Object.assign(
+    data,
+    datosCifradosEmpleado(companyId, {
+      naf: d.naf !== undefined ? d.naf : actual.naf !== null ? leerNaf(actual) : undefined,
+      discapacidad: d.discapacidad !== undefined ? d.discapacidad : actual.discapacidad !== null ? leerDiscapacidad(actual) : undefined,
+    }),
+  );
   try {
     // La subcuenta 465 no lleva el nombre (ver etiquetaTrabajador): no hay que renombrarla.
     const e = await prisma.empleado.update({ where: { id: actual.id }, data });

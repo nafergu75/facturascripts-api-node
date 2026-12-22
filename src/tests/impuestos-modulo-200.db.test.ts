@@ -4,17 +4,6 @@
  * (/impuestos/borradores/200): tipo de gravamen por la cifra de negocios del
  * año anterior, no un 25 % fijo.
  */
-const fsClientMock = {
-  listWithMeta: jest.fn().mockResolvedValue({ items: [], total: 0 }),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
-
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { prisma } from '../config/database';
 import { calcularCasillasModelo } from '../services/impuestosModulo.service';

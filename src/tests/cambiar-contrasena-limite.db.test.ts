@@ -37,7 +37,7 @@ describeBd('cambiar la contraseña: límite de intentos por usuario (BD real)', 
 
   beforeAll(async () => {
     const u = await prisma.user.create({
-      data: { email: `limite-${SUFIJO}@test.local`, passwordHash: hashPassword(CONTRASENA), debeCambiarContrasena: true },
+      data: { email: `limite-${SUFIJO}@test.local`, passwordHash: await hashPassword(CONTRASENA), debeCambiarContrasena: true },
       select: { id: true, email: true },
     });
     userId = u.id;
@@ -67,7 +67,7 @@ describeBd('cambiar la contraseña: límite de intentos por usuario (BD real)', 
 
     // Nada ha cambiado en la BD.
     const u = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { passwordHash: true, debeCambiarContrasena: true } });
-    expect(verifyPassword(CONTRASENA, u.passwordHash)).toBe(true);
+    expect(await verifyPassword(CONTRASENA, u.passwordHash)).toBe(true);
     expect(u.debeCambiarContrasena).toBe(true);
   });
 });

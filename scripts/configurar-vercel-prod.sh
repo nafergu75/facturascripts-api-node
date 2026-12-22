@@ -33,10 +33,20 @@ done
 # El fichero de secretos NUNCA debe poder entrar en git.
 git check-ignore -q "$FICHERO" || { echo "ERROR: $FICHERO no esta ignorado por git. Abortado."; exit 1; }
 
+valor() { grep -m1 "^$1=" "$FICHERO" 2>/dev/null | cut -d= -f2- || true; }
+
+# CFG-VPROD: antes de hablar con Vercel, la DATABASE_URL ya guardada (si la hay)
+# debe ser valida: una sola vez mysql://, sin espacios ni saltos de linea y con
+# sslaccept=strict. Nunca se muestra.
+validar_url_bd() { printf '%s' "$1" | bash scripts/validar-database-url.sh; }
+URL_GUARDADA="$(valor DATABASE_URL)"
+if [ -n "$URL_GUARDADA" ]; then
+  validar_url_bd "$URL_GUARDADA" || exit 1
+fi
+unset URL_GUARDADA
+
 echo "1/5 Enlazando esta carpeta con el proyecto Vercel '$PROYECTO'..."
 vercel link --yes --project "$PROYECTO" --scope "$SCOPE" >/dev/null
-
-valor() { grep -m1 "^$1=" "$FICHERO" 2>/dev/null | cut -d= -f2- || true; }
 
 echo "2/5 Claves de la aplicacion..."
 umask 077
@@ -63,19 +73,16 @@ if [ -z "$(valor DATABASE_URL)" ]; then
   # Limpieza: caracteres de control (un Ctrl+V mete uno invisible), espacios,
   # comillas y un posible prefijo DATABASE_URL= copiado de un .env.
   URL_BD="$(printf '%s' "$URL_BD" | tr -d '[:cntrl:]' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^DATABASE_URL=//; s/^["'\'']//; s/["'\'']$//')"
-  if [[ "$URL_BD" != mysql://* ]]; then
-    # No se muestra lo pegado: podria contener la contrasena.
-    echo "    Lo pegado no empieza por mysql:// (${#URL_BD} caracteres). Abortado."
-    echo "    Vuelve a lanzar el script y pega SOLO la URL, sin comillas."
-    exit 1
-  fi
-  [[ "$URL_BD" == *sslaccept=strict* ]] || { echo "    La URL debe llevar sslaccept=strict (TLS obligatorio en TiDB). Abortado."; exit 1; }
   # En serverless cada funcion abre su pool: una conexion por funcion.
   [[ "$URL_BD" == *connection_limit=* ]] || URL_BD="${URL_BD}&connection_limit=1"
+  # No se muestra lo pegado: podria contener la contrasena.
+  validar_url_bd "$URL_BD" || { echo "    Vuelve a lanzar el script y pega SOLO la URL, una vez y sin comillas."; exit 1; }
   echo "DATABASE_URL=$URL_BD" >> "$FICHERO"
   unset URL_BD
   echo "    DATABASE_URL guardada (no se muestra)."
 fi
+# Lo que se sube es lo que lee valor(): se comprueba eso mismo antes del paso 4.
+validar_url_bd "$(valor DATABASE_URL)" || exit 1
 
 echo "4/5 Subiendo variables a Vercel..."
 # El valor va por stdin (no aparece en la lista de procesos). --force sustituye

@@ -3,17 +3,6 @@
  * (GET /impuestos/borradores/:modelo) y el fichero (.../fichero y el TXT del
  * módulo de impuestos) salen del mismo cálculo y con el diseño oficial.
  */
-const fsClientMock = {
-  listWithMeta: jest.fn().mockResolvedValue({ items: [], total: 0 }),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
-
 import { describe, it, expect, beforeAll } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';

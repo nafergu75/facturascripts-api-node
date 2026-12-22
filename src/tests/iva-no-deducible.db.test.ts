@@ -221,8 +221,10 @@ describe('IVA no deducible por línea con la BD (FIS-04)', () => {
     const m = await calcularModelo303(E2, periodoFiscal(2027, '1T'));
     expect([m.casillasOficiales?.['10'], m.casillasOficiales?.['11'], m.casillasOficiales?.['36'], m.casillasOficiales?.['37']]).toEqual([1000, 210, 500, 105]);
     const libro = await taxDocumentsService.obtenerLibroIVARecibidas(E2, 'Q1-2027');
+    // FIS-13: la fila lleva la cuota autoliquidada entera; la nota, la parte no deducible.
+    expect(libro).toMatchObject({ totalCuotas: 210, autoliquidado: 210, autoliquidadoEnFilas: 210 });
     expect(libro.nota).toBe(
-      'Las cuotas no incluyen 210,00 € de IVA autoliquidado (adquisiciones intracomunitarias e inversión del sujeto pasivo): está en la 477 y en el IVA devengado del 303; en la 472 y en el IVA deducible del 303, solo la parte deducible (105,00 € no lo son).',
+      'Del IVA autoliquidado, 105,00 € no es deducible: está en la 477 y en el IVA devengado del 303, pero no en la 472 ni en el IVA deducible del 303.',
     );
   });
 });

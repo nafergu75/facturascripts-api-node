@@ -239,6 +239,7 @@ describe('marcas y carpetas del almacén al día', () => {
       'services/archivoFacturas.service.ts', // archivo/
       'services/arranque/cargas.service.ts', // arranque/
       'services/documentoArchivo.service.ts', // archivo/
+      'services/impuestosModulo.service.ts', // impuestos/ (ARI-11)
       'services/income-reader.service.ts', // income-documents/
       'services/invoice-extractor.service.ts', // extractor-ia/ y facturas/
       'services/lectura/lectura.service.ts', // lecturas/
@@ -260,7 +261,7 @@ describe('marcas y carpetas del almacén al día', () => {
     };
     recorrer(src);
     expect(encontrados.filter((f) => f !== 'utils/storage.ts').sort()).toEqual(conocidos.sort());
-    expect(PREFIJOS_APP.length).toBe(10);
+    expect(PREFIJOS_APP.length).toBe(11);
   });
 });
 

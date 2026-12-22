@@ -1547,6 +1547,32 @@ function exigirLimiteSimplificada(
   }
 }
 
+/** Limite general de una simplificada (art. 4.1.a del RD 1619/2012), con el IVA incluido. */
+export const LIMITE_GENERAL_SIMPLIFICADA = 400;
+
+/**
+ * Aviso (no bloquea, F5-06) si una simplificada (F2) pasa de 400 € de base mas
+ * IVA: por encima solo vale en las actividades del art. 4.2 del RD 1619/2012,
+ * hasta 3.000 € (ese tope si bloquea, exigirLimiteSimplificada). La app no sabe
+ * si la actividad de la empresa es una de ellas, asi que solo avisa. Solo
+ * empresas espanolas y no en las facturas del lector (las expidio otro programa).
+ */
+export function avisoSimplificadaMasDe400(
+  f: { tipoFactura: string; baseTotal: unknown; ivaTotal: unknown; origen?: string | null },
+  perfil: { espanola: boolean },
+): AvisoFiscal | null {
+  if (f.tipoFactura !== 'F2' || !perfil.espanola || f.origen === 'lector') return null;
+  const total = aCentimos(Number(f.baseTotal)) + aCentimos(Number(f.ivaTotal));
+  if (total <= LIMITE_GENERAL_SIMPLIFICADA * 100) return null;
+  return {
+    codigo: 'SIMPLIFICADA_MAS_DE_400',
+    mensaje:
+      `Esta factura simplificada suma ${(total / 100).toFixed(2).replace('.', ',')} € (base más IVA). En general, una simplificada solo vale hasta 400 €; ` +
+      'hasta 3.000 € solo se admite en algunas actividades (comercio al por menor, hostelería, transporte de viajeros…; art. 4 del RD 1619/2012). ' +
+      'Si tu actividad no es una de ellas, tiene que ser una factura completa (F1). Si tienes dudas, consúltalo con tu gestoría.',
+  };
+}
+
 /** R5 solo rectifica una simplificada (F2); el resto de facturas se rectifican con R1 a R4 (spec verifactu, 4.3). */
 function exigirR5SobreSimplificada(tipoFactura: string, original: { tipoFactura: string; numeroCompleto: string | null } | null): void {
   if (tipoFactura === 'R5' && original && original.tipoFactura !== 'F2') {
@@ -2210,6 +2236,8 @@ async function prepararAlta(
     ...(serie.aviso ? [serie.aviso] : []),
     ...(cierre?.avisos ?? []),
   ];
+  const avisoF2 = avisoSimplificadaMasDe400({ tipoFactura, ...importes.cuenta, origen }, perfil);
+  if (avisoF2) avisosFiscales.push(avisoF2);
   return {
     comunes,
     ctx: { monedaCuenta: perfil.monedaCuenta, avisosFiscales, avisoTipoCambio: tipo.aviso },
@@ -2642,7 +2670,12 @@ export const incomeInvoicesService = {
     const avisoIeepnr = avisoIeepnrFueraDeEspana(fiscal.tipoOperacion, lineas);
     return aRespuesta(factura, {
       monedaCuenta: perfil.monedaCuenta,
-      avisosFiscales: [...(fiscal.avisos ?? []), ...(avisoIeepnr ? [avisoIeepnr] : []), ...(palets.aviso ? [palets.aviso] : [])],
+      avisosFiscales: [
+        ...(fiscal.avisos ?? []),
+        ...(avisoIeepnr ? [avisoIeepnr] : []),
+        ...(palets.aviso ? [palets.aviso] : []),
+        ...[avisoSimplificadaMasDe400(factura, perfil)].filter((a): a is AvisoFiscal => a !== null),
+      ],
       avisoTipoCambio: tipo?.aviso,
     });
   },
@@ -2770,7 +2803,12 @@ export const incomeInvoicesService = {
     const avisoIeepnr = avisoIeepnrFueraDeEspana(fiscal.tipoOperacion, lineas);
     return aRespuesta(factura, {
       monedaCuenta: perfil.monedaCuenta,
-      avisosFiscales: [...(fiscal.avisos ?? []), ...(avisoIeepnr ? [avisoIeepnr] : []), ...(palets.aviso ? [palets.aviso] : [])],
+      avisosFiscales: [
+        ...(fiscal.avisos ?? []),
+        ...(avisoIeepnr ? [avisoIeepnr] : []),
+        ...(palets.aviso ? [palets.aviso] : []),
+        ...[avisoSimplificadaMasDe400(factura, perfil)].filter((a): a is AvisoFiscal => a !== null),
+      ],
       avisoTipoCambio: tipo.aviso,
     });
   },
@@ -3015,6 +3053,7 @@ export const incomeInvoicesService = {
       ...(fuera && !avisoR4 ? [{ codigo: 'DEVENGO_FUERA_APP', mensaje: textoDevengoFuera(devengo, fuera) }] : []),
       ...(avisoR4 ? [avisoR4] : []),
       ...(cierre?.avisos ?? []),
+      ...[avisoSimplificadaMasDe400(factura, perfil)].filter((a): a is AvisoFiscal => a !== null),
     ];
     return respuesta(factura, { monedaCuenta: perfil.monedaCuenta, avisosFiscales, avisoTipoCambio: tipo.aviso });
   },

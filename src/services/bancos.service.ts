@@ -253,10 +253,21 @@ export async function importarExtractoArchivo(
   return { ...resumen, importados: r.importados.length, repetidos: r.repetidos, anteriores: anteriores.length, categorizados: r.categorizados };
 }
 
-export async function listarMovimientos(companyId: string, cuentaBancariaId?: string): Promise<MovimientoBancarioImportado[]> {
+/**
+ * Movimientos de la empresa (o de una cuenta), por fecha. Sin `pagina`, todos
+ * (el extracto los necesita para los saldos); la ruta GET /bancos/movimientos
+ * pasa siempre skip/take con tope (CAL-13).
+ */
+export async function listarMovimientos(
+  companyId: string,
+  cuentaBancariaId?: string,
+  pagina?: { skip: number; take: number },
+): Promise<MovimientoBancarioImportado[]> {
   const movimientos = await prisma.bankMovement.findMany({
     where: { companyId, ...(cuentaBancariaId && { cuentaBancariaId }) },
-    orderBy: { fecha: 'asc' },
+    // Paginando, el id desempata los del mismo dia para que las paginas no se solapen.
+    orderBy: pagina ? [{ fecha: 'asc' }, { id: 'asc' }] : { fecha: 'asc' },
+    ...(pagina && { skip: pagina.skip, take: pagina.take }),
   });
   return movimientos.map(aMovimiento);
 }

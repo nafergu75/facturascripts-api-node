@@ -125,8 +125,14 @@ model AuditLog {
   resourceType String
   resourceId   String?
   meta         Json?
+  /// IP del cliente de la peticion (req.ip con trust proxy; SEG-14)
+  ip           String?  @db.VarChar(45)
+  /// User-Agent del cliente cortado a 255 (SEG-14)
+  userAgent    String?  @db.VarChar(255)
 
   @@index([companyId, action])
+  // Consulta de la auditoria por empresa y fecha (SEG-14)
+  @@index([companyId, timestamp])
 }
 
 /// Modelo tributario del calendario fiscal (estilo Quipu: vigente/expirado/
@@ -143,6 +149,10 @@ model ModeloImpuesto {
   /// Datos de calculo completos (DatosModeloXXX) para generar el TXT.
   datos         Json?
   origen        String? // autorrelleno | manual-mixto
+  /// Justificante PDF del presentado fuera de la app (referencia del storage) (ARI-11)
+  justificanteRef    String?  @db.VarChar(1024)
+  /// Nombre saneado del justificante del presentado fuera de la app (ARI-11)
+  justificanteNombre String?  @db.VarChar(160)
   actualizadoEn DateTime @updatedAt
 
   @@unique([companyId, codigo, ejercicio, periodo])
@@ -700,6 +710,10 @@ model VATBook {
 
   // Un apunte por tipo de IVA: una factura 21% + 10% son dos filas.
   @@unique([companyId, tipoLibro, numeroFactura, tipoIva])
+  // FIS-13: y por tipo de operacion (la cuota autoliquidada de una compra va
+  // con su marca, AUTOLIQ_*). La de arriba se mantiene hasta que el propietario
+  // la retire en TiDB (prisma/arreglos/2026-12-21-FIS-13.sql).
+  @@unique([companyId, tipoLibro, numeroFactura, tipoIva, tipoOperacion])
   @@index([companyId])
   @@index([fechaFactura])
   @@index([tipoLibro])
@@ -1410,6 +1424,7 @@ model NominaResumen {
 /// Trabajador de la empresa, para registrar sus nominas. Lo ven y editan solo
 /// los usuarios con nominas:read / nominas:write (admin y contable).
 /// `discapacidad` es un dato de salud (art. 9 RGPD): opcional y solo para el 190.
+/// NAF y discapacidad se guardan cifrados en reposo (SEG-06): ver nafEnc y discapacidadEnc.
 model Empleado {
   id                   String   @id @default(cuid())
   companyId            String
@@ -1419,6 +1434,10 @@ model Empleado {
   apellidos            String   @default("")
   /// Numero de afiliacion a la Seguridad Social (12 digitos, con control).
   naf                  String?
+  /// Numero de afiliacion cifrado (SEG-06): cifrarV1 con contexto empleado:<companyId>:naf.
+  /// Las altas y ediciones escriben solo aqui y dejan `naf` a NULL; se lee esta y, si
+  /// no hay, `naf` (datos anteriores). scripts/migrar-cifrado-empleados.ts pasa lo antiguo.
+  nafEnc               String?  @db.VarChar(255)
   fechaAlta            String? // YYYY-MM-DD
   fechaBaja            String? // YYYY-MM-DD
   /// INDEFINIDO | TEMPORAL | FIJO_DISCONTINUO | FORMACION | OTRO
@@ -1435,6 +1454,9 @@ model Empleado {
   situacionFamiliar    Int? // 1 | 2 | 3
   nifConyuge           String?
   discapacidad         Int? // 0 | 1 | 2 | 3
+  /// Discapacidad cifrada (SEG-06): cifrarV1 de "0".."3" con contexto
+  /// empleado:<companyId>:discapacidad. Igual que nafEnc: `discapacidad` queda a NULL.
+  discapacidadEnc      String?  @db.VarChar(255)
   movilidadGeografica  Boolean?
   /// Subcuenta 465 propia (remuneraciones pendientes de pago). Se crea en el
   /// plan de la empresa al contabilizar su primera nomina.
@@ -1713,7 +1735,11 @@ model FiscalYear {
   estado                  String                @default("OPEN") // OPEN | CLOSED
   closingDate             String? // YYYY-MM-DD (se fija al cerrar)
   legalizationDeadline    String? // cierre + 4 meses
-  accountsDepositDeadline String? // cierre + 7 meses
+  accountsDepositDeadline String? // aprobacion de la junta + 1 mes; sin ella, cierre + 7 meses
+  /// Fecha de formulacion de las cuentas anuales (AAAA-MM-DD) (ARI-08)
+  fechaFormulacion        String?               @db.VarChar(10)
+  /// Fecha de aprobacion de las cuentas por la junta (AAAA-MM-DD) (ARI-08)
+  fechaAprobacionJunta    String?               @db.VarChar(10)
   asientosBloqueados      Boolean               @default(false)
   /// APP = la contabilidad de este año esta en la app; EXTERNA = la llevo la gestoria
   /// en su programa y en la app es solo de lectura (Traer la contabilidad de 2026).

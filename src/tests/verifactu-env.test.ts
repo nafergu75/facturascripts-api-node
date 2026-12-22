@@ -48,7 +48,7 @@ describe('leerVerifactu', () => {
   });
 });
 
-describe('/health', () => {
+describe('/health/detalle', () => {
   const antes = process.env.VERCEL_ENV;
   afterEach(() => {
     if (antes === undefined) delete process.env.VERCEL_ENV;
@@ -58,7 +58,10 @@ describe('/health', () => {
   it('enseña si el candado esta abierto y el VERCEL_ENV que ve el servidor', async () => {
     process.env.VERCEL_ENV = 'preview';
     const { app } = await import('../app');
-    const r = await request(app).get('/health');
+    // CFG-19: el detalle va en /health/detalle con CRON_SECRET (sintetico).
+    const { config } = await import('../config/env');
+    (config as unknown as { cronSecret?: string }).cronSecret = 'secreto-sintetico-de-prueba-vf';
+    const r = await request(app).get('/health/detalle').set('Authorization', 'Bearer secreto-sintetico-de-prueba-vf');
     expect(r.status).toBe(200);
     expect(r.body.verifactu).toEqual({ produccion: false, vercelEnv: 'preview' });
   });

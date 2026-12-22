@@ -1,14 +1,3 @@
-const fsClientMock = {
-  listWithMeta: jest.fn().mockResolvedValue({ items: [], total: 0 }),
-  getOne: jest.fn(),
-  create: jest.fn(),
-  update: jest.fn(),
-  remove: jest.fn(),
-};
-jest.mock('../services/facturascripts-client', () => ({
-  getFsClientForCompany: jest.fn().mockResolvedValue(fsClientMock),
-}));
-
 import {
   listarModelosImpuesto,
   buscarModelo,
@@ -20,7 +9,6 @@ import {
   guardarModeloManual,
   obtenerDetalleModelo,
   generarPdfModelo,
-  exportarIngresosGastosExcel,
   fechaVencimientoModelo,
   fechaDomiciliacionModelo,
 } from '../services/impuestosModulo.service';
@@ -97,20 +85,6 @@ describe('Modulo Impuestos (estilo Quipu)', () => {
     expect(nombre).toBe('303_2026_2T.pdf');
     expect(contenido.subarray(0, 5).toString()).toBe('%PDF-');
     expect(contenido.toString('latin1')).toContain('%%EOF');
-  });
-
-  it('exporta Excel de ingresos/gastos del periodo (xlsx valido)', async () => {
-    const buf = await exportarIngresosGastosExcel(CO, { ejercicio: EJ, periodo: 'Q2' });
-    expect(buf.subarray(0, 2).toString()).toBe('PK'); // zip/xlsx magic
-  });
-
-  it('exporta Excel filtrando por MES (rango 01..fin de mes)', async () => {
-    fsClientMock.listWithMeta.mockClear();
-    const buf = await exportarIngresosGastosExcel(CO, { ejercicio: EJ, periodo: '02' });
-    expect(buf.subarray(0, 2).toString()).toBe('PK');
-    const params = fsClientMock.listWithMeta.mock.calls.find((c) => c[0] === 'facturaclientes')![1];
-    expect(params['filter[fecha_gte]']).toBe('2026-02-01');
-    expect(params['filter[fecha_lte]']).toBe('2026-02-28');
   });
 
   it('plazos AEAT correctos para anuales (en fin de semana, al lunes)', () => {

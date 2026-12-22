@@ -1,0 +1,23 @@
+-- Bloque 5 (21-12-2026, rama fix/fis04-base-entera, commit 6705b5c): VFIS-N1,
+-- la empresa difiere el IVA de importacion (LegalConfig.difiereIvaImportacion);
+-- si esta marcado, el DUA se rechaza hasta que exista la casilla [77].
+-- YA APLICADO EN PRODUCCION (TiDB, base `conta`) por el propietario el 21-12-2026
+-- (CHANGELOG_BLOQUE5.md, VFIS-N1). Se versiona aqui despues (CFG-17 / CAL-10,
+-- 22-12-2026).
+--
+-- Es lo que saca `prisma migrate diff` entre el esquema de 6705b5c^ y el de
+-- 6705b5c, escrito con IF NOT EXISTS: scripts/aplicar-arreglos-datos.sh ejecuta
+-- todos los .sql de esta carpeta en cada despliegue y en produccion este no
+-- cambia nada. Marca en MARCAS: 'difiereIvaImportacion'.
+--
+-- Riesgo: bajo. Solo AÑADE una columna con DEFAULT false (las empresas quedan
+-- sin diferimiento, como antes).
+-- Reversible (perdiendo la opcion marcada en Datos de la empresa):
+--   ALTER TABLE `LegalConfig` DROP COLUMN `difiereIvaImportacion`;
+--
+-- Consulta previa, de SOLO LECTURA:
+--   SELECT COLUMN_NAME, COLUMN_TYPE, COLUMN_DEFAULT FROM information_schema.COLUMNS
+--    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'LegalConfig' AND COLUMN_NAME = 'difiereIvaImportacion';
+
+-- AlterTable
+ALTER TABLE `LegalConfig` ADD COLUMN IF NOT EXISTS `difiereIvaImportacion` BOOLEAN NOT NULL DEFAULT false;

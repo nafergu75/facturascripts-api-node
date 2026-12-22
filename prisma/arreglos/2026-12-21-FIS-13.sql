@@ -1,0 +1,60 @@
+-- FIS-13 (21-12-2026, rama fix/bloque6-cierre): el libro de facturas recibidas
+-- anota la cuota autoliquidada de las adquisiciones intracomunitarias y de la
+-- inversion del sujeto pasivo, con su marca en VATBook.tipoOperacion
+-- (AUTOLIQ_INTRACOMUNITARIA o AUTOLIQ_ISP). Nueva clave unica de VATBook que
+-- incluye tipoOperacion. NO aplicado en produccion.
+--
+-- Es lo que `prisma migrate diff` saca desde el esquema anterior y lo que
+-- aplica scripts/aplicar-esquema-prod.sh (marca FIS-13 en MARCAS), escrito con
+-- IF NOT EXISTS (TiDB y MariaDB lo admiten): scripts/aplicar-arreglos-datos.sh
+-- ejecuta todos los .sql de esta carpeta despues del esquema y este no debe
+-- fallar ni hacer nada si el indice ya existe. El nombre del indice es el que
+-- pone Prisma (recortado a 64 caracteres): no cambiarlo.
+--
+-- Riesgo: bajo. Solo AÑADE un indice unico. La clave anterior
+-- (companyId, tipoLibro, numeroFactura, tipoIva) esta contenida en la nueva:
+-- mientras exista, no puede haber filas que dupliquen la nueva, asi que crearla
+-- no falla con los datos de hoy. En TiDB, crear un indice es una operacion en
+-- linea (no bloquea la tabla); tarda segun el numero de filas de VATBook.
+-- No cambia ninguna fila: las ya grabadas siguen al 0 % y sin la cuota
+-- autoliquidada (el libro lo dice en su nota). Rehacerlas seria otro arreglo
+-- de datos, decision del propietario.
+--
+-- Reversible:
+--   DROP INDEX `VATBook_companyId_tipoLibro_numeroFactura_tipoIva_tipoOperac_key` ON `VATBook`;
+-- El codigo anterior no usa este indice, asi que puede convivir con el.
+--
+-- Consultas previas, de SOLO LECTURA:
+--   SELECT COUNT(*) FROM `VATBook`;
+--   SELECT INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX FROM information_schema.STATISTICS
+--    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'VATBook' AND NON_UNIQUE = 0
+--    ORDER BY INDEX_NAME, SEQ_IN_INDEX;
+--   (si ya aparece el indice nuevo, ejecutarlo no cambia nada)
+--   -- Duplicados que impedirian crear la clave nueva (tiene que salir vacio).
+--   -- Ojo: en un indice unico, dos filas con tipoOperacion NULL no chocan
+--   -- (NULL es distinto de NULL); por eso se agrupa igual que el indice.
+--   SELECT companyId, tipoLibro, numeroFactura, tipoIva, tipoOperacion, COUNT(*) AS filas
+--     FROM `VATBook`
+--    WHERE tipoOperacion IS NOT NULL
+--    GROUP BY companyId, tipoLibro, numeroFactura, tipoIva, tipoOperacion
+--   HAVING COUNT(*) > 1;
+--
+-- PARA EL PROPIETARIO (NO se ejecuta aqui; decision pendiente): retirar la
+-- clave unica anterior. Mientras exista, una factura no puede tener dos filas
+-- del mismo tipo de IVA aunque una sea la autoliquidada (caso de facturas
+-- antiguas con una linea con IVA del proveedor y otra sin el, al mismo tipo);
+-- el codigo, en ese caso, graba el libro de siempre (sin la cuota
+-- autoliquidada). Retirarla es un DROP: no es aditivo y afloja la unicidad de
+-- las filas con tipoOperacion NULL (todas las de recibidas sin autoliquidacion
+-- y las de emitidas anteriores), que dejarian de estar protegidas contra
+-- duplicados por la BD. Si se decide, despues de comprobar que la consulta de
+-- duplicados de arriba sale vacia y con una copia de la BD:
+--   DROP INDEX `VATBook_companyId_tipoLibro_numeroFactura_tipoIva_key` ON `VATBook`;
+-- y quitar la linea @@unique([companyId, tipoLibro, numeroFactura, tipoIva])
+-- de prisma/schema.prisma (si no, el siguiente `prisma db push` la vuelve a crear).
+-- Reversible: CREATE UNIQUE INDEX `VATBook_companyId_tipoLibro_numeroFactura_tipoIva_key`
+--   ON `VATBook`(`companyId`, `tipoLibro`, `numeroFactura`, `tipoIva`);
+-- (falla si entretanto se han grabado dos filas con el mismo tipo de IVA).
+
+-- CreateIndex
+CREATE UNIQUE INDEX IF NOT EXISTS `VATBook_companyId_tipoLibro_numeroFactura_tipoIva_tipoOperac_key` ON `VATBook`(`companyId`, `tipoLibro`, `numeroFactura`, `tipoIva`, `tipoOperacion`);

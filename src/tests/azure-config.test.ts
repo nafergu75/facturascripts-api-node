@@ -47,7 +47,7 @@ describe('leerAzure', () => {
   });
 });
 
-describe('/health', () => {
+describe('/health/detalle', () => {
   const antes = { ...process.env };
   afterEach(() => {
     process.env = { ...antes };
@@ -57,7 +57,10 @@ describe('/health', () => {
     process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT = 'https://conta.cognitiveservices.azure.com/';
     process.env.AZURE_DOCUMENT_INTELLIGENCE_KEY = CLAVE;
     const { app } = await import('../app');
-    const r = await request(app).get('/health');
+    // CFG-19: el detalle va en /health/detalle con CRON_SECRET (sintetico).
+    const { config } = await import('../config/env');
+    (config as unknown as { cronSecret?: string }).cronSecret = 'secreto-sintetico-de-prueba-ocr';
+    const r = await request(app).get('/health/detalle').set('Authorization', 'Bearer secreto-sintetico-de-prueba-ocr');
     expect(r.status).toBe(200);
     expect(r.body.ocr).toEqual({ azureConfigurado: true, lector: 'auto' });
     expect(JSON.stringify(r.body)).not.toContain(CLAVE);

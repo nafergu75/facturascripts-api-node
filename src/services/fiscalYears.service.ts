@@ -1,9 +1,12 @@
 import { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 import { registrarAuditoria } from './auditoria.service';
+import { avisosFechasCuentas, calcularPlazos, conPlazos } from '../domain/registroMercantil.model';
+import { errorDeValidacion } from '../utils/zod-errores';
 
 /** Primer año que se puede crear (el mismo limite que la puesta en marcha). */
 export const ANIO_MINIMO_EJERCICIO = 1990;
@@ -17,6 +20,19 @@ function fechaValida(f: string): boolean {
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
   return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
 }
+
+/** Fecha AAAA-MM-DD real o null (quitarla). */
+const fechaONull = z.union([z.string().refine(fechaValida), z.null()]);
+
+/** ARI-08: cuerpo de PUT /fiscal-years/:fyId/fechas-cuentas. Un campo que no llega no cambia. */
+export const fechasCuentasSchema = z
+  .object({ fechaFormulacion: fechaONull.optional(), fechaAprobacionJunta: fechaONull.optional() })
+  .strict();
+
+const MENSAJES_FECHAS_CUENTAS: Record<string, string> = {
+  fechaFormulacion: 'La fecha de formulación tiene que ser una fecha válida (AAAA-MM-DD) o quedar vacía.',
+  fechaAprobacionJunta: 'La fecha de aprobación por la junta tiene que ser una fecha válida (AAAA-MM-DD) o quedar vacía.',
+};
 
 const texto = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim());
 
@@ -190,7 +206,7 @@ async function ejerciciosConEstado(companyId: string) {
     const estadoEfectivo = estadoEfectivoEjercicio(fy.estado, tieneAsientosCierre);
     const no = estadoEfectivo === 'CERRADO_SIN_ASIENTOS' ? motivoNoReabrir(fy, datos) : null;
     return {
-      ...fy,
+      ...conPlazos(fy),
       tieneAsientosCierre,
       estadoEfectivo,
       puedeReabrir: estadoEfectivo === 'CERRADO_SIN_ASIENTOS' && !no,
@@ -322,6 +338,25 @@ export const fiscalYearsService = {
     const fy = await prisma.fiscalYear.findUnique({ where: { id: fyId } });
     if (!fy) throw notFound('Ejercicio contable no encontrado.');
     return fy;
+  },
+
+  /**
+   * ARI-08: guarda la fecha de formulación y la de aprobación por la junta.
+   * Pasarse de 3 o 6 meses desde el cierre (o desde el fin del ejercicio, si no
+   * se ha cerrado en la app) es un aviso, no un error. Con el ejercicio cerrado
+   * recalcula y guarda el depósito (aprobación + 1 mes; sin ella, cierre + 7).
+   */
+  async guardarFechasCuentas(fyId: string, cuerpo: unknown) {
+    const r = fechasCuentasSchema.safeParse(cuerpo ?? {});
+    if (!r.success) throw errorDeValidacion(r.error, MENSAJES_FECHAS_CUENTAS);
+    const fy = await this.obtener(fyId);
+    const fechaFormulacion = r.data.fechaFormulacion !== undefined ? r.data.fechaFormulacion : fy.fechaFormulacion;
+    const fechaAprobacionJunta = r.data.fechaAprobacionJunta !== undefined ? r.data.fechaAprobacionJunta : fy.fechaAprobacionJunta;
+    const data: Prisma.FiscalYearUpdateInput = { fechaFormulacion, fechaAprobacionJunta };
+    if (fy.closingDate) data.accountsDepositDeadline = calcularPlazos(fy.closingDate, fechaAprobacionJunta).accountsDepositDeadline;
+    const actualizado = await prisma.fiscalYear.update({ where: { id: fy.id }, data });
+    const avisos = avisosFechasCuentas(fy.closingDate ?? fy.fechaFin, { fechaFormulacion, fechaAprobacionJunta });
+    return { ...conPlazos(actualizado), avisos };
   },
 
   /**

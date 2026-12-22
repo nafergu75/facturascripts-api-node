@@ -17,7 +17,8 @@ import { conciliarMovimientoConCuenta, desconciliarMovimientoConCuenta } from '.
 import { cambiarEstadoPeriodo } from '../services/periodos.service';
 import type { HttpError } from '../utils/http-errors';
 
-jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn() }));
+// MC-07: la auditoria de la anulacion va en la transaccion (registrarAuditoriaEnTransaccion), la real.
+jest.mock('../services/auditoria.service', () => ({ ...jest.requireActual<object>('../services/auditoria.service'), registrarAuditoria: jest.fn() }));
 
 const E = `conciliar-cuenta-${Date.now()}`;
 let bancoId: string;

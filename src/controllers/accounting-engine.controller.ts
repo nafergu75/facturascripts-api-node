@@ -18,6 +18,7 @@ import { registrarAuditoria } from '../services/auditoria.service';
 import { accountingEngineService, desgloseIvaPorTipo } from '../services/accounting-engine.service';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { nombresDeCuentas } from '../services/cuentasLinea.service';
+import { conNumeroOrden } from '../services/numeroAsiento.service';
 import { repartoIngresos } from '../domain/ieepnr';
 import { aCentimos, cuadraEnCentimos } from '../utils/money';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
@@ -901,7 +902,9 @@ export class AccountingEngineController {
         orderBy: [{ fecha: 'desc' }, { id: 'desc' }],
         take: max + 1,
       });
-      return asientos.length > max ? { asientos: asientos.slice(0, max), recortado: true } : { asientos, recortado: false };
+      const recortado = asientos.length > max;
+      // MC-06: Nº correlativo del ejercicio en los contabilizados.
+      return { asientos: await conNumeroOrden(companyId, recortado ? asientos.slice(0, max) : asientos), recortado };
     } catch (err) {
       throw (
         errorFalloBD(err, QUE_HACER_LISTAR_ASIENTOS, 'listar los asientos') ??
@@ -930,7 +933,8 @@ export class AccountingEngineController {
         }),
         prisma.journalEntry.count({ where }),
       ]);
-      return { items, total, limit: pagina.limit, offset: pagina.offset, page: pagina.page };
+      // MC-06: Nº correlativo del ejercicio en los contabilizados.
+      return { items: await conNumeroOrden(companyId, items), total, limit: pagina.limit, offset: pagina.offset, page: pagina.page };
     } catch (err) {
       throw (
         errorFalloBD(err, QUE_HACER_LISTAR_ASIENTOS, 'listar los asientos') ??

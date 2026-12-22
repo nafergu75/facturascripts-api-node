@@ -117,7 +117,7 @@ describe('empresas desactivadas o que no existen', () => {
   });
 
   it('entrar con el codigo de una empresa desactivada lo explica', async () => {
-    enBd({ passwordHash: hashPassword('clave-de-prueba-1'), memberships: [{ companyId: 'A', role: 'admin', activa: false }] });
+    enBd({ passwordHash: await hashPassword('clave-de-prueba-1'), memberships: [{ companyId: 'A', role: 'admin', activa: false }] });
     await expect(authService.login({ email: 'u1@test.local', password: 'clave-de-prueba-1', empresaCodigo: 'A' })).rejects.toMatchObject({
       statusCode: 401,
       message: expect.stringMatching(/desactivada/),
