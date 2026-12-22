@@ -197,6 +197,10 @@ export function createApp(opciones: OpcionesApp = {}): Express {
   // externo, que suele usar POST; la purga diaria de arriba hace de red de seguridad.
   app.get('/cron/verifactu-envio', verifactuController.cronEnvio);
   app.post('/cron/verifactu-envio', verifactuController.cronEnvio);
+  // Verificacion diaria de la cadena de VERI*FACTU (spec 6.7). Tampoco va en
+  // vercel.json: anadir un cron es decision del propietario (plan de Vercel).
+  app.get('/cron/verifactu-verificacion', verifactuController.cronVerificacion);
+  app.post('/cron/verifactu-verificacion', verifactuController.cronVerificacion);
 
   // Rutas de la API
   app.use('/', routes);
