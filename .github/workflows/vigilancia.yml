@@ -1,6 +1,6 @@
 # Vigilancia minima sin servicios de pago (CFG-06).
 #
-# Cada 30 minutos comprueba que el backend responde y que llega a la base
+# Cada hora (minuto 17) comprueba que el backend responde y que llega a la base
 # (GET /health/bd). Si los tres intentos fallan, el paso falla y GitHub manda
 # un correo a quien modifico este cron por ultima vez.
 #
@@ -35,7 +35,8 @@ name: Vigilancia
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    # Cada hora, en el minuto 17: en punto GitHub retrasa o salta ejecuciones.
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions: {}
