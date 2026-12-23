@@ -27,10 +27,10 @@ function problemaDeEsquema(error: ZodError): { mensaje: string; campo: string } 
     const campo = ruta ? `${ruta}.${issue.keys[0]}` : issue.keys[0];
     return { campo, mensaje: `El campo «${campo}» no se admite aquí.` };
   }
-  if (issue.code === 'too_big' && issue.type === 'string') {
+  if (issue.code === 'too_big' && issue.origin === 'string') {
     return { campo: ruta, mensaje: `«${ruta}» admite ${issue.maximum} caracteres como mucho.` };
   }
-  if (issue.code === 'too_big' && issue.type === 'array') {
+  if (issue.code === 'too_big' && issue.origin === 'array') {
     return { campo: ruta, mensaje: `«${ruta}» admite ${issue.maximum} elementos como mucho.` };
   }
   if (issue.code === 'too_big' || issue.code === 'too_small') {

@@ -37,7 +37,7 @@ function validarCuerpo(esquema: z.ZodTypeAny): RequestHandler {
   };
 }
 
-const texto = (falta: string, malo: string) => z.string({ required_error: falta, invalid_type_error: malo });
+const texto = (falta: string, malo: string) => z.string({ error: (iss) => (iss.input === undefined ? falta : malo) });
 
 const correo = texto('Escribe el correo.', 'El correo no es válido.');
 const rol = texto('Elige el rol.', 'El rol no es válido.');

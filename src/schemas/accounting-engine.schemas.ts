@@ -9,7 +9,7 @@ import { z } from 'zod';
  */
 export const contabilizarQuerySchema = z.object({
   tipo: z.enum(['INGRESO', 'GASTO'], {
-    errorMap: () => ({ message: 'Parameter "tipo" must be INGRESO or GASTO' }),
+    error: 'Parameter "tipo" must be INGRESO or GASTO',
   }),
   mode: z.enum(['AUTO', 'MANUAL']).default('AUTO').optional(),
 });

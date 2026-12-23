@@ -10,14 +10,14 @@ const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 
 const texto = (max: number, nombre: string) =>
   z
-    .string({ invalid_type_error: `${nombre} debe ser texto.` })
+    .string({ error: (iss) => (iss.input === undefined ? undefined : `${nombre} debe ser texto.`) })
     .trim()
     .max(max, `${nombre}: como máximo ${max} caracteres.`)
     .optional()
     .transform((v) => (v ? v : undefined));
 
 const fecha = z
-  .string({ invalid_type_error: 'La fecha de presentación debe ser AAAA-MM-DD.' })
+  .string({ error: (iss) => (iss.input === undefined ? undefined : 'La fecha de presentación debe ser AAAA-MM-DD.') })
   .trim()
   .optional()
   .transform((v) => (v ? v : undefined))
@@ -27,7 +27,7 @@ const fecha = z
 
 /** PATCH /legalization-packages/:id. ACCEPTED no: ese paso es subir la diligencia. */
 export const esquemaPresentacionExpediente = z.object({
-  status: z.enum(['FILED', 'REJECTED'], { errorMap: () => ({ message: 'status debe ser FILED o REJECTED (el expediente se acepta subiendo la diligencia).' }) }).optional(),
+  status: z.enum(['FILED', 'REJECTED'], { error: 'status debe ser FILED o REJECTED (el expediente se acepta subiendo la diligencia).' }).optional(),
   filedAt: fecha,
   registryOffice: texto(200, 'Registro'),
   registryEntryNumber: texto(100, 'Número de entrada'),
