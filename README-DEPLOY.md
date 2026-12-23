@@ -326,7 +326,8 @@ VERI*FACTU, según el código de esta rama:
   `vercel.json`: hay que programarlos en un planificador externo con
   `CRON_SECRET`. La verificación responde 500 cuando encuentra problemas
   (`conProblemas` > 0), para que el planificador avise: el detalle queda en la
-  bitácora de VERI\*FACTU de cada empresa y en los logs de Vercel.
+  bitácora de VERI\*FACTU de cada empresa y en los logs de Vercel. El envío responde 503 si no ha podido
+  leer la base: cron-job.org avisa cuando falla varias veces seguidas.
 - Las fechas de obligación están solo en `src/services/verifactu/plazos.ts`,
   con la norma y el día en que se comprobaron. Dependen de normativa que puede
   cambiar (el propio fichero dice qué pasaría si no se convalida el real

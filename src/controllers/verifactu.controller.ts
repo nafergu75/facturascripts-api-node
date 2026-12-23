@@ -93,11 +93,23 @@ export const verifactuController = {
 
   /**
    * GET y POST /cron/verifactu-envio (Bearer CRON_SECRET): envia lo pendiente
-   * de todas las empresas. Responde el resumen sin ids de empresa.
+   * de todas las empresas. Responde el resumen sin ids de empresa. Si no ha
+   * podido leer la base responde 503 (con el mismo resumen): cron-job.org solo
+   * mira el codigo HTTP y avisa tras varios fallos seguidos, asi que un corte
+   * de segundos no molesta y uno largo si llega por correo.
    */
   cronEnvio: asyncHandler(async (req, res) => {
     exigirSecretoCron(req);
-    sendOk(res, resumenSinDatos(await enviarPendientes({ presupuestoMs: PRESUPUESTO_CRON_MS })));
+    const r = await enviarPendientes({ presupuestoMs: PRESUPUESTO_CRON_MS });
+    if (r.sinBaseDeDatos) {
+      res.status(503).json({
+        ok: false,
+        message: 'El envío a VERI*FACTU no ha podido leer la base de datos; se reintentará en el siguiente disparo.',
+        data: resumenSinDatos(r),
+      });
+      return;
+    }
+    sendOk(res, resumenSinDatos(r));
   }),
 
   /**
