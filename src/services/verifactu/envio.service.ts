@@ -79,6 +79,11 @@ export interface ResumenEnvio {
   temporales: number;
   bloqueados: number;
   omitidas: Array<{ companyId: string; entorno: EntornoVerifactu; motivo: MotivoOmitida }>;
+  /**
+   * No se han podido leer las cadenas pendientes (la base no responde): no se
+   * ha enviado nada. El cron responde 503 para que el planificador avise.
+   */
+  sinBaseDeDatos?: true;
 }
 
 export interface OpcionesEnvio {
@@ -668,7 +673,7 @@ export async function enviarPendientes(o: OpcionesEnvio): Promise<ResumenEnvio> 
     cadenas = await cadenasPorEnviar(o.companyId, reloj());
   } catch (e) {
     logger.error('[verifactu] envío: no se han podido leer las cadenas pendientes', { detalle: String((e as Error)?.message ?? e) });
-    return resumen;
+    return { ...resumen, sinBaseDeDatos: true };
   }
 
   vueltas: for (let vuelta = 0; vuelta < MAX_VUELTAS && cadenas.length; vuelta++) {

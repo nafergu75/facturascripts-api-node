@@ -1,7 +1,8 @@
 /**
  * Disparadores y rutas del envio a VERI*FACTU (plan F3, B3), sin BD ni AEAT:
  *  - /cron/verifactu-envio (GET y POST): 503 sin CRON_SECRET, 401 si no casa y
- *    el resumen sin ids de empresa si casa;
+ *    el resumen sin ids de empresa si casa; 503 (con el resumen) si no se ha
+ *    podido leer la base, para que el planificador externo avise;
  *  - emitir (crear directa, rectificativa al momento y finalizar) dispara el
  *    envio en segundo plano sin retrasar la respuesta, y solo si la factura
  *    lleva registro; un borrador no dispara nada;
@@ -101,6 +102,22 @@ beforeEach(async () => {
 
 describe('/cron/verifactu-envio', () => {
   const cfg = config as unknown as { cronSecret?: string };
+
+  it.each(['get', 'post'] as const)('%s: 503 con el resumen si no se ha podido leer la base', async (metodo) => {
+    const antes = cfg.cronSecret;
+    const servidor = createApp();
+    enviar.mockResolvedValue({ ...RESUMEN, cadenas: 0, lotes: 0, registros: 0, aceptados: 0, conErrores: 0, rechazados: 0, omitidas: [], sinBaseDeDatos: true });
+    try {
+      cfg.cronSecret = 'secreto-de-prueba-largo';
+      const r = await request(servidor)[metodo]('/cron/verifactu-envio').set('Authorization', 'Bearer secreto-de-prueba-largo');
+      expect(r.status).toBe(503);
+      expect(r.body.ok).toBe(false);
+      expect(r.body.message).toMatch(/base de datos/);
+      expect(r.body.data).toEqual({ cadenas: 0, lotes: 0, registros: 0, aceptados: 0, conErrores: 0, rechazados: 0, temporales: 0, bloqueados: 0, omitidas: {} });
+    } finally {
+      cfg.cronSecret = antes;
+    }
+  });
 
   it.each(['get', 'post'] as const)('%s: 503 sin secreto, 401 si no casa y el resumen sin ids de empresa si casa', async (metodo) => {
     const antes = cfg.cronSecret;
