@@ -88,7 +88,7 @@ export const MENSAJE_MONEDA_GASTO = (m: string) =>
 const ORDEN: Record<NivelValidacion, number> = { ok: 0, revisar: 1, error: 2 };
 export const peor = (a: NivelValidacion, b: NivelValidacion): NivelValidacion => (ORDEN[b] > ORDEN[a] ? b : a);
 
-const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })} €`;
 const pct = (n: number) => `${n.toLocaleString('es-ES', { maximumFractionDigits: 2 })} %`;
 const ddmmaaaa = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 const v = (codigo: string, nivel: NivelValidacion, campos: CampoId[], mensaje: string): ResultadoValidacion => ({ codigo, nivel, campos, mensaje });

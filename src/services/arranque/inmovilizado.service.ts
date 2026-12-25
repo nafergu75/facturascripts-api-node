@@ -433,7 +433,7 @@ export async function calcularDotaciones(companyId: string, hastaRaw: unknown, u
   const meses = hechos.length === 1 ? `el mes ${mesES(hechos[0].periodo)}` : `${hechos.length} meses (de ${mesES(hechos[0].periodo)} a ${mesES(hechos[hechos.length - 1].periodo)})`;
   return {
     meses: hechos,
-    texto: `Amortización de ${meses}: ${total.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €. Los asientos están en borrador: apruébalos en el Motor contable.`,
+    texto: `Amortización de ${meses}: ${total.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })} €. Los asientos están en borrador: apruébalos en el Motor contable.`,
   };
 }
 

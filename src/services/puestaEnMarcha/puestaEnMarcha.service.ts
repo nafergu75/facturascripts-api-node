@@ -228,7 +228,7 @@ export async function previsualizarApertura(
   if (aCentimos(resultado) !== 0) {
     porCuenta.set(c129, round2((porCuenta.get(c129) ?? 0) - resultado));
     avisos.push(
-      `El fichero trae ${pygCuentas.length} cuenta(s) de gastos e ingresos (grupos 6 y 7). Su resultado, ${resultado.toLocaleString('es-ES', { minimumFractionDigits: 2 })} € (${resultado >= 0 ? 'beneficio' : 'pérdida'}), se lleva a la cuenta ${c129} (Resultado del ejercicio).`,
+      `El fichero trae ${pygCuentas.length} cuenta(s) de gastos e ingresos (grupos 6 y 7). Su resultado, ${resultado.toLocaleString('es-ES', { minimumFractionDigits: 2, useGrouping: true })} € (${resultado >= 0 ? 'beneficio' : 'pérdida'}), se lleva a la cuenta ${c129} (Resultado del ejercicio).`,
     );
   }
   if (!nombres.has(c129) && porCuenta.has(c129)) {

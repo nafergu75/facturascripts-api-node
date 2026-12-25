@@ -60,7 +60,7 @@ export function conceptoReservado(descripcion: string): boolean {
 }
 
 const error = (mensaje: string, campo: string, extra: Record<string, unknown> = {}) => badRequest(mensaje, { campo, ...extra });
-const eur = (centimos: number): string => (centimos / 100).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const eur = (centimos: number): string => (centimos / 100).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true });
 
 function fechaValida(v: unknown): string {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw error('Indica la fecha del asiento (AAAA-MM-DD).', 'fecha');

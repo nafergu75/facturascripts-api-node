@@ -1,3 +1,4 @@
+import { conReintentoConflicto } from '../utils/reintento';
 import { Prisma, Role } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
 import { caducidadContrasenaProvisional, contrasenaProvisionalCaducada, generarContrasenaProvisional, hashPassword } from '../utils/password';
@@ -30,7 +31,6 @@ import {
   camposPendientesEmpresa,
   comprobarNifLibre,
   comprobarNifSegunForma,
-  esConflictoEscritura,
   librosObligatorios,
   limpiarLegalConfig,
   monedaCuentaPorPais,
@@ -350,7 +350,8 @@ export async function crearEmpresa(
     throw conflict(`Ya existe una empresa con el código '${codigo}'.`, { campo: 'codigo' });
   }
   try {
-    const { empresa: c, conCreador } = await prisma.$transaction(async (tx) => {
+    // Dos altas a la vez chocan aunque sus NIF sean distintos (ver comprobarNifLibre): la que pierde se repite sola.
+    const { empresa: c, conCreador } = await conReintentoConflicto(() => prisma.$transaction(async (tx) => {
       // Ruta de admin global: puede ver que empresa tiene ya el NIF.
       if (datos) await comprobarNifLibre(tx, datos.nif, undefined, { detalle: true });
       const empresa = await tx.company.create({
@@ -388,7 +389,7 @@ export async function crearEmpresa(
         },
       });
       return { empresa, conCreador: !!creador };
-    });
+    }));
     const pendientes = camposPendientesEmpresa(datos as Record<string, unknown> | null);
     return {
       id: c.id,
@@ -406,11 +407,6 @@ export async function crearEmpresa(
     };
   } catch (e) {
     if (esDuplicado(e)) throw conflict(`Ya existe una empresa con el código '${codigo}'.`, { campo: 'codigo' });
-    if (esConflictoEscritura(e)) {
-      throw conflict('Se estaba dando de alta a la vez otra empresa con el mismo NIF. Vuelve a intentarlo en unos segundos.', {
-        campo: 'nif',
-      });
-    }
     throw e;
   }
 }
