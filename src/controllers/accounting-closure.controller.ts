@@ -133,6 +133,7 @@ export const accountingClosureController = {
       validarEjercicio(req.params.ejercicio),
       archivo,
       tipoContenido,
+      req.user?.userId,
     );
 
     await registrarAuditoria({
@@ -158,6 +159,21 @@ export const accountingClosureController = {
     );
 
     sendOk(res, { archivos, cantidad: archivos.length });
+  }),
+
+  /**
+   * GET /api/accounting/closures/:ejercicio/files/:archivoId/descargar
+   * El fichero, siempre como adjunto (nombre ya limpio: nombreSeguro al subirlo).
+   */
+  descargarArchivo: asyncHandler(async (req, res) => {
+    const a = await accountingClosureService.leerArchivoCierre(
+      req.companyId!,
+      validarEjercicio(req.params.ejercicio),
+      req.params.archivoId,
+    );
+    res.setHeader('Content-Type', a.tipo);
+    res.setHeader('Content-Disposition', `attachment; filename="${a.nombre}"`);
+    res.send(a.buffer);
   }),
 
   /**

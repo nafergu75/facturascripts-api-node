@@ -67,6 +67,52 @@ describe('PATCH /:ejercicio/status', () => {
   });
 });
 
+describe('subir y descargar documentos', () => {
+  const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+  const subir = (anio: number, cuerpo: Buffer, extra = 'tipoContenido=MEMORIA&nombre=Memoria%202022.pdf') =>
+    request(app).post(`${ruta}/${anio}/upload?${extra}`).set('Content-Type', 'application/pdf').send(cuerpo);
+
+  it('el primer documento de un año crea su archivo, sale en la lista y se descarga igual', async () => {
+    const alta = await subir(2022, PDF);
+    expect(alta.status).toBe(201);
+    const { archivo } = alta.body.data;
+    expect(archivo).toMatchObject({ nombre: 'Memoria_2022.pdf', tipoContenido: 'MEMORIA', fileSize: PDF.length, uploadedBy: 'u-contable' });
+
+    const lista = await request(app).get(ruta);
+    const cierre = lista.body.data.cierres.find((c: { ejercicio: number }) => c.ejercicio === 2022);
+    expect(cierre.archivos.map((a: { id: string }) => a.id)).toEqual([archivo.id]);
+    expect(JSON.stringify([alta.body, lista.body])).not.toContain('storagePath');
+
+    const bajada = await request(app).get(`${ruta}/2022/files/${archivo.id}/descargar`).buffer(true).parse((r, fin) => {
+      const trozos: Buffer[] = [];
+      r.on('data', (t: Buffer) => trozos.push(t));
+      r.on('end', () => fin(null, Buffer.concat(trozos)));
+    });
+    expect(bajada.status).toBe(200);
+    expect(bajada.headers['content-type']).toBe('application/pdf');
+    expect(bajada.headers['content-disposition']).toBe('attachment; filename="Memoria_2022.pdf"');
+    expect((bajada.body as Buffer).equals(PDF)).toBe(true);
+
+    // Ni con otro año ni desde otra empresa.
+    expect((await request(app).get(`${ruta}/2024/files/${archivo.id}/descargar`)).status).toBe(404);
+    const otra = ruta.replace(COMPANY_ID, `${COMPANY_ID}-otra`);
+    expect([403, 404]).toContain((await request(app).get(`${otra}/2022/files/${archivo.id}/descargar`)).status);
+  });
+
+  it('dos primeras subidas a la vez entran las dos en el mismo archivo', async () => {
+    const r = await Promise.all([subir(2020, PDF), subir(2020, PDF)]);
+    expect(r.map((x) => x.status)).toEqual([201, 201]);
+    expect(await prisma.accountingClosure.count({ where: { companyId: COMPANY_ID, ejercicio: 2020 } })).toBe(1);
+    expect(await prisma.accountingClosureFile.count({ where: { companyId: COMPANY_ID, ejercicio: 2020 } })).toBe(2);
+  });
+
+  it('un fichero o un tipo de documento que no valen son un 400 y no dejan un archivo vacío', async () => {
+    expect((await subir(2018, Buffer.from('<html></html>'))).status).toBe(400);
+    expect((await subir(2018, PDF, 'tipoContenido=LO_QUE_SEA&nombre=a.pdf')).status).toBe(400);
+    expect(await prisma.accountingClosure.count({ where: { companyId: COMPANY_ID, ejercicio: 2018 } })).toBe(0);
+  });
+});
+
 describe('POST /prior-years: la empresa y el ejercicio los pone el servidor (AUTZA-01)', () => {
   const OTRA = `${COMPANY_ID}-otra`;
   const enOtra = () => prisma.priorYearData.count({ where: { companyId: OTRA } });
