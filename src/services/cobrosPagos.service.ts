@@ -1,3 +1,4 @@
+import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { partidaDeFactura } from './arranque/partidas.service';
@@ -726,10 +727,12 @@ export async function registrarCobroFactura(
   tipo: TipoDocumento,
   invoiceId: string,
   datos: DatosCobro,
+  /** Se ejecuta en la misma transaccion, con el cobro ya creado: si falla, no queda ni el cobro (conciliar un movimiento). */
+  alGrabar?: (tx: Tx, cobroId: string) => Promise<void>,
 ): Promise<{ cobro: CobroResp; resumen: ResumenCobros }> {
   const fase: FaseCobro = { t: TXT[tipo], grabado: false };
   try {
-    return await registrarCobroEnBD(companyId, tipo, invoiceId, datos, fase);
+    return await registrarCobroEnBD(companyId, tipo, invoiceId, datos, fase, alGrabar);
   } catch (e) {
     throw errorFalloBD(e, queHacerFalloCobro(fase, 'registrado'), `registrar ${conArticulo(fase.t)} de la factura ${invoiceId}`) ?? e;
   }
@@ -741,6 +744,7 @@ async function registrarCobroEnBD(
   invoiceId: string,
   datos: DatosCobro,
   fase: FaseCobro,
+  alGrabar?: (tx: Tx, cobroId: string) => Promise<void>,
 ): Promise<{ cobro: CobroResp; resumen: ResumenCobros }> {
   const f = await cargarFactura(prisma, companyId, tipo, invoiceId);
   // Abono (total < 0): lo que se registra es la devolucion (recibida del
@@ -913,6 +917,7 @@ async function registrarCobroEnBD(
       });
       // Una factura de venta "cobrada a mano" (legacy) no llega aqui: su pendiente es 0.
       await actualizarEstadoFactura(tx, actual, tipo);
+      await alGrabar?.(tx, pago.id);
       return pago.id;
     }),
   );
@@ -942,6 +947,36 @@ export async function anularCobroFactura(
   } catch (e) {
     throw errorFalloBD(e, queHacerFalloCobro(fase, 'anulado'), `anular ${conArticulo(fase.t)} ${cobroId} de la factura ${invoiceId}`) ?? e;
   }
+}
+
+/**
+ * Al anular un cobro, el movimiento del banco conciliado con el vuelve a quedar
+ * pendiente. Los conciliados antes de guardar el cobro concreto solo dicen la
+ * factura (`factura:<id>`): es el de esa cuenta, esa fecha y ese importe.
+ */
+async function soltarMovimientosDelCobro(
+  tx: Tx,
+  companyId: string,
+  pago: { id: string; invoiceId: string; invoiceType: string; fecha: string; importe: unknown; importeTesoreria: unknown; bankAccountId: string | null; journalEntryId: string | null },
+): Promise<void> {
+  if (pago.journalEntryId) await soltarMovimientosDeAsiento(tx, companyId, pago.journalEntryId);
+  const { count } = await tx.bankMovement.updateMany({
+    where: { companyId, conciliado: true, referencia: `cobro:${pago.id}` },
+    data: { conciliado: false, referencia: null },
+  });
+  if (count || pago.invoiceType !== 'INGRESO' || !pago.bankAccountId) return;
+  const antiguo = await tx.bankMovement.findFirst({
+    where: {
+      companyId,
+      conciliado: true,
+      cuentaBancariaId: pago.bankAccountId,
+      referencia: `factura:${pago.invoiceId}`,
+      fecha: pago.fecha,
+      importe: Number(pago.importeTesoreria ?? pago.importe),
+    },
+    select: { id: true },
+  });
+  if (antiguo) await tx.bankMovement.update({ where: { id: antiguo.id }, data: { conciliado: false, referencia: null } });
 }
 
 async function anularCobroEnBD(
@@ -976,6 +1011,8 @@ async function anularCobroEnBD(
         data: { estado: 'ANULADO', anuladoEn: new Date() },
       });
       if (r.count !== 1) throw badRequest(yaAnulado(t));
+      // Con el mes cerrado el asiento no cambia: se bloquea para que nadie case un movimiento con el mientras se anula.
+      if (original) await tx.$queryRaw`SELECT id FROM JournalEntry WHERE id = ${original.id} FOR UPDATE`;
       if (original && original.estado !== 'REVERSED') {
         if (periodoAbierto) {
           await tx.journalEntry.update({ where: { id: original.id }, data: { estado: 'REVERSED' } });
@@ -992,6 +1029,7 @@ async function anularCobroEnBD(
           await tx.invoicePayment.update({ where: { id: pago.id }, data: { anulacionEntryId: contra.id } });
         }
       }
+      await soltarMovimientosDelCobro(tx, companyId, pago);
       await actualizarEstadoFactura(tx, f, tipo);
     }),
   );

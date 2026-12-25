@@ -8,7 +8,8 @@ import { isValidIban } from '../utils/validateIban';
 import { TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { registrarAuditoria } from './auditoria.service';
 import { importarMovimientosDesdeCSV } from './bancos.service';
-import { conciliarMovimientoConFactura } from './conciliacionConfirmar.service';
+import { conciliarMovimientoConAsiento, propuestasDeMovimiento, soltarMovimientoDeAsiento } from './conciliacionAsiento.service';
+import { conciliarMovimientoConCuenta, conciliarMovimientoConFactura, desconciliarMovimientoConCuenta } from './conciliacionConfirmar.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import {
   asignarSubcuentaBanco,
@@ -242,14 +243,27 @@ export async function subcuentaPropuesta(companyId: string) {
   return { subcuentaCodigo: s.siguiente, longitud: s.longitud, sinCuenta: s.sinCuenta };
 }
 
-/** Cuentas de la empresa, cada una con sus ultimos 5 movimientos pendientes. */
+/**
+ * Cuentas de la empresa, cada una con sus ultimos 5 movimientos pendientes y
+ * cuantos tiene en total por conciliar (`pendientes`) y conciliados: contar los
+ * de la muestra daba siempre 5 y 0.
+ */
 export async function listarCuentasBancarias(companyId: string) {
-  const cuentas = await prisma.bankAccount.findMany({
-    where: { companyId },
-    include: { movimientos: { where: { conciliado: false }, orderBy: { fecha: 'desc' }, take: 5 } },
-    orderBy: { createdAt: 'desc' },
-  });
-  return cuentas.map((c) => ({ ...aCuenta(c), movimientos: c.movimientos.map(aMovimiento) }));
+  const [cuentas, recuento] = await Promise.all([
+    prisma.bankAccount.findMany({
+      where: { companyId },
+      include: { movimientos: { where: { conciliado: false }, orderBy: { fecha: 'desc' }, take: 5 } },
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.bankMovement.groupBy({ by: ['cuentaBancariaId', 'conciliado'], where: { companyId }, _count: { _all: true } }),
+  ]);
+  const cuantos = (id: string, conciliado: boolean) => recuento.find((r) => r.cuentaBancariaId === id && r.conciliado === conciliado)?._count._all ?? 0;
+  return cuentas.map((c) => ({
+    ...aCuenta(c),
+    pendientes: cuantos(c.id, false),
+    conciliados: cuantos(c.id, true),
+    movimientos: c.movimientos.map(aMovimiento),
+  }));
 }
 
 /**
@@ -294,24 +308,47 @@ export async function subirExtracto(companyId: string, accountId: string, conten
 }
 
 /**
- * Concilia un movimiento. Hoy solo esta soportado el caso que el modulo de
- * bancos sabe contabilizar: un cobro contra una factura de venta. Los demas
- * tipos devuelven un error claro en vez de marcar el movimiento sin asiento.
+ * Concilia un movimiento, segun con que:
+ *  - `factura_ingreso` / `factura_gasto`: registra el cobro o el pago;
+ *  - `asiento`: ya esta apuntado, solo se enlaza (no crea otro asiento);
+ *  - `cuenta`: sin documento (comisiones, intereses...), contra esa cuenta del plan.
  */
 export async function conciliarMovimiento(
   companyId: string,
   movementId: string,
   tipoOrigen: unknown,
   origenId: unknown,
+  userId = 'unknown',
 ) {
-  if (typeof origenId !== 'string' || !origenId.trim()) throw badRequest('Indica el id de la factura (origenId).');
-  if (tipoOrigen !== 'factura_ingreso') {
-    throw badRequest(
-      'Por ahora solo se puede conciliar un cobro con una factura de venta. ' +
-        'La conciliacion con facturas de gasto o con asientos aun no esta disponible.',
-    );
+  if (typeof origenId !== 'string' || !origenId.trim()) throw badRequest('Indica con qué se concilia el movimiento (origenId).');
+  const id = origenId.trim();
+  switch (tipoOrigen) {
+    case 'factura_ingreso':
+      return conciliarMovimientoConFactura(companyId, movementId, id, 'INGRESO', userId);
+    case 'factura_gasto':
+      return conciliarMovimientoConFactura(companyId, movementId, id, 'GASTO', userId);
+    case 'asiento':
+      return conciliarMovimientoConAsiento(companyId, movementId, id, userId);
+    case 'cuenta':
+      return conciliarMovimientoConCuenta(companyId, movementId, id);
+    default:
+      throw badRequest("tipoOrigen tiene que ser 'factura_ingreso', 'factura_gasto', 'asiento' o 'cuenta'.");
   }
-  return conciliarMovimientoConFactura(companyId, movementId, origenId.trim());
+}
+
+/**
+ * Deshace una conciliacion que no depende de un documento: suelta el asiento
+ * enlazado, o anula el que creo la conciliacion contra una cuenta. Un cobro o
+ * un pago se anula en su factura, y su movimiento queda pendiente solo.
+ */
+export async function deshacerConciliacion(companyId: string, movementId: string, userId = 'unknown', fecha?: string) {
+  const m = await prisma.bankMovement.findFirst({ where: { id: movementId, companyId }, select: { conciliado: true, referencia: true } });
+  if (!m) throw notFound('Movimiento bancario no encontrado.');
+  if (!m.conciliado) throw badRequest('El movimiento no está conciliado.');
+  const referencia = m.referencia ?? '';
+  if (referencia.startsWith('asiento:')) return soltarMovimientoDeAsiento(companyId, movementId, userId);
+  if (referencia.startsWith('subcuenta:')) return desconciliarMovimientoConCuenta(companyId, movementId, userId, { fecha });
+  throw conflict('Este movimiento se concilió con un cobro o un pago: anúlalo desde su documento (la factura, la nómina…) y el movimiento volverá a quedar pendiente.');
 }
 
 export async function obtenerResumen(companyId: string) {
@@ -351,5 +388,7 @@ export const treasuryService = {
   listarMovimientos,
   subirExtracto,
   conciliarMovimiento,
+  propuestasDeMovimiento,
+  deshacerConciliacion,
   obtenerResumen,
 };

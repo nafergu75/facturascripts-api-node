@@ -25,6 +25,7 @@ import { conReintento } from '../../utils/reintento';
 import { registrarAuditoria } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta } from '../periodos.service';
+import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
 import { exigirSubcuentaDeBanco } from '../subcuentaBanco.service';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -737,6 +738,8 @@ export async function anularLiquidacion(
       await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${f.id} FOR UPDATE`;
       const r = await tx.invoicePayment.updateMany({ where: { id: pago.id, estado: 'ACTIVO' }, data: { estado: 'ANULADO', anuladoEn: new Date() } });
       if (r.count !== 1) throw conflict(`El ${t.cobro} ya está anulado.`);
+      // Con el mes cerrado el asiento no cambia: se bloquea para que nadie case un movimiento con el mientras se anula.
+      if (original) await tx.$queryRaw`SELECT id FROM JournalEntry WHERE id = ${original.id} FOR UPDATE`;
       if (original && original.estado !== 'REVERSED') {
         if (abierto) await tx.journalEntry.update({ where: { id: original.id }, data: { estado: 'REVERSED' } });
         else {
@@ -752,6 +755,7 @@ export async function anularLiquidacion(
         }
       }
       await tx.bankMovement.updateMany({ where: { companyId, referencia: `partida:${pago.id}` }, data: { conciliado: false, referencia: null } });
+      if (original) await soltarMovimientosDeAsiento(tx, companyId, original.id);
       const liquidado = (await liquidadoPorPartida(tx, companyId, [f.id])).get(f.id) ?? 0;
       if (f.estado !== 'ANULADA') await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(Number(f.importePendiente), liquidado) } });
     }),

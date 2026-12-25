@@ -1,14 +1,16 @@
-import { obtenerMovimiento, marcarMovimientoConciliado, listarCuentasBancarias } from './bancos.service';
-import { registrarCobroFactura, type ResumenCobros } from './cobrosPagos.service';
+import { obtenerMovimiento, listarCuentasBancarias } from './bancos.service';
+import { registrarCobroFactura, type ResumenCobros, type TipoDocumento } from './cobrosPagos.service';
 import { crearAsientoConApuntes } from './asientos.service';
 import { EstadoCobro, EstadoCobroFactura } from '../domain/cobros.model';
-import { badRequest, conflict } from '../utils/http-errors';
+import { TEXTO_SUSTITUIDO } from '../domain/asientosCierre';
+import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { comprobarFechaAbierta } from './periodos.service';
 import { exigirSubcuentaDeBanco } from './subcuentaBanco.service';
 import { prisma } from '../config/database';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, type Reversion } from './nominas/tesoreria';
 import { asegurarCuentas } from './nominas/plan';
 import { registrarAuditoria } from './auditoria.service';
+import { perfilEmpresa } from './perfilEmpresa.service';
 
 /** invoiceType del asiento de una conciliacion contra cuenta (invoiceId = id del movimiento). */
 export const TIPO_CONCILIACION_CUENTA = 'CONCILIACION_CUENTA';
@@ -16,6 +18,33 @@ export const TIPO_CONCILIACION_CUENTA = 'CONCILIACION_CUENTA';
 const TIPO_CONCILIACION_CUENTA_ANULADA = 'CONCILIACION_CUENTA_ANULADA';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/**
+ * El dinero va en el sentido de la factura: una entrada cobra una venta (o es la
+ * devolucion de un abono de proveedor); una salida paga un gasto (o devuelve un
+ * abono a un cliente). Sin esto, un cargo del banco se apuntaria como un cobro.
+ */
+async function comprobarSentido(companyId: string, tipo: TipoDocumento, facturaId: string, importe: number): Promise<void> {
+  const consulta = { where: { id: facturaId, companyId }, select: { totalFactura: true } };
+  const f = tipo === 'INGRESO' ? await prisma.incomeInvoice.findFirst(consulta) : await prisma.expenseInvoice.findFirst(consulta);
+  if (!f) throw notFound('Factura no encontrada.');
+  const esAbono = Number(f.totalFactura) < 0;
+  const entra = (tipo === 'INGRESO') !== esAbono;
+  if (entra === importe > 0) return;
+  const que = tipo === 'INGRESO' ? (esAbono ? 'un abono a un cliente se devuelve' : 'una factura de venta se cobra') : esAbono ? 'un abono de un proveedor se cobra' : 'una factura de gasto se paga';
+  throw badRequest(`El movimiento es ${importe > 0 ? 'una entrada' : 'una salida'} de dinero y ${que} con ${entra ? 'una entrada' : 'una salida'}.`);
+}
+
+/** El importe de un movimiento en otra moneda no es el que se aplica a la factura. */
+async function comprobarMonedaCuenta(companyId: string, cuentaBancariaId: string): Promise<void> {
+  const [cuenta, { monedaCuenta }] = await Promise.all([
+    prisma.bankAccount.findFirst({ where: { id: cuentaBancariaId, companyId }, select: { moneda: true } }),
+    perfilEmpresa(companyId),
+  ]);
+  if (cuenta?.moneda && cuenta.moneda !== monedaCuenta) {
+    throw badRequest(`Esta cuenta del banco está en ${cuenta.moneda}: registra el cobro o el pago desde la factura, con su cambio, y después casa el movimiento con ese asiento.`);
+  }
+}
 
 /** Estado de cobro (pendiente, parcial, cobrada, vencida) a partir del resumen de cobros. */
 function estadoDeResumen(r: ResumenCobros): EstadoCobroFactura {
@@ -31,33 +60,46 @@ function estadoDeResumen(r: ResumenCobros): EstadoCobroFactura {
 }
 
 /**
- * Confirma la conciliacion de un movimiento bancario CON UNA FACTURA DE VENTA:
- * registra el cobro por la misma via que la pantalla de cobros
- * (cobrosPagos.registrarCobroFactura: InvoicePayment + asiento 572 contra la
- * subcuenta del cliente que uso la factura) con la cuenta bancaria y la fecha
- * del movimiento, y lo marca conciliado. Antes pasaba por el codigo heredado de
- * FacturaScripts (cuenta 430 inventada a partir del codigo de cliente).
+ * Confirma la conciliacion de un movimiento bancario CON UNA FACTURA, de venta
+ * o de gasto: registra el cobro (o el pago) por la misma via que la pantalla de
+ * cobros (cobrosPagos.registrarCobroFactura: InvoicePayment + asiento 572 contra
+ * la subcuenta del tercero que uso la factura) con la cuenta bancaria y la fecha
+ * del movimiento, y lo marca conciliado con ese cobro (`cobro:<id>`). Las dos
+ * cosas en la misma transaccion: dos conciliaciones a la vez no cobran dos veces.
  */
 export async function conciliarMovimientoConFactura(
   companyId: string,
   movimientoId: string,
   facturaId: string,
+  tipo: TipoDocumento = 'INGRESO',
+  userId?: string,
 ): Promise<{ estado: EstadoCobroFactura; movimientoConciliado: boolean; cobroId: string }> {
   const mov = await obtenerMovimiento(companyId, movimientoId);
   if (mov.conciliado) throw badRequest('El movimiento ya esta conciliado.');
-  if (mov.importe <= 0) {
-    // Pagos a proveedores desde la conciliacion: aun no existen (se pagan desde la factura de gasto).
-    throw badRequest('Solo se concilian abonos (cobros) con factura de venta por ahora.');
-  }
+  if (!mov.importe) throw badRequest('El movimiento es de 0 €: no cobra ni paga ninguna factura.');
   // El cobro se apunta con la fecha del movimiento: ni en un mes bloqueado ni en un ejercicio cerrado.
   await comprobarFechaAbierta(companyId, mov.fecha, 'conciliar el movimiento');
-  const { cobro, resumen } = await registrarCobroFactura(companyId, 'INGRESO', facturaId, {
-    fecha: mov.fecha,
-    importe: round2(mov.importe),
-    cuentaBancariaId: mov.cuentaBancariaId,
-    nota: `Conciliado con el movimiento del banco: ${mov.concepto}`.slice(0, 200),
-  });
-  await marcarMovimientoConciliado(companyId, movimientoId, `factura:${facturaId}`);
+  await comprobarSentido(companyId, tipo, facturaId, mov.importe);
+  await comprobarMonedaCuenta(companyId, mov.cuentaBancariaId);
+  const { cobro, resumen } = await registrarCobroFactura(
+    companyId,
+    tipo,
+    facturaId,
+    {
+      fecha: mov.fecha,
+      importe: round2(Math.abs(mov.importe)),
+      cuentaBancariaId: mov.cuentaBancariaId,
+      nota: `Conciliado con el movimiento del banco: ${mov.concepto}`.slice(0, 200),
+      userId,
+    },
+    async (tx, cobroId) => {
+      const { count } = await tx.bankMovement.updateMany({
+        where: { id: movimientoId, companyId, conciliado: false },
+        data: { conciliado: true, referencia: `cobro:${cobroId}` },
+      });
+      if (count !== 1) throw conflict('El movimiento se ha conciliado mientras tanto: vuelve a cargarlo.');
+    },
+  );
   return { estado: estadoDeResumen(resumen), movimientoConciliado: true, cobroId: cobro.id };
 }
 
@@ -153,8 +195,10 @@ export async function desconciliarMovimientoConCuenta(
   if (!mov.conciliado || !referencia.startsWith('subcuenta:')) throw badRequest('El movimiento no está conciliado contra una cuenta.');
   const original = await prisma.journalEntry.findFirst({
     where: { companyId, invoiceType: TIPO_CONCILIACION_CUENTA, invoiceId: movimientoId, estado: { not: 'REVERSED' } },
-    select: { id: true, fecha: true, numeroAsiento: true },
+    select: { id: true, fecha: true, numeroAsiento: true, estado: true },
   });
+  // Retirado al traer la contabilidad de la gestoria: no cuenta, asi que un contraasiento descuadraria el banco.
+  if (original?.estado === 'SUSTITUIDO') throw conflict(TEXTO_SUSTITUIDO, { estado: original.estado });
   if (!original) {
     // Conciliaciones de antes de enlazar el asiento con el movimiento.
     throw conflict('No se encuentra el asiento de esta conciliación (es anterior a poder deshacerla): anúlalo con un asiento manual.');
