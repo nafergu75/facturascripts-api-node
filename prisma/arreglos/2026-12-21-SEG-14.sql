@@ -1,6 +1,8 @@
 -- SEG-14 (21-12-2026, rama fix/bloque6-cierre): IP y User-Agent en la auditoria
 -- e indice por empresa y fecha para la consulta del administrador
--- (GET /companies/:companyId/auditoria). NO aplicado en produccion.
+-- (GET /companies/:companyId/auditoria). APLICADO en produccion (TiDB, base `conta`) el 22-12-2026,
+-- a mano en el editor SQL de TiDB Cloud; comprobado junto con los otros cuatro
+-- SQL del bloque 6 (8 columnas y 2 indices, CHANGELOG_BLOQUE6 apartado 3).
 --
 -- Es lo que `prisma migrate diff` saca desde el esquema anterior y lo que
 -- aplica scripts/aplicar-esquema-prod.sh (marcas SEG-14 en MARCAS), escrito con

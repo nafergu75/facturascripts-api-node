@@ -54,10 +54,15 @@ Las marcas anteriores a `tipoIvaIsp` (hasta 2026-10) no guardaron su SQL y queda
 | Fichero | Bloque | Aplicado |
 |---|---|---|
 | `2026-12-20-bloque2-tipo-iva-isp.sql` | 2 (FIS-02) | 20-12-2026 |
-| `2026-12-21-bloque3-importacion-limite-intento-indices.sql` | 3 (FIS-04, FIS-06, VFIS-N1, CFG-09, ARI-14) | 21-12-2026 |
+| `2026-12-21-bloque3-importacion-limite-intento-indices.sql` | 3 (FIS-04, FIS-06, VFIS-N1, CFG-09, ARI-14) | 22-12-2026 (constaba el 21-12, pero no estaba aplicado) |
 | `2026-12-21-bloque5-difiere-iva-importacion.sql` | 5 (VFIS-N1) | 21-12-2026 |
+| `2026-12-21-SEG-14.sql` | 6 (SEG-14) | 22-12-2026 |
+| `2026-12-21-SEG-06.sql` | 6 (SEG-06) | 22-12-2026 |
+| `2026-12-21-ARI-08.sql` | 6 (ARI-08) | 22-12-2026 |
+| `2026-12-21-ARI-11.sql` | 6 (ARI-11) | 22-12-2026 |
+| `2026-12-21-FIS-13.sql` | 6 (FIS-13) | 22-12-2026 |
 
-Los `2026-12-21-{SEG-14,SEG-06,ARI-08,ARI-11,FIS-13}.sql` son del bloque 6 y **no** están aplicados todavía. Al aplicarlos hay que actualizar su cabecera.
+Los cinco SQL del bloque 6 se aplicaron a mano el 22-12-2026 en el editor SQL de TiDB Cloud y se comprobaron juntos (8 columnas y 2 índices). En `FIS-13` la retirada de la clave única anterior sigue comentada: es decisión del propietario.
 
 Pendiente del propietario: comprobar en TiDB con `SHOW CREATE TABLE` (por ejemplo `IncomeInvoice`, `ExpenseInvoice`, `JournalEntryLine` o `VATBook`) que los importes son `DECIMAL(14,2)` y los precios unitarios `DECIMAL(14,4)`, como dice el esquema. Si alguno sigue en FLOAT o DOUBLE, ese cambio no es aditivo (MODIFY): necesita su propio SQL aquí, que `aplicar-esquema-prod.sh` no aplicará, y un procedimiento aparte.
 
