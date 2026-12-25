@@ -49,6 +49,17 @@ export const treasuryController = {
 
   conciliar: asyncHandler(async (req, res) => {
     const { tipoOrigen, origenId } = req.body ?? {};
-    sendOk(res, await treasuryService.conciliarMovimiento(req.companyId!, req.params.movementId, tipoOrigen, origenId), undefined, 201);
+    sendOk(res, await treasuryService.conciliarMovimiento(req.companyId!, req.params.movementId, tipoOrigen, origenId, req.user?.userId), undefined, 201);
+  }),
+
+  // Asientos que ya recogen el movimiento y facturas pendientes que encajan (?buscar= por numero o nombre).
+  propuestas: asyncHandler(async (req, res) => {
+    sendOk(res, await treasuryService.propuestasDeMovimiento(req.companyId!, req.params.movementId, req.query.buscar));
+  }),
+
+  // Deshace la conciliacion con un asiento o contra una cuenta: { fecha? } de anulacion si el mes esta cerrado.
+  deshacer: asyncHandler(async (req, res) => {
+    const fecha = req.body?.fecha ? String(req.body.fecha) : undefined;
+    sendOk(res, await treasuryService.deshacerConciliacion(req.companyId!, req.params.movementId, req.user?.userId, fecha));
   }),
 };

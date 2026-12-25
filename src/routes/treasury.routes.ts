@@ -36,6 +36,9 @@ router.post(
   treasuryController.subirExtractoArchivo,
 );
 router.post('/movements/:movementId/reconcile', authorize('tesoreria:write'), treasuryController.conciliar);
+// Las propuestas enseñan facturas y asientos: solo a quien puede conciliar.
+router.get('/movements/:movementId/propuestas', authorize('tesoreria:write'), treasuryController.propuestas);
+router.post('/movements/:movementId/unreconcile', authorize('tesoreria:write'), treasuryController.deshacer);
 
 // --- Tesoreria analitica: categorias y categorizacion de movimientos ---
 const c = tesoreriaCategoriasController;

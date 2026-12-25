@@ -317,7 +317,7 @@ export const productosService: CompanyScopedService<Producto> = {
   async remove(companyId: ID, id: ID): Promise<void> {
     const existe = await prisma.product.findFirst({ where: { id: String(id), companyId: String(companyId) } });
     if (!existe) throw notFound('Producto no encontrado.');
-    const usado = await prisma.incomeInvoiceLine.count({ where: { productoServicioId: String(id) } });
+    const usado = await prisma.incomeInvoiceLine.count({ where: { productoServicioId: String(id), invoice: { companyId: String(companyId) } } });
     if (usado > 0) {
       await prisma.product.update({ where: { id: String(id) }, data: { bloqueado: true } });
       return;

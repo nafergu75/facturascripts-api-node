@@ -24,6 +24,7 @@ import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
 import { crearAsientoConApuntes } from './asientos.service';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, validarDatosAnulacion } from './nominas/tesoreria';
 import { registrarAuditoria } from './auditoria.service';
+import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 
 const EN_BORRADOR = ['DRAFT', 'PENDING_REVIEW'];
 
@@ -215,6 +216,7 @@ export async function anularAsientoManual(
             data: { estado: 'REVERSED' },
           });
           if (count !== 1) throw conflict('El asiento ya está anulado.');
+          await soltarMovimientosDeAsiento(tx, companyId, journalEntryId);
           return { revertido: asiento.numeroAsiento, contraasiento: null };
         }
         // Primero la marca: dos anulaciones a la vez no hacen dos contraasientos.

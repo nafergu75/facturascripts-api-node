@@ -19,11 +19,21 @@ jest.mock('../config/database', () => {
   return { prisma, connectDatabase: jest.fn(), disconnectDatabase: jest.fn() };
 });
 jest.mock('../services/bancos.service', () => ({ importarMovimientosDesdeCSV: jest.fn() }));
-jest.mock('../services/conciliacionConfirmar.service', () => ({ conciliarMovimientoConFactura: jest.fn() }));
+jest.mock('../services/conciliacionConfirmar.service', () => ({
+  conciliarMovimientoConFactura: jest.fn(),
+  conciliarMovimientoConCuenta: jest.fn(),
+  desconciliarMovimientoConCuenta: jest.fn(),
+}));
+jest.mock('../services/conciliacionAsiento.service', () => ({
+  conciliarMovimientoConAsiento: jest.fn(),
+  propuestasDeMovimiento: jest.fn(),
+  soltarMovimientoDeAsiento: jest.fn(),
+}));
 
 import { prisma } from '../config/database';
 import { importarMovimientosDesdeCSV } from '../services/bancos.service';
-import { conciliarMovimientoConFactura } from '../services/conciliacionConfirmar.service';
+import { conciliarMovimientoConAsiento } from '../services/conciliacionAsiento.service';
+import { conciliarMovimientoConCuenta, conciliarMovimientoConFactura } from '../services/conciliacionConfirmar.service';
 import { treasuryService } from '../services/treasury.service';
 
 const db = prisma as unknown as {
@@ -138,9 +148,12 @@ describe('tesoreria', () => {
 
   it('avisa de la cuenta cuya subcuenta no es de bancos (dada de alta antes de comprobarlo)', async () => {
     db.bankAccount.findMany.mockResolvedValue([{ ...cuenta, subcuentaCodigo: '0001', movimientos: [] }, { ...cuenta, id: 'acc2', movimientos: [] }]);
+    db.bankMovement.groupBy.mockResolvedValue([{ cuentaBancariaId: 'acc1', conciliado: false, _count: { _all: 88 } }]);
     const [mala, buena] = await treasuryService.listarCuentasBancarias('c1');
     expect(mala.avisoSubcuenta).toMatch(/«0001» no es de bancos.*no se pueden apuntar cobros ni pagos/);
     expect(buena.avisoSubcuenta).toBeUndefined();
+    expect(mala).toMatchObject({ pendientes: 88, conciliados: 0 });
+    expect(buena).toMatchObject({ pendientes: 0, conciliados: 0 });
   });
 
   it('resumen: saldo actual = saldo inicial + movimientos, redondeado a centimos', async () => {
@@ -164,19 +177,21 @@ describe('tesoreria', () => {
     expect(res).toEqual({ movimientosCreados: 1, detalles: [{ id: 'm1', conciliado: false, estado: 'pendiente' }] });
   });
 
-  it('concilia un cobro con factura de venta', async () => {
-    (conciliarMovimientoConFactura as jest.Mock).mockResolvedValue({ movimientoConciliado: true });
-    await treasuryService.conciliarMovimiento('c1', 'm1', 'factura_ingreso', ' f1 ');
-    expect(conciliarMovimientoConFactura).toHaveBeenCalledWith('c1', 'm1', 'f1');
+  it('concilia segun el tipo: factura de venta o de gasto, asiento o cuenta', async () => {
+    await treasuryService.conciliarMovimiento('c1', 'm1', 'factura_ingreso', ' f1 ', 'u1');
+    expect(conciliarMovimientoConFactura).toHaveBeenLastCalledWith('c1', 'm1', 'f1', 'INGRESO', 'u1');
+    await treasuryService.conciliarMovimiento('c1', 'm1', 'factura_gasto', 'g1', 'u1');
+    expect(conciliarMovimientoConFactura).toHaveBeenLastCalledWith('c1', 'm1', 'g1', 'GASTO', 'u1');
+    await treasuryService.conciliarMovimiento('c1', 'm1', 'asiento', 'a1', 'u1');
+    expect(conciliarMovimientoConAsiento).toHaveBeenCalledWith('c1', 'm1', 'a1', 'u1');
+    await treasuryService.conciliarMovimiento('c1', 'm1', 'cuenta', '626', 'u1');
+    expect(conciliarMovimientoConCuenta).toHaveBeenCalledWith('c1', 'm1', '626');
   });
 
-  it('rechaza conciliar con factura de gasto o asiento en vez de fingirlo', async () => {
-    await expect(treasuryService.conciliarMovimiento('c1', 'm1', 'factura_gasto', 'g1')).rejects.toThrow(
-      /no esta disponible/,
-    );
-    await expect(treasuryService.conciliarMovimiento('c1', 'm1', 'asiento', 'a1')).rejects.toThrow(
-      /no esta disponible/,
-    );
+  it('rechaza un tipo desconocido o sin decir con que', async () => {
+    await expect(treasuryService.conciliarMovimiento('c1', 'm1', 'otra_cosa', 'x')).rejects.toThrow(/tipoOrigen/);
+    await expect(treasuryService.conciliarMovimiento('c1', 'm1', 'asiento', ' ')).rejects.toThrow(/origenId/);
     expect(conciliarMovimientoConFactura).not.toHaveBeenCalled();
+    expect(conciliarMovimientoConAsiento).not.toHaveBeenCalled();
   });
 });

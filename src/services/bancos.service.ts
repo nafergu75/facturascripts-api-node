@@ -278,20 +278,6 @@ export async function obtenerMovimiento(companyId: string, movimientoId: string)
   return aMovimiento(m);
 }
 
-/** Marca un movimiento como conciliado (referenciando factura o subcuenta destino). */
-export async function marcarMovimientoConciliado(
-  companyId: string,
-  movimientoId: string,
-  referencia: string,
-): Promise<MovimientoBancarioImportado> {
-  await obtenerMovimiento(companyId, movimientoId); // valida existencia + pertenencia
-  const actualizado = await prisma.bankMovement.update({
-    where: { id: movimientoId },
-    data: { conciliado: true, referencia },
-  });
-  return aMovimiento(actualizado);
-}
-
 /**
  * Importe de un extracto. Con formato europeo admite miles con punto y decimal
  * con coma ("1.234,56"); si no, decimal con punto ("1234.56"). Devuelve NaN si

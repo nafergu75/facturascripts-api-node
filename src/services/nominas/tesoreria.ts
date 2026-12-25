@@ -29,6 +29,7 @@ import { aCentimos } from '../../utils/money';
 import { hoyEspana } from '../../utils/fechas';
 import type { CuentasNominas } from '../../domain/nominas.model';
 import { crearAsientoConApuntes } from '../asientos.service';
+import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
 import { comprobarFechaAbierta } from '../cobrosPagos.service';
 import { fechaAbierta } from '../periodos.service';
 import { calcularModelo111, esEmpresaEspanolaFiscal, MENSAJE_SIN_MODELOS } from '../impuestosCalculo.service';
@@ -250,6 +251,7 @@ export async function revertirAsiento(
     });
     resultado = { revertido: null, contraasiento: { id: String(contra.asiento.idasiento), numero: String(contra.asiento.numero) } };
   }
+  await soltarMovimientosDeAsiento(tx, companyId, original.id);
   await registrarAuditoriaEnTransaccion(tx, {
     userId,
     companyId,

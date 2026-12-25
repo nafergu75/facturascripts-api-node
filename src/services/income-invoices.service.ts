@@ -1074,6 +1074,25 @@ function cuentaDeLinea(v: unknown): string | undefined {
   return c || undefined;
 }
 
+interface ConLineasDeVenta {
+  lineas: Array<{ accountCode: string | null; productoServicioId?: string | null }>;
+}
+
+/**
+ * Los productos de las lineas tienen que ser del catalogo de la empresa: sin
+ * esto se guardaba el id de un producto de otra. Los que ya estaban en `previas`
+ * (el borrador que se edita o las facturas que se rectifican) no se vuelven a
+ * mirar: una factura antigua se tiene que poder rectificar.
+ */
+async function comprobarProductos(companyId: string, lineas: LineaEntrada[], previas: ConLineasDeVenta[]): Promise<void> {
+  const conocidos = new Set(previas.flatMap((p) => p.lineas).map((l) => l.productoServicioId));
+  const ids = [...new Set(lineas.map((l) => l.productoServicioId).filter((x): x is string => !!x && !conocidos.has(x)))];
+  if (!ids.length) return;
+  const propios = new Set((await prisma.product.findMany({ where: { companyId, id: { in: ids } }, select: { id: true } })).map((p) => p.id));
+  const i = lineas.findIndex((l) => !!l.productoServicioId && ids.includes(l.productoServicioId) && !propios.has(l.productoServicioId));
+  if (i >= 0) throw badRequest(`Línea ${i + 1}: el producto no está en el catálogo de la empresa.`, { campo: `lineas.${i}.productoServicioId` });
+}
+
 /**
  * Cuenta de ingresos de cada linea: la indicada (tiene que estar activa en el
  * plan, salvo si es de la factura que se rectifica; si no, 400 con la linea) o la del producto (la suya, la de su familia
@@ -1083,7 +1102,7 @@ function cuentaDeLinea(v: unknown): string | undefined {
 async function conCuentasDeVenta(
   companyId: string,
   lineas: LineaEntrada[],
-  original?: { lineas: Array<{ accountCode: string | null }> } | Array<{ lineas: Array<{ accountCode: string | null }> }> | null,
+  original?: ConLineasDeVenta | ConLineasDeVenta[] | null,
 ): Promise<LineaEntrada[]> {
   // En una rectificativa, las cuentas de las facturas originales valen aunque se
   // hayan desactivado despues: rectificar es obligatorio y va a la misma cuenta.
@@ -1700,6 +1719,8 @@ interface Interno {
   original?: FacturaConLineas;
   /** Rectificativa total: importes espejo de la original, sin recalcular. */
   importes?: ImportesFactura;
+  /** El borrador que se edita: sus productos ya se miraron. */
+  previa?: ConLineasDeVenta;
 }
 
 const MOTIVOS_RECT = new Set<string>(MOTIVOS_VENTA);
@@ -2006,6 +2027,8 @@ async function prepararAlta(
   const moneda = original ? original.moneda : validarMoneda(dto.moneda ?? perfil.monedaCuenta, perfil.monedasFactura);
   comprobarMonedaLineas(dto.lineas, moneda, false);
   // Las cuentas de las facturas que se rectifican valen aunque se hayan desactivado.
+  // Una copia sale de una factura guardada: sus productos ya se miraron al crearla.
+  if (origen !== 'copia') await comprobarProductos(dto.companyId, lineasPedidas, [...(plan?.originalesApp ?? []), ...(interno.previa ? [interno.previa] : [])]);
   let lineas = await conCuentasDeVenta(dto.companyId, lineasPedidas, plan?.originalesApp ?? null);
 
   // Sin forma de pago o sin vencimiento: los de Configuración > Facturación.
@@ -2418,7 +2441,7 @@ async function actualizarBorradorRectificativa(actual: FacturaConLineas, dto: Ac
     descripcionOperacion: dto.descripcionOperacion !== undefined ? dto.descripcionOperacion : actual.descripcionOperacion,
     rectificativa,
   };
-  const a = await prepararAlta(merged, { origen: (actual.origen as OrigenFactura | null) ?? 'pantalla' }, { excluirId: actual.id });
+  const a = await prepararAlta(merged, { origen: (actual.origen as OrigenFactura | null) ?? 'pantalla' }, { excluirId: actual.id, previa: actual });
   const { companyId: _empresa, origen: _origen, ...datos } = a.comunes;
   void _empresa;
   void _origen;
@@ -2549,7 +2572,9 @@ export const incomeInvoicesService = {
     const misma = moneda === perfil.monedaCuenta;
 
     // Fiscalidad con el estado combinado (lo nuevo y lo que ya habia).
-    let lineas = dto.lineas ? await conCuentasDeVenta(companyId, validarLineas(dto.lineas), original) : lineasDocGuardadas(actual);
+    const nuevas = dto.lineas ? validarLineas(dto.lineas) : null;
+    if (nuevas) await comprobarProductos(companyId, nuevas, original ? [actual, original] : [actual]);
+    let lineas = nuevas ? await conCuentasDeVenta(companyId, nuevas, original) : lineasDocGuardadas(actual);
     const fiscal = await resolverFiscalidad(
       {
         companyId,
