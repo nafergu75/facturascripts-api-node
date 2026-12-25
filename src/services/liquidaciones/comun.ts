@@ -165,4 +165,4 @@ export async function grabarAsientoFiscal(
   return { asientoId: String(creado.asiento.idasiento), numero: String(creado.asiento.numero) };
 }
 
-export const eur = (centimos: number) => `${(centimos / 100).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+export const eur = (centimos: number) => `${(centimos / 100).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })} €`;

@@ -107,7 +107,8 @@ describe('180 de 2027 desde las facturas de alquiler', () => {
   it('sin elegir el local de la sociedad: error claro y sin fichero', async () => {
     const b = await calcularBorrador180(E, 2027);
     expect(b.sinInmueble).toHaveLength(5);
-    expect(b.errores[0]).toMatch(/Inmuebles Ñora SL.*tiene 2: elígelo en la factura/);
+    expect(b.errores[0]).toMatch(/^5 facturas de Inmuebles Ñora SL \(.+ y .+\).*tiene 2: elígelo en cada factura/);
+    expect(b.errores.filter((e) => /inmueble/.test(e))).toHaveLength(1);
     const r = await request(app(E)).get(`/companies/${E}/tax-models/180/fichero?ejercicio=2027`);
     expect(r.status).toBe(400);
   });

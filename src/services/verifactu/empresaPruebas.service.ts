@@ -25,7 +25,8 @@ import { prisma } from '../../config/database';
 import { conflict, notFound } from '../../utils/http-errors';
 import { anioEspana, formatearHusoMadrid, hoyEspana } from '../../utils/fechas';
 import { perfilDesdeConfig } from '../perfilEmpresa.service';
-import { comprobarNifLibre, esConflictoEscritura } from '../legalConfig.service';
+import { comprobarNifLibre } from '../legalConfig.service';
+import { conReintentoConflicto } from '../../utils/reintento';
 import type { EmpresaAdmin } from '../../domain/admin.model';
 
 export const CODIGO_ES_DE_PRUEBAS = 'VERIFACTU_ES_DE_PRUEBAS';
@@ -62,7 +63,7 @@ const esDuplicado = (e: unknown) => (e as { code?: unknown } | null)?.code === '
  */
 export async function crearEmpresaPruebas(realId: string, creadorId: string, ahora: Date = new Date()): Promise<EmpresaAdmin & { pruebasVerifactuDe: string }> {
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await conReintentoConflicto(() => prisma.$transaction(async (tx) => {
       const real = await tx.company.findUnique({ where: { id: realId }, select: { id: true, name: true, pruebasVerifactuDe: true } });
       if (!real) throw notFound('Empresa no encontrada.');
       if (real.pruebasVerifactuDe) {
@@ -149,15 +150,12 @@ export async function crearEmpresaPruebas(realId: string, creadorId: string, aho
         usuarios: creador ? 1 : 0,
         pruebasVerifactuDe: realId,
       };
-    });
+    }));
   } catch (e) {
     // El indice unico de pruebasVerifactuDe es la ultima defensa ante dos altas a la vez.
     if (esDuplicado(e)) {
       const ya = await prisma.company.findUnique({ where: { pruebasVerifactuDe: realId }, select: { id: true, name: true } });
       throw conflict(`Esta empresa ya tiene su empresa de pruebas de VERI*FACTU${ya ? `: «${ya.name}»` : ''}.`, conCodigo(CODIGO_YA_TIENE_PRUEBAS, { empresaPruebasId: ya?.id ?? null }));
-    }
-    if (esConflictoEscritura(e)) {
-      throw conflict('Se estaba creando a la vez otra empresa con el mismo NIF. Vuelve a intentarlo en unos segundos.', conCodigo(CODIGO_YA_TIENE_PRUEBAS));
     }
     throw e;
   }

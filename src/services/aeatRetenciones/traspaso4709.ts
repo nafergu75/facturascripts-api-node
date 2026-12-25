@@ -72,7 +72,7 @@ async function traspasoQueSolapa(db: Pick<typeof prisma, 'journalEntry'>, compan
       : `La retención de abonos de ese periodo ya está pasada a la 4709 con el ${codigo} ${delPeriodo(ejercicio, suyo)} (asiento ${a.numeroAsiento}).`;
   return { asientoId: a.id, texto };
 }
-const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })} €`;
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 /** «del 2T de 2027» o «de abril de 2027». */
 const delPeriodo = (ejercicio: number, p: string) => (/^\d{2}$/.test(p) ? `de ${MESES[Number(p) - 1]} de ${ejercicio}` : `del ${p} de ${ejercicio}`);

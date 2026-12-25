@@ -1355,7 +1355,7 @@ export async function calcularBorrador303(companyId: string, periodo: PeriodoFis
   return r;
 }
 
-const eurosTexto = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+const eurosTexto = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })} €`;
 
 /**
  * Abonos de proveedor que reducen el IVA de este periodo y se registraron

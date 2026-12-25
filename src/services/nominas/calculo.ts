@@ -37,7 +37,7 @@ const euros = (centimos: number): number => round2(centimos / 100);
 
 /** Importe en euros con dos decimales y coma, para mensajes. */
 export const fmtEuros = (n: number): string =>
-  `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+  `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })} €`;
 
 export function cuadreNomina(n: ImportesNomina): CuadreNomina {
   const c = (v: number) => aCentimos(v || 0);

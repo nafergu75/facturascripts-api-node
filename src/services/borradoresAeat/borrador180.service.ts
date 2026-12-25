@@ -109,6 +109,13 @@ export function inmuebleDiseno(i: InmuebleBd): Inmueble180 {
 const SIN_INMUEBLE: Inmueble180 = { situacion: 1 };
 const cent = (n: number) => Math.round(n * 100);
 
+/** «A-1, A-2 y A-3»; con más de doce, las doce primeras «y 3 más». */
+function listaFacturas(facturas: FacturaAlquiler180[]): string {
+  const n = facturas.map((f) => f.factura);
+  if (n.length > 12) return `${n.slice(0, 12).join(', ')} y ${n.length - 12} más`;
+  return `${n.slice(0, -1).join(', ')} y ${n[n.length - 1]}`;
+}
+
 /** 115 del año para el cuadre: los guardados en la app y, si falta alguno, el calculado. */
 async function periodos115(companyId: string, ejercicio: number) {
   const filas = await prisma.modeloImpuesto.findMany({ where: { companyId, codigo: '115', ejercicio } });
@@ -194,13 +201,18 @@ export async function calcularBorrador180(companyId: string, ejercicio: number):
     }
     grupos.set(k, g);
   }
-  for (const s of sinInmueble) {
-    const tiene = inmuebles.filter((i) => i.supplierId === s.supplierId && i.activo).length;
-    errores.push(
-      tiene
-        ? `La factura ${s.factura} de ${s.proveedor} no dice de qué inmueble es, y el arrendador tiene ${tiene}: elígelo en la factura.`
-        : `${s.proveedor} no tiene ningún inmueble dado de alta: añade el local alquilado (referencia catastral y dirección) en su ficha.`,
-    );
+  // Un error por arrendador, no por factura: el alquiler de todo el año daba doce iguales.
+  for (const supplierId of new Set(sinInmueble.map((s) => s.supplierId))) {
+    const suyas = sinInmueble.filter((s) => s.supplierId === supplierId);
+    const { proveedor } = suyas[0];
+    const tiene = inmuebles.filter((i) => i.supplierId === supplierId && i.activo).length;
+    if (!tiene) {
+      errores.push(`${proveedor} no tiene ningún inmueble dado de alta: añade el local alquilado (referencia catastral y dirección) en su ficha.`);
+    } else if (suyas.length === 1) {
+      errores.push(`La factura ${suyas[0].factura} de ${proveedor} no dice de qué inmueble es, y el arrendador tiene ${tiene}: elígelo en la factura.`);
+    } else {
+      errores.push(`${suyas.length} facturas de ${proveedor} (${listaFacturas(suyas)}) no dicen de qué inmueble son, y el arrendador tiene ${tiene}: elígelo en cada factura.`);
+    }
   }
 
   // Complementaria o sustitutiva y su anterior: las pone el historial de declaraciones (B4).

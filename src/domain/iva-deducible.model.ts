@@ -49,7 +49,7 @@ export function porcentajeDeducibleConIvaDe(
   return porcentajeDeducibleDe(f, l);
 }
 
-const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+const eur = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })} €`;
 
 /**
  * Nota del libro de facturas recibidas. Las filas van con la cuota entera de

@@ -36,7 +36,7 @@ import { avisoExcesoRetencion, retencionesPorPerceptor, topeCero } from '../../d
 
 const euros = (centimos: number): number => Math.round(centimos) / 100;
 const mm = (n: number) => String(n).padStart(2, '0');
-const fmt = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+const fmt = (n: number) => `${n.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })} €`;
 
 const tablaLista = (nombre: string): boolean =>
   typeof (prisma as unknown as Record<string, { findMany?: unknown } | undefined>)[nombre]?.findMany === 'function';

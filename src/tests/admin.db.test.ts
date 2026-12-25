@@ -196,6 +196,26 @@ describeBd('modo administrador global (BD real)', () => {
       expect(await prisma.legalConfig.count({ where: { denominacion: copia } })).toBe(0);
     });
 
+    it('varias altas a la vez con NIF distintos entran todas, sin hablar de un NIF repetido', async () => {
+      const respuestas = await Promise.all(
+        Array.from({ length: 5 }, (_, i) =>
+          como(tokenA).post('/admin/empresas', { datos: { ...DATOS_SA, denominacion: `A la vez ${i} ${SUFIJO}, S.A.`, nif: cifDePrueba('A') } }),
+        ),
+      );
+      for (const r of respuestas) if (r.body.data?.id) empresasCreadas.push(r.body.data.id);
+      expect(respuestas.map((r) => [r.status, r.body.message])).toEqual(respuestas.map(() => [201, undefined]));
+    });
+
+    it('dos altas a la vez con el mismo NIF: entra una y la otra dice cual lo tiene', async () => {
+      const nif = cifDePrueba('A');
+      const respuestas = await Promise.all(
+        [1, 2].map((i) => como(tokenA).post('/admin/empresas', { datos: { ...DATOS_SA, denominacion: `Mismo NIF ${i} ${SUFIJO}, S.A.`, nif } })),
+      );
+      for (const r of respuestas) if (r.body.data?.id) empresasCreadas.push(r.body.data.id);
+      expect(respuestas.map((r) => r.status).sort()).toEqual([201, 409]);
+      expect(respuestas.find((r) => r.status === 409)!.body.message).toContain('Ya existe una empresa con el NIF');
+    });
+
     it('un CIF con el digito de control mal se rechaza sin crear nada', async () => {
       const malo = `${NIF_SA.slice(0, 8)}${(Number(NIF_SA[8]) + 1) % 10}`;
       const nombre = `Control malo ${SUFIJO}, S.A.`;

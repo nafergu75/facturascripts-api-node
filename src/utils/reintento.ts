@@ -25,3 +25,29 @@ export async function conReintento<T>(fn: () => Promise<T>, opciones: { indices?
     }
   }
 }
+
+/**
+ * Conflicto de escritura o interbloqueo: la base de datos ha abortado esta
+ * transaccion para dejar pasar a otra. En una consulta normal es P2034; en una
+ * directa ($queryRaw, un SELECT ... FOR UPDATE), P2010 con el codigo 1213.
+ */
+export function esConflictoEscritura(e: unknown): boolean {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  return e.code === 'P2034' || (e.code === 'P2010' && String((e.meta as { code?: unknown } | undefined)?.code) === '1213');
+}
+
+/**
+ * Repite una transaccion entera que ha chocado con otra a la vez (no ha grabado
+ * nada). Espera un poco, distinto cada vez, para que las dos no vuelvan a
+ * chocar. Si sigue chocando, sale el error original (503: base de datos ocupada).
+ */
+export async function conReintentoConflicto<T>(fn: () => Promise<T>, intentos = 5): Promise<T> {
+  for (let intento = 0; ; intento++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!esConflictoEscritura(e) || intento >= intentos) throw e;
+      await new Promise((r) => setTimeout(r, 20 + Math.random() * 60 * (intento + 1)));
+    }
+  }
+}

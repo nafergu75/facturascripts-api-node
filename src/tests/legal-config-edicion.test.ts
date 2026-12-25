@@ -306,10 +306,12 @@ describe('moneda de la contabilidad al editar (divisas-iva)', () => {
     expect(guardado()).toMatchObject({ pais: 'US', monedaCuenta: 'USD' });
   });
 
-  it('NIF nuevo y cambio de moneda: si la transaccion choca con otra (P2034), 409 en el NIF', async () => {
+  it('NIF nuevo y cambio de moneda: si la transaccion choca con otra (P2034), se repite sola y se guarda', async () => {
     bd.legalConfig.findUnique.mockResolvedValue({ pais: 'PT', tipoSociedad: 'OTRA', nif: 'PT1', codigoPostal: '1100-048', provincia: null, monedaCuenta: 'EUR' });
     bd.$transaction.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('Write conflict', { code: 'P2034', clientVersion: 'test' }));
-    expect(await fallo({ pais: 'US', nif: '98-7654321' })).toMatchObject({ status: 409, campo: 'nif' });
+    await legalConfigService.actualizar('E1', { pais: 'US', nif: '98-7654321' });
+    expect(bd.$transaction).toHaveBeenCalledTimes(2);
+    expect(guardado()).toMatchObject({ pais: 'US', monedaCuenta: 'USD' });
   });
 
   it('las comprobaciones de modo-admin van antes: un pais que no existe da 400 en el pais', async () => {

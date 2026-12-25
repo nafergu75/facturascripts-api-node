@@ -1,3 +1,4 @@
+import { conReintentoConflicto } from '../utils/reintento';
 import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict } from '../utils/http-errors';
@@ -249,7 +250,7 @@ export function comprobarNifSegunForma(tipoSociedad: string, nif: ResultadoNif, 
  * recorre la tabla entera (compara el NIF normalizado, sin indice) y bloquea lo
  * que recorre, huecos incluidos: dos altas o ediciones a la vez con el mismo
  * NIF no pasan las dos (la segunda espera y ve la primera, o se aborta una por
- * interbloqueo, ver esConflictoEscritura).
+ * interbloqueo y se repite, ver conReintentoConflicto).
  * OJO: en TiDB (produccion) no hay bloqueos de hueco y FOR UPDATE solo bloquea
  * las filas que devuelve; con un NIF nuevo no devuelve ninguna. Dos
  * operaciones con el mismo NIF en el mismo instante podrian pasar las dos. Para
@@ -312,9 +313,6 @@ export async function comprobarNifLibre(
     { campo: 'nif' },
   );
 }
-
-/** Conflicto de escritura o interbloqueo en una transaccion (MySQL lo resuelve abortando una). */
-export const esConflictoEscritura = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2034';
 
 /**
  * Moneda de cuenta por defecto segun el pais: euros en Espana y en la UE; en el
@@ -609,21 +607,14 @@ export const legalConfigService = {
     }
     // NIF nuevo: se comprueba que este libre y se guarda en la misma transaccion.
     const nifNuevo = limpio.nif;
-    try {
-      return conMoneda(
-        await prisma.$transaction(async (tx) => {
+    return conMoneda(
+      await conReintentoConflicto(() =>
+        prisma.$transaction(async (tx) => {
           await comprobarNifLibre(tx, nifNuevo, companyId, { detalle: quien.esAdminGlobal === true });
           return guardar(tx);
         }),
-      );
-    } catch (e) {
-      if (esConflictoEscritura(e)) {
-        throw conflict('Se estaban guardando a la vez los datos de otra empresa con el mismo NIF. Vuelve a intentarlo en unos segundos.', {
-          campo: 'nif',
-        });
-      }
-      throw e;
-    }
+      ),
+    );
   },
 
   /** Guarda el logo de la empresa (PNG o JPG, hasta 1 MB). */

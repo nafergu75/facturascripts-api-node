@@ -29,7 +29,7 @@ function ejercicioDe(fy: { label: string; closingDate: string | null; fechaFin?:
   return d && /^\d{4}-/.test(d) ? Number(d.slice(0, 4)) : anioEspana();
 }
 
-const imp = (n: number): string => Number(n).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const imp = (n: number): string => Number(n).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true });
 
 /** Identificacion de la sociedad que encabeza cada libro (ver identificacionSociedad). */
 export type IdentificacionSociedad = Awaited<ReturnType<typeof identificacionSociedad>>;
