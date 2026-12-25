@@ -2,7 +2,9 @@
 -- anota la cuota autoliquidada de las adquisiciones intracomunitarias y de la
 -- inversion del sujeto pasivo, con su marca en VATBook.tipoOperacion
 -- (AUTOLIQ_INTRACOMUNITARIA o AUTOLIQ_ISP). Nueva clave unica de VATBook que
--- incluye tipoOperacion. NO aplicado en produccion.
+-- incluye tipoOperacion. APLICADO en produccion (TiDB, base `conta`) el 22-12-2026,
+-- a mano en el editor SQL de TiDB Cloud; comprobado junto con los otros cuatro
+-- SQL del bloque 6 (8 columnas y 2 indices, CHANGELOG_BLOQUE6 apartado 3).
 --
 -- Es lo que `prisma migrate diff` saca desde el esquema anterior y lo que
 -- aplica scripts/aplicar-esquema-prod.sh (marca FIS-13 en MARCAS), escrito con

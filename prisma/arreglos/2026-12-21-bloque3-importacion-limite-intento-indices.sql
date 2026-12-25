@@ -3,8 +3,11 @@
 -- importacion y su base), CFG-09 / AUT-03 (tabla LimiteIntento para el limite
 -- de intentos compartido entre instancias) y ARI-14 (indices de informes, diario
 -- y mayor).
--- YA APLICADO EN PRODUCCION (TiDB, base `conta`) por el propietario el 21-12-2026,
--- antes de desplegar el backend d3004a8 (CHANGELOG_BLOQUE3.md, apartado 3).
+-- APLICADO EN PRODUCCION (TiDB, base `conta`) por el propietario el 22-12-2026, a
+-- mano en el editor SQL de TiDB Cloud (comprobado: 5 filas). Constaba como
+-- aplicado el 21-12, antes de desplegar el backend d3004a8 (CHANGELOG_BLOQUE3.md,
+-- apartado 3), pero la copia de TiDB del 22-12 no tenia sus columnas, la tabla
+-- LimiteIntento ni cuatro de los cinco indices (CHANGELOG_BLOQUE6, apartado 3).
 -- Se versiona aqui despues (CFG-17 / CAL-10, 22-12-2026).
 --
 -- Es lo que saca `prisma migrate diff` entre el esquema de e0cb2fa^ y el de

@@ -131,7 +131,7 @@ MARCAS=(
   # Bloque 2, FIS-02: SQL en prisma/arreglos/2026-12-20-bloque2-tipo-iva-isp.sql (aplicado el 20-12).
   'tipoIvaIsp'
   # Bloque 3, FIS-04, FIS-06, VFIS-N1, CFG-09 y ARI-14: SQL en
-  # prisma/arreglos/2026-12-21-bloque3-importacion-limite-intento-indices.sql (aplicado el 21-12).
+  # prisma/arreglos/2026-12-21-bloque3-importacion-limite-intento-indices.sql (aplicado el 22-12).
   'tipoIvaIntra'
   'importacionDua'
   'porcentajeDeducible'

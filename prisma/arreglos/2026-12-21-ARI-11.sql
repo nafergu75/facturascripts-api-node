@@ -5,7 +5,9 @@
 -- (GET .../impuestos/modelos/:modeloId/justificante). El fichero va al storage
 -- (Vercel Blob privado en produccion) bajo impuestos/justificantes/<empresa>/...;
 -- en la base solo se guarda su referencia y el nombre saneado.
--- NO aplicado en produccion.
+-- APLICADO en produccion (TiDB, base `conta`) el 22-12-2026,
+-- a mano en el editor SQL de TiDB Cloud; comprobado junto con los otros cuatro
+-- SQL del bloque 6 (8 columnas y 2 indices, CHANGELOG_BLOQUE6 apartado 3).
 --
 -- Es lo que `prisma migrate diff` saca desde el esquema anterior y lo que
 -- aplica scripts/aplicar-esquema-prod.sh (marcas ARI-11 en MARCAS), escrito con

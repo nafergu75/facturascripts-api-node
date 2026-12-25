@@ -2,7 +2,9 @@
 -- cuentas anuales y fecha de aprobacion por la junta en el ejercicio
 -- (PUT /fiscal-years/:fyId/fechas-cuentas). Con la aprobacion, el deposito pasa
 -- a vencer un mes despues; sin ella sigue siendo cierre + 7 meses.
--- NO aplicado en produccion.
+-- APLICADO en produccion (TiDB, base `conta`) el 22-12-2026,
+-- a mano en el editor SQL de TiDB Cloud; comprobado junto con los otros cuatro
+-- SQL del bloque 6 (8 columnas y 2 indices, CHANGELOG_BLOQUE6 apartado 3).
 --
 -- Es lo que `prisma migrate diff` saca desde el esquema anterior y lo que
 -- aplica scripts/aplicar-esquema-prod.sh (marcas ARI-08 en MARCAS), escrito con
