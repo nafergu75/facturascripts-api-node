@@ -231,12 +231,12 @@ const MATRIZ: Record<string, Record<string, boolean>> = {
   'INT-02': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
   'INT-03': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
   'INT-05': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
-  'INT-06': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
-  'INT-07': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
+  'INT-06': { admin: true, contable: true, ventas: false, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
+  'INT-07': { admin: true, contable: true, ventas: false, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
   'INT-09': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
   'INT-13': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
-  'INT-18': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
-  'INT-23': { admin: true, contable: true, ventas: true, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
+  'INT-18': { admin: true, contable: true, ventas: false, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
+  'INT-23': { admin: true, contable: true, ventas: false, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
   'INT-24': { admin: true, contable: true, ventas: false, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
   'INT-25': { admin: true, contable: true, ventas: false, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
   'INT-28': { admin: true, contable: true, ventas: false, 'solo-lectura': true, 'sin rol': false, 'admin global': true },
@@ -321,7 +321,7 @@ describe('matriz de permisos', () => {
     const ventas = await ejecutar('INT-39', 'ventas');
     if (ventas.sinPermiso) throw new Error('sin permiso');
     const etiquetas = (ventas.kpis ?? []).map((k) => k.etiqueta);
-    expect(etiquetas).toEqual(['Facturado este trimestre', 'Pendiente de cobro', 'Vencido sin cobrar', 'Asientos sin aprobar']);
+    expect(etiquetas).toEqual(['Facturado este trimestre', 'Pendiente de cobro', 'Vencido sin cobrar']);
     expect(mockObtenerResumen).not.toHaveBeenCalled();
     expect(mockCalendario).not.toHaveBeenCalled();
     const nadie = await ejecutar('INT-39', 'sin rol');
@@ -342,8 +342,10 @@ describe('matriz de permisos', () => {
   it('el resumen guarda los permisos de cada bloque y el historial lo oculta si se pierde uno', async () => {
     const r = await ejecutar('INT-39', 'ventas');
     if (r.sinPermiso) throw new Error('sin permiso');
-    expect(r.permisoRequerido).toBe('ventas:read|contabilidad:read;contabilidad:read');
+    expect(r.permisoRequerido).toBe('ventas:read|contabilidad:read');
     expect(conservaPermiso(construirContexto(ROLES.ventas, 'E1', HOY), r.permisoRequerido!)).toBe(true);
+    // Los guardados cuando Ventas leía la contabilidad ya no se le enseñan.
+    expect(conservaPermiso(construirContexto(ROLES.ventas, 'E1', HOY), 'ventas:read|contabilidad:read;contabilidad:read')).toBe(false);
     expect(conservaPermiso(construirContexto(ROLES['sin rol'], 'E1', HOY), r.permisoRequerido!)).toBe(false);
     expect(conservaPermiso(construirContexto(ROLES['solo-lectura'], 'E1', HOY), 'tesoreria:read')).toBe(true);
     expect(conservaPermiso(construirContexto(ROLES.ventas, 'E1', HOY), 'tesoreria:read')).toBe(false);

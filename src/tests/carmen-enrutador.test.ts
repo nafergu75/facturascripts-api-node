@@ -619,7 +619,7 @@ describe('paso 3: charla y peticiones de acción', () => {
 });
 
 describe('permisos y botones', () => {
-  const ventas: CarmenCtx = { ...admin, permisos: new Set(['ventas:read', 'ventas:write', 'contabilidad:read']), esAdminEmpresa: false, puedeNominas: false };
+  const ventas: CarmenCtx = { ...admin, permisos: new Set(['ventas:read', 'ventas:write']), esAdminEmpresa: false, puedeNominas: false };
 
   it('sin permiso para la intención: aviso sin cifras ni IA', async () => {
     const r = await preguntar('¿cuánto dinero tengo en el banco?', {}, ventas);
