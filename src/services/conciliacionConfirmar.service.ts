@@ -138,6 +138,11 @@ export async function conciliarMovimientoConCuenta(
   if (!cuenta?.subcuentaCodigo) throw badRequest('La cuenta bancaria del movimiento no tiene subcuenta de tesorería (572): ponla en Tesorería > Cuentas bancarias.');
   exigirSubcuentaDeBanco(cuenta, 'conciliar el movimiento');
   const subBanco = cuenta.subcuentaCodigo;
+  // B7-C2-01: la contrapartida no puede ser la cuenta del propio banco: saldria un asiento de la
+  // 572 contra si misma, que no mueve nada, y el movimiento quedaria «conciliado» sin explicar.
+  if (codigo === subBanco) {
+    throw badRequest('Esa es la cuenta de este mismo banco: elige la cuenta de la contrapartida (en un traspaso, la 572 de la otra cuenta).', { campo: 'subcuenta' });
+  }
 
   const importe = round2(Math.abs(mov.importe));
   const desc = concepto ?? `Conciliacion ${mov.concepto}`.slice(0, 80);
