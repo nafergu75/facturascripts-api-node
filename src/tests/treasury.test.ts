@@ -185,7 +185,7 @@ describe('tesoreria', () => {
     await treasuryService.conciliarMovimiento('c1', 'm1', 'asiento', 'a1', 'u1');
     expect(conciliarMovimientoConAsiento).toHaveBeenCalledWith('c1', 'm1', 'a1', 'u1');
     await treasuryService.conciliarMovimiento('c1', 'm1', 'cuenta', '626', 'u1');
-    expect(conciliarMovimientoConCuenta).toHaveBeenCalledWith('c1', 'm1', '626');
+    expect(conciliarMovimientoConCuenta).toHaveBeenCalledWith('c1', 'm1', '626', undefined, 'u1'); // B7-C2-02: con el usuario, para la auditoria
   });
 
   it('rechaza un tipo desconocido o sin decir con que', async () => {
