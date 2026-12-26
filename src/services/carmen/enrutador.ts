@@ -730,14 +730,16 @@ export async function responder(ctx: CarmenCtx, entrada: EntradaCarmen, sesion: 
   }
   if (charla === 'gracias') return { cuerpo: { origen: 'sistema', texto: 'De nada. Aquí estoy si necesitas algo más.' } };
   if (charla === 'ayuda') return { cuerpo: catalogo(ctx) };
-  const peticion = peticionDeAccion(n.texto);
+  const peticion = peticionDeAccion(n.texto, (p) => tiene(ctx, ...p));
   if (peticion) {
     const d = peticion.destino;
+    // Sin permiso para esa pantalla no se le manda alli: ni ruta ni enlace (bloque 7, A1).
+    const donde = !d ? '' : d.permitido ? ` Puedes hacerlo en ${d.ruta}.` : ' Además, tu acceso no incluye la pantalla donde se hace: pídeselo a quien administra la empresa.';
     return {
       cuerpo: {
         origen: 'sistema',
-        texto: `Eso no lo hago yo: solo consulto datos y resuelvo dudas, no cambio nada en la app.${d ? ` Puedes hacerlo en ${d.ruta}.` : ''}`,
-        ...(d ? { enlaces: [{ texto: `Ir a ${d.ruta.split(' → ').pop()}`, href: d.href }] } : {}),
+        texto: `Eso no lo hago yo: solo consulto datos y resuelvo dudas, no cambio nada en la app.${donde}`,
+        ...(d?.permitido ? { enlaces: [{ texto: `Ir a ${d.ruta.split(' → ').pop()}`, href: d.href }] } : {}),
       },
     };
   }
