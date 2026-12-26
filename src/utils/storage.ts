@@ -19,8 +19,35 @@ import * as path from 'path';
  * tras comprobar el acceso. El store de Vercel Blob debe admitir acceso privado.
  */
 
+/**
+ * Donde se guarda y bajo que carpeta, segun el entorno (bloque 7, B4).
+ *
+ * Si una vista previa o un equipo de desarrollo tienen el mismo token que
+ * produccion, escriben en el mismo almacen: con rutas previsibles y
+ * `allowOverwrite`, podian pisar o borrar un fichero de produccion. Ahora las
+ * claves de esos entornos van bajo su propia carpeta:
+ *
+ *  - sin token                      -> disco local, sin carpeta
+ *  - VERCEL_ENV = production         -> Blob, raiz (ninguna clave cambia)
+ *  - VERCEL_ENV = preview            -> Blob, `preview/`
+ *  - VERCEL_ENV = development        -> Blob, `development/`
+ *  - token sin VERCEL_ENV, u otro valor -> Blob, raiz, como antes (decision
+ *    pendiente: pasarlo a `local/` cuando conste que produccion recibe VERCEL_ENV)
+ *
+ * Lista cerrada: el valor de la variable nunca se usa para formar la ruta.
+ * La carpeta se aplica a las operaciones por CLAVE; lo que se lee por la
+ * referencia guardada (URL) no cambia, asi que todo lo ya guardado se sigue leyendo.
+ */
+export function selectorAlmacen(fuente: NodeJS.ProcessEnv = process.env): { proveedor: 'blob' | 'disco'; prefijo: '' | 'preview/' | 'development/' } {
+  if (!fuente.BLOB_READ_WRITE_TOKEN) return { proveedor: 'disco', prefijo: '' };
+  const entorno = fuente.VERCEL_ENV;
+  return { proveedor: 'blob', prefijo: entorno === 'preview' ? 'preview/' : entorno === 'development' ? 'development/' : '' };
+}
+
 const BLOB_TOKEN = process.env.BLOB_READ_WRITE_TOKEN;
 const usarBlob = !!BLOB_TOKEN;
+/** Carpeta del entorno en Blob ('' en produccion y en disco). */
+const PREFIJO = selectorAlmacen().prefijo;
 
 export async function putObject(
   key: string,
@@ -29,7 +56,7 @@ export async function putObject(
 ): Promise<string> {
   if (usarBlob) {
     const { put } = await import('@vercel/blob');
-    const res = await put(key, data, {
+    const res = await put(PREFIJO + key, data, {
       access: 'private',
       contentType,
       token: BLOB_TOKEN,
@@ -84,7 +111,7 @@ export async function getObjectByKey(key: string): Promise<Buffer | null> {
   if (usarBlob) {
     const { get } = await import('@vercel/blob');
     // useCache false: un trozo reenviado tras un fallo reescribe la misma clave.
-    const res = await get(key, { access: 'private', token: BLOB_TOKEN, useCache: false });
+    const res = await get(PREFIJO + key, { access: 'private', token: BLOB_TOKEN, useCache: false });
     if (!res || res.statusCode !== 200 || !res.stream) return null; // 404 -> null
     return Buffer.from(await new Response(res.stream).arrayBuffer());
   }
@@ -102,7 +129,8 @@ export async function deleteObjects(keys: string[]): Promise<void> {
   if (usarBlob) {
     const { del } = await import('@vercel/blob');
     // del admite varias rutas por llamada; en tandas para no pasar limites.
-    for (let i = 0; i < keys.length; i += 100) await del(keys.slice(i, i + 100), { token: BLOB_TOKEN });
+    const claves = keys.map((k) => PREFIJO + k);
+    for (let i = 0; i < claves.length; i += 100) await del(claves.slice(i, i + 100), { token: BLOB_TOKEN });
     return;
   }
   for (const key of keys) {
@@ -118,6 +146,9 @@ export async function deleteObjects(keys: string[]): Promise<void> {
 export async function deleteObject(ref: string): Promise<void> {
   if (/^https?:\/\//i.test(ref)) {
     if (!usarBlob || !/^https:\/\/[^/]+\.blob\.vercel-storage\.com\//i.test(ref)) return;
+    // Una vista previa o un equipo de desarrollo no borran ficheros de fuera de su carpeta
+    // (p. ej. uno de produccion, si comparten la base): se queda donde esta.
+    if (PREFIJO && !new URL(ref).pathname.startsWith(`/${PREFIJO}`)) return;
     const { del } = await import('@vercel/blob');
     await del(ref, { token: BLOB_TOKEN });
     return;
@@ -134,8 +165,9 @@ export async function listObjects(prefix: string): Promise<Array<{ key: string; 
     const out: Array<{ key: string; fecha: Date }> = [];
     let cursor: string | undefined;
     do {
-      const r = await list({ prefix, cursor, limit: 1000, token: BLOB_TOKEN });
-      for (const b of r.blobs) out.push({ key: b.pathname, fecha: new Date(b.uploadedAt) });
+      const r = await list({ prefix: PREFIJO + prefix, cursor, limit: 1000, token: BLOB_TOKEN });
+      // Se devuelven claves sin la carpeta del entorno: quien llama sigue trabajando con las suyas.
+      for (const b of r.blobs) out.push({ key: b.pathname.slice(PREFIJO.length), fecha: new Date(b.uploadedAt) });
       cursor = r.hasMore ? r.cursor : undefined;
     } while (cursor);
     return out;

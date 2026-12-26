@@ -55,7 +55,7 @@ Te enseña:
 - **Empresas**: cada una con su NIF, su id y cuántas filas tiene en cada tabla.
 - **Tablas que se vacían**, con las filas que se borrarían de cada una.
 - **Tablas que se vacían en parte** y **las que se conservan**, con el porqué.
-- **Ficheros**: cuántos hay en cada carpeta, cuánto ocupan y de qué empresa son. Los que no son de la app no se tocan.
+- **Ficheros**: cuántos hay en cada carpeta, cuánto ocupan y de qué empresa son. Los que no son de la app no se tocan; tampoco las carpetas `preview/` y `development/` de una vista previa o de desarrollo.
 - **Avisos**: por ejemplo, declaraciones marcadas como presentadas a la AEAT o la red de seguridad de VERI*FACTU desactivada.
 - Un **resumen** con el total.
 

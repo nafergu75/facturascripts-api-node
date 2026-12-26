@@ -42,6 +42,8 @@ export interface Almacen {
  * una nueva en el codigo, hay que anadirla aqui: si no, sus ficheros saldrian
  * como «no son de la app» y no se borrarian.
  */
+// Las carpetas de entorno del almacen (`preview/`, `development/`: utils/storage, bloque 7 B4)
+// NO van aqui a proposito: el vaciado de produccion las cuenta como ajenas y no las toca.
 export const PREFIJOS_APP = [
   'accounting-closures/', // cierre contable (accounting-closure.service)
   'archivo/', // archivo de facturas por trimestre (archivoFacturas, documentoArchivo)
