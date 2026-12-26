@@ -402,7 +402,7 @@ describeBd('conciliación bancaria por la ruta de la pantalla (bloque 7, C2)', (
 
       expect((await conciliar(m, 'factura_ingreso', f.id)).status).toBe(201);
       const r2 = await conciliar(m, 'factura_ingreso', f.id);
-      expect([400, 409]).toContain(r2.status);
+      expect(r2.status).toBe(409); // B7-C2-04
 
       const cobros = await listarCobros(E, 'INGRESO', f.id);
       expect(cobros.cobros).toHaveLength(1);
@@ -420,7 +420,7 @@ describeBd('conciliación bancaria por la ruta de la pantalla (bloque 7, C2)', (
       const r = await Promise.all([conciliar(m, 'factura_ingreso', f.id), conciliar(m, 'factura_ingreso', f.id)]);
       const estados = r.map((x) => x.status).sort();
       expect(estados[0]).toBe(201);
-      expect([400, 409]).toContain(estados[1]);
+      expect(estados[1]).toBe(409); // B7-C2-04
 
       const cobros = await listarCobros(E, 'INGRESO', f.id);
       expect(cobros.cobros).toHaveLength(1);

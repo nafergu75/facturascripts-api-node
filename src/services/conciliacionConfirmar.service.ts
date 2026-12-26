@@ -75,7 +75,8 @@ export async function conciliarMovimientoConFactura(
   userId?: string,
 ): Promise<{ estado: EstadoCobroFactura; movimientoConciliado: boolean; cobroId: string }> {
   const mov = await obtenerMovimiento(companyId, movimientoId);
-  if (mov.conciliado) throw badRequest('El movimiento ya esta conciliado.');
+  // B7-C2-04: 409 y no 400, como al enlazar con un asiento: la peticion esta bien, es que ya esta hecho.
+  if (mov.conciliado) throw conflict('El movimiento ya está conciliado.');
   if (!mov.importe) throw badRequest('El movimiento es de 0 €: no cobra ni paga ninguna factura.');
   // El cobro se apunta con la fecha del movimiento: ni en un mes bloqueado ni en un ejercicio cerrado.
   await comprobarFechaAbierta(companyId, mov.fecha, 'conciliar el movimiento');
@@ -123,7 +124,8 @@ export async function conciliarMovimientoConCuenta(
   userId?: string,
 ): Promise<{ asiento: unknown; movimientoConciliado: boolean }> {
   const mov = await obtenerMovimiento(companyId, movimientoId);
-  if (mov.conciliado) throw badRequest('El movimiento ya esta conciliado.');
+  // B7-C2-04: 409 y no 400, como al enlazar con un asiento: la peticion esta bien, es que ya esta hecho.
+  if (mov.conciliado) throw conflict('El movimiento ya está conciliado.');
   await comprobarFechaAbierta(companyId, mov.fecha, 'conciliar el movimiento');
 
   const codigo = String(subcuenta ?? '').trim();
