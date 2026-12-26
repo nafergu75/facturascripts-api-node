@@ -4,7 +4,6 @@
  * No se borran ni editan entradas: solo se crean nuevas.
  */
 
-import { enmascararIban } from '../../utils/iban';
 import { prisma } from '../../config/database';
 import { notFound } from '../../utils/http-errors';
 
@@ -149,9 +148,7 @@ export async function logBankAccountChange(
   iban: string,
   usuarioEmail?: string,
 ): Promise<SupplierAuditEntry> {
-  // El historial no guarda el IBAN entero (bloque 7, A2): basta para saber que cuenta fue.
-  const tapado = enmascararIban(iban);
-  const descripcion = `Cuenta bancaria ${tapado} ${tipoAccion === 'create' ? 'creada' : tipoAccion === 'update' ? 'actualizada' : 'eliminada'}`;
+  const descripcion = `Cuenta bancaria ${iban} ${tipoAccion === 'create' ? 'creada' : tipoAccion === 'update' ? 'actualizada' : 'eliminada'}`;
 
   const entry = await prisma.supplierAudit.create({
     data: {
@@ -160,7 +157,7 @@ export async function logBankAccountChange(
       tipoAccion,
       campo: 'cuenta_bancaria',
       valorAnterior: null,
-      valorNuevo: tapado,
+      valorNuevo: iban,
       descripcion,
     },
   });

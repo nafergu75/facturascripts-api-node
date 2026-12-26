@@ -10,6 +10,7 @@
  *  - El analisis no escribe nada contable: guarda en la carga el resumen, los
  *    ajustes y la huella que la confirmacion tiene que volver a dar.
  */
+import { bancosTapados } from './vivas.service';
 import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
@@ -362,6 +363,11 @@ function ficherosNoUsados(c: CargaFila): string[] {
 }
 
 /** Estado del apartado: carga vigente, borrador, la que se esta importando y el historial de versiones. */
+/** La vista guardada de un borrador analizado antes del bloque 7 lleva el IBAN entero: sale tapado. */
+export function vistaTapada(vista: VistaCarga | null | undefined): VistaCarga | null {
+  return vista ? { ...vista, bancos: bancosTapados(vista.bancos) ?? vista.bancos } : null;
+}
+
 export async function estadoArranque(companyId: string, ejercicioRaw: unknown) {
   const ejercicio = validarEjercicio(ejercicioRaw);
   const [cargas, fy] = await Promise.all([
@@ -383,7 +389,7 @@ export async function estadoArranque(companyId: string, ejercicioRaw: unknown) {
     llevanzaAnterior: fy?.llevanza ?? 'APP',
     vigente: cargas.find((c) => c.estado === 'CONFIRMADA') ? breve(cargas.find((c) => c.estado === 'CONFIRMADA')!) : null,
     aplicando: cargas.find((c) => c.estado === 'APLICANDO') ? breve(cargas.find((c) => c.estado === 'APLICANDO')!) : null,
-    borrador: borradorFila ? { ...breve(borradorFila), vista: (borradorFila.resumen as { vista?: VistaCarga } | null)?.vista ?? null } : null,
+    borrador: borradorFila ? { ...breve(borradorFila), vista: vistaTapada((borradorFila.resumen as { vista?: VistaCarga } | null)?.vista) } : null,
     versiones: cargas.filter((c) => c.estado !== 'BORRADOR').map(breve),
   };
 }
