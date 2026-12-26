@@ -376,7 +376,7 @@ describeBd('conciliación bancaria por la ruta de la pantalla (bloque 7, C2)', (
     // FALLO REAL: conciliacionAsiento.service.ts:314-320. La que pierde la carrera relee el movimiento
     // ya conciliado y, en vez de 409 «ya está conciliado», recibe 400 ASIENTO_NO_CASA («ese asiento no
     // corresponde a este movimiento»), que es falso: sí corresponde, es que ya lo enlazó la otra.
-    it.failing('FALLO REAL: de dos llamadas a la vez, la que pierde recibe 409 (hoy, 400 «ese asiento no corresponde»)', async () => {
+    it('B7-C2-03: de dos llamadas a la vez, la que pierde recibe 409 «ya está conciliado», no «ese asiento no corresponde»', async () => {
       const a = await asiento('2026-05-24', -73);
       const m = await movimiento('2026-05-24', -73);
       const r = await dosALaVez(a, () => conciliar(m, 'asiento', a));
