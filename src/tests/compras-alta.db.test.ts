@@ -275,10 +275,17 @@ describe('permisos y empresa', () => {
     id = (await request(app(E)).post('/expense-invoices').send(profesional(sup))).body.data.id;
   });
 
-  it('un usuario de ventas (con contabilidad:read) ve la lista y la ficha, pero no da de alta', async () => {
+  it('un usuario de solo lectura ve la lista y la ficha, pero no da de alta', async () => {
+    const lectura = app(E, 'solo_lectura');
+    expect((await request(lectura).get('/expense-invoices')).status).toBe(200);
+    expect((await request(lectura).get(`/expense-invoices/${id}`)).status).toBe(200);
+    expect((await request(lectura).post('/expense-invoices').send(profesional('x'))).status).toBe(403);
+  });
+
+  it('un usuario de ventas no ve los gastos ni los da de alta', async () => {
     const ventas = app(E, 'ventas');
-    expect((await request(ventas).get('/expense-invoices')).status).toBe(200);
-    expect((await request(ventas).get(`/expense-invoices/${id}`)).status).toBe(200);
+    expect((await request(ventas).get('/expense-invoices')).status).toBe(403);
+    expect((await request(ventas).get(`/expense-invoices/${id}`)).status).toBe(403);
     expect((await request(ventas).post('/expense-invoices').send(profesional('x'))).status).toBe(403);
   });
 

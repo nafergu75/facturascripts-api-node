@@ -33,7 +33,9 @@ const ROL_PERMISOS: Record<NombreRol, string[]> = {
   // Tesoreria en escritura para importar extractos y conciliar; el alta y el cambio de
   // cuentas bancarias piden admin:empresa (solo el perfil Administrador).
   contable: ['contabilidad:read', 'contabilidad:write', 'aeat:read', 'tesoreria:read', 'tesoreria:write', 'impuestos:read', 'impuestos:write', 'compras:read', 'compras:write', 'nominas:read', 'nominas:write'],
-  ventas: ['ventas:read', 'ventas:write', 'contabilidad:read'],
+  // Solo lo suyo (decision del propietario, 26-12-2026): con contabilidad:read leia los sueldos
+  // (640, 642), las compras y los informes de toda la empresa.
+  ventas: ['ventas:read', 'ventas:write'],
   'solo-lectura': ['contabilidad:read', 'tesoreria:read', 'aeat:read', 'ventas:read', 'impuestos:read', 'compras:read'],
 };
 

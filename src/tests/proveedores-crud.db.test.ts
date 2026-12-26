@@ -114,9 +114,14 @@ describe('modificar', () => {
     expect((await request(app()).patch(`/proveedores/${id}`).send({ activo: false })).body.data.activo).toBe(false);
   });
 
-  it('un usuario de ventas lee pero no modifica', async () => {
-    const lista = await request(app('ventas')).get('/proveedores');
+  it('un usuario de solo lectura lee pero no modifica', async () => {
+    const lista = await request(app('solo_lectura')).get('/proveedores');
     expect(lista.status).toBe(200);
+    expect((await request(app('solo_lectura')).post('/proveedores').send({ nombreFiscal: 'X', nifCif: cif('9999990') })).status).toBe(403);
+  });
+
+  it('un usuario de ventas no ve los proveedores ni los da de alta', async () => {
+    expect((await request(app('ventas')).get('/proveedores')).status).toBe(403);
     expect((await request(app('ventas')).post('/proveedores').send({ nombreFiscal: 'X', nifCif: cif('9999990') })).status).toBe(403);
   });
 });

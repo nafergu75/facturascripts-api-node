@@ -136,7 +136,7 @@ describe('permisosDeAcceso (la unica funcion que decide)', () => {
       ],
       false,
     );
-    expect(r.E).toEqual(expect.arrayContaining(['ventas:read', 'ventas:write', 'contabilidad:read', 'nominas:read']));
+    expect(r.E).toEqual(expect.arrayContaining(['ventas:read', 'ventas:write', 'nominas:read']));
     expect(new Set(r.E).size).toBe(r.E.length);
   });
 });

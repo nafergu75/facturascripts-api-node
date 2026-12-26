@@ -97,7 +97,7 @@ Hasta ahora había dos cálculos del 111 que se pisaban en `ModeloImpuesto`:
    ya no se descarga; la fila queda como anulada o reemplazada.
 8. **La contabilidad no lleva el nombre ni el NIF de los trabajadores.** El
    diario, el mayor, el sumas y saldos y el plan de cuentas los ve cualquiera
-   con `contabilidad:read` (ventas, tesorería, solo-lectura), que no tiene
+   con `contabilidad:read` (tesorería, solo-lectura), que no tiene
    `nominas:read`. Los asientos se describen por la subcuenta 465 del
    trabajador ("Nómina 05/2026 - trabajador 4650001") y la subcuenta se llama
    "Remuneraciones pendientes - trabajador 4650001". Quién es cada subcuenta se

@@ -94,6 +94,18 @@ describe('permisos que exigen las rutas', () => {
     }
   });
 
+  it('ventas: solo lo suyo (sin sueldos, compras, informes ni tesoreria)', () => {
+    expect(permisosDeRoles(['ventas']).sort()).toEqual(['ventas:read', 'ventas:write']);
+    // Las rutas por las que se veian el coste de personal o los datos de otras areas.
+    const abiertas = ['accounting-closure', 'accounting-engine', 'archivo', 'chart-of-accounts', 'compras', 'cuadreBancos', 'expense-invoices', 'fiscalYears', 'informesContables', 'inmovilizado', 'nominas', 'periodos', 'planContable', 'proveedores', 'puestaEnMarcha', 'registroMercantil'].flatMap((f) => {
+      const codigo = readFileSync(join(DIR_RUTAS, `${f}.routes.ts`), 'utf-8');
+      const pedidos = [...codigo.matchAll(/authorize\(([^)]*)\)/g)].map((m) => [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]));
+      expect(`${f}: ${pedidos.length > 0}`).toBe(`${f}: true`);
+      return pedidos.filter((lista) => lista.some((p) => usuarioTienePermiso(permisosDeRoles(['ventas']), p))).map((lista) => `${f}: ${lista.join(', ')}`);
+    });
+    expect(abiertas).toEqual([]);
+  });
+
   it('toda ruta de nominas y trabajadores pide un permiso de nominas', () => {
     for (const fichero of ['nominas.routes.ts', 'empleados.routes.ts']) {
       const codigo = readFileSync(join(DIR_RUTAS, fichero), 'utf-8');
@@ -110,7 +122,7 @@ describe('permisos que exigen las rutas', () => {
       authorize('compras:read', 'contabilidad:read')({ user: { roles } } as never, {} as never, next);
       return next.mock.calls[0][0] as { statusCode?: number } | undefined;
     };
-    expect(error(['ventas'])).toBeUndefined(); // ventas tiene contabilidad:read
+    expect(error(['ventas'])?.statusCode).toBe(403); // ventas solo ve lo suyo
     expect(error(['solo-lectura'])).toBeUndefined();
     expect(error(['contable'])).toBeUndefined();
     expect(error(['admin'])).toBeUndefined();

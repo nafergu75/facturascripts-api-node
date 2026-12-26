@@ -4,8 +4,8 @@
 // companyScope y cualquier miembro de la empresa las leia. Con los permisos a
 // medida, la casilla "Ver" de un area no habria servido de nada. Regla: area
 // O contabilidad:read (los libros ya contienen ventas, compras y movimientos);
-// Nominas va aparte, solo con nominas:read. Como los perfiles fijos tienen
-// todos contabilidad:read, ninguno pierde una sola lectura.
+// Nominas va aparte, solo con nominas:read. Contable y Solo lectura tienen
+// contabilidad:read y no pierden ninguna; Ventas solo lee lo suyo (26-12-2026).
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { cubrePermisos, permisosDeRoles } from '../services/rbac.service';
@@ -154,8 +154,16 @@ describe('lecturas por area', () => {
     expect(distintas).toEqual([]);
   });
 
-  it('ningun perfil fijo pierde una lectura', () => {
-    for (const perfil of ['contable', 'ventas', 'solo_lectura']) {
+  it('ventas lee exactamente las rutas que admiten ventas:read', () => {
+    const permisos = permisosDeRoles(['ventas']);
+    const mal = Object.entries(LECTURAS_POR_AREA)
+      .filter(([, necesarios]) => cubrePermisos(permisos, necesarios) !== necesarios.includes('ventas:read'))
+      .map(([ruta]) => ruta);
+    expect(mal).toEqual([]);
+  });
+
+  it('contable y solo lectura no pierden una lectura', () => {
+    for (const perfil of ['contable', 'solo_lectura']) {
       const permisos = permisosDeRoles([perfil]);
       const perdidas = Object.entries(LECTURAS_POR_AREA)
         .filter(([, necesarios]) => !cubrePermisos(permisos, necesarios))
