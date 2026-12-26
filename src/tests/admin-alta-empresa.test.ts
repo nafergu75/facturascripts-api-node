@@ -21,6 +21,8 @@ jest.mock('../config/database', () => {
   };
   return {
     prisma: {
+    // authMiddleware mira en cada peticion si la sesion del token esta cerrada.
+    revokedToken: { findUnique: jest.fn(async () => null) },
       user: { findUnique: jest.fn() },
       company: { findUnique: jest.fn(async () => null) },
       $transaction: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),

@@ -23,6 +23,9 @@ jest.mock('../config/database', () => ({
 }));
 jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn() }));
 
+import { randomUUID } from 'crypto';
+import jwtB3 from 'jsonwebtoken';
+import { config as configB3 } from '../config/env';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
@@ -110,7 +113,7 @@ describe('empresas desactivadas o que no existen', () => {
 
   it('refresh no devuelve la empresa desactivada', async () => {
     enBd({ memberships: [{ companyId: 'A', role: 'admin', activa: false }, { companyId: 'B', role: 'contable' }] });
-    const r = await authService.refresh(authService.signRefreshToken('u1', HASH));
+    const r = await authService.refresh(authService.signRefreshToken('u1', HASH, 's1'));
     const cuerpo = JSON.stringify(r);
     expect(cuerpo).toContain('"B"');
     expect(cuerpo).not.toContain('"A"');
@@ -200,6 +203,40 @@ describe('cambiar la contrasena cierra las sesiones abiertas', () => {
     expect(res.body.message).toMatch(/contraseña/);
   });
 
+  // B3 (bloque 7): los tokens de antes del 20-12-2026 no llevan `sid`. Pasaban el middleware
+  // y el logout no podia cerrarlos.
+  it('un token de acceso sin sid no vale, y se rechaza antes de mirar la base (B3)', async () => {
+    enBd({ memberships: [{ companyId: 'A', role: 'contable' }] });
+    const sinSid = jwtB3.sign({ sub: 'u1', email: 'u1@test.local', roles: [], companies: ['A'], pwd: huellaContrasena(HASH) }, configB3.jwtSecret, { expiresIn: '1h' });
+    findUnique.mockClear();
+    const res = await como(sinSid).get('/companies/A');
+    expect(res.status).toBe(401);
+    expect(res.body.message).toMatch(/sesión es antigua/);
+    expect(findUnique).not.toHaveBeenCalled();
+    // Con sid vacio o que no es texto, igual.
+    for (const sid of ['', 7, null]) {
+      const raro = jwtB3.sign({ sub: 'u1', pwd: huellaContrasena(HASH), companies: ['A'], sid }, configB3.jwtSecret, { expiresIn: '1h' });
+      expect((await como(raro).get('/companies/A')).status).toBe(401);
+    }
+    // El mismo token con su sesion, si.
+    const conSid = jwtB3.sign({ sub: 'u1', email: 'u1@test.local', roles: [], companies: ['A'], pwd: huellaContrasena(HASH), sid: 's-b3' }, configB3.jwtSecret, { expiresIn: '1h' });
+    expect((await como(conSid).get('/companies/A')).status).toBe(200);
+  });
+
+  it('refresh rechaza un refresh token sin sid: no se convierte en una sesion nueva (B3)', async () => {
+    enBd({ memberships: [{ companyId: 'A', role: 'contable' }] });
+    const sinSid = jwtB3.sign({ sub: 'u1', type: 'refresh', jti: randomUUID(), pwd: huellaContrasena(HASH) }, configB3.jwtSecret, { expiresIn: '7d' });
+    findUnique.mockClear();
+    await expect(authService.refresh(sinSid)).rejects.toMatchObject({ statusCode: 401, message: expect.stringMatching(/sesión es antigua/) });
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it('generateToken siempre emite con sid (B3)', () => {
+    const t = jwtB3.decode(authService.generateToken({ userId: 'u1', email: 'u1@test.local', roles: [], companies: [] })) as { sid?: unknown };
+    expect(typeof t.sid).toBe('string');
+    expect((jwtB3.decode(authService.generateToken({ userId: 'u1', email: 'x', roles: [], companies: [], sid: 'mi-sid' })) as { sid?: unknown }).sid).toBe('mi-sid');
+  });
+
   it('un token sin huella no vale: con solo el JWT_SECRET no se fabrica el token de otro (AUT-12)', async () => {
     enBd({ memberships: [{ companyId: 'A', role: 'contable' }] });
     // Firmado con el secreto bueno y con los datos del usuario, pero sin `pwd`,
@@ -213,19 +250,19 @@ describe('cambiar la contrasena cierra las sesiones abiertas', () => {
   });
 
   it('refresh rechaza un refresh token emitido con la contrasena anterior', async () => {
-    const viejo = authService.signRefreshToken('u1', 'sal:hash-viejo');
+    const viejo = authService.signRefreshToken('u1', 'sal:hash-viejo', 's1');
     enBd({ passwordHash: 'sal:hash-nuevo' });
     await expect(authService.refresh(viejo)).rejects.toMatchObject({ statusCode: 401 });
   });
 
   it('refresh rechaza un refresh token sin huella', async () => {
     enBd({});
-    await expect(authService.refresh(authService.signRefreshToken('u1'))).rejects.toMatchObject({ statusCode: 401 });
+    await expect(authService.refresh(authService.signRefreshToken('u1', undefined, 's1'))).rejects.toMatchObject({ statusCode: 401 });
   });
 
   it('con la contrasena de siempre, refresh funciona y el token nuevo lleva la huella', async () => {
     enBd({ memberships: [{ companyId: 'A', role: 'contable' }] });
-    const r = await authService.refresh(authService.signRefreshToken('u1', HASH));
+    const r = await authService.refresh(authService.signRefreshToken('u1', HASH, 's1'));
     expect(r.user.companies).toEqual(['A']);
     expect((await como(r.token).get('/companies/A')).status).toBe(200);
   });

@@ -33,6 +33,8 @@ jest.mock('../config/database', () => {
   };
 });
 
+import jwtB3 from 'jsonwebtoken';
+import { config as configB3 } from '../config/env';
 import { authService, sesionCerrada, sesionDeBd } from '../services/auth.service';
 import { prisma } from '../config/database';
 
@@ -80,7 +82,7 @@ describe('revocacion de refresh tokens', () => {
   });
 
   it('refresh deja pasar un token NO revocado hasta la carga de usuario', async () => {
-    const refresh = authService.signRefreshToken('u-4');
+    const refresh = authService.signRefreshToken('u-4', undefined, 's4');
 
     // El usuario mockeado no existe: llegar a este error prueba que la
     // comprobacion de revocacion se supero sin bloquear.
@@ -175,7 +177,9 @@ describe('cerrar sesion revoca la sesion entera (sid)', () => {
 
   it('un token sin sid (emitido antes de este cambio) no se da por cerrado', async () => {
     expect(await sesionCerrada(undefined)).toBe(false);
-    const viejo = authService.generateToken(CLAIMS);
+    // generateToken ya no emite sin sid (B3): el token viejo se firma a mano.
+    const viejo = jwtB3.sign({ sub: CLAIMS.userId, email: CLAIMS.email }, configB3.jwtSecret, { expiresIn: '1h' });
     await expect(authService.logout(undefined, viejo)).resolves.toBeUndefined();
+    await expect(authService.logout(authService.signRefreshToken('u-9'), undefined)).resolves.toBeUndefined();
   });
 });

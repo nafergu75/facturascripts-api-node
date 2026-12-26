@@ -10,6 +10,8 @@
 // BD de estos tests es un mock con las membresias del usuario.
 jest.mock('../config/database', () => ({
   prisma: {
+    // authMiddleware mira en cada peticion si la sesion del token esta cerrada.
+    revokedToken: { findUnique: jest.fn(async () => null) },
     user: {
       findUnique: jest.fn(async () => ({
         isActive: true,
@@ -48,7 +50,7 @@ function autenticar(token: string): Promise<{ req: Record<string, unknown>; erro
 }
 
 // Con la huella de la contraseña del usuario simulado (`pwd`), como los tokens del login.
-const firmar = (payload: Record<string, unknown>) => jwt.sign({ pwd: huellaContrasena('sal:hash'), ...payload }, config.jwtSecret, { expiresIn: '1h' });
+const firmar = (payload: Record<string, unknown>) => jwt.sign({ pwd: huellaContrasena('sal:hash'), sid: 'test-sid', ...payload }, config.jwtSecret, { expiresIn: '1h' });
 
 describe('roles por empresa', () => {
   const token = firmar({
