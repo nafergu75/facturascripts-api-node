@@ -13,6 +13,7 @@
  * operacion a la vez). Un error que se repetiria igual (un dato que choca con
  * otro, por ejemplo) pide avisar a soporte si vuelve a pasar.
  */
+import { esConflictoEscritura } from './reintento';
 import { Prisma } from '@prisma/client';
 import { logger } from '../config/logger';
 import { esErrorDeConexion } from '../config/reintentoConexion';
@@ -109,7 +110,9 @@ export function causaFalloBD(err: unknown): string | null {
   if (err instanceof Prisma.PrismaClientInitializationError || (codigo !== null && CODIGOS_TIEMPO.has(codigo)) || TEXTO_TIEMPO.test(mensajeDe(err))) {
     return TEXTO_BD_LENTA;
   }
-  return codigo === CODIGO_OCUPADA ? TEXTO_BD_OCUPADA : TEXTO_BD_ERROR;
+  // Un interbloqueo en una consulta directa llega como P2010 con el 1213 de MySQL: es el mismo
+  // choque pasajero que P2034 (bloque 7, B2). Antes salia como error inesperado (500).
+  return codigo === CODIGO_OCUPADA || esConflictoEscritura(err) ? TEXTO_BD_OCUPADA : TEXTO_BD_ERROR;
 }
 
 /** Causas de un fallo que se arregla solo (tiempo, conexion, otra operacion a la vez): tiene sentido repetir. */
