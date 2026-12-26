@@ -7,7 +7,8 @@ const router = Router({ mergeParams: true });
 
 // Freno barato en memoria (OWASP API4). El tope que cuenta es el de la BD
 // (mensajes por usuario y día, y preguntas a la IA): ver presupuesto.service.
-const chatLimit = rateLimit({ ventanaMs: 60_000, max: 20 });
+// Por usuario (bloque 7, B1): por IP, una oficina entera compartia los 20 mensajes por minuto.
+const chatLimit = rateLimit({ ventanaMs: 60_000, max: 20, keyGenerator: (req) => `carmen:${(req.user as { userId?: string } | undefined)?.userId ?? req.ip}` });
 
 // Sin authorize: Carmen comprueba el permiso de cada intención, y las
 // conversaciones siempre se filtran por empresa y usuario (solo las propias).

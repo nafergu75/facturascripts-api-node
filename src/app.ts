@@ -5,7 +5,7 @@ import { config } from './config/env';
 import { logger } from './config/logger';
 import { setupSwagger } from './docs/swagger';
 import { errorMiddleware, notFoundHandler } from './middleware/error.middleware';
-import { rateLimit } from './middleware/rate-limit.middleware';
+import { rateLimit, limitePorUsuario } from './middleware/rate-limit.middleware';
 import { securityHeaders } from './middleware/security-headers.middleware';
 import { requestLoggerMiddleware } from './middleware/request-logger.middleware';
 import { badRequest, HttpError } from './utils/http-errors';
@@ -79,6 +79,10 @@ export const TIMEOUT_BD_MS = 10_000;
 export interface OpcionesApp {
   /** Solo para tests: tiempo maximo de /health/bd. */
   timeoutBdMs?: number;
+  /** Peticiones por minuto y por IP de quien NO trae sesion valida (por defecto 300). */
+  limiteIp?: number;
+  /** Peticiones por minuto de cada usuario con sesion (por defecto 300). */
+  limiteUsuario?: number;
 }
 
 /** Crea y configura la instancia de Express. */
@@ -105,7 +109,10 @@ export function createApp(opciones: OpcionesApp = {}): Express {
     }),
   );
 
-  app.use(rateLimit({ ventanaMs: 60_000, max: 300 })); // OWASP API4: limita consumo
+  // OWASP API4: limita consumo. Por IP para lo que llega sin sesion; las peticiones con
+  // sesion valida devuelven su marca y cuentan por usuario (routes/index, tras authMiddleware).
+  app.use(rateLimit({ ventanaMs: 60_000, max: opciones.limiteIp ?? 300, devolvible: true }));
+  app.locals.limitePorUsuario = limitePorUsuario({ ventanaMs: 60_000, max: opciones.limiteUsuario ?? 300 });
   // Carmen: cuerpos de 16 KB como mucho. Va antes del parser general, que ya no
   // vuelve a leer un cuerpo leido (body-parser marca req._body).
   app.use(RUTA_CARMEN, jsonCarmen);
