@@ -3,6 +3,9 @@ import { sendOk } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { importarMovimientosDesdeCSV, listarCuentasBancarias, listarMovimientos } from '../services/bancos.service';
+import { autorizado } from '../services/rbac.service';
+import { esSubcuentaDeBanco } from '../services/subcuentaBanco.service';
+import { enmascararIban } from '../utils/iban';
 import { treasuryService } from '../services/treasury.service';
 import {
   conciliarMovimientoConFactura,
@@ -11,8 +14,24 @@ import {
 } from '../services/conciliacionConfirmar.service';
 
 export const bancosController = {
+  /**
+   * Lista para elegir cuenta (cobros, pagos, nominas). El IBAN va siempre tapado: los
+   * desplegables solo pintan las cuatro ultimas cifras. La subcuenta contable y las
+   * cuentas dadas de baja son de Tesoreria o Contabilidad; el resto (Ventas, Compras,
+   * Nominas) recibe solo las activas y un si/no de si la subcuenta sirve para cobrar.
+   */
   listarCuentas: asyncHandler(async (req, res) => {
-    sendOk(res, await listarCuentasBancarias(req.companyId!));
+    const cuentas = await listarCuentasBancarias(req.companyId!);
+    const contable = !!req.user && autorizado(req.user, req.companyId, ['tesoreria:read', 'contabilidad:read']);
+    sendOk(
+      res,
+      cuentas
+        .filter((c) => contable || c.activa)
+        .map((c) => {
+          const base = { id: c.id, iban: enmascararIban(c.iban), bancoNombre: c.bancoNombre, activa: c.activa, moneda: c.moneda, subcuentaValida: esSubcuentaDeBanco(c.subcuentaCodigo) };
+          return contable ? { ...base, companyId: c.companyId, subcuentaCodigo: c.subcuentaCodigo } : base;
+        }),
+    );
   }),
   // Mismo alta que Tesoreria > Cuentas bancarias (POST /treasury/bank-accounts): IBAN
   // comprobado, sin repetidos y con su subcuenta 572 (la indicada o la siguiente libre).
