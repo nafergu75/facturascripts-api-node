@@ -16,6 +16,7 @@ describe('README-DEPLOY.md: secciones obligatorias', () => {
   const OBLIGATORIAS = [
     'Orden de despliegue',
     'Cómo revertir',
+    'Vista previa del backend',
     'Variables de entorno',
     'Rotación de secretos',
     'Restauración de copias',
@@ -62,9 +63,37 @@ describe('README-DEPLOY.md: secciones obligatorias', () => {
       'scripts/aplicar-arreglos-datos.sh',
       'pentest',
       '/health/detalle',
+      // Vista previa (bloque 7, B5) y almacen por entorno (B4).
+      'VERCEL_ENV=preview',
+      'vercel env ls',
+      'Nunca la de producción',
+      'selectorAlmacen',
+      'preview/',
+      'development/',
     ]) {
       expect(README).toContain(texto);
     }
+  });
+});
+
+describe('README-DEPLOY.md: lo que dice de las vistas previas coincide con el repositorio', () => {
+  it('«hoy no existe ninguna»: vercel.json solo despliega main', () => {
+    expect(README).toContain('**Hoy no existe ninguna**');
+    expect(JSON.parse(leer('vercel.json')).git.deploymentEnabled).toEqual({ '**': false, main: true });
+  });
+
+  it('la tabla del almacen describe lo que hace selectorAlmacen', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { selectorAlmacen } = require('../utils/storage') as typeof import('../utils/storage');
+    const con = (VERCEL_ENV?: string) => selectorAlmacen({ BLOB_READ_WRITE_TOKEN: 't', ...(VERCEL_ENV ? { VERCEL_ENV } : {}) } as NodeJS.ProcessEnv).prefijo;
+    expect([con('production'), con('preview'), con('development'), con()]).toEqual(['', 'preview/', 'development/', '']);
+    for (const fila of ['| `VERCEL_ENV=production` | Vercel Blob, en la raíz', '| `VERCEL_ENV=preview` | Vercel Blob, bajo `preview/`', '| `VERCEL_ENV=development` | Vercel Blob, bajo `development/`']) {
+      expect(README).toContain(fila);
+    }
+  });
+
+  it('la guia de secretos no manda marcar las variables de produccion para Preview', () => {
+    expect(leer('docs/SEGURIDAD_Y_SECRETOS.md')).not.toMatch(/\*Production\* y \*Preview\*/);
   });
 });
 

@@ -72,8 +72,9 @@ reutilices los valores de desarrollo en producción.
 
 ### Configurarlas en Vercel
 
-Dashboard → proyecto → Settings → Environment Variables. Márcalas para
-*Production* y *Preview*.
+Dashboard → proyecto → Settings → Environment Variables. Márcalas **solo** para
+*Production*. Una vista previa lleva valores propios, nunca los de producción
+(ver «Vista previa del backend» en `README-DEPLOY.md`).
 
 Vercel **no aplica variables nuevas a despliegues ya construidos**: después de
 añadirlas hay que hacer un redeploy para que surtan efecto.
