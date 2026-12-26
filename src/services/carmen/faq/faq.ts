@@ -1,6 +1,7 @@
 /**
  * Capa 2 de Carmen: fichas verificadas (sin IA, sin coste).
  */
+import { pantallaPermitida } from '../pantallas';
 import { plano } from '../../../utils/texto';
 import { olvidarCorrecciones } from '../normalizar';
 import { registrarVocabulario } from '../vocabulario';
@@ -78,13 +79,18 @@ export function fichaPorId(id: string, hoy: string, espanola = true): FichaFAQ |
   return f && fichaServible(f, hoy) && fichaParaEmpresa(f, espanola) ? f : null;
 }
 
-/** Respuesta con una ficha: el texto, su fuente y la fecha en que se verificó. */
-export function respuestaFicha(f: FichaFAQ): CuerpoRespuesta {
+/**
+ * Respuesta con una ficha: el texto, su fuente y la fecha en que se verificó.
+ * `puede` dice si quien pregunta tiene alguno de esos permisos: sin el de la
+ * pantalla, la explicación se queda y el enlace no (bloque 7, A1).
+ */
+export function respuestaFicha(f: FichaFAQ, puede: (permisos: string[]) => boolean = () => true): CuerpoRespuesta {
+  const enlace = f.enlaceApp && pantallaPermitida(f.enlaceApp.href, puede) ? f.enlaceApp : null;
   return {
     origen: 'faq',
     texto: f.respuesta,
-    fuente: { titulo: f.fuente.titulo, url: f.fuente.url, verificadaEl: f.verificadaEl },
-    ...(f.enlaceApp ? { enlaces: [f.enlaceApp] } : {}),
+    fuente: { titulo: f.fuente.titulo, url: pantallaPermitida(f.fuente.url, puede) ? f.fuente.url : '', verificadaEl: f.verificadaEl },
+    ...(enlace ? { enlaces: [enlace] } : {}),
   };
 }
 

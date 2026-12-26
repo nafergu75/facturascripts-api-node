@@ -687,7 +687,7 @@ async function responderAccion(ctx: CarmenCtx, entrada: EntradaCarmen, sesion: S
     case 'faq': {
       const ficha = fichaPorId(accion.id, ctx.hoy, ctx.espanola);
       if (!ficha) return { cuerpo: aclaracion(ctx, 'Esa ficha ya no está disponible.', { pagina: entrada.currentPage }) };
-      return { cuerpo: respuestaFicha(ficha), contexto: null };
+      return { cuerpo: respuestaFicha(ficha, (p) => tiene(ctx, ...p)), contexto: null };
     }
     case 'catalogo':
       return { cuerpo: catalogo(ctx) };
@@ -785,7 +785,7 @@ export async function responder(ctx: CarmenCtx, entrada: EntradaCarmen, sesion: 
     // Una ficha clara gana a una duda de datos (no hay IA en ninguno de los dos casos);
     // las consultas de datos parecidas van como botones.
     if (fichaClara) {
-      const cuerpo = respuestaFicha(f1.ficha);
+      const cuerpo = respuestaFicha(f1.ficha, (p) => tiene(ctx, ...p));
       const sugeridas = ranking.filter((p) => p.puntuacion >= UMBRAL_DATOS && intencionPermitida(ctx, p.intencion)).slice(0, 2);
       return { cuerpo: { ...cuerpo, ...(sugeridas.length ? { botones: sugeridas.map((p) => botonIntencion(p.intencion, huecosEntradaDe(h.resueltos))) } : {}) }, contexto: null };
     }
@@ -798,7 +798,7 @@ export async function responder(ctx: CarmenCtx, entrada: EntradaCarmen, sesion: 
   const propia = tieneMarcadoresPropios(n.texto) || nombraTercero(h, n.texto) || respuestaAPendiente;
 
   // 7. Fichas.
-  if (fichaClara) return { cuerpo: respuestaFicha(f1.ficha), contexto: null };
+  if (fichaClara) return { cuerpo: respuestaFicha(f1.ficha, (p) => tiene(ctx, ...p)), contexto: null };
   if (propia || (await nombraTrabajador(ctx, mensaje))) {
     return { cuerpo: aclaracion(ctx, 'No sé si te he entendido. ¿Es alguna de estas consultas?', { ranking, fichas, huecos: huecosEntradaDe(h.resueltos), pagina }) };
   }

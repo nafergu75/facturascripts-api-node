@@ -3,6 +3,7 @@
  * hacer?» y peticiones de acción («créame una factura»), que Carmen no hace:
  * dice dónde se hacen. Y la guarda de datos propios del paso 6.
  */
+import { pantallaPermitida } from './pantallas';
 import { contieneFrase } from './normalizar';
 
 export type TipoCharla = 'saludo' | 'gracias' | 'ayuda';
@@ -22,21 +23,19 @@ interface DestinoAccion {
   re: RegExp;
   ruta: string;
   href: string;
-  /** Permisos que abren esa pantalla (basta uno): los mismos que pide su entrada del menu. */
-  permisos: string[];
 }
 
 const DESTINOS: DestinoAccion[] = [
-  { re: /\bproforma/, ruta: 'Ventas → Proformas', href: '/dashboard/proformas', permisos: ['ventas:read', 'contabilidad:read'] },
-  { re: /\b(gasto|gastos|compra|compras|ticket|tickets|factura de proveedor|facturas de proveedor|factura recibida)\b/, ruta: 'Compras → Compras', href: '/dashboard/compras', permisos: ['compras:read', 'contabilidad:read'] },
-  { re: /\b(factura|facturas|rectificativa|abono|correo|email)\b/, ruta: 'Ventas → Facturas de ingreso', href: '/dashboard/facturas', permisos: ['ventas:read', 'contabilidad:read'] },
-  { re: /\basiento/, ruta: 'Contabilidad → Motor contable', href: '/dashboard/motor-contable', permisos: ['contabilidad:read'] },
-  { re: /\b(modelo|modelos|303|111|115|130|190|200|347|349|390|declaracion|impuesto|impuestos|iva)\b/, ruta: 'Fiscalidad → Modelos Fiscales', href: '/dashboard/fiscal', permisos: ['impuestos:read'] },
-  { re: /\bcliente/, ruta: 'Ventas → Clientes', href: '/dashboard/clientes', permisos: ['ventas:read', 'contabilidad:read'] },
-  { re: /\bproveedor/, ruta: 'Compras → Proveedores', href: '/dashboard/proveedores', permisos: ['compras:read', 'contabilidad:read'] },
-  { re: /\b(cuenta bancaria|cuentas bancarias)\b/, ruta: 'Tesorería → Cuentas bancarias', href: '/dashboard/tesoreria/cuentas', permisos: ['tesoreria:read'] },
-  { re: /\b(extracto|extractos|movimiento|movimientos|banco)\b/, ruta: 'Tesorería → Extractos', href: '/dashboard/tesoreria/extractos', permisos: ['tesoreria:read'] },
-  { re: /\bcierre/, ruta: 'Contabilidad → Cierre y traspaso de saldos', href: '/dashboard/contabilidad/cierre-ejercicio', permisos: ['contabilidad:read'] },
+  { re: /\bproforma/, ruta: 'Ventas → Proformas', href: '/dashboard/proformas' },
+  { re: /\b(gasto|gastos|compra|compras|ticket|tickets|factura de proveedor|facturas de proveedor|factura recibida)\b/, ruta: 'Compras → Compras', href: '/dashboard/compras' },
+  { re: /\b(factura|facturas|rectificativa|abono|correo|email)\b/, ruta: 'Ventas → Facturas de ingreso', href: '/dashboard/facturas' },
+  { re: /\basiento/, ruta: 'Contabilidad → Motor contable', href: '/dashboard/motor-contable' },
+  { re: /\b(modelo|modelos|303|111|115|130|190|200|347|349|390|declaracion|impuesto|impuestos|iva)\b/, ruta: 'Fiscalidad → Modelos Fiscales', href: '/dashboard/fiscal' },
+  { re: /\bcliente/, ruta: 'Ventas → Clientes', href: '/dashboard/clientes' },
+  { re: /\bproveedor/, ruta: 'Compras → Proveedores', href: '/dashboard/proveedores' },
+  { re: /\b(cuenta bancaria|cuentas bancarias)\b/, ruta: 'Tesorería → Cuentas bancarias', href: '/dashboard/tesoreria/cuentas' },
+  { re: /\b(extracto|extractos|movimiento|movimientos|banco)\b/, ruta: 'Tesorería → Extractos', href: '/dashboard/tesoreria/extractos' },
+  { re: /\bcierre/, ruta: 'Contabilidad → Cierre y traspaso de saldos', href: '/dashboard/contabilidad/cierre-ejercicio' },
 ];
 
 /** Si el mensaje pide a Carmen que HAGA algo, la pantalla donde se hace (o null si no es una petición de acción). */
@@ -47,7 +46,7 @@ export function peticionDeAccion(
   if (!VERBO_ACCION.test(texto)) return null;
   const d = DESTINOS.find((x) => x.re.test(texto));
   // `permitido`: si quien pregunta puede abrir esa pantalla. Sin ello no se le enlaza (bloque 7, A1).
-  return { destino: d ? { ...d, permitido: puede(d.permisos) } : null };
+  return { destino: d ? { ...d, permitido: pantallaPermitida(d.href, puede) } : null };
 }
 
 // ---------- Guarda de datos propios (paso 6) ----------

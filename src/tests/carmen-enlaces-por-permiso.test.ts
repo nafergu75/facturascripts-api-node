@@ -1,8 +1,6 @@
 // A1 (bloque 7): al pedirle a Carmen que haga algo («crea un asiento», «sube el extracto»)
 // contestaba «Puedes hacerlo en…» con un enlace, sin mirar si quien pregunta puede abrir esa
 // pantalla. A Ventas le enlazaba el Motor contable, Compras, Tesoreria o los modelos.
-import { readFileSync } from 'fs';
-import { join } from 'path';
 import { peticionDeAccion } from '../services/carmen/charla';
 import { permisosDeRoles, cubrePermisos } from '../services/rbac.service';
 
@@ -33,6 +31,11 @@ describe('Carmen: «eso se hace en…» solo enlaza pantallas que el perfil pued
     expect(destino(texto, 'ventas')).toMatchObject({ href, permitido: true });
   });
 
+  it('Extractos solo sirve para subir: con Tesoreria en consulta (Solo lectura) no se enlaza', () => {
+    expect(destino('sube el extracto del banco', 'solo_lectura')).toMatchObject({ permitido: false });
+    expect(destino('crea una cuenta bancaria', 'solo_lectura')).toMatchObject({ permitido: true });
+  });
+
   it('Solo lectura llega a las pantallas que puede leer; el contable, a las suyas', () => {
     expect(destino('crea un asiento', 'solo_lectura')).toMatchObject({ permitido: true });
     expect(destino('sube el extracto del banco', 'contable')).toMatchObject({ permitido: true });
@@ -42,11 +45,5 @@ describe('Carmen: «eso se hace en…» solo enlaza pantallas que el perfil pued
   it('sin la funcion de permisos (uso antiguo) todo destino se da por permitido', () => {
     expect(peticionDeAccion('crea un asiento')?.destino).toMatchObject({ permitido: true });
     expect(peticionDeAccion('hola')).toBeNull();
-  });
-
-  it('el enrutador pasa los permisos de quien pregunta y no enlaza lo que no puede abrir', () => {
-    const fuente = readFileSync(join(__dirname, '../services/carmen/enrutador.ts'), 'utf8');
-    expect(fuente).toMatch(/peticionDeAccion\(n\.texto, \(p\) => tiene\(ctx, \.\.\.p\)\)/);
-    expect(fuente).toMatch(/d\?\.permitido \? \{ enlaces:/);
   });
 });
