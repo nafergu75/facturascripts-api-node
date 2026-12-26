@@ -27,7 +27,6 @@ const LECTURAS_ABIERTAS: Record<string, string> = {
   'planContableBase.routes.ts GET /todo': 'plan PGC generico, con sesion y sin importes',
   'legalConfig.routes.ts GET /': 'datos de la empresa para las facturas',
   'legalConfig.routes.ts GET /logo': 'logo de la empresa para las facturas',
-  'reglasContables.routes.ts GET /': 'reglas de contabilizacion que aplican los formularios',
   'anios.routes.ts GET /': 'solo los años de la empresa para los desplegables, sin importes (spec arranque-2027, A.2.1)',
   'chatAssistant.routes.ts GET /estado': 'Carmen comprueba el permiso en cada intencion',
   'chatAssistant.routes.ts GET /catalogo': 'Carmen comprueba el permiso en cada intencion',

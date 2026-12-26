@@ -105,7 +105,7 @@ describe('exportadores', () => {
   });
 
   it('proveedor: comillas y comas no rompen columnas y las fórmulas se neutralizan', async () => {
-    const csv = await exportSupplierData('e1', 's1', { formato: 'csv', incluirContactos: true, incluirCuentasBancarias: true });
+    const csv = await exportSupplierData('e1', 's1', { formato: 'csv', incluirContactos: true, incluirCuentasBancarias: true, ibanCompleto: true });
     const lineas = csv.split('\n');
     expect(celdas(lineas.find((l) => l.includes('Nombre:'))!, ',')).toEqual(['Nombre: ACME, =HYPERLINK("http://x")']);
     const contacto = celdas(lineas[lineas.indexOf('Nombre,Apellido,Email,Teléfono,Rol,Principal') + 1], ',');

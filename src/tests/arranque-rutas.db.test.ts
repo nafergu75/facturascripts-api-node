@@ -150,7 +150,8 @@ describe('rutas y permisos', () => {
     expect(cuenta).toMatchObject({ iban: 'ES9121000418450200051332', saldoInicial: 18600, fechaSaldoInicial: '2026-12-31', saldoContableInicial: 18630 });
     const b2 = await request(app(['contabilidad:write'])).put('/arranque/2027/bancos').send({ bancos: { '5720000001': { saldoExtracto: 18600, aceptarDiferencia: true } } });
     expect(datos(b2).puntos.find((p: { clave: string }) => p.clave === 'bancos:transito')).toMatchObject({ nivel: 'INFO' });
-    expect(datos(b2).bancos).toEqual([expect.objectContaining({ subcuenta: '5720000001', saldoExtracto: 18600, cuenta: 'ES9121000418450200051332', aceptada: true })]);
+    // La comprobacion solo dice que cuenta de Tesoreria hay enlazada: tapada (bloque 7, A2).
+    expect(datos(b2).bancos).toEqual([expect.objectContaining({ subcuenta: '5720000001', saldoExtracto: 18600, cuenta: 'ES** **** **** 1332', aceptada: true })]);
     expect((await request(app(['contabilidad:write'])).put('/arranque/2027/bancos').send({ bancos: { '5720000009': { saldoExtracto: 1 } } })).status).toBe(400);
 
     // 303 del 4T: impuestos o contabilidad.
