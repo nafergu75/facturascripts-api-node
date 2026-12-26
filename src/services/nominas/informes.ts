@@ -431,6 +431,6 @@ export async function cargosParaPago(companyId: string, importe: number, fecha?:
       importe: Number(m.importe),
       concepto: m.concepto,
       cuentaBancariaId: m.cuentaBancariaId,
-      cuenta: `${m.cuentaBancaria.bancoNombre ? `${m.cuentaBancaria.bancoNombre} · ` : ''}${m.cuentaBancaria.iban.replace(/\s/g, '').slice(-8)} (${m.cuentaBancaria.subcuentaCodigo})`,
+      cuenta: `${m.cuentaBancaria.bancoNombre ? `${m.cuentaBancaria.bancoNombre} · ` : ''}••••${m.cuentaBancaria.iban.replace(/\s/g, '').slice(-4)} (${m.cuentaBancaria.subcuentaCodigo})`,
     }));
 }
