@@ -1078,6 +1078,14 @@ interface ConLineasDeVenta {
   lineas: Array<{ accountCode: string | null; productoServicioId?: string | null }>;
 }
 
+/** Quita de las lineas el enlace a un producto que no es del catalogo de la empresa (solo el enlace). */
+async function soltarProductosAjenos(companyId: string, lineas: LineaEntrada[]): Promise<void> {
+  const ids = [...new Set(lineas.map((l) => l.productoServicioId).filter((x): x is string => !!x))];
+  if (!ids.length) return;
+  const propios = new Set((await prisma.product.findMany({ where: { companyId, id: { in: ids } }, select: { id: true } })).map((p) => p.id));
+  for (const l of lineas) if (l.productoServicioId && !propios.has(l.productoServicioId)) l.productoServicioId = undefined;
+}
+
 /**
  * Los productos de las lineas tienen que ser del catalogo de la empresa: sin
  * esto se guardaba el id de un producto de otra. Los que ya estaban en `previas`
@@ -2027,8 +2035,11 @@ async function prepararAlta(
   const moneda = original ? original.moneda : validarMoneda(dto.moneda ?? perfil.monedaCuenta, perfil.monedasFactura);
   comprobarMonedaLineas(dto.lineas, moneda, false);
   // Las cuentas de las facturas que se rectifican valen aunque se hayan desactivado.
-  // Una copia sale de una factura guardada: sus productos ya se miraron al crearla.
-  if (origen !== 'copia') await comprobarProductos(dto.companyId, lineasPedidas, [...(plan?.originalesApp ?? []), ...(interno.previa ? [interno.previa] : [])]);
+  // Una copia sale de una factura guardada: sus productos ya se miraron al crearla. Si la original
+  // es anterior a esa comprobacion y lleva un producto de otra empresa, el documento NUEVO no lo
+  // hereda (B7-C3-01): la linea conserva su texto, precio y cuenta, sin el enlace al producto.
+  if (origen === 'copia') await soltarProductosAjenos(dto.companyId, lineasPedidas);
+  else await comprobarProductos(dto.companyId, lineasPedidas, [...(plan?.originalesApp ?? []), ...(interno.previa ? [interno.previa] : [])]);
   let lineas = await conCuentasDeVenta(dto.companyId, lineasPedidas, plan?.originalesApp ?? null);
 
   // Sin forma de pago o sin vencimiento: los de Configuración > Facturación.
@@ -2761,6 +2772,8 @@ export const incomeInvoicesService = {
     const hoy = hoyISO();
     const tipoFactura = p.tipoFactura.startsWith('R') ? 'F1' : p.tipoFactura;
     let lineas = lineasDocGuardadas(p);
+    // B7-C3-01: la factura que nace de la proforma no hereda el enlace a un producto de otra empresa.
+    await soltarProductosAjenos(companyId, lineas);
     const fiscal = await resolverFiscalidad(
       {
         companyId,
