@@ -1,6 +1,7 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import * as servicio from '../services/tesoreriaCategorias.service';
+import { enmascararIban } from '../utils/iban';
 
 /** Rutas bajo /companies/:companyId/treasury (companyScope pone req.companyId). */
 export const tesoreriaCategoriasController = {
@@ -22,19 +23,21 @@ export const tesoreriaCategoriasController = {
 
   listarMovimientos: asyncHandler(async (req, res) => {
     const q = req.query as Record<string, string | undefined>;
-    sendOk(
-      res,
-      await servicio.listarMovimientosTesoreria(req.companyId!, {
-        tipo: q.tipo === 'cobros' || q.tipo === 'pagos' ? q.tipo : undefined,
-        cuentaId: q.cuentaId,
-        desde: q.desde,
-        hasta: q.hasta,
-        categoriaId: q.categoriaId,
-        estado: q.estado === 'sin-categoria' || q.estado === 'categorizados' || q.estado === 'ignorados' ? q.estado : undefined,
-        q: q.q,
-        pagina: q.pagina ? Number(q.pagina) : undefined,
-      }),
-    );
+    const pagina = await servicio.listarMovimientosTesoreria(req.companyId!, {
+      tipo: q.tipo === 'cobros' || q.tipo === 'pagos' ? q.tipo : undefined,
+      cuentaId: q.cuentaId,
+      desde: q.desde,
+      hasta: q.hasta,
+      categoriaId: q.categoriaId,
+      estado: q.estado === 'sin-categoria' || q.estado === 'categorizados' || q.estado === 'ignorados' ? q.estado : undefined,
+      q: q.q,
+      pagina: q.pagina ? Number(q.pagina) : undefined,
+    });
+    // Cada fila repite la cuenta: el IBAN va tapado (la pantalla solo pinta las cuatro ultimas cifras).
+    sendOk(res, {
+      ...pagina,
+      items: pagina.items.map((m) => (m.cuentaBancaria ? { ...m, cuentaBancaria: { ...m.cuentaBancaria, iban: enmascararIban(m.cuentaBancaria.iban) } } : m)),
+    });
   }),
 
   categorizar: asyncHandler(async (req, res) => {

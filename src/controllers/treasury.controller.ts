@@ -4,14 +4,21 @@ import { treasuryService } from '../services/treasury.service';
 import { importarExtractoArchivo } from '../services/bancos.service';
 import { badRequest } from '../utils/http-errors';
 import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
+import { autorizado } from '../services/rbac.service';
+import { enmascararIban } from '../utils/iban';
 
 export const treasuryController = {
   resumen: asyncHandler(async (req, res) => {
-    sendOk(res, await treasuryService.obtenerResumen(req.companyId!));
+    // Listado: el IBAN siempre tapado (bloque 7, A2). El servicio lo da entero porque Carmen filtra por el.
+    const r = await treasuryService.obtenerResumen(req.companyId!);
+    sendOk(res, { ...r, cuentas: r.cuentas.map((c) => ({ ...c, iban: enmascararIban(c.iban) })) });
   }),
 
   listarCuentas: asyncHandler(async (req, res) => {
-    sendOk(res, await treasuryService.listarCuentasBancarias(req.companyId!));
+    // El IBAN entero solo para quien da de alta y cambia las cuentas (admin:empresa): comprueba lo que tecleo.
+    const cuentas = await treasuryService.listarCuentasBancarias(req.companyId!);
+    const entero = !!req.user && autorizado(req.user, req.companyId, ['admin:empresa']);
+    sendOk(res, entero ? cuentas : cuentas.map((c) => ({ ...c, iban: enmascararIban(c.iban) })));
   }),
 
   // Subcuenta 572 que se propone para una cuenta nueva y las del plan que aun no tienen cuenta.
