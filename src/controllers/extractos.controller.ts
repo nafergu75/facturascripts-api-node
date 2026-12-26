@@ -7,6 +7,7 @@ import {
   revisarExtractoContraContabilidad,
 } from '../services/extractos.service';
 import { validarEjercicio } from '../utils/anios';
+import { enmascararIban } from '../utils/iban';
 
 function rango(req: { query: Record<string, unknown> }) {
   const desde = req.query.desde ? String(req.query.desde) : undefined;
@@ -21,7 +22,8 @@ const parseEjercicio = (raw: unknown): number => validarEjercicio(raw);
 
 export const extractosController = {
   extracto: asyncHandler(async (req, res) => {
-    sendOk(res, await generarExtractoBancario(req.companyId!, req.params.cuentaId, rango(req)));
+    const ext = await generarExtractoBancario(req.companyId!, req.params.cuentaId, rango(req));
+    sendOk(res, { ...ext, iban: enmascararIban(ext.iban) });
   }),
 
   extractoCsv: asyncHandler(async (req, res) => {

@@ -7,6 +7,7 @@
  *
  * Solo lee. El calculo de los puntos esta en comprobaciones.ts.
  */
+import { enmascararIban } from '../../utils/iban';
 import { prisma } from '../../config/database';
 import { esNifEspanolValido, normalizarNif } from '../../utils/nif';
 import { esSubcuentaDeTercero } from '../terceros/numeracion';
@@ -71,6 +72,11 @@ export async function estadoSeries(companyId: string, anioAnterior: number): Pro
   return { faltan, usadasAntes };
 }
 
+/** Las vistas guardadas antes del bloque 7 llevan el IBAN entero: se tapa tambien al devolverlas. */
+export function bancosTapados<T extends { cuenta: string | null }>(bancos: T[] | null | undefined): T[] | null {
+  return bancos ? bancos.map((b) => (b.cuenta ? { ...b, cuenta: enmascararIban(b.cuenta) } : b)) : null;
+}
+
 /** Bancos (572) de la apertura con su extracto y su cuenta de Tesoreria. */
 async function bancosDe(companyId: string, apertura: Map<string, { saldo: number; nombre: string }>, ajustes: Record<string, AjusteBanco>): Promise<BancoComprobar[]> {
   const codigos = [...apertura.keys()].filter((c) => c.startsWith('572')).sort();
@@ -84,7 +90,8 @@ async function bancosDe(companyId: string, apertura: Map<string, { saldo: number
       nombre: apertura.get(codigo)!.nombre,
       saldoApertura: apertura.get(codigo)!.saldo,
       saldoExtracto: a?.saldoExtracto ?? null,
-      cuenta: a?.nueva?.iban ?? elegida?.iban ?? null,
+      // Solo dice que cuenta de Tesoreria hay enlazada: tapada (bloque 7, A2).
+      cuenta: enmascararIban(a?.nueva?.iban ?? elegida?.iban) || null,
       aceptada: !!a?.aceptarDiferencia,
     };
   });

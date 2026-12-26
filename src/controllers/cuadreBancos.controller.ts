@@ -2,15 +2,18 @@ import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { calcularCuadreBancos } from '../services/cuadreBancos.service';
+import { enmascararIban } from '../utils/iban';
 import { obtenerCierreConfig, actualizarCierreConfig } from '../services/cierreConfig.service';
 import { validarEjercicio } from '../utils/anios';
 
 /** Ejercicio de la consulta: de 1990 al año que viene (hora de España). */
 const parseEjercicio = (raw: unknown): number => validarEjercicio(raw);
+/** El cuadre para la pantalla: el IBAN de cada cuenta, tapado (ninguna pantalla lo usa entero). */
+const tapado = <T extends { cuentas: Array<{ iban: string }> }>(cuadre: T): T => ({ ...cuadre, cuentas: cuadre.cuentas.map((c) => ({ ...c, iban: enmascararIban(c.iban) })) });
 
 export const cuadreBancosController = {
   cuadre: asyncHandler(async (req, res) => {
-    sendOk(res, await calcularCuadreBancos(req.companyId!, parseEjercicio(req.query.ejercicio)));
+    sendOk(res, tapado(await calcularCuadreBancos(req.companyId!, parseEjercicio(req.query.ejercicio))));
   }),
 
   /** Chequeo previo al cierre: indica si se puede cerrar segun el cuadre y la config. */
@@ -23,7 +26,7 @@ export const cuadreBancosController = {
       puedeCerrar,
       motivo: puedeCerrar ? null : 'Hay cuentas bancarias descuadradas con la contabilidad.',
       config,
-      cuadre,
+      cuadre: tapado(cuadre),
     });
   }),
 

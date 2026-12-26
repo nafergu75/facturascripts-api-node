@@ -1,3 +1,5 @@
+import { autorizado } from '../services/rbac.service';
+import { enmascararIban } from '../utils/iban';
 import { asyncHandler } from '../utils/async-handler';
 import { sendMessage, sendOk } from '../utils/response';
 import { registrarAuditoria } from '../services/auditoria.service';
@@ -51,7 +53,10 @@ export const ajustesController = {
   }),
 
   leerFacturacion: asyncHandler(async (req, res) => {
-    sendOk(res, await obtenerAjustesFacturacion(req.companyId!));
+    // Las cuentas con el IBAN entero, solo para quien elige la que se imprime en la factura (ventas:write).
+    const ajustes = await obtenerAjustesFacturacion(req.companyId!);
+    const entero = !!req.user && autorizado(req.user, req.companyId, ['ventas:write']);
+    sendOk(res, entero ? ajustes : { ...ajustes, cuentasBancarias: ajustes.cuentasBancarias.map((c) => ({ ...c, iban: enmascararIban(c.iban) })) });
   }),
 
   guardarFacturacion: asyncHandler(async (req, res) => {

@@ -18,7 +18,7 @@ import { aplicarBancos, saldos572 } from './bancos.service';
 import { ajustesDe, limpiarBancos, limpiarDatosFiscales, validarEjercicio, type CargaFila } from './cargas.service';
 import { esPuntoVivo, juntarComprobaciones, type AvisoAceptado, type BancoComprobar, type NivelCarga, type PuntoComprobacion, type ResultadoComprobaciones } from './comprobaciones';
 import type { AjusteBanco, DatosFiscales } from './datos';
-import { puntosVivos } from './vivas.service';
+import { puntosVivos, bancosTapados } from './vivas.service';
 
 const objeto = (v: Prisma.JsonValue | null | undefined): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const json = (v: unknown) => v as Prisma.InputJsonValue;
@@ -78,7 +78,7 @@ export async function comprobacionesArranque(companyId: string, ejercicio = EJER
       aceptados: [],
       completado: false,
       deBorrador: true,
-      bancos: vista.bancos ?? null,
+      bancos: bancosTapados(vista.bancos),
       datosFiscales: vista.datosFiscales ?? null,
       resultadoDeclarado: vista.resultadoDeclarado ?? ajustesDe(borrador).resultadoDeclarado ?? null,
     };
