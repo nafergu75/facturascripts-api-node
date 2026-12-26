@@ -1,3 +1,5 @@
+import { autorizado } from '../services/rbac.service';
+import { sinErroresDePlantilla } from '../services/declaracionesAeat/erroresNominas';
 import { Response } from 'express';
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
@@ -81,7 +83,11 @@ export const impuestosModuloController = {
     const f = await filaPorId(req.companyId!, req.params.modeloId);
     const justificante = justificanteDe((req.body ?? {}) as Record<string, unknown>, f);
     if (hayHistorialDeclaraciones() && f.codigo in MODELOS_AEAT) {
-      sendOk(res, await presentarDeclaracion(req.companyId!, req.user!.userId, f.codigo as CodigoAeat, f.ejercicio, f.periodo, justificante));
+      // 190: los errores nombran a los trabajadores; sin Nominas, solo cuantos son (bloque 7, A2).
+      const h = await sinErroresDePlantilla(f.codigo, autorizado(req.user!, req.companyId, ['nominas:read']), () =>
+        presentarDeclaracion(req.companyId!, req.user!.userId, f.codigo as CodigoAeat, f.ejercicio, f.periodo, justificante),
+      );
+      sendOk(res, h.enCurso && f.codigo === '190' && !autorizado(req.user!, req.companyId, ['nominas:read']) ? { ...h, enCurso: { ...h.enCurso, registros: null } } : h);
       return;
     }
     const r = await marcarModeloListoParaPresentar(req.companyId!, req.params.modeloId);

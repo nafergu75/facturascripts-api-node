@@ -15,6 +15,7 @@
  * lista de perceptores (GET) solo sale con nominas:read, y elegirlos (PUT
  * .../registros) pide nominas:write.
  */
+import { sinErroresDePlantilla } from '../services/declaracionesAeat/erroresNominas';
 import { Router, type Request } from 'express';
 import { authorize } from '../middleware/authorize.middleware';
 import { autorizado } from '../services/rbac.service';
@@ -69,6 +70,16 @@ function conRegistrosPermitidos<T extends { registros: unknown; enCurso?: { regi
   };
 }
 
+/**
+ * Las respuestas de las escrituras devuelven el historial sin la lista de perceptores, pero la
+ * rectificacion en curso lleva las claves de los registros elegidos (con el id del trabajador):
+ * pasan por el mismo filtro que la lectura (bloque 7, A2).
+ */
+function sinRegistros<T extends { enCurso?: { registros?: unknown } | null }>(req: Request, codigo: CodigoAeat, h: T): T {
+  const { registros: _r, ...resto } = conRegistrosPermitidos(req, codigo, { ...h, registros: null });
+  return resto as unknown as T;
+}
+
 // --- Lectura ---
 const historial = asyncHandler(async (req, res) => {
   const d = await declaracionDe(req, req.query as Record<string, unknown>);
@@ -81,14 +92,14 @@ router.get('/:codigo(190)/declaraciones', authorize('impuestos:read', 'nominas:r
 const numero = asyncHandler(async (req, res) => {
   const d = await declaracionDe(req, cuerpo(req));
   await asignarNumero(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo);
-  sendOk(res, await historialDeclaraciones(d.companyId, d.codigo, d.ejercicio, d.periodo));
+  sendOk(res, sinRegistros(req, d.codigo, await historialDeclaraciones(d.companyId, d.codigo, d.ejercicio, d.periodo)));
 });
 router.post('/:codigo(347|349|180)/declaraciones/numero', authorize('impuestos:write'), numero);
 router.post('/:codigo(190)/declaraciones/numero', authorize('impuestos:write', 'nominas:write'), numero);
 
 const rectificacion = asyncHandler(async (req, res) => {
   const d = await declaracionDe(req, cuerpo(req));
-  sendOk(res, await prepararRectificacionModelo(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo, cuerpo(req)), undefined, 201);
+  sendOk(res, sinRegistros(req, d.codigo, await prepararRectificacionModelo(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo, cuerpo(req))), undefined, 201);
 });
 router.post('/:codigo(303|111|115|202|390|200|347|349|180)/declaraciones/rectificacion', authorize('impuestos:write'), rectificacion);
 router.post('/:codigo(190)/declaraciones/rectificacion', authorize('impuestos:write', 'nominas:write'), rectificacion);
@@ -105,7 +116,7 @@ router.put('/:codigo(190)/declaraciones/rectificacion/registros', authorize('nom
 const cancelar = asyncHandler(async (req, res) => {
   const d = await declaracionDe(req, req.query as Record<string, unknown>);
   await cancelarRectificacion(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo);
-  sendOk(res, await historialDeclaraciones(d.companyId, d.codigo, d.ejercicio, d.periodo));
+  sendOk(res, sinRegistros(req, d.codigo, await historialDeclaraciones(d.companyId, d.codigo, d.ejercicio, d.periodo)));
 });
 router.delete('/:codigo(303|111|115|202|390|200|347|349|180)/declaraciones/rectificacion', authorize('impuestos:write'), cancelar);
 router.delete('/:codigo(190)/declaraciones/rectificacion', authorize('impuestos:write', 'nominas:write'), cancelar);
@@ -119,9 +130,10 @@ router.delete('/:codigo(190)/declaraciones/rectificacion', authorize('impuestos:
 const presentado = asyncHandler(async (req, res) => {
   const d = await declaracionDe(req, cuerpo(req));
   const opciones = (cuerpo(req).opciones ?? {}) as Record<string, unknown>;
-  sendOk(res, await presentarDeclaracion(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo, justificanteDe(cuerpo(req), d), opciones), {
-    message: `Modelo ${d.codigo} marcado como presentado`,
-  });
+  const h = await sinErroresDePlantilla(d.codigo, autorizado(req.user!, req.companyId, ['nominas:read']), () =>
+    presentarDeclaracion(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo, justificanteDe(cuerpo(req), d), opciones),
+  );
+  sendOk(res, h, { message: `Modelo ${d.codigo} marcado como presentado` });
 });
 router.post('/:codigo(303|111|115|202|390|200|347|349|180)/presentado', authorize('impuestos:write'), presentado);
 router.post('/:codigo(190)/presentado', authorize('impuestos:write', 'nominas:write'), presentado);
