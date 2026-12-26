@@ -322,7 +322,7 @@ Ejemplo: `storage/archivos/company1/2026/07/1721212800000-factura-001.pdf`
 
 ### Vercel Blob (Producción)
 
-Si está disponible `BLOB_READ_WRITE_TOKEN`, los archivos se almacenan en Vercel Blob en privado: solo los lee el servidor, con el token, y los sirve la API tras comprobar el acceso. Fuera de producción van bajo la carpeta del entorno (`preview/`, `development/`).
+Si está disponible `BLOB_READ_WRITE_TOKEN`, los archivos se almacenan en Vercel Blob en privado: solo los lee el servidor, con el token, y los sirve la API tras comprobar el acceso. En una vista previa de Vercel o con `vercel dev` (`VERCEL_ENV`) van bajo la carpeta del entorno (`preview/`, `development/`). Un equipo con el token y sin `VERCEL_ENV` escribe en la raíz, como producción: no pongas ahí el token de producción.
 
 ### Integridad de Archivos
 

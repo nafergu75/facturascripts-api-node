@@ -110,9 +110,10 @@ cambiar una variable hay que volver a desplegar.
 ## Vista previa del backend
 
 Una vista previa es un despliegue del backend en Vercel que no es producción,
-para probar una rama antes de fusionarla. **Hoy no existe ninguna**: los dos
-`vercel.json` solo despliegan la rama `main`, y esta sección no crea nada en
-Vercel ni en TiDB. Describe qué haría falta el día que se decida, y qué
+para probar una rama antes de fusionarla. **Hoy no hay vistas previas automáticas**:
+los dos `vercel.json` solo despliegan la rama `main`, y esta sección no crea nada en
+Vercel ni en TiDB. Si alguien hizo alguna a mano, se ve en la lista de
+despliegues del panel; desde el repositorio no se puede saber. Describe qué haría falta el día que se decida, y qué
 comprobar para que una vista previa no toque nunca producción.
 
 ### Qué es y qué no existe todavía
@@ -124,8 +125,9 @@ comprobar para que una vista previa no toque nunca producción.
 - En Vercel una vista previa corre con `VERCEL_ENV=preview` y en modo
   estricto, como producción: sin Swagger y sin `dev-login`. Compruébalo en el
   panel: desde el repositorio no se puede verificar lo que hace Vercel.
-- No hay base de datos de vista previa, ni almacén de ficheros aparte, ni
-  secretos propios. Hay que crearlos antes (abajo).
+- Que se sepa, no hay base de datos de vista previa, ni almacén de ficheros
+  aparte, ni secretos propios (compruébalo en los paneles de Vercel y TiDB).
+  Hay que crearlos antes (abajo).
 
 ### Regla de oro: nada de producción
 
@@ -136,7 +138,7 @@ depende de cómo estén puestas las variables:
 
 | Si la vista previa tuviera… | Pasaría esto |
 |---|---|
-| la `DATABASE_URL` de producción | Escribiría en la contabilidad real. Además procesaría la cola de VERI*FACTU de producción: los registros en entorno de pruebas de empresas reales saldrían hacia el entorno de pruebas de la AEAT con el certificado real y cambiarían de estado en la base de producción. |
+| la `DATABASE_URL` de producción | Escribiría en la contabilidad real. Si además tuviera la `ENCRYPTION_KEY` de producción y alguien emitiera, reintentara o llamara al cron de envío desde ella, procesaría la cola de VERI*FACTU de producción: los registros en entorno de pruebas de empresas reales saldrían hacia el entorno de pruebas de la AEAT con el certificado real y cambiarían de estado en la base de producción. |
 | el `BLOB_READ_WRITE_TOKEN` de producción | Compartiría el almacén. Desde el bloque 7 sus ficheros nuevos van bajo `preview/` y no puede borrar los de fuera de esa carpeta, pero sigue pudiendo **leer** todos. |
 | el `JWT_SECRET` de producción | Una sesión abierta en la vista previa valdría en producción. |
 | la `ENCRYPTION_KEY` de producción | Podría descifrar certificados, NAF y claves guardadas, si además viera la base. |
@@ -179,19 +181,26 @@ producción, la «prueba» es contra datos reales.
 
 ### Base de datos de vista previa
 
-- Un clúster o una base **aparte** en TiDB Cloud, vacía. Compruébalo en su
-  panel: el host o el nombre de la base tienen que ser distintos de los de
-  producción.
-- La URL lleva `sslaccept=strict` y `connection_limit=1`, y se valida con
+- Un clúster **aparte** en TiDB Cloud, vacío (mejor que otra base en el
+  mismo clúster: con el mismo servidor, los scripts no te dejan distinguirlas).
+  Compruébalo en su panel: el host tiene que ser distinto del de producción.
+- La URL lleva `sslaccept=strict` y `connection_limit=1`. Se valida con
   `scripts/validar-database-url.sh` (por stdin, sin escribirla en ningún
-  fichero del repositorio).
+  fichero del repositorio), que **no** comprueba `connection_limit`: eso se
+  mira a mano.
 - El esquema se aplica con `ENV_PROD=<fichero de vista previa> bash scripts/aplicar-esquema-prod.sh`.
   Ojo: el script escribe «producción» en sus mensajes aunque el fichero sea el
   de vista previa, y no enseña el host. Antes de decir «sí», comprueba a qué
-  base apunta ese fichero (por ejemplo con `scripts/rescatar-admin.ts` sin
-  `--confirmar`, que enseña servidor y base y no cambia nada).
-- Los datos de ejemplo no se cargan fuera de una base local: en la vista
-  previa se crean a mano un usuario y una empresa de prueba.
+  servidor apunta esa URL: `scripts/rescatar-admin.ts` con un correo y sin
+  `--confirmar` enseña el servidor (no el nombre de la base) y no cambia
+  nada; hay que pasarle la `DATABASE_URL` de vista previa en el entorno,
+  porque no lee ese fichero. Si es el mismo servidor que producción, para.
+- El primer usuario lo crea `prisma/seed.ts`, que fuera de una base local
+  exige `SEED_DEMO_PASSWORD` (12 caracteres o más, una contraseña nueva solo
+  para la vista previa); después, `scripts/hacer-admin-global.sh` si hace
+  falta, y la empresa de prueba se da de alta desde la app. Los datos de
+  ejemplo (`scripts/seed-demo-data.ts`, `seed-test-data.ts`) se niegan fuera
+  de una base local.
 
 ### Almacén de ficheros
 
@@ -205,8 +214,14 @@ producción, la «prueba» es contra datos reales.
 | `VERCEL_ENV=development` | Vercel Blob, bajo `development/`. |
 | Token sin `VERCEL_ENV` (un equipo con el token) | Raíz, como antes. No pongas el token de producción en un equipo. |
 
-- La carpeta se aplica al guardar, listar y borrar por clave. Lo que se lee
-  por la referencia guardada en la base sigue leyéndose igual, esté donde esté.
+- La carpeta se aplica al guardar, leer, listar y borrar por clave. Lo que se
+  lee por la referencia (URL) guardada en la base sigue leyéndose igual, esté
+  donde esté.
+- Lo que se guarda por clave (ficheros de una carga de arranque en borrador,
+  trozos de una subida a medias) y se subió desde una vista previa o desde
+  desarrollo **antes** de este cambio quedó en la raíz y ya no se encuentra:
+  se vuelve a subir, y los restos de la raíz se limpian a mano. En producción
+  no cambia nada.
 - Con carpeta de entorno, el borrado por referencia no toca ficheros de fuera
   de esa carpeta.
 - Los nombres `preview/` y `development/` no se cambian una vez usados: las
@@ -251,7 +266,9 @@ de *Preview* es copia de la de producción, se genera otra.
 1. `/health` y `/health/bd` responden 200.
 2. `/health/detalle` con el `CRON_SECRET` de *Preview*: `vercelEnv` es
    `preview`, VERI*FACTU en producción es `false` y Carmen con IA es `false`.
-3. El `CRON_SECRET` de producción da 401 en la vista previa.
+3. El `CRON_SECRET` de *Preview* es otro que el de producción: se generó
+   aparte y en `vercel env ls` figura solo en *Preview*. No se prueba enviando
+   el de producción a la vista previa.
 4. La base es otra: entra con el usuario de prueba (que solo existe allí) y
    crea una empresa de prueba; no debe aparecer en producción. No se prueba
    con una cuenta real.
@@ -558,7 +575,7 @@ a hacer y piden confirmación (o tienen `--simular`).
 |---|---|
 | `scripts/aplicar-esquema-prod.sh` | Aplica a TiDB el esquema de `prisma/schema.prisma`: comprueba las `MARCAS`, enseña el SQL, pide «sí», solo añade y lo verifica al final. |
 | `scripts/aplicar-arreglos-datos.sh` | Ejecuta todos los `prisma/arreglos/*.sql` (repetibles). |
-| `scripts/configurar-vercel-prod.sh` | Sube a Vercel las variables obligatorias, solo al entorno *Production*. Lo lanza el propietario. |
+| `scripts/configurar-vercel-prod.sh` | **Solo para la primera instalación, y solo el propietario.** No pide confirmación: sube a *Production* las variables obligatorias (con `--force`), aplica el esquema con `prisma db push`, ejecuta `prisma/seed.ts` y redespliega producción. Si no encuentra su fichero local de claves, **genera `JWT_SECRET` y `ENCRYPTION_KEY` nuevas**: con producción ya en marcha eso cierra todas las sesiones y deja sin poder descifrar lo guardado. No sirve para una vista previa. |
 | `scripts/validar-database-url.sh` | Comprueba una `DATABASE_URL` recibida por stdin: `mysql://`, una sola vez, sin espacios, con `sslaccept=strict`. |
 | `scripts/hacer-admin-global.sh <correo> [--quitar]` | Da o quita el modo administrador global. |
 | `scripts/rescatar-admin.ts` | Contraseña provisional para un administrador que ha perdido la suya (abajo). |

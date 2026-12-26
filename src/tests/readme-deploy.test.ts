@@ -68,6 +68,10 @@ describe('README-DEPLOY.md: secciones obligatorias', () => {
       'vercel env ls',
       'Nunca la de producción',
       'selectorAlmacen',
+      // Lo que la revision de la tanda B encontro mal contado.
+      'enseña el servidor (no el nombre de la base)',
+      'genera `JWT_SECRET` y `ENCRYPTION_KEY` nuevas',
+      'SEED_DEMO_PASSWORD',
       'preview/',
       'development/',
     ]) {
@@ -77,8 +81,8 @@ describe('README-DEPLOY.md: secciones obligatorias', () => {
 });
 
 describe('README-DEPLOY.md: lo que dice de las vistas previas coincide con el repositorio', () => {
-  it('«hoy no existe ninguna»: vercel.json solo despliega main', () => {
-    expect(README).toContain('**Hoy no existe ninguna**');
+  it('«no hay vistas previas automáticas»: vercel.json solo despliega main', () => {
+    expect(README).toContain('**Hoy no hay vistas previas automáticas**');
     expect(JSON.parse(leer('vercel.json')).git.deploymentEnabled).toEqual({ '**': false, main: true });
   });
 
@@ -90,6 +94,17 @@ describe('README-DEPLOY.md: lo que dice de las vistas previas coincide con el re
     for (const fila of ['| `VERCEL_ENV=production` | Vercel Blob, en la raíz', '| `VERCEL_ENV=preview` | Vercel Blob, bajo `preview/`', '| `VERCEL_ENV=development` | Vercel Blob, bajo `development/`']) {
       expect(README).toContain(fila);
     }
+  });
+
+  it('lo que dice de los scripts es lo que hacen', () => {
+    // rescatar-admin enseña el servidor, no la base.
+    expect(leer('src/services/rescateAdmin.service.ts')).toMatch(/hostname/);
+    expect(README).not.toContain('enseña servidor y base');
+    // configurar-vercel-prod hace mas que subir variables.
+    const sh = leer('scripts/configurar-vercel-prod.sh');
+    for (const trozo of ['db push', 'seed', '--force']) expect(sh).toContain(trozo);
+    // No se pide mandar un secreto de produccion a una vista previa.
+    expect(README).not.toMatch(/`CRON_SECRET` de producción da 401/);
   });
 
   it('la guia de secretos no manda marcar las variables de produccion para Preview', () => {

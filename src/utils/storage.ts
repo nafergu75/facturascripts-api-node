@@ -36,7 +36,10 @@ import * as path from 'path';
  *
  * Lista cerrada: el valor de la variable nunca se usa para formar la ruta.
  * La carpeta se aplica a las operaciones por CLAVE; lo que se lee por la
- * referencia guardada (URL) no cambia, asi que todo lo ya guardado se sigue leyendo.
+ * referencia guardada (URL) no cambia. Lo guardado por clave desde una vista
+ * previa o desde desarrollo ANTES de este cambio quedo en la raiz y ya no se
+ * encuentra (se vuelve a subir). No se busca tambien en la raiz a proposito:
+ * con el almacen compartido, eso dejaria leer por clave ficheros de produccion.
  */
 export function selectorAlmacen(fuente: NodeJS.ProcessEnv = process.env): { proveedor: 'blob' | 'disco'; prefijo: '' | 'preview/' | 'development/' } {
   if (!fuente.BLOB_READ_WRITE_TOKEN) return { proveedor: 'disco', prefijo: '' };
