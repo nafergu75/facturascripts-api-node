@@ -107,4 +107,10 @@ router.post(
  */
 router.get('/:ejercicio/files', authorize('contabilidad:read'), accountingClosureController.listarArchivos);
 
+/**
+ * Descargar un archivo de cierre.
+ * GET /api/accounting/closures/2024/files/:archivoId/descargar
+ */
+router.get('/:ejercicio/files/:archivoId/descargar', authorize('contabilidad:read'), accountingClosureController.descargarArchivo);
+
 export default router;

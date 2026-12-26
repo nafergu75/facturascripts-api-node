@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { badRequest, notFound } from '../utils/http-errors';
 import { randomUUID as uuid } from 'crypto';
 import { prisma } from '../config/database';
-import { putObject } from '../utils/storage';
+import { getObject, putObject } from '../utils/storage';
 
 // Reexportado para los tests y otros modulos que ya lo importaban de aqui.
 export { nombreSeguro } from '../utils/nombre-seguro';
@@ -11,6 +11,23 @@ import { MIME_XLSX, tipoPermitido } from '../utils/archivo-subido';
 
 /** Tipos que admite un archivo de cierre (comprobados por el contenido). */
 const TIPOS_CIERRE = ['application/pdf', MIME_XLSX, 'text/plain'];
+
+/** Que documento es (AccountingClosureFile.tipoContenido). */
+export const CONTENIDOS_CIERRE = ['BALANCE_GENERAL', 'CUENTA_RESULTADOS', 'MEMORIA', 'LIBROS_DIARIOS', 'LIBRO_MAYOR', 'OTRO'] as const;
+
+/** Lo que se devuelve de cada archivo: sin storagePath, que es interno. */
+const CAMPOS_ARCHIVO = {
+  id: true,
+  ejercicio: true,
+  nombre: true,
+  tipoArchivo: true,
+  mimeType: true,
+  fileSize: true,
+  tipoContenido: true,
+  uploadedBy: true,
+  uploadedAt: true,
+} as const;
+const CON_ARCHIVOS = { archivos: { select: CAMPOS_ARCHIVO, orderBy: { uploadedAt: 'desc' } } } as const;
 
 /**
  * Crear un cierre de ejercicio contable.
@@ -55,7 +72,7 @@ export async function listarCierres(
 
   const cierres = await prisma.accountingClosure.findMany({
     where,
-    include: { archivos: true },
+    include: CON_ARCHIVOS,
     orderBy: { ejercicio: 'desc' },
   });
 
@@ -71,7 +88,7 @@ export async function obtenerCierre(
 ): Promise<any> {
   const cierre = await prisma.accountingClosure.findFirst({
     where: { companyId, ejercicio },
-    include: { archivos: true },
+    include: CON_ARCHIVOS,
   });
 
   if (!cierre) throw notFound(`Cierre del ejercicio ${ejercicio} no encontrado.`);
@@ -113,25 +130,33 @@ export async function cambiarEstadoCierre(
   return actualizado;
 }
 
+/** El archivo del ejercicio; si es el primer documento, se crea. Dos primeras subidas a la vez usan el mismo. */
+async function cierreParaArchivar(companyId: string, ejercicio: number): Promise<{ id: string }> {
+  const where = { companyId, ejercicio };
+  const existe = await prisma.accountingClosure.findFirst({ where });
+  if (existe) return existe;
+  try {
+    return await prisma.accountingClosure.create({ data: { companyId, ejercicio, estado: 'ABIERTO' } });
+  } catch (e) {
+    if ((e as { code?: string }).code !== 'P2002') throw e;
+    return prisma.accountingClosure.findFirstOrThrow({ where });
+  }
+}
+
 /**
- * Subir archivo de cierre (PDF, Excel, etc.).
+ * Subir archivo de cierre (PDF, Excel, etc.). El primero de un ejercicio crea
+ * su archivo; si el fichero no vale, no se crea nada.
  */
 export async function subirArchivoCierre(
   companyId: string,
   ejercicio: number,
   archivo: { buffer: Buffer; originalname: string; mimetype: string },
   tipoContenido: string,
-): Promise<any> {
-  // Obtener o crear cierre
-  let cierre = await prisma.accountingClosure.findFirst({
-    where: { companyId, ejercicio },
-  });
-
-  if (!cierre) {
-    cierre = await crearCierrePeriodo(companyId, ejercicio);
+  subidoPor?: string,
+) {
+  if (!(CONTENIDOS_CIERRE as readonly string[]).includes(tipoContenido)) {
+    throw badRequest(`Tipo de documento no válido. Usa ${CONTENIDOS_CIERRE.join(', ')}.`, { campo: 'tipoContenido' });
   }
-
-  if (!cierre) throw badRequest('No se pudo crear cierre');
 
   // Determinar tipo de archivo por el contenido, no por el mime o el nombre
   // que manda el cliente (SEG-13): PDF, XLSX o texto plano.
@@ -146,7 +171,9 @@ export async function subirArchivoCierre(
   const storagePath = await putObject(key, archivo.buffer, mimeReal);
 
   // Crear registro de archivo
+  const cierre = await cierreParaArchivar(companyId, ejercicio);
   const archivoRegistro = await prisma.accountingClosureFile.create({
+    select: CAMPOS_ARCHIVO,
     data: {
       closureId: cierre.id,
       companyId,
@@ -157,10 +184,18 @@ export async function subirArchivoCierre(
       storagePath,
       ejercicio,
       tipoContenido,
+      uploadedBy: subidoPor ?? null,
     },
   });
 
   return archivoRegistro;
+}
+
+/** Un archivo del cierre, para descargarlo. Solo si es de esa empresa y ese ejercicio. */
+export async function leerArchivoCierre(companyId: string, ejercicio: number, archivoId: string) {
+  const a = await prisma.accountingClosureFile.findFirst({ where: { id: archivoId, companyId, ejercicio } });
+  if (!a) throw notFound('Ese documento no está en el archivo de cierres.');
+  return { buffer: await getObject(a.storagePath), nombre: a.nombre, tipo: a.mimeType };
 }
 
 /**
@@ -174,6 +209,7 @@ export async function listarArchivosCierre(
 
   const archivos = await prisma.accountingClosureFile.findMany({
     where: { closureId: cierre.id },
+    select: CAMPOS_ARCHIVO,
     orderBy: { uploadedAt: 'desc' },
   });
 
@@ -313,6 +349,7 @@ export const accountingClosureService = {
   obtenerCierre,
   cambiarEstadoCierre,
   subirArchivoCierre,
+  leerArchivoCierre,
   listarArchivosCierre,
   guardarDatosEjercicioAnterior,
   obtenerDatosEjercicioAnterior,

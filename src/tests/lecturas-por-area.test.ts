@@ -88,6 +88,7 @@ const LECTURAS_POR_AREA: Record<string, string[]> = {
   'accounting-closure.routes.ts GET /': K,
   'accounting-closure.routes.ts GET /:ejercicio': K,
   'accounting-closure.routes.ts GET /:ejercicio/files': K,
+  'accounting-closure.routes.ts GET /:ejercicio/files/:archivoId/descargar': K,
   'accounting-closure.routes.ts GET /prior-years/:ejercicio': K,
   'accounting-closure.routes.ts GET /prior-years': K,
   'accounting-closure.routes.ts GET /comparativas/:ej1/:ej2': K,
