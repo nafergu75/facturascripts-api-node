@@ -72,6 +72,14 @@ export interface AccesoAsignado {
   areasAnteriores: Areas | null;
   /** false: ya estaba asi; no se escribe ni se audita nada. */
   cambiado: boolean;
+  /**
+   * AUT-02: el acceso era nuevo y la contrasena de la cuenta la pudo conocer
+   * otro, asi que se ha restablecido. La provisional sale una sola vez, para
+   * quien da el acceso.
+   */
+  contrasenaProvisional?: string;
+  emailUsuario?: string;
+  cambiosUsuario?: { contrasenaRestablecida?: boolean; contrasenaProvisional?: boolean; contrasenaGenerada?: boolean };
 }
 
 /** Catalogo de la matriz de permisos (GET /admin/permisos/catalogo). */

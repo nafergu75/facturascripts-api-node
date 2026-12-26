@@ -43,11 +43,17 @@ export const usuariosEmpresaController = {
     const companyId = req.companyId!;
     const r = await altaEnEmpresa(actor, companyId, req.body);
     if (r.usuarioNuevo) await auditarAltaUsuario(actor.userId, r.usuarioCreado);
-    else await auditarAcceso(actor.userId, r.userId, companyId, r.acceso);
+    else {
+      await auditarAcceso(actor.userId, r.userId, companyId, r.acceso);
+      if (r.acceso.contrasenaProvisional) {
+        await auditarCambioUsuario(actor.userId, r.userId, r.acceso.emailUsuario ?? '', r.acceso.cambiosUsuario ?? {}, companyId);
+      }
+    }
     const usuario = await usuarioDeEmpresa(actor, companyId, r.userId);
     sinCache(res);
     if (r.usuarioNuevo) sendOk(res, { usuarioNuevo: true, usuario, contrasenaProvisional: r.contrasenaProvisional }, undefined, 201);
-    else sendOk(res, { usuarioNuevo: false, usuario });
+    // AUT-02: si al darle el acceso se ha restablecido su contrasena, la provisional sale aqui, una vez.
+    else sendOk(res, { usuarioNuevo: false, usuario, ...(r.acceso.contrasenaProvisional ? { contrasenaProvisional: r.acceso.contrasenaProvisional } : {}) });
   }),
 
   editar: asyncHandler(async (req, res) => {

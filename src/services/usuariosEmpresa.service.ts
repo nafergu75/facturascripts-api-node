@@ -371,8 +371,17 @@ export async function altaEnEmpresa(actor: Actor, companyId: string, datos: Dato
         userId: existente.id,
       });
     }
-    exigir(motivoNoDarAccesoACuenta(actor, { isGlobalAdmin: existente.isGlobalAdmin, empresas }, await empresasAdministradas(actor)));
-    const acceso = await asignarRol(existente.id, companyId, datos.rol, datos.areas);
+    const administradas = await empresasAdministradas(actor);
+    exigir(motivoNoDarAccesoACuenta(actor, { isGlobalAdmin: existente.isGlobalAdmin, empresas }, administradas));
+    // AUT-02: con la cuenta ya bloqueada se vuelve a mirar en que empresas entra (otro pudo
+    // darle un acceso entretanto) y, si su contrasena la pudo conocer otro, se restablece.
+    const acceso = await asignarRol(existente.id, companyId, datos.rol, datos.areas, {
+      restablecerSiAccesoNuevo: {
+        actorId: actor.userId,
+        comprobarEmpresas: (actuales) =>
+          exigir(motivoNoDarAccesoACuenta(actor, { isGlobalAdmin: existente.isGlobalAdmin, empresas: actuales }, administradas)),
+      },
+    });
     return { usuarioNuevo: false, userId: existente.id, acceso };
   }
   const usuarioCreado = await crearUsuario(
@@ -421,7 +430,14 @@ export async function nuevaContrasenaEnEmpresa(
 ): Promise<{ email: string; cambios: CambiosUsuario; contrasenaProvisional: string; contrasenaProvisionalHasta: string | null }> {
   const { objetivo, administradas } = await contexto(actor, companyId, userId);
   exigir(motivoNoNuevaContrasena(actor, objetivo, administradas));
-  const r = await actualizarUsuario(actor.userId, userId, { restablecerContrasena: true });
+  // AUT-02: la comprobacion se repite dentro de la transaccion, con la cuenta bloqueada: si
+  // entretanto ha recibido acceso a una empresa que quien pide no administra, no se le pone.
+  const r = await actualizarUsuario(
+    actor.userId,
+    userId,
+    { restablecerContrasena: true },
+    { comprobarEmpresas: (actuales) => exigir(motivoNoNuevaContrasena(actor, { ...objetivo, empresas: actuales }, administradas)) },
+  );
   return {
     email: r.usuario.email,
     cambios: r.cambios,

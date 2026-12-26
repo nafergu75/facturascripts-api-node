@@ -203,9 +203,15 @@ export const adminController = {
   asignarRol: asyncHandler(async (req, res) => {
     const pedido = req.body?.rol ?? req.body?.role ?? (Array.isArray(req.body?.roles) ? req.body.roles[0] : undefined);
     const { userId, companyId } = req.params;
-    const r = await asignarRol(userId, companyId, pedido, req.body?.areas);
+    const r = await asignarRol(userId, companyId, pedido, req.body?.areas, { restablecerSiAccesoNuevo: { actorId: req.user!.userId } });
     await auditarAcceso(req.user!.userId, userId, companyId, r);
+    // AUT-02: si el acceso nuevo ha restablecido la contrasena, se anota y la provisional sale una vez.
+    if (r.contrasenaProvisional) {
+      await auditarCambioUsuario(req.user!.userId, userId, r.emailUsuario ?? '', r.cambiosUsuario ?? {}, companyId);
+      sinCache(res);
+    }
     sendOk(res, {
+      ...(r.contrasenaProvisional ? { contrasenaProvisional: r.contrasenaProvisional } : {}),
       userId,
       companyId,
       rol: r.rol,
