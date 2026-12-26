@@ -330,7 +330,7 @@ export async function conciliarMovimiento(
     case 'asiento':
       return conciliarMovimientoConAsiento(companyId, movementId, id, userId);
     case 'cuenta':
-      return conciliarMovimientoConCuenta(companyId, movementId, id);
+      return conciliarMovimientoConCuenta(companyId, movementId, id, undefined, userId);
     default:
       throw badRequest("tipoOrigen tiene que ser 'factura_ingreso', 'factura_gasto', 'asiento' o 'cuenta'.");
   }

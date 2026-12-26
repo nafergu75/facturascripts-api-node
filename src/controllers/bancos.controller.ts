@@ -62,7 +62,7 @@ export const bancosController = {
   conciliarConCuenta: asyncHandler(async (req, res) => {
     const subcuenta = req.body?.subcuenta ? String(req.body.subcuenta) : undefined;
     const concepto = req.body?.concepto ? String(req.body.concepto) : undefined;
-    sendOk(res, await conciliarMovimientoConCuenta(req.companyId!, req.params.movId, subcuenta, concepto), undefined, 201);
+    sendOk(res, await conciliarMovimientoConCuenta(req.companyId!, req.params.movId, subcuenta, concepto, req.user?.userId), undefined, 201);
   }),
 
   // Deshace la conciliacion contra cuenta: { fecha? } de anulacion si el mes del asiento esta cerrado.

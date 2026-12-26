@@ -120,6 +120,7 @@ export async function conciliarMovimientoConCuenta(
   movimientoId: string,
   subcuenta = '555',
   concepto?: string,
+  userId?: string,
 ): Promise<{ asiento: unknown; movimientoConciliado: boolean }> {
   const mov = await obtenerMovimiento(companyId, movimientoId);
   if (mov.conciliado) throw badRequest('El movimiento ya esta conciliado.');
@@ -179,6 +180,16 @@ export async function conciliarMovimientoConCuenta(
       return creado.asiento;
     }, OPCIONES_TX),
   );
+  // B7-C2-02: crea un asiento, asi que queda anotado quien lo hizo y con que cuenta
+  // (como enlazar con un asiento y como los dos «deshacer»).
+  await registrarAuditoria({
+    userId: userId || 'unknown',
+    companyId,
+    action: 'CONCILIAR_CON_CUENTA',
+    resourceType: 'BankMovement',
+    resourceId: movimientoId,
+    meta: { subcuenta: codigo, importe: mov.importe, asiento: (asiento as { numeroAsiento?: string; numero?: string } | null)?.numeroAsiento ?? (asiento as { numero?: string } | null)?.numero ?? null },
+  });
   return { asiento, movimientoConciliado: true };
 }
 

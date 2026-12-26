@@ -594,12 +594,13 @@ describeBd('conciliación bancaria por la ruta de la pantalla (bloque 7, C2)', (
 
     // FALLO REAL: conciliacionConfirmar.service.ts:118-178 no llama a registrarAuditoria y
     // treasury.service.ts:333 ni le pasa el usuario. Enlazar con un asiento sí deja rastro (test siguiente).
-    it.failing('FALLO REAL: conciliar contra una cuenta deja rastro en la auditoría (quién y qué movimiento)', async () => {
+    it('B7-C2-02: conciliar contra una cuenta deja rastro en la auditoría (quién y qué movimiento)', async () => {
       const m = await movimiento('2026-09-17', -18.15, 'COMISION');
       expect((await conciliar(m, 'cuenta', '626')).status).toBe(201);
       const rastro = await prisma.auditLog.findMany({ where: { companyId: E, resourceType: 'BankMovement', resourceId: m } });
       expect(rastro).toHaveLength(1);
-      expect(rastro[0].userId).toBe(idAdmin);
+      expect(rastro[0]).toMatchObject({ action: 'CONCILIAR_CON_CUENTA', userId: idAdmin });
+      expect(rastro[0].meta).toMatchObject({ subcuenta: '626' });
     });
 
     it('enlazar con un asiento («Ya está apuntado») sí deja rastro en la auditoría, con el usuario', async () => {
