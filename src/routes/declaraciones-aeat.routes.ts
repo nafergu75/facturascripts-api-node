@@ -133,7 +133,7 @@ const presentado = asyncHandler(async (req, res) => {
   const h = await sinErroresDePlantilla(d.codigo, autorizado(req.user!, req.companyId, ['nominas:read']), () =>
     presentarDeclaracion(d.companyId, usuario(req), d.codigo, d.ejercicio, d.periodo, justificanteDe(cuerpo(req), d), opciones),
   );
-  sendOk(res, h, { message: `Modelo ${d.codigo} marcado como presentado` });
+  sendOk(res, sinRegistros(req, d.codigo, h), { message: `Modelo ${d.codigo} marcado como presentado` });
 });
 router.post('/:codigo(303|111|115|202|390|200|347|349|180)/presentado', authorize('impuestos:write'), presentado);
 router.post('/:codigo(190)/presentado', authorize('impuestos:write', 'nominas:write'), presentado);

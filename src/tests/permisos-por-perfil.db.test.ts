@@ -75,7 +75,9 @@ const TABLA: Array<[string, string, string]> = [
 describeBd('datos por perfil con la app real (bloque 7, tanda A)', () => {
   beforeAll(async () => {
     E = (await prisma.company.create({ data: { name: `Perfiles ${SUFIJO}`, fsBaseUrl: '', fsApiKeyEnc: '', isActive: true }, select: { id: true } })).id;
-    await prisma.bankAccount.create({ data: { companyId: E, iban: IBAN, bancoNombre: 'Banco de prueba', subcuentaCodigo: '5720001' } });
+    const cuenta = await prisma.bankAccount.create({ data: { companyId: E, iban: IBAN, bancoNombre: 'Banco de prueba', subcuentaCodigo: '5720001' }, select: { id: true } });
+    // Un movimiento, para que el listado de cobros y pagos lleve la cuenta (y su IBAN) en cada fila.
+    await prisma.bankMovement.create({ data: { companyId: E, cuentaBancariaId: cuenta.id, fecha: '2026-03-10', importe: 100, concepto: 'Cobro de prueba', origen: 'csv' } });
     await prisma.product.create({ data: { companyId: E, referencia: 'P1', descripcion: 'Producto', precio: 10, precioCompra: 6.5 } });
     proveedorId = (
       await prisma.supplier.create({
@@ -101,6 +103,7 @@ describeBd('datos por perfil con la app real (bloque 7, tanda A)', () => {
     const ids = (await prisma.user.findMany({ where: { email: { endsWith: `-${SUFIJO}@test.local` } }, select: { id: true } })).map((u) => u.id);
     await prisma.auditLog.deleteMany({ where: { OR: [{ userId: { in: ids } }, { companyId: E }] } });
     await prisma.user.deleteMany({ where: { id: { in: ids } } });
+    await prisma.supplierAudit.deleteMany({ where: { supplierId: proveedorId } });
     await prisma.supplier.deleteMany({ where: { companyId: E } });
     await prisma.product.deleteMany({ where: { companyId: E } });
     await prisma.bankAccount.deleteMany({ where: { companyId: E } });
@@ -140,6 +143,8 @@ describeBd('datos por perfil con la app real (bloque 7, tanda A)', () => {
       }
       // El administrador da de alta las cuentas y elige la que se imprime en la factura; Ventas, solo esto ultimo.
       expect(conIban.sort()).toEqual(['admin /ajustes-facturacion', 'admin /treasury/bank-accounts', 'ventas /ajustes-facturacion']);
+      const filas = (await get('tesoreria', '/treasury/movimientos')).body.data.items;
+      expect(filas).toEqual([expect.objectContaining({ concepto: 'Cobro de prueba', cuentaBancaria: expect.objectContaining({ iban: 'ES** **** **** 1332' }) })]);
       const cuentas = (await get('ventas', '/bancos/cuentas')).body.data;
       expect(cuentas).toEqual([expect.objectContaining({ iban: 'ES** **** **** 1332', subcuentaValida: true })]);
       expect(cuentas[0].subcuentaCodigo).toBeUndefined();
