@@ -11,7 +11,7 @@
 import { badRequest } from '../utils/http-errors';
 import { prisma } from '../config/database';
 import { esTipoOperacion, REGLA_OPERACION } from '../domain/tipo-operacion.model';
-import { notaLibroRecibidas, parteNoDeducibleCentimos } from '../domain/iva-deducible.model';
+import { notaLibroRecibidas, repartoDeduccionParcial } from '../domain/iva-deducible.model';
 
 /** Casillas de informacion adicional del 303 que salen del libro de emitidas. */
 export interface InformativasLibro303 {
@@ -252,9 +252,13 @@ export class TaxDocumentsService {
     if (!ids.length) return 0;
     const lineas = await prisma.expenseInvoiceLine.findMany({
       where: { invoiceId: { in: ids }, porcentajeDeducible: { lt: 100 } },
-      select: { ivaImporte: true, porcentajeDeducible: true },
+      select: { baseLine: true, ivaImporte: true, porcentajeDeducible: true },
     });
-    return lineas.reduce((a, l) => a + parteNoDeducibleCentimos(Math.round(Number(l.ivaImporte) * 100), l.porcentajeDeducible), 0);
+    // El mismo reparto que el 303 y el 390 (repartoDeduccionParcial): del libro solo sale la cuota no deducible.
+    return lineas.reduce(
+      (a, l) => a + repartoDeduccionParcial(Math.round(Number(l.baseLine) * 100), Math.round(Number(l.ivaImporte) * 100), l.porcentajeDeducible).cuotaNoDeducibleCentimos,
+      0,
+    );
   }
 
   /**

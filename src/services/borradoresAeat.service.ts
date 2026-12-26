@@ -31,7 +31,7 @@ import {
   soloParteDeducibleAutoliquidada,
   tipoAutoliquidado,
 } from './impuestosCalculo.service';
-import { parteDeducibleCentimos, porcentajeDeducibleConIvaDe } from '../domain/iva-deducible.model';
+import { porcentajeDeducibleConIvaDe, repartoDeduccionParcial } from '../domain/iva-deducible.model';
 import { calcularEstadosFinancieros } from './impuestoSociedadesCalculo.service';
 import { listarCuentasBancarias } from './bancos.service';
 import { periodoFiscal } from './nominas/fiscal';
@@ -250,7 +250,7 @@ export function entrada390Desde(
   // deducible, que va en las casillas de deduccion; con deducible:false, toda). Manual de IVA 2026 de la AEAT.
   // Una linea sin IVA que no se autoliquida no cuenta aunque traiga % (rev:FIS-04).
   const noDeducible = compras.reduce(
-    (a, f) => a + f.lineas.reduce((x, l) => x + aCentimos(l.base) - parteDeducibleCentimos(aCentimos(l.base), porcentajeDeducibleConIvaDe(f, l)), 0),
+    (a, f) => a + f.lineas.reduce((x, l) => x + repartoDeduccionParcial(aCentimos(l.base), aCentimos(l.cuota), porcentajeDeducibleConIvaDe(f, l)).baseNoDeducibleCentimos, 0),
     0,
   );
   const periodos = resultados303?.periodos ?? ['1T', '2T', '3T', '4T'];
