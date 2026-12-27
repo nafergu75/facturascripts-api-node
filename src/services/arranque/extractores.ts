@@ -429,7 +429,7 @@ function mapeoSumasSaldosPorContenido(filas: unknown[][]): Partial<Record<Campo,
     const vals = muestra.map((f) => f[j]).filter((v) => texto(v) !== '');
     if (!vals.length) continue;
     const codigos = vals.filter((v) => codigoDe(v)).length / vals.length;
-    const nums = vals.filter((v) => typeof v === 'number' || !Number.isNaN(parsearImporte(v))).length / vals.length;
+    const nums = vals.filter((v) => typeof v === 'number' || !Number.isNaN(parsearImporte(v, ',')) || !Number.isNaN(parsearImporte(v, '.'))).length / vals.length;
     const letras = vals.filter((v) => /[a-zA-ZñÑ]{3,}/.test(texto(v))).length / vals.length;
     if (cuenta === undefined && codigos >= 0.8) cuenta = j;
     else if (nombre === undefined && letras >= 0.6) nombre = j;
@@ -698,11 +698,15 @@ export function extraerHoja(tipo: TipoHoja, filasHoja: unknown[][], opciones: Op
       }
       case 'SUMAS_Y_SALDOS': {
         const lectura = leerBalanceDeFilas(filas, { mapeo: aMapeo(m, CAMPOS_BALANCE), filaCabecera: desde + 1, conservarCeros: true }, formato);
+        // B7-E3-R2: un importe ambiguo o que no cabe no se salta: la hoja no vale hasta corregirla.
+        if (lectura.errores?.length) throw new Error(lectura.errores[0]);
         avisos.push(...lectura.avisos);
         return { ...conMapeo, extraccion: { tipo, lectura } };
       }
       case 'DIARIO': {
         const lectura = leerDiarioDeFilas(filas, { mapeo: aMapeo(m, CAMPOS_DIARIO), filaCabecera: desde + 1 }, formato);
+        // B7-E3-R2: fecha ilegible o importe ambiguo: la hoja no vale hasta corregirla.
+        if (lectura.errores?.length) throw new Error(lectura.errores[0]);
         avisos.push(...lectura.avisos);
         return { ...conMapeo, extraccion: { tipo, lectura } };
       }
