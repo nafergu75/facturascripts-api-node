@@ -322,35 +322,58 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     await prisma.empleado.delete({ where: { id: e.id } });
   });
 
-  // FALLO REAL: si la fila tiene el NAF en claro Y un nafEnc que no se descifra (basura, o un
-  // cifrado copiado de otra empresa / hecho con otra clave), el script da por bueno el cifrado
-  // sin probar a leerlo: pone el claro a NULL, cuenta la fila como «cambiada» y sale con 0. Se
-  // pierde la unica copia legible del dato. Lo correcto: comprobar que el cifrado existente se
-  // descifra con la clave y el contexto de la fila; si no, dejar la fila como esta y avisar
-  // (error con su id, salida 1). migrarCifradoEmpleados.ts, lineas 50-55 (y 61-62 para la
-  // discapacidad).
-  it.failing('FALLO REAL: no borra el NAF en claro si el cifrado que ya hay no se puede leer (basura)', async () => {
+  // B7-E5-H1. Antes: si la fila tenia el NAF en claro Y un nafEnc que no se descifra (basura, o un
+  // cifrado copiado de otra empresa / hecho con otra clave), el script daba por bueno el cifrado
+  // sin probar a leerlo: ponia el claro a NULL, contaba la fila como «cambiada» y salia con 0. Se
+  // perdia la unica copia legible del dato. Ahora comprueba que el cifrado existente se descifra
+  // con la clave y el contexto de la fila; si no, deja la fila como esta y avisa (su id, salida 1).
+  it('no borra el NAF en claro si el cifrado que ya hay no se puede leer (basura), ni toca el resto de la fila', async () => {
     const NAF = naf(28, 53000001);
-    const e = await prisma.empleado.create({ data: { companyId: RARA, nif: nif(83000001), nombre: 'Ilegible', naf: NAF, nafEnc: 'v1:esto-no-es-un-cifrado' } });
+    const BASURA = 'v1:esto-no-es-un-cifrado';
+    // La discapacidad de esa fila tampoco se cifra: la fila se deja entera como esta.
+    const e = await prisma.empleado.create({ data: { companyId: RARA, nif: nif(83000001), nombre: 'Ilegible', naf: NAF, nafEnc: BASURA, discapacidad: 1 } });
+    // Otra fila de la misma empresa, normal: esa si se migra.
+    const sana = await prisma.empleado.create({ data: { companyId: RARA, nif: nif(83000003), nombre: 'Sana', naf: naf(28, 53000003) } });
     try {
+      const antes = json(await crudo(e.id));
+      for (const args of [['--simular'], []]) {
+        const r = await migrar(args, [RARA]);
+        expect(r.codigo).toBe(1); // se avisa
+        expect(r.salida).toContain(`ERROR Empleado ${e.id}: el NAF cifrado que ya hay no se puede leer con esta clave: se deja como esta.`);
+        expect(r.salida).toContain(`${args.length ? 'que cambiarian' : 'cambiados'}: 1 (NAF cifrados 1; discapacidades cifradas 0).`);
+        // Ni el valor en claro ni el cifrado salen por pantalla.
+        expect(r.salida).not.toContain(NAF);
+        expect(r.salida).not.toContain(BASURA);
+        expect(json(await crudo(e.id))).toEqual(antes); // el claro sigue ahi, y todo lo demas
+      }
+      const f = await crudo(sana.id);
+      expect([f.naf, dec(RARA, 'naf', f.nafEnc!)]).toEqual([null, naf(28, 53000003)]);
+    } finally {
+      await prisma.empleado.deleteMany({ where: { id: { in: [e.id, sana.id] } } });
+    }
+  });
+
+  // B7-E5-H1 (lo mismo, con la discapacidad y con un cifrado bien formado pero de otra empresa).
+  it('no borra la discapacidad en claro si la cifrada es de otra empresa y no se descifra', async () => {
+    const e = await prisma.empleado.create({ data: { companyId: RARA, nif: nif(83000002), nombre: 'Copiado', discapacidad: 2, discapacidadEnc: enc(E, 'discapacidad', '2') } });
+    try {
+      const antes = json(await crudo(e.id));
       const r = await migrar([], [RARA]);
-      const f = await crudo(e.id);
-      expect(f.naf).toBe(NAF); // el claro sigue ahi
-      expect(r.codigo).toBe(1); // y se avisa
-      expect(r.salida).toContain(`ERROR Empleado ${e.id}`);
+      expect(r.codigo).toBe(1);
+      expect(r.salida).toContain(`ERROR Empleado ${e.id}: la discapacidad cifrada que ya hay no se puede leer con esta clave: se deja como esta.`);
+      expect(json(await crudo(e.id))).toEqual(antes);
     } finally {
       await prisma.empleado.delete({ where: { id: e.id } });
     }
   });
 
-  // FALLO REAL (el mismo, con la discapacidad y con un cifrado bien formado pero de otra empresa).
-  it.failing('FALLO REAL: no borra la discapacidad en claro si la cifrada es de otra empresa y no se descifra', async () => {
-    const e = await prisma.empleado.create({ data: { companyId: RARA, nif: nif(83000002), nombre: 'Copiado', discapacidad: 2, discapacidadEnc: enc(E, 'discapacidad', '2') } });
+  // Y lo contrario: un cifrado que SI se abre sigue mandando (el claro se borra, el cifrado no se toca).
+  it('si el cifrado que ya hay se abre, sigue mandando: se borra el claro y el cifrado queda byte a byte', async () => {
+    const cifrado = enc(RARA, 'naf', naf(28, 53000005));
+    const e = await prisma.empleado.create({ data: { companyId: RARA, nif: nif(83000004), nombre: 'Mixto', naf: naf(28, 53000004), nafEnc: cifrado } });
     try {
-      const r = await migrar([], [RARA]);
-      const f = await crudo(e.id);
-      expect(f.discapacidad).toBe(2);
-      expect(r.codigo).toBe(1);
+      expect((await migrar([], [RARA])).codigo).toBe(0);
+      expect(await crudo(e.id)).toMatchObject({ naf: null, nafEnc: cifrado });
     } finally {
       await prisma.empleado.delete({ where: { id: e.id } });
     }

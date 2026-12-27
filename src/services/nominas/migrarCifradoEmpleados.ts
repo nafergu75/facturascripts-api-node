@@ -8,7 +8,9 @@
  *   - Idempotente: solo mira las filas con naf o discapacidad en claro; una
  *     segunda pasada no encuentra nada que hacer.
  *   - Si la fila ya tiene el valor cifrado (lo escribio la app), el cifrado
- *     manda: solo se pone a NULL el claro.
+ *     manda: solo se pone a NULL el claro. Pero antes se comprueba que ese
+ *     cifrado se abre con la clave y el contexto de la fila (B7-E5-H1): si no
+ *     se abre, la fila se deja entera como esta y sale como error (salida 1).
  *   - Cada fila se escribe sola y solo si no ha cambiado mientras tanto.
  *   - Con --simular no escribe nada: solo cuenta.
  *   - Nunca imprime valores, ni cifrados ni en claro: solo recuentos e ids.
@@ -16,7 +18,7 @@
  *     (ENCRYPTION_KEY del entorno en el script).
  */
 import type { PrismaClient } from '@prisma/client';
-import { claveDesdeHex, cifrarV1Con } from '../../utils/cifradoClaves';
+import { claveDesdeHex, cifrarV1Con, descifrarV1Con } from '../../utils/cifradoClaves';
 import { contextoEmpleadoRotacion as contexto } from '../rotacionClave.service';
 
 export interface ResultadoMigracionEmpleados {
@@ -29,6 +31,16 @@ export interface ResultadoMigracionEmpleados {
   discapacidadesCifradas: number;
   errores: Array<{ id: string; motivo: string }>;
 }
+
+/** El cifrado se abre con esa clave y ese contexto (y, si se pide, lo descifrado vale). Nunca devuelve el valor. */
+function seAbre(clave: Buffer, cifrado: string, ctx: string, vale: (plano: string) => boolean = () => true): boolean {
+  try {
+    return vale(descifrarV1Con(clave, cifrado, ctx));
+  } catch {
+    return false;
+  }
+}
+const esGrado = (plano: string) => ['0', '1', '2', '3'].includes(plano);
 
 export async function migrarCifradoEmpleados(
   prisma: PrismaClient,
@@ -47,6 +59,15 @@ export async function migrarCifradoEmpleados(
   for (const e of filas) {
     r.revisados += 1;
     const data: { naf?: null; nafEnc?: string; discapacidad?: null; discapacidadEnc?: string } = {};
+    // B7-E5-H1: el claro solo se borra si el cifrado que ya hay se puede leer.
+    if (e.naf !== null && e.nafEnc && !seAbre(clave, e.nafEnc, contexto(e.companyId, 'naf'))) {
+      r.errores.push({ id: e.id, motivo: 'el NAF cifrado que ya hay no se puede leer con esta clave: se deja como esta' });
+      continue;
+    }
+    if (e.discapacidad !== null && e.discapacidadEnc && !seAbre(clave, e.discapacidadEnc, contexto(e.companyId, 'discapacidad'), esGrado)) {
+      r.errores.push({ id: e.id, motivo: 'la discapacidad cifrada que ya hay no se puede leer con esta clave: se deja como esta' });
+      continue;
+    }
     if (e.naf !== null) {
       data.naf = null;
       if (!e.nafEnc && e.naf !== '') {
