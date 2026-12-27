@@ -48,4 +48,37 @@ describe('inmovilizado con importes que no se entienden (B8-X-05)', () => {
       ['Mesas y sillas', 3000, 0, 0],
     ]);
   });
+
+  // B8-X-05-R1: solo cuenta como ilegible la fila que es un bien. Estas hojas entraban antes
+  // del primer arreglo y la revisión vio que habían pasado a rechazarse enteras.
+  const MESA = ['Mesas y sillas', '2160000000', '2816000000', '01/01/2025', '3.000,00', '300,00', '', 10];
+  const leidos = (r: ReturnType<typeof extraer>['r']) =>
+    (r.extraccion as Extract<Extraccion, { tipo: 'INMOVILIZADO' }>).activos.map((a) => [a.descripcion, a.coste, a.amortAcumulada, a.valorResidual]);
+
+  it('una segunda cabecera con otros títulos no es un bien: se salta', () => {
+    const { r } = extraer([TORNO, ['Elemento', 'Cuenta', 'Cta. amort.', 'Alta', 'Valor adquisición', 'A.A.', 'V.R.', '%'], MESA]);
+    expect(r.error).toBeNull();
+    expect(leidos(r)).toEqual([
+      ['Torno CNC', 10000, 3000, 500],
+      ['Mesas y sillas', 3000, 300, 0],
+    ]);
+  });
+
+  it('un rótulo sin coste con una nota en otra columna de importe se salta', () => {
+    const { r } = extraer([TORNO, ['Elementos de transporte', '', '', '', '', 'ver hoja 2', '', ''], MESA]);
+    expect(r.error).toBeNull();
+    expect(leidos(r).map((a) => a[0])).toEqual(['Torno CNC', 'Mesas y sillas']);
+  });
+
+  it('un bien con coste 0,00 y «n/a» en el residual se omite por su coste, como antes', () => {
+    const { r } = extraer([TORNO, ['Baja 2025', '2160000000', '2816000000', '01/01/2020', '0,00', '', 'n/a', 10], MESA]);
+    expect(r.error).toBeNull();
+    expect(leidos(r).map((a) => a[0])).toEqual(['Torno CNC', 'Mesas y sillas']);
+  });
+
+  it('el coste con cifras que no se entiende sigue rechazando la hoja', () => {
+    const { r } = extraer([TORNO, ['Mesas y sillas', '2160000000', '2816000000', '01/01/2025', '3000.00', '', '', 10]]);
+    expect(r.extraccion).toBeNull();
+    expect(r.error!.mensaje).toMatch(/^Hay 1 bien con un importe que no se entiende \(fila 4: /);
+  });
 });

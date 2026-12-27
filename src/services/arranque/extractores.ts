@@ -569,14 +569,21 @@ function extraerInmovilizado(filas: unknown[][], m: Partial<Record<Campo, number
     if (esFilaVacia(f) || esTotal(f)) return;
     const descripcion = textoCelda(f, m.nombre).slice(0, 191);
     if (!descripcion) return;
+    const cuenta = (c?: number) => (c === undefined ? undefined : (codigoDe(f[c])?.codigo ?? undefined));
+    // B8-X-05-R1: solo es ilegible la fila que es un bien. Sin coste (vacio, guion o 0) la
+    // fila se salta como siempre, traiga lo que traiga en las otras columnas. Un coste
+    // escrito sin ninguna cifra es un titulo o un rotulo («Valor adquisición»), salvo que
+    // la fila traiga la cuenta del bien o su fecha de alta: entonces es un bien («mil»).
+    const coste = num(f, m.coste);
+    if (round2(coste) === 0) return;
+    const celdaCoste = m.coste === undefined ? '' : texto(f[m.coste]);
+    const traeDatosDeBien = /^2[0-3]\d/.test(cuenta(m.cuenta) ?? '') || (m.fechaAlta !== undefined && parsearFecha(f[m.fechaAlta]) !== null);
+    if (!/\d/.test(celdaCoste) && !traeDatosDeBien) return;
     const fallo = falloDeImporteEnColumnas(f, cols.filter((c) => !esGuion(f[c])), decimal);
     if (fallo) {
       ilegibles.push({ fila: desde + 2 + k, motivo: fallo });
       return;
     }
-    const coste = num(f, m.coste);
-    if (round2(coste) === 0) return;
-    const cuenta = (c?: number) => (c === undefined ? undefined : (codigoDe(f[c])?.codigo ?? undefined));
     // La cuenta del bien es del grupo 2 (20 a 23): un «1», «2»... es el numero del bien, no su cuenta.
     const cuentaBien = cuenta(m.cuenta);
     if (m.cuenta !== undefined && !(cuentaBien && /^2[0-3]\d/.test(cuentaBien))) sinCuentaDelGrupo2++;
