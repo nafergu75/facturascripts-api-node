@@ -16,7 +16,7 @@ import { perfilEmpresa } from '../perfilEmpresa.service';
 import { fechaAbierta } from '../periodos.service';
 import { datosEmpresaValidacion } from './datosEmpresa';
 import type { EleccionOrigenTercero } from './origen-tercero';
-import { clientePorNif } from './terceros-lector';
+import { clientePorNif, variantesNif } from './terceros-lector';
 import type { Lector, LecturaNormalizada } from './tipos';
 import { mensajeDuplicada, mensajePosibleRepetida, type ContextoValidacion, type DuplicadoFactura, type PosibleRepetida } from './validaciones';
 
@@ -180,9 +180,26 @@ async function facturaDuplicada(
   const tal = numeroCompletoLeido(l.numero.valor, clave.serie);
   const f = await prisma.incomeInvoice.findFirst({
     where: { companyId, OR: [clave, ...(tal ? [{ numeroCompleto: tal }] : [])] },
-    select: { id: true, numeroCompleto: true },
+    select: { id: true, numeroCompleto: true, totalFactura: true, totalFacturaDoc: true, customer: { select: { nombreFiscal: true, nifCif: true } } },
   });
-  return f?.numeroCompleto ? { factura: { numeroCompleto: f.numeroCompleto, facturaId: f.id }, posible: null } : nada;
+  if (!f?.numeroCompleto) return nada;
+  // El cliente se compara por NIF (sin el, no se dice nada de el); el importe, con el total leido
+  // (el total a pagar o, si la grabada lleva retencion y se guardo el bruto, el de la factura).
+  const nifLeido = l.receptor.nif.valor;
+  const mismoCliente = nifLeido ? variantesNif(nifLeido).some((n) => variantesNif(f.customer.nifCif).includes(n)) : null;
+  const grabada = aNumero(f.totalFacturaDoc ?? f.totalFactura);
+  const leidos = [importeLeido(l.totales.totalAPagar.valor), importeLeido(l.totales.totalFactura.valor)].filter((x): x is number => x !== null);
+  const aqui = leidos.includes(grabada) ? grabada : (leidos[0] ?? null);
+  return {
+    factura: {
+      numeroCompleto: f.numeroCompleto,
+      facturaId: f.id,
+      numero: f.numeroCompleto,
+      tercero: { tipo: 'cliente', nombre: f.customer.nombreFiscal, coincide: mismoCliente, aqui: l.receptor.nombre.valor },
+      importe: { grabada, aqui },
+    },
+    posible: null,
+  };
 }
 
 async function archivoRepetido(companyId: string, archivoHash: string | null, lecturaId: string | null): Promise<{ fecha: string } | null> {
