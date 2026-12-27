@@ -19,8 +19,10 @@ import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
+import { PrismaClient } from '@prisma/client';
 import { prisma } from '../config/database';
 import { authService, huellaContrasena } from '../services/auth.service';
+import * as adminService from '../services/admin.service';
 import { actualizarUsuario, asignarRol } from '../services/admin.service';
 import { forbidden } from '../utils/http-errors';
 import { areasDePerfil, permisosDeAreas, type Areas } from '../services/rbac.service';
@@ -834,6 +836,155 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       ).rejects.toMatchObject({ statusCode: 403 });
       expect(await acceso(v.id, C)).toBeNull();
       expect(await prisma.user.findUniqueOrThrow({ where: { id: v.id }, select: { passwordHash: true } })).toEqual(antes);
+    });
+
+    // B8-ABD-16. Las dos pruebas «carrera» de arriba llaman a admin.service con una comprobación escrita en
+    // la propia prueba: si el servicio de empresa dejara de pasar la suya (comprobarEmpresas en
+    // nuevaContrasenaEnEmpresa y en altaEnEmpresa), seguirían en verde. Las de aquí van por HTTP, con el
+    // servicio de verdad, y cuelan el acceso a B justo entre su comprobación previa y su transacción.
+    describe('B8-ABD-16: la carrera, por el servicio de empresa de verdad', () => {
+      const hashDe = (id: string) => prisma.user.findUniqueOrThrow({ where: { id }, select: { passwordHash: true } });
+      /** Aislamiento de las transacciones interactivas abiertas desde que se creó el espía. */
+      const aislamientos = (espia: { mock: { calls: unknown[][] } }) =>
+        espia.mock.calls.filter((c) => typeof c[0] === 'function').map((c) => (c[1] as { isolationLevel?: string } | undefined)?.isolationLevel);
+      let tokenAdminAyC = '';
+
+      beforeAll(async () => {
+        tokenAdminAyC = await tokenDe((await usuario('b8abd16-admin-a-c', [[A, 'admin'], [C, 'admin']])).id);
+      });
+
+      it('«nueva contraseña provisional» por HTTP: el acceso a B llega tras la comprobación previa → 403 y la contraseña no cambia', async () => {
+        const v = await cuentaTomada('b8abd16-clave', false);
+        const antes = await hashDe(v.id);
+        const real = adminService.actualizarUsuario;
+        const espia = jest.spyOn(adminService, 'actualizarUsuario').mockImplementationOnce(async (...args) => {
+          // El servicio de empresa ya ha mirado (la cuenta solo entraba en A): ahora otro le da B.
+          await prisma.membership.create({ data: { userId: v.id, companyId: B, role: 'contable' } });
+          return real(...args);
+        });
+        const transacciones = jest.spyOn(prisma, '$transaction');
+        try {
+          const res = await como(tokenAdminA).post(`/companies/${A}/usuarios/${v.id}/contrasena-provisional`);
+          expect(res.status).toBe(403);
+          expect(JSON.stringify(res.body)).not.toContain('contrasenaProvisional');
+          // El servicio de empresa pasó SU comprobación (no la de la prueba) y pidió restablecer.
+          expect(espia).toHaveBeenCalledTimes(1);
+          expect(espia.mock.calls[0][2]).toEqual({ restablecerContrasena: true });
+          expect(typeof espia.mock.calls[0][3]?.comprobarEmpresas).toBe('function');
+          // La transacción que bloquea la cuenta y relee sus accesos va en READ COMMITTED (TiDB).
+          expect(aislamientos(transacciones)).toEqual(['ReadCommitted']);
+        } finally {
+          espia.mockRestore();
+          transacciones.mockRestore();
+        }
+        expect(await hashDe(v.id)).toEqual(antes);
+        await authService.login({ email: v.email, password: v.provisional });
+      });
+
+      it('alta de un correo que ya existe, por HTTP: el acceso a B llega tras la comprobación previa → 403, sin acceso nuevo ni contraseña cambiada', async () => {
+        const v = await cuentaTomada('b8abd16-alta', false);
+        const antes = await hashDe(v.id);
+        const real = adminService.asignarRol;
+        const espia = jest.spyOn(adminService, 'asignarRol').mockImplementationOnce(async (...args) => {
+          await prisma.membership.create({ data: { userId: v.id, companyId: B, role: 'contable' } });
+          return real(...args);
+        });
+        const transacciones = jest.spyOn(prisma, '$transaction');
+        try {
+          const res = await como(tokenAdminAyC).post(`/companies/${C}/usuarios`, { email: v.email, rol: 'ventas' });
+          expect(res.status).toBe(403);
+          expect(JSON.stringify(res.body)).not.toContain('contrasenaProvisional');
+          expect(espia).toHaveBeenCalledTimes(1);
+          expect(espia.mock.calls[0].slice(0, 3)).toEqual([v.id, C, 'ventas']);
+          expect(typeof espia.mock.calls[0][4]?.restablecerSiAccesoNuevo?.comprobarEmpresas).toBe('function');
+          expect(aislamientos(transacciones)).toEqual(['ReadCommitted']);
+        } finally {
+          espia.mockRestore();
+          transacciones.mockRestore();
+        }
+        expect(await acceso(v.id, C)).toBeNull();
+        expect(await hashDe(v.id)).toEqual(antes);
+      });
+
+      // Y sin espías: dos conexiones de verdad. Otra «persona» (su propio cliente, para no quedarse con la única
+      // conexión de la aplicación cuando connection_limit=1) tiene bloqueada la fila de la cuenta mientras le da
+      // el acceso a B. La petición pasa su comprobación previa (ese acceso aún no está confirmado), se para en el
+      // FOR UPDATE del servicio y, al soltar, ya ve B y se rechaza. Sin el bloqueo habría restablecido la contraseña.
+      // (MariaDB. El comportamiento de TiDB con el aislamiento por defecto no se puede reproducir en local.)
+      async function conLaCuentaBloqueada(userId: string, lanzar: () => PromiseLike<{ status: number }>) {
+        const otro = new PrismaClient();
+        let soltar: () => void = () => undefined;
+        try {
+          let avisar: () => void = () => undefined;
+          const suelto = new Promise<void>((r) => (soltar = r));
+          const bloqueada = new Promise<void>((r) => (avisar = r));
+          let esperando = false;
+          // Con connection_limit=1 este cliente tambien tiene una sola conexion, la del candado: se mira por ella.
+          let mirar: () => Promise<number> = async () => 0;
+          const candado = otro.$transaction(
+            async (tx) => {
+              mirar = async () =>
+                Number(
+                  (
+                    await tx.$queryRaw<Array<{ c: bigint | number }>>`
+                      SELECT COUNT(*) AS c FROM information_schema.innodb_trx
+                      WHERE trx_state = 'LOCK WAIT' AND trx_query LIKE '%FROM \`User\` WHERE id%FOR UPDATE%'`
+                  )[0].c,
+                );
+              await tx.$queryRaw`SELECT id FROM \`User\` WHERE id = ${userId} FOR UPDATE`;
+              await tx.membership.create({ data: { userId, companyId: B, role: 'contable' } });
+              avisar();
+              await suelto;
+            },
+            { timeout: 30_000, maxWait: 15_000 },
+          );
+          await Promise.race([bloqueada, candado]);
+          let acabada = false;
+          const enVuelo = (async () => {
+            try {
+              return await lanzar();
+            } finally {
+              acabada = true;
+            }
+          })();
+          // Hasta que la petición esté parada en el bloqueo (o, si no se pueden mirar las transacciones, un rato).
+          for (let i = 0; i < 40 && !esperando && !acabada; i++) {
+            await new Promise((r) => setTimeout(r, 150));
+            try {
+              esperando = (await mirar()) >= 1;
+            } catch {
+              // Sin permiso para mirar las transacciones: se espera el tiempo entero.
+            }
+          }
+          const acabadaAntesDeSoltar = acabada;
+          soltar();
+          await candado;
+          return { res: await enVuelo, acabadaAntesDeSoltar };
+        } finally {
+          soltar();
+          await otro.$disconnect();
+        }
+      }
+
+      it('carrera real (dos conexiones): «nueva contraseña provisional» espera a que se confirme el acceso a B y entonces se rechaza', async () => {
+        const v = await cuentaTomada('b8abd16-real-clave', false);
+        const antes = await hashDe(v.id);
+        const { res, acabadaAntesDeSoltar } = await conLaCuentaBloqueada(v.id, () => como(tokenAdminA).post(`/companies/${A}/usuarios/${v.id}/contrasena-provisional`));
+        expect(acabadaAntesDeSoltar).toBe(false);
+        expect(res.status).toBe(403);
+        expect(await acceso(v.id, B)).toMatchObject({ role: 'contable' });
+        expect(await hashDe(v.id)).toEqual(antes);
+      });
+
+      it('carrera real (dos conexiones): el alta en C espera a que se confirme el acceso a B y entonces se rechaza', async () => {
+        const v = await cuentaTomada('b8abd16-real-alta', false);
+        const antes = await hashDe(v.id);
+        const { res, acabadaAntesDeSoltar } = await conLaCuentaBloqueada(v.id, () => como(tokenAdminAyC).post(`/companies/${C}/usuarios`, { email: v.email, rol: 'ventas' }));
+        expect(acabadaAntesDeSoltar).toBe(false);
+        expect(res.status).toBe(403);
+        expect(await acceso(v.id, C)).toBeNull();
+        expect(await hashDe(v.id)).toEqual(antes);
+      });
     });
   });
 });
