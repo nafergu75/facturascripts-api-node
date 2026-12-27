@@ -231,7 +231,9 @@ export async function anularAplicacionResultado(companyId: string, ejercicio: nu
     throw conflict(`El mes del asiento (${a.fecha.slice(5, 7)}/${a.fecha.slice(0, 4)}) no está abierto: desbloquéalo para anularlo.`, { motivo: 'periodo_bloqueado' });
   }
   await prisma.$transaction(async (tx) => {
-    await tx.journalEntry.update({ where: { id: a.asientoId }, data: { estado: 'REVERSED' } });
+    // Condicionado: si otra anulación llegó antes (B9-2-11), esta no anula nada ni deja auditoría.
+    const { count } = await tx.journalEntry.updateMany({ where: { id: a.asientoId, companyId, estado: { not: 'REVERSED' } }, data: { estado: 'REVERSED' } });
+    if (count === 0) throw conflict(`El resultado de ${ejercicio} no está aplicado.`, { motivo: 'sin_aplicar' });
   });
   await registrarAuditoria({
     userId: opciones.userId ?? 'SYSTEM',
