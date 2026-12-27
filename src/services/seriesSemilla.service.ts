@@ -44,7 +44,7 @@ import { prisma } from '../config/database';
 import { logger } from '../config/logger';
 import type { TipoDocumentoSerie } from '../domain/series.model';
 import { normalizarPlantillaId } from '../domain/plantillasFactura';
-import { esClaveRepetida } from '../utils/reintento';
+import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 
 /** Serie de proformas de servicios (usa sola la plantilla C; al pasarla a factura, va a la C). */
 export const SERIE_PC = { codigo: 'PC', descripcion: 'Proformas de servicios', tipoDocumento: 'PROFORMA' } as const;
@@ -199,9 +199,8 @@ async function incorporarSeriePC(companyId: string): Promise<void> {
   }
 }
 
-/** Conflicto de escritura o interbloqueo de MySQL/TiDB (P2034, o 1213 en una consulta directa). */
-const esInterbloqueo = (e: unknown) =>
-  e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || (e.code === 'P2010' && /1213|deadlock/i.test(JSON.stringify(e.meta ?? {}))));
+/** Conflicto de escritura o interbloqueo de MySQL/TiDB: el criterio comun de utils/reintento. */
+const esInterbloqueo = (e: unknown) => esConflictoEscritura(e);
 
 /** ¿Hay en la serie alguna factura que no llegara del lector (la emitio la app)? */
 export async function tieneFacturasDeLaApp(companyId: string, serie: string): Promise<boolean> {

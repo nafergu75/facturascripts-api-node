@@ -35,6 +35,7 @@ import { config } from '../../config/env';
 import { logger } from '../../config/logger';
 import { formatearHusoMadrid } from '../../utils/fechas';
 import { normalizarNif } from '../../utils/nif';
+import { esConflictoEscritura } from '../../utils/reintento';
 import type { EntornoVerifactu } from './cadena';
 import { certificadoParaConexion } from './certificado.service';
 import { enviarSoap, urlServicio, type RespuestaSoap } from './cliente-aeat';
@@ -164,9 +165,8 @@ export function elegirLote<R extends { estadoEnvio: string; proximoIntento: Date
   return lote;
 }
 
-/** Conflicto de escritura o interbloqueo de MySQL/TiDB (P2034, o 1213 en una consulta directa). */
-const esInterbloqueo = (e: unknown) =>
-  e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || (e.code === 'P2010' && /1213|deadlock/i.test(JSON.stringify(e.meta ?? {}))));
+/** Conflicto de escritura o interbloqueo de MySQL/TiDB: el criterio comun de utils/reintento. */
+const esInterbloqueo = (e: unknown) => esConflictoEscritura(e);
 
 interface Cadena {
   companyId: string;

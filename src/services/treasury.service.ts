@@ -1,9 +1,8 @@
-import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { avisoMonedaCuentaBancaria, importeConMoneda, monedaOpcional } from '../domain/divisas';
 import { aCentimos } from '../utils/money';
-import { esClaveRepetida } from '../utils/reintento';
+import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 import { isValidIban } from '../utils/validateIban';
 import { TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { registrarAuditoria } from './auditoria.service';
@@ -92,9 +91,7 @@ const normalizarIban = (iban: string) => iban.replace(/[\s-]+/g, '').toUpperCase
  * transaccion y la segunda ve lo que hizo la primera.
  */
 const esChoqueDeAltas = (e: unknown) =>
-  esClaveRepetida(e, [INDICE_SUBCUENTA_BANCO]) ||
-  (e instanceof Prisma.PrismaClientKnownRequestError &&
-    (e.code === 'P2034' || (e.code === 'P2010' && /1213|deadlock/i.test(JSON.stringify(e.meta ?? {})))));
+  esClaveRepetida(e, [INDICE_SUBCUENTA_BANCO]) || esConflictoEscritura(e);
 
 async function conReintentoDeAltas<T>(fn: () => Promise<T>): Promise<T> {
   for (let intento = 0; ; intento++) {

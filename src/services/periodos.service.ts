@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, HttpError } from '../utils/http-errors';
 import { EstadoPeriodo, PeriodoContable } from '../domain/periodos.model';
@@ -56,7 +56,7 @@ export async function listarPeriodos(companyId: string, ejercicio: number): Prom
         skipDuplicates: true,
       });
     } catch (e) {
-      const conflicto = e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || e.code === 'P2002');
+      const conflicto = esConflictoEscritura(e) || esClaveRepetida(e);
       if (!conflicto || intento >= 3) throw e;
       await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
     }
