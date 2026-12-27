@@ -209,7 +209,8 @@ export async function previsualizarApertura(
     fecha = fy?.fechaInicio && fy.fechaInicio.startsWith(String(ejercicio)) ? fy.fechaInicio : `${ejercicio}-01-01`;
   }
 
-  const errores: string[] = [];
+  // Lo que el lector no ha podido leer bien (B7-E3) impide confirmar.
+  const errores: string[] = [...(entrada.lectura?.errores ?? [])];
   const avisos: string[] = [...(entrada.lectura?.avisos ?? [])];
   if (await aperturaDeCarga(companyId, ejercicio)) errores.push(TEXTO_DE_CARGA);
   if (await llevanzaExterna(companyId, ejercicio)) errores.push(textoLlevanzaExterna(ejercicio));
@@ -380,7 +381,8 @@ export interface VistaDiario {
 }
 
 async function prepararDiario(companyId: string, lectura: LecturaDiario, opciones: OpcionesDiario) {
-  const errores: string[] = [];
+  // Lo que el lector no ha podido leer bien (B7-E3) impide confirmar.
+  const errores: string[] = [...(lectura.errores ?? [])];
   const avisos: string[] = [...lectura.avisos];
 
   const anios = new Map<number, number>();
@@ -604,7 +606,7 @@ export async function previsualizarComparativo(
   const parte: ParteComparativo = opciones.parte ?? 'todo';
   const leidas = entrada.lectura?.cuentas ?? entrada.cuentas ?? [];
   const avisos = [...(entrada.lectura?.avisos ?? [])];
-  const errores: string[] = [];
+  const errores: string[] = [...(entrada.lectura?.errores ?? [])];
   const cuentas = leidas.filter((c) => parte === 'todo' || (parte === 'pyg' ? esPyg(c.codigo) : !esPyg(c.codigo)));
   if (cuentas.length < leidas.length) avisos.push(`Se ignoran ${leidas.length - cuentas.length} cuenta(s) que no son ${parte === 'pyg' ? 'de gastos e ingresos' : 'de balance'}.`);
   if (cuentas.length === 0) errores.push(parte === 'pyg' ? 'El fichero no trae cuentas de los grupos 6 y 7.' : 'El fichero no trae cuentas de balance.');

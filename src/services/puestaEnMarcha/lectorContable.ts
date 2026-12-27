@@ -122,13 +122,40 @@ export function parsearImporte(v: unknown, decimal: SeparadorDecimal = ','): num
     s = s.slice(1).trim();
   } else if (s.startsWith('+')) s = s.slice(1).trim();
   s = s.replace(/\s/g, '');
-  if (!/^[\d.,]+$/.test(s)) return NaN;
+  if (!/^[\d.,]+$/.test(s) || !/\d/.test(s)) return NaN;
+  // B7-E3-01: el otro separador solo vale como separador de miles, y entonces
+  // va en grupos de tres cifras en la parte entera ("1.234,56"). "1200.00" con
+  // coma decimal no es 120.000: no es un importe de este fichero (NaN), y quien
+  // lee lo da como error en vez de guardarlo multiplicado por 100.
   const miles = decimal === ',' ? '.' : ',';
-  s = s.split(miles).join('');
-  if (decimal === ',') s = s.replace(',', '.');
-  if ((s.match(/\./g) ?? []).length > 1) return NaN;
-  const n = Number(s);
+  const partes = s.split(decimal);
+  if (partes.length > 2) return NaN;
+  const [entera, fraccion = ''] = partes;
+  if (fraccion.includes(miles)) return NaN;
+  if (entera.includes(miles) && !/^\d{1,3}(?:[.,]\d{3})+$/.test(entera)) return NaN;
+  const n = Number(`${entera.split(miles).join('') || '0'}.${fraccion || '0'}`);
   return Number.isFinite(n) ? round2(signo * n) : NaN;
+}
+
+const NOMBRE_SEPARADOR: Record<SeparadorDecimal, string> = { ',': 'la coma', '.': 'el punto' };
+
+/**
+ * Por que una celda no vale como importe con el separador decimal del fichero
+ * (null si vale). 'ambiguo': se entiende con el otro separador, o sea que el
+ * fichero mezcla importes con coma decimal y con punto decimal; quien lee lo
+ * da como error, nunca lo convierte. 'ilegible': no es un importe.
+ */
+export function falloDeImporte(v: unknown, decimal: SeparadorDecimal): { tipo: 'ambiguo' | 'ilegible'; texto: string } | null {
+  if (!Number.isNaN(parsearImporte(v, decimal))) return null;
+  const celda = texto(v).slice(0, 20);
+  const otro: SeparadorDecimal = decimal === ',' ? '.' : ',';
+  if (!Number.isNaN(parsearImporte(v, otro))) {
+    return {
+      tipo: 'ambiguo',
+      texto: `importe ambiguo: «${celda}» lleva ${NOMBRE_SEPARADOR[otro]} como separador decimal y el resto del fichero usa ${NOMBRE_SEPARADOR[decimal]}`,
+    };
+  }
+  return { tipo: 'ilegible', texto: `«${celda}» no es un importe` };
 }
 
 /**
@@ -348,6 +375,25 @@ export interface FilaDescartada {
   motivo: string;
 }
 
+/** Primer importe de la fila que no vale con ese separador, entre esas columnas. */
+function falloDeImporteEnFila(f: unknown[], columnas: number[], decimal: SeparadorDecimal): ReturnType<typeof falloDeImporte> {
+  for (const c of columnas) {
+    const fallo = falloDeImporte(f[c], decimal);
+    if (fallo) return fallo;
+  }
+  return null;
+}
+
+/** Error del fichero por las filas con el importe en el otro separador decimal (B7-E3-01). */
+function errorImportesAmbiguos(ambiguas: FilaDescartada[]): string[] {
+  if (ambiguas.length === 0) return [];
+  return [
+    `${ambiguas.length === 1 ? 'Hay 1 fila' : `Hay ${ambiguas.length} filas`} con el importe escrito con otro separador decimal que el resto del fichero ` +
+      `(${ambiguas.length === 1 ? '' : 'la primera, '}fila ${ambiguas[0].fila}: ${ambiguas[0].motivo}). ` +
+      'Escribe todos los importes igual (por ejemplo 1.234,56) y vuelve a subir el fichero.',
+  ];
+}
+
 export interface LecturaBalance {
   formato: string;
   filaCabecera: number; // 1-based; 0 si no hay titulos
@@ -360,6 +406,12 @@ export interface LecturaBalance {
   agregadasOmitidas: string[];
   filasDescartadas: FilaDescartada[];
   avisos: string[];
+  /**
+   * Lo que impide importar el fichero (B7-E3): filas que no se pueden leer bien
+   * y que no se pueden saltar sin que falte o cambie algo. Quien confirma tiene
+   * que rechazar el fichero si hay alguno.
+   */
+  errores?: string[];
 }
 
 export interface OpcionesLectura<C extends string> {
@@ -441,6 +493,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
   const datos = filas.slice(fila + 1);
   const decimal = opciones.separadorDecimal ?? detectarSeparadorDecimal(datos.flatMap((f) => colsImporte.map((c) => f?.[c])));
 
+  const ambiguas: FilaDescartada[] = [];
   const porCodigo = new Map<string, CuentaSaldo>();
   let duplicadas = 0;
   let saldoUnico = false;
@@ -477,7 +530,11 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
       saldo = round2(imp(mapeo.debe) - imp(mapeo.haber));
     }
     if (Number.isNaN(saldo)) {
-      descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${codigo}` });
+      const fallo = falloDeImporteEnFila(f, colsImporte, decimal);
+      if (fallo?.tipo === 'ambiguo') {
+        ambiguas.push({ fila: nFila, motivo: fallo.texto });
+        descartadas.push({ fila: nFila, motivo: `Cuenta ${codigo}: ${fallo.texto}` });
+      } else descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${codigo}` });
       return;
     }
     const previa = porCodigo.get(codigo);
@@ -550,6 +607,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
     agregadasOmitidas: agregadas,
     filasDescartadas: descartadas.slice(0, 50),
     avisos,
+    errores: errorImportesAmbiguos(ambiguas),
   };
 }
 
@@ -579,6 +637,12 @@ export interface LecturaDiario {
   apuntes: ApunteLeido[];
   filasDescartadas: FilaDescartada[];
   avisos: string[];
+  /**
+   * Lo que impide importar el fichero (B7-E3): filas que no se pueden leer bien
+   * y que no se pueden saltar sin que falte o cambie algo. Quien confirma tiene
+   * que rechazar el fichero si hay alguno.
+   */
+  errores?: string[];
 }
 
 function esDebe(v: unknown): boolean | null {
@@ -599,6 +663,7 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
   const decimal = opciones.separadorDecimal ?? detectarSeparadorDecimal(datos.flatMap((f) => colsImporte.map((c) => f?.[c])));
   const mayorPorCuenta = mapeo.cuenta === undefined;
 
+  const ambiguas: FilaDescartada[] = [];
   const apuntes: ApunteLeido[] = [];
   let cuentaActual: { codigo: string; nombre: string } | null = null;
   let asientoAnterior = '';
@@ -659,7 +724,11 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
       else haber = -importe;
     }
     if (Number.isNaN(debe) || Number.isNaN(haber)) {
-      descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${cuenta}` });
+      const fallo = falloDeImporteEnFila(f, colsImporte, decimal);
+      if (fallo?.tipo === 'ambiguo') {
+        ambiguas.push({ fila: nFila, motivo: fallo.texto });
+        descartadas.push({ fila: nFila, motivo: `Cuenta ${cuenta}: ${fallo.texto}` });
+      } else descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${cuenta}` });
       return;
     }
     // Importes negativos o con debe y haber a la vez: se deja el neto en su lado.
@@ -703,6 +772,7 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     apuntes,
     filasDescartadas: descartadas.slice(0, 50),
     avisos,
+    errores: errorImportesAmbiguos(ambiguas),
   };
 }
 

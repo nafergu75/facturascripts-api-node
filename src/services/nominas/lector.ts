@@ -18,6 +18,7 @@
 import { leerFilasArchivo } from '../extractoBancario.service';
 import {
   detectarSeparadorDecimal,
+  falloDeImporte,
   letraColumna,
   normalizarTitulo,
   parsearFecha,
@@ -582,7 +583,14 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
       if (v === undefined) return 0;
       const n = parsearImporte(v, decimal);
       if (Number.isNaN(n)) {
-        errores.push(`"${texto(v).slice(0, 20)}" no es un importe (${ETIQUETAS_CAMPOS[c]}).`);
+        // B7-E3-01: con el otro separador decimal que el resto del fichero es un
+        // error de la fila, no un importe multiplicado por 100.
+        const fallo = falloDeImporte(v, decimal);
+        errores.push(
+          fallo?.tipo === 'ambiguo'
+            ? `${fallo.texto.charAt(0).toUpperCase()}${fallo.texto.slice(1)} (${ETIQUETAS_CAMPOS[c]}). Escribe todos los importes igual.`
+            : `"${texto(v).slice(0, 20)}" no es un importe (${ETIQUETAS_CAMPOS[c]}).`,
+        );
         return 0;
       }
       if (n < 0 && deduccion) {
