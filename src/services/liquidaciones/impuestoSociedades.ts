@@ -16,7 +16,7 @@
  * No se apuntan impuestos diferidos ni el crédito por bases negativas (4745).
  */
 import { prisma } from '../../config/database';
-import { conflict } from '../../utils/http-errors';
+import { conflict, HttpError } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { registrarAuditoria } from '../auditoria.service';
 import { borrador200, type Opciones200 } from '../borradoresAeat.service';
@@ -159,15 +159,22 @@ export async function contabilizarImpuestoSociedades(
 
 /** Anula el asiento del impuesto: solo con el ejercicio y su mes abiertos, sin contraasiento. */
 export async function anularImpuestoSociedades(companyId: string, ejercicio: number, opciones: { userId?: string } = {}) {
-  if ((await estadoCierreAnio(companyId, ejercicio)) !== 'ABIERTO') {
-    throw conflict(`El ejercicio ${ejercicio} está cerrado: deshaz antes el cierre en Contabilidad > Cierre y traspaso de saldos.`, { motivo: 'ejercicio_cerrado' });
-  }
+  const ejercicioCerrado = () =>
+    conflict(`El ejercicio ${ejercicio} está cerrado: deshaz antes el cierre en Contabilidad > Cierre y traspaso de saldos.`, { motivo: 'ejercicio_cerrado' });
+  if ((await estadoCierreAnio(companyId, ejercicio)) !== 'ABIERTO') throw ejercicioCerrado();
   const a = await asientoVinculado(prisma, companyId, TIPO_IMPUESTO_SOCIEDADES, [clave(ejercicio)]);
   if (!a) throw conflict(`El Impuesto sobre Sociedades de ${ejercicio} no está apuntado.`, { motivo: 'sin_asiento' });
-  if (!(await fechaAbierta(companyId, a.fecha))) {
-    throw conflict(`El mes del asiento (${a.fecha.slice(5, 7)}/${ejercicio}) está bloqueado: desbloquéalo para anularlo.`, { motivo: 'periodo_bloqueado' });
-  }
+  const mesBloqueado = () =>
+    conflict(`El mes del asiento (${a.fecha.slice(5, 7)}/${ejercicio}) está bloqueado: desbloquéalo para anularlo.`, { motivo: 'periodo_bloqueado' });
+  if (!(await fechaAbierta(companyId, a.fecha))) throw mesBloqueado();
+  await prepararBloqueoFecha(companyId, a.fecha);
   await prisma.$transaction(async (tx) => {
+    // B9-2-02-R3: el ejercicio y el mes se miraron arriba, fuera de la transaccion. Otra vez aqui,
+    // con los dos bloqueados: si los cerraron o bloquearon entretanto, no se anula (los mismos 409).
+    await bloquearYComprobarFechaAbierta(tx, companyId, a.fecha, 'anular el asiento del Impuesto sobre Sociedades').catch((e) => {
+      if (!(e instanceof HttpError)) throw e;
+      throw (e.details as { motivo?: string } | undefined)?.motivo === 'ejercicio_cerrado' ? ejercicioCerrado() : mesBloqueado();
+    });
     // Condicionado: si otra anulación llegó antes (B9-2-11), esta no anula nada ni deja auditoría.
     const { count } = await tx.journalEntry.updateMany({ where: { id: a.asientoId, companyId, estado: { not: 'REVERSED' } }, data: { estado: 'REVERSED' } });
     if (count === 0) throw conflict(`El Impuesto sobre Sociedades de ${ejercicio} no está apuntado.`, { motivo: 'sin_asiento' });

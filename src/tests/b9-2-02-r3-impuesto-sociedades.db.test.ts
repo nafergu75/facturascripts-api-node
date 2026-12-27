@@ -2,10 +2,12 @@
  * B9-2-02-R3, en el asiento del Impuesto sobre Sociedades. Apuntarlo comprobaba el 31 de
  * diciembre FUERA de su transacción y grababa el asiento en firme sin volver a mirarlo. Si entre
  * medias otro usuario bloqueaba diciembre o cerraba el ejercicio, el asiento quedaba confirmado
- * en un periodo que ya no admite apuntes: el año cerrado dejaba de estar a cero.
+ * en un periodo que ya no admite apuntes: el año cerrado dejaba de estar a cero. Anularlo
+ * decidía fuera si el ejercicio y diciembre seguían abiertos y dentro lo dejaba en REVERSED.
  *
  * El orden se fuerza sin depender del reloj: el bloqueo del mes o el cierre, enteros, se cuelan
- * en una función que la operación llama entre su comprobación y su transacción. En ese momento
+ * en una función que la operación llama entre su comprobación y su transacción (al anular,
+ * justo antes de que la abra). En ese momento
  * la operación no retiene ninguna conexión, así que vale igual con una sola.
  *
  * El ejercicio es siempre el año pasado. Necesita MySQL.
@@ -16,7 +18,7 @@ import { prisma } from '../config/database';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { ejecutarCierreEjercicio } from '../services/cierreEjercicio.service';
 import { TIPO_IMPUESTO_SOCIEDADES } from '../services/liquidaciones/comun';
-import { contabilizarImpuestoSociedades } from '../services/liquidaciones/impuestoSociedades';
+import { anularImpuestoSociedades, contabilizarImpuestoSociedades } from '../services/liquidaciones/impuestoSociedades';
 import { cambiarBloqueoMes } from '../services/periodos.service';
 import * as planCuentas from '../services/puestaEnMarcha/planCuentas';
 import { borrarEmpresas } from './b7-c1-limpieza';
@@ -73,13 +75,28 @@ function colarTrasLaComprobacion(intruso: () => Promise<unknown>) {
   return estado;
 }
 
+/** Cuela `intruso`, entero, justo antes de que la siguiente operación abra su transacción. */
+function colarAntesDeLaTransaccion(intruso: () => Promise<unknown>) {
+  const real = prisma.$transaction.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+  const estado = { colado: false, resultado: undefined as unknown };
+  jest.spyOn(prisma, '$transaction').mockImplementation((async (...args: unknown[]) => {
+    if (!estado.colado) {
+      estado.colado = true;
+      estado.resultado = await intruso();
+    }
+    return real(...args);
+  }) as never);
+  return estado;
+}
+
 const enY = { fecha: { gte: new Date(Date.UTC(Y, 0, 1)), lt: new Date(Date.UTC(Y + 1, 0, 1)) } };
 const conSaldo = (m: Map<string, number>) => Object.fromEntries([...m].filter(([, v]) => v !== 0));
 const impuestos = (E: string, estados: string[]) =>
   prisma.journalEntry.count({ where: { companyId: E, invoiceType: TIPO_IMPUESTO_SOCIEDADES, estado: { in: estados } } });
 const error = (p: Promise<unknown>) => p.then(() => null, (e: { statusCode?: number; details?: { motivo?: string } }) => e);
+const anular = (E: string) => anularImpuestoSociedades(E, Y, { userId: U });
 
-describe('B9-2-02-R3: apuntar el Impuesto sobre Sociedades mientras se bloquea diciembre o se cierra el ejercicio', () => {
+describe('B9-2-02-R3: apuntar o anular el Impuesto sobre Sociedades mientras se bloquea diciembre o se cierra el ejercicio', () => {
   afterAll(async () => {
     await prisma.auditLog.deleteMany({ where: { companyId: { in: empresas } } });
     await borrarEmpresas(empresas);
@@ -119,5 +136,44 @@ describe('B9-2-02-R3: apuntar el Impuesto sobre Sociedades mientras se bloquea d
     expect(await impuestos(E, ['POSTED'])).toBe(0);
     expect(conSaldo(await saldosPorCuenta(E, enY))).toEqual({});
     expect(e?.statusCode).toBe(400);
+  });
+
+  it('sin carrera, se anula como siempre', async () => {
+    const E = await empresa();
+    await apuntar(E);
+    const r = await anular(E);
+    expect(r.contraasiento).toBeNull();
+    expect(await impuestos(E, ['POSTED'])).toBe(0);
+    expect(await impuestos(E, ['REVERSED'])).toBe(1);
+  });
+
+  it('anular: si bloquean diciembre entre la comprobación y la transacción, el asiento del mes bloqueado no cambia', async () => {
+    const E = await empresa();
+    await apuntar(E);
+    const colada = colarAntesDeLaTransaccion(() => cambiarBloqueoMes(E, Y, 12, 'bloqueado'));
+
+    const e = await error(anular(E));
+
+    expect(colada.colado).toBe(true);
+    expect(await impuestos(E, ['POSTED'])).toBe(1);
+    expect(await impuestos(E, ['REVERSED'])).toBe(0);
+    // El mismo 409 que da cuando diciembre ya estaba bloqueado al empezar.
+    expect(e?.statusCode).toBe(409);
+    expect(e?.details?.motivo).toBe('periodo_bloqueado');
+    expect(await prisma.auditLog.count({ where: { companyId: E, action: 'ANULAR_ASIENTO_IMPUESTO_SOCIEDADES' } })).toBe(0);
+  });
+
+  it('anular: si cierran el ejercicio entre la comprobación y la transacción, el año cerrado sigue a cero', async () => {
+    const E = await empresa();
+    await apuntar(E);
+    const colada = colarAntesDeLaTransaccion(() => ejecutarCierreEjercicio(E, Y));
+
+    const e = await error(anular(E));
+
+    expect(colada.resultado).toBeTruthy();
+    expect(await impuestos(E, ['REVERSED'])).toBe(0);
+    expect(conSaldo(await saldosPorCuenta(E, enY))).toEqual({});
+    expect(e?.statusCode).toBe(409);
+    expect(e?.details?.motivo).toBe('ejercicio_cerrado');
   });
 });
