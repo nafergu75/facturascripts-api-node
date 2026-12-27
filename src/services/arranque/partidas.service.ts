@@ -16,7 +16,7 @@
  * Por ahora solo en euros: una partida en otra moneda no se liquida desde
  * aqui (no hay su contravalor a 31-12 para calcular la diferencia de cambio).
  */
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
@@ -31,6 +31,12 @@ import { exigirSubcuentaDeBanco } from '../subcuentaBanco.service';
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CUENTA_CAJA = '570';
+/**
+ * Aislamiento de las transacciones que bloquean la partida y despues releen lo liquidado
+ * (B8-TIDB-02): en TiDB una lectura normal ve la foto del inicio de la transaccion y la
+ * que espera el bloqueo no veria lo que la otra acaba de confirmar. Con READ COMMITTED si.
+ */
+const AISLAMIENTO_PARTIDAS = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 const CUENTA_COMISION = '626';
 
 export type TipoPartida = 'COBRO' | 'PAGO';
@@ -699,7 +705,7 @@ export async function liquidarPartida(
       if (movimiento) await tx.bankMovement.update({ where: { id: movimiento.id }, data: { referencia: `partida:${pago.id}` } });
       await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(inicial, r2(liquidado + importe)) } });
       return pago.id;
-    }),
+    }, AISLAMIENTO_PARTIDAS),
   );
   await registrarAuditoria({ userId, companyId, action: 'PARTIDA_LIQUIDADA', resourceType: 'PartidaPendiente', resourceId: partidaId, meta: { pagoId, movimientoId: opciones.movimientoId ?? null } });
   const partida = await detallePartida(companyId, partidaId, tipos);
@@ -758,7 +764,7 @@ export async function anularLiquidacion(
       if (original) await soltarMovimientosDeAsiento(tx, companyId, original.id);
       const liquidado = (await liquidadoPorPartida(tx, companyId, [f.id])).get(f.id) ?? 0;
       if (f.estado !== 'ANULADA') await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(Number(f.importePendiente), liquidado) } });
-    }),
+    }, AISLAMIENTO_PARTIDAS),
   );
   await registrarAuditoria({ userId, companyId, action: 'PARTIDA_LIQUIDACION_ANULADA', resourceType: 'PartidaPendiente', resourceId: f.id, meta: { pagoId, contraasiento: !abierto } });
   return { partida: await detallePartida(companyId, f.id, tipos), contraasiento: !abierto };
