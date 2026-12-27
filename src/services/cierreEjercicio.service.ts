@@ -19,6 +19,7 @@ import { legalConfigService } from './legalConfig.service';
 import { calcularPlazos, TipoLibro } from '../domain/registroMercantil.model';
 import { badRequest, conflict } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
+import { hoyEspana } from '../utils/fechas';
 import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo, type Tx } from './puestaEnMarcha/asientosEnBloque';
 import { analizarCuentas } from './puestaEnMarcha/planCuentas';
 import { asegurarEjercicio, cuentaResultado } from './puestaEnMarcha/puestaEnMarcha.service';
@@ -284,6 +285,10 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
   if (cerrado) {
     motivos.push(`El ejercicio ${ejercicio} ya está cerrado.`);
   } else {
+    // El cierre fecha sus asientos a 31-12 y bloquea los meses: si el año no ha acabado (el 31 incluido), se avisa. No bloquea.
+    if (hoyEspana() <= `${ejercicio}-12-31`) {
+      avisos.push(`El ejercicio ${ejercicio} todavía no ha terminado: si cierras ahora, lo que falte hasta el 31/12 no se podrá apuntar sin deshacer el cierre.`);
+    }
     const todos = await obtenerAsientosHastaFinDe(companyId, ejercicio);
     calculo = calcularAsientosCierre(todos, ejercicio);
     avisos.push(...(await avisosLiquidaciones(companyId, ejercicio, todos, calculo.resultado)));
