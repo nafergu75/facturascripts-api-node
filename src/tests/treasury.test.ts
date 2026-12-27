@@ -42,9 +42,29 @@ const db = prisma as unknown as {
   $queryRaw: jest.Mock;
 };
 
-/** Las cuentas de la empresa que devuelve la lectura con bloqueo de BankAccount (una sola vez). */
-const conCuentasBloqueadas = (filas: Array<{ id: string; iban: string; activa: number }>) =>
-  db.$queryRaw.mockImplementationOnce(async () => filas);
+const textoSql = (sql: TemplateStringsArray) => sql.join('?');
+
+/**
+ * Las cuentas de la empresa que devuelve la lectura con bloqueo de BankAccount (una sola vez).
+ * Se contesta segun la consulta y no segun el orden: antes de esa lectura el alta bloquea la
+ * fila de la empresa (B8-TIDB-07), que es otro $queryRaw y no devuelve cuentas.
+ */
+const conCuentasBloqueadas = (filas: Array<{ id: string; iban: string; activa: number }>) => {
+  const deFabrica = db.$queryRaw.getMockImplementation() as (sql: TemplateStringsArray) => Promise<unknown[]>;
+  let servidas = false;
+  db.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) => {
+    if (!servidas && textoSql(sql).includes('FROM BankAccount')) {
+      servidas = true;
+      return filas;
+    }
+    return deFabrica(sql);
+  });
+  return () => db.$queryRaw.mockImplementation(deFabrica);
+};
+
+/** Las lecturas con bloqueo que ha hecho el alta, en orden: primero la empresa, despues sus cuentas. */
+const lecturasConBloqueo = () =>
+  db.$queryRaw.mock.calls.map(([sql]) => textoSql(sql as TemplateStringsArray)).filter((t) => t.includes('FOR UPDATE'));
 
 const cuenta = {
   id: 'acc1',
@@ -130,17 +150,26 @@ describe('tesoreria', () => {
   });
 
   it('no crea dos cuentas con el mismo IBAN (lo mira con bloqueo, dentro de la transaccion)', async () => {
-    conCuentasBloqueadas([{ id: 'acc1', iban: 'ES91 2100 0418 4502 0005 1332', activa: 1 }]);
-    await expect(
-      treasuryService.crearCuentaBancaria('c1', { iban: cuenta.iban, subcuentaCodigo: '57200001' }),
-    ).rejects.toThrow(/Ya tienes dada de alta una cuenta con el IBAN/);
+    const restaurar = conCuentasBloqueadas([{ id: 'acc1', iban: 'ES91 2100 0418 4502 0005 1332', activa: 1 }]);
+    try {
+      await expect(
+        treasuryService.crearCuentaBancaria('c1', { iban: cuenta.iban, subcuentaCodigo: '57200001' }),
+      ).rejects.toThrow(/Ya tienes dada de alta una cuenta con el IBAN/);
+    } finally {
+      restaurar();
+    }
     expect(db.bankAccount.create).not.toHaveBeenCalled();
+    // B8-TIDB-07: bloquea la fila de la empresa y despues lee sus cuentas, las dos con bloqueo.
+    const bloqueos = lecturasConBloqueo();
+    expect(bloqueos).toHaveLength(2);
+    expect(bloqueos[0]).toMatch(/FROM Company WHERE id = \?\s+FOR UPDATE/);
+    expect(bloqueos[1]).toMatch(/FROM BankAccount WHERE companyId = \?\s+FOR UPDATE/);
   });
 
   it('el IBAN de una cuenta desactivada la vuelve a activar tal como estaba', async () => {
-    conCuentasBloqueadas([{ id: 'acc1', iban: cuenta.iban, activa: 0 }]);
+    const restaurar = conCuentasBloqueadas([{ id: 'acc1', iban: cuenta.iban, activa: 0 }]);
     db.bankAccount.update.mockImplementation(({ data }) => Promise.resolve({ ...cuenta, ...data }));
-    const res = await treasuryService.crearCuentaBancaria('c1', { iban: cuenta.iban, subcuentaCodigo: '57200009', saldoInicial: 5 });
+    const res = await treasuryService.crearCuentaBancaria('c1', { iban: cuenta.iban, subcuentaCodigo: '57200009', saldoInicial: 5 }).finally(restaurar);
     expect(db.bankAccount.update).toHaveBeenCalledWith({ where: { id: 'acc1' }, data: { activa: true } });
     expect(db.bankAccount.create).not.toHaveBeenCalled();
     expect(res).toMatchObject({ id: 'acc1', subcuentaCodigo: '57200001', saldoInicial: 1000, estado: 'activa', reactivada: true });
