@@ -61,6 +61,7 @@ export const planContableController = {
   desactivarSubcuenta: asyncHandler(async (req, res) => {
     const ok = await desactivarSubcuentaEmpresa(req.companyId!, req.params.id);
     if (!ok) throw notFound('Subcuenta no encontrada.');
+    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'DESACTIVAR_SUBCUENTA', resourceType: 'SUBCUENTA', resourceId: req.params.id });
     sendMessage(res, 'Subcuenta desactivada');
   }),
 };
