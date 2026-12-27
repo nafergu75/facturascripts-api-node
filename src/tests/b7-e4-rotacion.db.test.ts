@@ -11,8 +11,9 @@
  *    descifrado es lo mismo que habia.
  *
  * Y lo que ve la aplicacion cuando un valor cifrado no se abre con su clave (una
- * rotacion a medias, o la API todavia con la clave vieja): hoy es un fallo real,
- * marcado abajo con it.failing.
+ * rotacion a medias, o la API todavia con la clave vieja): la lista de trabajadores
+ * sale con esa ficha marcada, y ver o editar la ficha responde 409 sin escribir
+ * (B7-E4-F1).
  */
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -215,39 +216,46 @@ describe('E4: rotacion de ENCRYPTION_KEY', () => {
 describe('E4: la aplicacion cuando un valor cifrado no se abre con su clave', () => {
   const pedir = () => request(app).get(`/companies/${E3}/empleados`).set('Authorization', `Bearer ${token}`);
 
-  it('hoy: la lista de trabajadores responde 500 generico (caracterizacion; ver el fallo de abajo)', async () => {
+  // B7-E4-F1. Antes: con UN valor cifrado que no se abre (rotacion a medias, API aun con la clave vieja o un dato
+  // estropeado), GET /empleados de toda la empresa respondia 500, y PUT /empleados/:id respondia 500 habiendo
+  // guardado. Ahora la lista sale con esa ficha marcada, y ver o editar la ficha responde 409 sin escribir.
+  const SECRETOS = /v1:|ENCRYPTION|decrypt|auth tag|authenticate|descifr/i;
+
+  it('la lista de trabajadores sale: la ficha con el dato que no se abre va marcada y sin ese dato', async () => {
     const r = await pedir();
-    expect(r.status).toBe(500);
-    // Al menos no cuenta nada del cifrado ni de la clave.
-    expect(JSON.stringify(r.body)).not.toMatch(/v1:|ENCRYPTION|decrypt|auth tag|descifr/i);
+    expect(r.status).toBe(200);
+    const lista = r.body.data as Array<Record<string, unknown>>;
+    expect(lista.map((e) => e.id).sort()).toEqual([empleadoBien, empleadoIlegible].sort());
+    const ilegible = lista.find((e) => e.id === empleadoIlegible)!;
+    // El dato que no se abre sale a null y la ficha va marcada; el NAF, que si se abre, sale.
+    expect(ilegible).toMatchObject({ datoIlegible: true, discapacidad: null });
+    expect(typeof ilegible.naf).toBe('string');
+    expect(lista.find((e) => e.id === empleadoBien)).not.toHaveProperty('datoIlegible');
+    // Nada del cifrado ni de la clave, ni las columnas cifradas.
+    expect(JSON.stringify(r.body)).not.toMatch(SECRETOS);
+    expect(ilegible).not.toHaveProperty('discapacidadEnc');
   });
 
-  it('hoy: editar ese trabajador responde 500 y, aun asi, deja guardado el cambio (caracterizacion)', async () => {
-    const antes = await prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible }, select: { nafEnc: true } });
-    const r = await request(app).put(`/companies/${E3}/empleados/${empleadoIlegible}`).set('Authorization', `Bearer ${token}`).send({ naf: naf() });
-    const despues = await prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible }, select: { nafEnc: true } });
-    expect(r.status).toBe(500);
-    expect(despues.nafEnc).not.toBe(antes.nafEnc);
+  it('ver esa ficha responde 409 con un texto claro, sin contar nada del cifrado', async () => {
+    const r = await request(app).get(`/companies/${E3}/empleados/${empleadoIlegible}`).set('Authorization', `Bearer ${token}`);
+    expect(r.status).toBe(409);
+    expect(r.body.message).toBe('No se pueden leer los datos protegidos de este trabajador (discapacidad). Avisa a quien administra la aplicación.');
+    expect(JSON.stringify(r.body)).toContain('EMPLEADO_DATO_ILEGIBLE');
+    expect(JSON.stringify(r.body)).not.toMatch(SECRETOS);
   });
 
-  // FALLO REAL: con UN valor cifrado que no se abre (rotacion a medias, API aun con la clave vieja o un dato
-  // estropeado), GET /empleados de toda la empresa responde 500 «Error interno del servidor». El certificado, en
-  // el mismo caso, responde 409 «No se puede leer el certificado guardado: vuelve a subirlo.». Lo correcto: un
-  // error que diga que pasa (o la lista con ese dato marcado como ilegible), no un 500.
-  it.failing('la lista de trabajadores no responde 500 por un dato cifrado que no se abre', async () => {
-    const r = await pedir();
-    expect(r.status).not.toBe(500);
-  });
-
-  // FALLO REAL: PUT /empleados/:id escribe el cambio y DESPUES falla al releer la ficha (el otro campo cifrado no
-  // se abre): responde 500 con el dato ya guardado. Lo correcto: o guarda y responde bien, o no guarda.
-  it.failing('editar un trabajador no responde con un error habiendo guardado el cambio', async () => {
-    const antes = await prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible }, select: { nafEnc: true } });
-    const r = await request(app).put(`/companies/${E3}/empleados/${empleadoIlegible}`).set('Authorization', `Bearer ${token}`).send({ naf: naf() });
-    const despues = await prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible }, select: { nafEnc: true } });
-    const guardado = despues.nafEnc !== antes.nafEnc;
-    expect({ estado: r.status, guardado }).not.toEqual({ estado: 500, guardado: true });
-    expect(r.status < 400).toBe(guardado);
+  it('editar o dar de baja ese trabajador responde 409 ANTES de escribir: la fila queda igual', async () => {
+    const fila = () => prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible } });
+    const antes = await fila();
+    const put = await request(app).put(`/companies/${E3}/empleados/${empleadoIlegible}`).set('Authorization', `Bearer ${token}`).send({ naf: naf() });
+    expect(put.status).toBe(409);
+    expect(put.body.message).toBe(
+      'No se pueden leer los datos protegidos de este trabajador (discapacidad). No se ha guardado ningún cambio. Avisa a quien administra la aplicación.',
+    );
+    expect(JSON.stringify(put.body)).not.toMatch(SECRETOS);
+    const baja = await request(app).post(`/companies/${E3}/empleados/${empleadoIlegible}/baja`).set('Authorization', `Bearer ${token}`).send({ fechaBaja: '2026-12-27' });
+    expect(baja.status).toBe(409);
+    expect(JSON.stringify(await fila())).toBe(JSON.stringify(antes));
   });
 
   it('el trabajador cuyos datos si se abren se sigue pudiendo leer y editar', async () => {
