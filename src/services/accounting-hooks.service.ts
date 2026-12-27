@@ -56,7 +56,11 @@ export class AccountingHooksService {
 
     // Una rectificativa (base negativa) tambien se contabiliza: si no, la pareja
     // factura + rectificativa no deja la 430, la 700 y la 477 a cero.
-    if (!factura.baseTotal) {
+    // Con base 0 pero con cuota o retencion tambien (B9-2-05): la rectificativa que solo
+    // cambia el tipo de IVA mueve la 477 contra la 430. Y una rectificativa aunque no tenga
+    // importes: la sustitucion que deja la venta a cero apunta la diferencia con la original
+    // (si no hay nada que apuntar, lo dice el motor). Sin importes no hay asiento que hacer.
+    if (!factura.baseTotal && !factura.ivaTotal && !factura.retencionTotal && !factura.esRectificativa) {
       throw badRequest('Factura con base 0. No se puede contabilizar.');
     }
 
