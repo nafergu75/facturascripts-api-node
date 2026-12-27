@@ -27,7 +27,7 @@ import { authService } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { controlNaf, letraNif } from '../utils/nif';
 import { cifrarV1Con, descifrarV1Con } from '../utils/cifradoClaves';
-import { main as mainMigracion } from '../services/nominas/migrarCifradoEmpleados';
+import { descripcionBaseDeDatos, main as mainMigracion } from '../services/nominas/migrarCifradoEmpleados';
 import { borrarEmpresas } from './b7-c1-limpieza';
 
 function hostDeLaBd(): string {
@@ -49,7 +49,10 @@ const EMPRESAS = [E, OTRA, CORTE, RARA];
 const CONTRASENA = randomBytes(18).toString('base64url');
 
 const CLAVE = Buffer.from(process.env.ENCRYPTION_KEY ?? '', 'hex');
-const ENTORNO = { ENCRYPTION_KEY: process.env.ENCRYPTION_KEY };
+const ENTORNO = { ENCRYPTION_KEY: process.env.ENCRYPTION_KEY, DATABASE_URL: process.env.DATABASE_URL };
+/** Lo primero que dice el script: a que base va (B7-E5-H4). Sale de la URL de estas pruebas. */
+const U = new URL(process.env.DATABASE_URL ?? 'mysql://127.0.0.1/sin-base');
+const BD = `Base de datos: «${U.pathname.slice(1)}» en ${U.host}.\n`;
 
 const nif = (n: number) => `${String(n).padStart(8, '0')}${letraNif(n)}`;
 const naf = (prov: number, num: number) => `${String(prov).padStart(2, '0')}${String(num).padStart(8, '0')}${controlNaf(prov, num)}`;
@@ -177,7 +180,7 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     const r = await migrar(['--simular'], [E, OTRA]);
     expect(r.codigo).toBe(0);
     expect(r.salida).toBe(
-      'SIMULACION (no se ha escrito nada).\n  Trabajadores con datos en claro: 8.\n  Trabajadores que cambiarian: 8 (NAF cifrados 5; discapacidades cifradas 4).\n',
+      BD + 'SIMULACION (no se ha escrito nada).\n  Trabajadores con datos en claro: 8.\n  Trabajadores que cambiarian: 8 (NAF cifrados 5; discapacidades cifradas 4).\n',
     );
     expect((await migrar(['--simular'], [E])).salida).toContain('Trabajadores que cambiarian: 7 (NAF cifrados 4; discapacidades cifradas 3).');
     expect((await migrar(['--simular'], [OTRA])).salida).toContain('Trabajadores que cambiarian: 1 (NAF cifrados 1; discapacidades cifradas 1).');
@@ -188,7 +191,7 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
   it('la pasada real cifra lo que estaba en claro, no recifra lo ya cifrado y respeta los nulos', async () => {
     const r = await migrar([], [E, OTRA]);
     expect(r.codigo).toBe(0);
-    expect(r.salida).toBe('MIGRACION aplicada.\n  Trabajadores con datos en claro: 8.\n  Trabajadores cambiados: 8 (NAF cifrados 5; discapacidades cifradas 4).\n');
+    expect(r.salida).toBe(BD + 'MIGRACION aplicada.\n  Trabajadores con datos en claro: 8.\n  Trabajadores cambiados: 8 (NAF cifrados 5; discapacidades cifradas 4).\n');
     // No imprime valores.
     for (const v of [...Object.values(N), TILDES, FALSO]) expect(r.salida).not.toContain(v);
 
@@ -238,7 +241,7 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
   it('repetirla no cambia nada (ni la real ni --simular)', async () => {
     const foto = await filas([E, OTRA]);
     const real = await migrar([], [E, OTRA]);
-    expect(real).toEqual({ codigo: 0, salida: 'MIGRACION aplicada.\n  Trabajadores con datos en claro: 0.\n  Trabajadores cambiados: 0 (NAF cifrados 0; discapacidades cifradas 0).\n' });
+    expect(real).toEqual({ codigo: 0, salida: BD + 'MIGRACION aplicada.\n  Trabajadores con datos en claro: 0.\n  Trabajadores cambiados: 0 (NAF cifrados 0; discapacidades cifradas 0).\n' });
     expect((await migrar(['--simular'], [E, OTRA])).salida).toContain('Trabajadores que cambiarian: 0 ');
     expect(json(await filas([E, OTRA]))).toEqual(json(foto));
   });
@@ -322,6 +325,27 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     const f = await crudo(e.id);
     expect([f.naf, dec(CORTE, 'naf', f.nafEnc!)]).toEqual([null, nuevo]);
     await prisma.empleado.delete({ where: { id: e.id } });
+  });
+
+  // B7-E5-H4. Antes el script no decia contra que base iba. Ahora lo primero que escribe, antes de tocar nada, es
+  // el nombre de la base y el host (y el puerto), sin usuario, contraseña ni parametros.
+  it('enseña el nombre y el host de la base antes de escribir, sin usuario ni contraseña', async () => {
+    const url = 'mysql://usuario_secreto:contrasena%40secreta@bd.ejemplo.invalid:3307/mi_base?sslcert=ruta-secreta';
+    expect(descripcionBaseDeDatos(url)).toBe('Base de datos: «mi_base» en bd.ejemplo.invalid:3307.');
+    expect(descripcionBaseDeDatos('mysql://root@127.0.0.1/conta')).toBe('Base de datos: «conta» en 127.0.0.1.');
+    for (const mala of [undefined, '', 'esto no es una url', 'mysql://usuario_secreto:clave@/']) {
+      const d = descripcionBaseDeDatos(mala);
+      expect(d).toBe('Base de datos: no se ha podido leer de DATABASE_URL (falta o no es una direccion valida).');
+    }
+    // En el script: es la primera linea, tambien al simular y cuando se niega por la clave, y no lleva secretos.
+    // (El cliente es el de las pruebas: aqui solo se mira lo que se escribe, no se conecta a esa direccion.)
+    for (const env of [{ ...ENTORNO, DATABASE_URL: url }, { ENCRYPTION_KEY: randomBytes(32).toString('hex'), DATABASE_URL: url }]) {
+      const r = await migrar(['--simular'], [E], env);
+      expect(r.salida.startsWith('Base de datos: «mi_base» en bd.ejemplo.invalid:3307.\n')).toBe(true);
+      expect(r.salida).not.toMatch(/usuario_secreto|contrasena|secreta|sslcert|mysql:/);
+    }
+    // Y con la base de verdad de estas pruebas, antes del resumen.
+    expect((await migrar(['--simular'], [E])).salida.startsWith(BD + 'SIMULACION')).toBe(true);
   });
 
   // B7-E5-H2. Antes: con una clave bien formada que no era la de la aplicacion, el script cifraba con ella y

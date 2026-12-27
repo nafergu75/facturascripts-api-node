@@ -17,6 +17,8 @@
  *     no hay ningun valor cifrado, no hay con que comprobarla y sigue.
  *   - Cada fila se escribe sola y solo si no ha cambiado mientras tanto.
  *   - Con --simular no escribe nada: solo cuenta.
+ *   - Lo primero que escribe (B7-E5-H4) es el nombre de la base y su host, para
+ *     ver contra que base va antes de tocar nada. Sin usuario ni contraseña.
  *   - Nunca imprime valores, ni cifrados ni en claro: solo recuentos e ids.
  *   - No lee config (como la rotacion de clave): la clave llega como parametro
  *     (ENCRYPTION_KEY del entorno en el script).
@@ -156,6 +158,22 @@ export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): strin
 }
 
 /**
+ * B7-E5-H4: a que base va el script, para leerlo antes de que escriba. Solo el
+ * nombre de la base y el host (con su puerto): ni el usuario, ni la contraseña,
+ * ni los parametros de la direccion.
+ */
+export function descripcionBaseDeDatos(url: string | undefined): string {
+  try {
+    const u = new URL(url ?? '');
+    const nombre = decodeURIComponent(u.pathname.replace(/^\//, ''));
+    if (u.hostname && nombre) return `Base de datos: «${nombre}» en ${u.host}.`;
+  } catch {
+    // Sin el detalle: el error de URL repite la direccion entera.
+  }
+  return 'Base de datos: no se ha podido leer de DATABASE_URL (falta o no es una direccion valida).';
+}
+
+/**
  * Punto de entrada del script. Devuelve el codigo de salida: 0 si todo bien,
  * 1 si hay errores, 2 si faltan argumentos o la clave, o si la clave no es la
  * de la aplicacion.
@@ -179,6 +197,7 @@ export async function main(
     escribir(`${e instanceof Error ? e.message : 'Clave no valida.'}\n`);
     return 2;
   }
+  escribir(`${descripcionBaseDeDatos(env.DATABASE_URL)}\n`);
   const prisma = crearCliente();
   try {
     const prueba = await claveAbreLoCifrado(prisma, clave, opciones.companyIds);
