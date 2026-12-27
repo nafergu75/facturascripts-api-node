@@ -1931,9 +1931,20 @@ export async function anularGasto(
   // B9-2-02-R3: el mes que va a cambiar (el del contraasiento o, si el asiento pasa a REVERSED, el de la
   // factura) se vuelve a mirar dentro, bloqueado. Un borrador o una factura sin asiento no cambian ningun saldo.
   const fechaQueBloquear = conContraasiento ? fechaAnulacion : asiento?.estado === 'POSTED' ? fechaContableGasto(f) : null;
+  // B9-2-02-R3-R1: un abono anulado con contraasiento toca ademas el mes de sus traspasos AUTO (su fecha
+  // contable): si sigue abierto pasan a REVERSED. Ese mes tambien se bloquea dentro, antes (va en orden de fecha).
+  const fechaTraspasos = f.esRectificativa && conContraasiento && fechaContableGasto(f).slice(0, 7) !== fechaAnulacion.slice(0, 7) ? fechaContableGasto(f) : null;
+  if (fechaTraspasos) await prepararBloqueoFecha(companyId, fechaTraspasos);
   if (fechaQueBloquear) await prepararBloqueoFecha(companyId, fechaQueBloquear);
 
   const contraId = await prisma.$transaction(async (tx) => {
+    // El mes de los traspasos AUTO, quieto: quien quiera bloquearlo espera a que esto se confirme. Si ya no
+    // admite apuntes no se aborta: anularEnTx hace su contraasiento en la fecha de anulacion, que se bloquea ahora.
+    if (fechaTraspasos) {
+      await bloquearYComprobarFechaAbierta(tx, companyId, fechaTraspasos).catch((e: unknown) => {
+        if (!(e instanceof HttpError)) throw e;
+      });
+    }
     // Lo primero: si cerraron o bloquearon ese mes despues de decidir arriba como se anula, no se toca nada
     // (al repetir, la anulacion sale ya con contraasiento).
     if (fechaQueBloquear) await bloquearYComprobarFechaAbierta(tx, companyId, fechaQueBloquear);
