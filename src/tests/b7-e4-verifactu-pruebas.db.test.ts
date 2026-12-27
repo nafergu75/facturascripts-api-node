@@ -277,4 +277,28 @@ describe('E4: VERI*FACTU en modo PRUEBAS, en local', () => {
     expect(recibidas.slice(recibidasAntes).some((p) => p.cuerpo.includes(reg.huella))).toBe(false);
     expect((await prisma.verifactuRegistro.findUniqueOrThrow({ where: { id: reg.id } })).estadoEnvio).toBe('PENDIENTE');
   });
+
+  // B7-E4-O6 (defensa en profundidad). Antes, enviarCadena solo miraba el candado: con el registro de arriba (pasado
+  // a PRODUCCION con SQL directo) Y el candado abierto, la empresa de pruebas pedia la direccion real de la AEAT.
+  // Ahora una empresa de pruebas no envia nunca en PRODUCCION. Aqui el candado se abre a mano en este proceso y
+  // todo envio va al servidor local de este fichero: nada sale del equipo.
+  it('ni con el candado abierto envia en PRODUCCION una empresa de pruebas: lo omite y lo dice', async () => {
+    const reg = await prisma.verifactuRegistro.findFirstOrThrow({ where: { companyId: P, entorno: 'PRODUCCION', estadoEnvio: 'PENDIENTE' } });
+    const cfg = config.verifactu as { produccion: boolean };
+    expect(cfg.produccion).toBe(false);
+    const pedidasAntes = urlsPedidas.length;
+    const recibidasAntes = recibidas.length;
+    let res: Awaited<ReturnType<typeof enviar>>;
+    cfg.produccion = true;
+    try {
+      res = await enviar();
+    } finally {
+      cfg.produccion = false;
+    }
+    expect(res.omitidas.map((o) => `${o.entorno}:${o.motivo}`)).toContain('PRODUCCION:EMPRESA_DE_PRUEBAS');
+    expect(urlsPedidas.slice(pedidasAntes).filter((u) => u !== URL_PRUEBAS)).toEqual([]);
+    expect(recibidas.slice(recibidasAntes).some((p) => p.cuerpo.includes(reg.huella))).toBe(false);
+    expect((await prisma.verifactuRegistro.findUniqueOrThrow({ where: { id: reg.id } })).estadoEnvio).toBe('PENDIENTE');
+    expect(config.verifactu.produccion).toBe(false);
+  });
 });

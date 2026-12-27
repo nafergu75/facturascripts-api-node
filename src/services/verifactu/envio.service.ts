@@ -65,7 +65,7 @@ const MAX_VUELTAS = 20;
 /** Repeticiones de la transaccion de la respuesta ante un interbloqueo. */
 const INTENTOS_TRANSACCION = 3;
 
-export type MotivoOmitida = 'PRODUCCION_BLOQUEADA' | 'SIN_CERTIFICADO' | 'CERTIFICADO_CADUCADO' | 'CERTIFICADO_ILEGIBLE' | 'BLOQUEADO' | 'ERROR';
+export type MotivoOmitida = 'PRODUCCION_BLOQUEADA' | 'EMPRESA_DE_PRUEBAS' | 'SIN_CERTIFICADO' | 'CERTIFICADO_CADUCADO' | 'CERTIFICADO_ILEGIBLE' | 'BLOQUEADO' | 'ERROR';
 
 export interface ResumenEnvio {
   /** Cadenas con algun lote enviado. */
@@ -513,6 +513,16 @@ async function enviarCadena(c: Cadena, reloj: () => Date, restanteMs: () => numb
 
   // 2. Candado de produccion y certificado: sin tocar nada.
   if (c.entorno === 'PRODUCCION' && !config.verifactu.produccion) return { tipo: 'OMITIDA', motivo: 'PRODUCCION_BLOQUEADA' };
+  // B7-E4-O6 (defensa en profundidad): una empresa de pruebas no envia nunca al entorno real, aunque el
+  // candado este abierto. Ninguna ruta deja un registro de PRODUCCION en una empresa de pruebas; si lo hay
+  // (alguien ha tocado la base a mano), no sale.
+  if (c.entorno === 'PRODUCCION') {
+    const empresa = await prisma.company.findUnique({ where: { id: c.companyId }, select: { pruebasVerifactuDe: true } });
+    if (empresa?.pruebasVerifactuDe != null) {
+      logger.warn(`[verifactu] envío: la empresa ${c.companyId} es una empresa de pruebas y tiene registros de PRODUCCION sin enviar; no se envían.`);
+      return { tipo: 'OMITIDA', motivo: 'EMPRESA_DE_PRUEBAS' };
+    }
+  }
   const cert = await prisma.verifactuCertificado.findUnique({ where: { companyId: c.companyId }, select: { caducaEn: true, tipoCertificado: true } });
   if (!cert) return { tipo: 'OMITIDA', motivo: 'SIN_CERTIFICADO' };
   if (cert.caducaEn.getTime() <= ahora.getTime()) return { tipo: 'OMITIDA', motivo: 'CERTIFICADO_CADUCADO' };
