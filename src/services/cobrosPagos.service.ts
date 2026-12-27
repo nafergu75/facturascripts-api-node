@@ -515,7 +515,7 @@ async function resolverTesoreria(
     }
   }
   exigirSubcuentaDeBanco(c, `registrar ${conArticulo(t)}`);
-  return { cuenta: c.subcuentaCodigo, bankAccountId: c.id, nombre: c.bancoNombre || c.iban, moneda: c.moneda, altaEnPlan: nombreSubcuentaBanco(c.bancoNombre, c.iban) };
+  return { cuenta: c.subcuentaCodigo, bankAccountId: c.id, nombre: c.bancoNombre || nombreSubcuentaBanco(null, c.iban), moneda: c.moneda, altaEnPlan: nombreSubcuentaBanco(c.bancoNombre, c.iban) };
 }
 
 function validarFecha(fecha: string | undefined): string {

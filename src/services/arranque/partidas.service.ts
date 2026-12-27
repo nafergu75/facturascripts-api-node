@@ -26,7 +26,7 @@ import { registrarAuditoria } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta } from '../periodos.service';
 import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
-import { exigirSubcuentaDeBanco } from '../subcuentaBanco.service';
+import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from '../subcuentaBanco.service';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -561,7 +561,7 @@ async function tesoreriaDe(db: Db, companyId: string, d: { cuentaBancariaId?: un
   if (!c.activa) throw badRequest('La cuenta bancaria está desactivada.', { campo: 'cuentaBancariaId' });
   if (!c.subcuentaCodigo) throw badRequest('La cuenta bancaria no tiene subcuenta de tesorería (572): ponla en Tesorería > Cuentas bancarias.');
   exigirSubcuentaDeBanco(c, `apuntar el ${TXT[tipo].cobro}`);
-  return { cuenta: c.subcuentaCodigo, bankAccountId: c.id as string | null, nombre: c.bancoNombre || c.iban };
+  return { cuenta: c.subcuentaCodigo, bankAccountId: c.id as string | null, nombre: c.bancoNombre || nombreSubcuentaBanco(null, c.iban) };
 }
 
 async function siguienteNumero(tx: TransaccionBD, companyId: string, prefijo: string): Promise<string> {
