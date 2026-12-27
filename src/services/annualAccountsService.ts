@@ -265,12 +265,13 @@ export const annualAccountsService = {
     if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
     // B7-E2-F2: sin fecha se anota la de hoy, y esa tambien tiene que ser valida (un ejercicio
     // cerrado antes de su ultimo dia quedaba presentado con fecha anterior a su fin).
-    if (!datos.filedAt) comprobarFechaPresentacion(hoyEspana(), fy);
+    const hoy = hoyEspana();
+    if (!datos.filedAt) comprobarFechaPresentacion(hoy, fy);
     return prisma.annualAccounts.update({
       where: { id },
       data: {
         status: 'FILED',
-        filedAt: datos.filedAt ?? new Date().toISOString(),
+        filedAt: datos.filedAt ?? hoy,
         registryEntryNumber: datos.registryEntryNumber,
         csv: datos.csv,
       },
