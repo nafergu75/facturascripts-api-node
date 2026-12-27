@@ -276,6 +276,13 @@ async function faseEjercicios({ tx, c, a, anterior, creado }: ContextoFase): Pro
   const fyAnterior = await asegurarEjercicio(tx, c.companyId, anio);
   await asegurarEjercicio(tx, c.companyId, c.ejercicio);
   if (!a.marcaLlevanzaExterna) return `${anio} sigue en la app: la carga no trae su sumas y saldos ni su diario.`;
+  // B9-2-02-R1: antes de pasar el año a la gestoria y de leer lo que se retira, se bloquean
+  // la fila del ejercicio y las de sus meses (el mismo orden que bloquearYComprobarFechaAbierta).
+  // Quien esta grabando un apunte de ese año tiene bloqueada la fila de su mes: la carga le
+  // espera y, al confirmarse el, ve su asiento y lo retira con los demas (la transaccion va en
+  // READ COMMITTED). Quien llega despues espera a la carga y ve el año ya como de la gestoria.
+  await tx.$queryRaw`SELECT id FROM FiscalYear WHERE id = ${fyAnterior.id} FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM Periodo WHERE companyId = ${c.companyId} AND ejercicio = ${anio} FOR UPDATE`;
   anterior.llevanza = fyAnterior.llevanza;
   if (fyAnterior.llevanza !== 'EXTERNA') await tx.fiscalYear.update({ where: { id: fyAnterior.id }, data: { llevanza: 'EXTERNA' } });
   const retirar = await tx.journalEntry.findMany({
