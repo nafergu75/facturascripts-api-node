@@ -2,10 +2,12 @@
  * B9-2-02-R3, en la aplicación del resultado. Apuntarla comprobaba la fecha del acuerdo FUERA
  * de su transacción y grababa el asiento en firme sin volver a mirarla. Si entre medias otro
  * usuario bloqueaba ese mes o cerraba ese ejercicio, el asiento quedaba confirmado en un
- * periodo que ya no admite apuntes: el año cerrado dejaba de estar a cero.
+ * periodo que ya no admite apuntes: el año cerrado dejaba de estar a cero. Anularla decidía
+ * fuera si el mes seguía abierto y dentro dejaba el asiento en REVERSED: lo mismo al revés.
  *
  * El orden se fuerza sin depender del reloj: el bloqueo del mes o el cierre, enteros, se cuelan
- * en una función que la operación llama entre su comprobación y su transacción. En ese momento
+ * en una función que la operación llama entre su comprobación y su transacción (al anular,
+ * justo antes de que la abra). En ese momento
  * la operación no retiene ninguna conexión, así que vale igual con una sola.
  *
  * N es siempre hace dos años (el ejercicio cerrado cuyo resultado se aplica) y el acuerdo, de
@@ -16,7 +18,7 @@ import { randomBytes } from 'crypto';
 import { prisma } from '../config/database';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { ejecutarCierreEjercicio } from '../services/cierreEjercicio.service';
-import { aplicarResultado, previsualizarAplicacionResultado } from '../services/liquidaciones/aplicacionResultado';
+import { anularAplicacionResultado, aplicarResultado, previsualizarAplicacionResultado } from '../services/liquidaciones/aplicacionResultado';
 import { TIPO_APLICACION_RESULTADO } from '../services/liquidaciones/comun';
 import { cambiarBloqueoMes } from '../services/periodos.service';
 import * as planCuentas from '../services/puestaEnMarcha/planCuentas';
@@ -79,13 +81,28 @@ function colarTrasLaComprobacion(intruso: () => Promise<unknown>) {
   return estado;
 }
 
+/** Cuela `intruso`, entero, justo antes de que la siguiente operación abra su transacción. */
+function colarAntesDeLaTransaccion(intruso: () => Promise<unknown>) {
+  const real = prisma.$transaction.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+  const estado = { colado: false, resultado: undefined as unknown };
+  jest.spyOn(prisma, '$transaction').mockImplementation((async (...args: unknown[]) => {
+    if (!estado.colado) {
+      estado.colado = true;
+      estado.resultado = await intruso();
+    }
+    return real(...args);
+  }) as never);
+  return estado;
+}
+
 const enN1 = { fecha: { gte: new Date(Date.UTC(N + 1, 0, 1)), lt: new Date(Date.UTC(N + 2, 0, 1)) } };
 const conSaldo = (m: Map<string, number>) => Object.fromEntries([...m].filter(([, v]) => v !== 0));
 const aplicaciones = (E: string, estados: string[]) =>
   prisma.journalEntry.count({ where: { companyId: E, invoiceType: TIPO_APLICACION_RESULTADO, estado: { in: estados } } });
-const error = (p: Promise<unknown>) => p.then(() => null, (e: { statusCode?: number }) => e);
+const error = (p: Promise<unknown>) => p.then(() => null, (e: { statusCode?: number; details?: { motivo?: string } }) => e);
+const anular = (E: string) => anularAplicacionResultado(E, N, { userId: U });
 
-describe('B9-2-02-R3: aplicar el resultado mientras se bloquea el mes o se cierra el ejercicio', () => {
+describe('B9-2-02-R3: aplicar el resultado o anular la aplicación mientras se bloquea el mes o se cierra el ejercicio', () => {
   afterAll(async () => {
     await prisma.auditLog.deleteMany({ where: { companyId: { in: empresas } } });
     await borrarEmpresas(empresas);
@@ -125,5 +142,43 @@ describe('B9-2-02-R3: aplicar el resultado mientras se bloquea el mes o se cierr
     expect(await aplicaciones(E, ['POSTED'])).toBe(0);
     expect(conSaldo(await saldosPorCuenta(E, enN1))).toEqual({});
     expect(e?.statusCode).toBe(400);
+  });
+
+  it('sin carrera, se anula como siempre', async () => {
+    const E = await empresaConNCerrado();
+    await aplicar(E);
+    const r = await anular(E);
+    expect(r.contraasiento).toBeNull();
+    expect(await aplicaciones(E, ['POSTED'])).toBe(0);
+    expect(await aplicaciones(E, ['REVERSED'])).toBe(1);
+  });
+
+  it('anular: si bloquean el mes entre la comprobación y la transacción, la aplicación del mes bloqueado no cambia', async () => {
+    const E = await empresaConNCerrado();
+    await aplicar(E);
+    const colada = colarAntesDeLaTransaccion(() => cambiarBloqueoMes(E, N + 1, 6, 'bloqueado'));
+
+    const e = await error(anular(E));
+
+    expect(colada.colado).toBe(true);
+    expect(await aplicaciones(E, ['POSTED'])).toBe(1);
+    expect(await aplicaciones(E, ['REVERSED'])).toBe(0);
+    // El mismo 409 que da cuando el mes ya estaba bloqueado al empezar.
+    expect(e?.statusCode).toBe(409);
+    expect(e?.details?.motivo).toBe('periodo_bloqueado');
+    expect(await prisma.auditLog.count({ where: { companyId: E, action: 'ANULAR_APLICACION_RESULTADO' } })).toBe(0);
+  });
+
+  it('anular: si cierran el ejercicio entre la comprobación y la transacción, el año cerrado sigue a cero', async () => {
+    const E = await empresaConNCerrado();
+    await aplicar(E);
+    const colada = colarAntesDeLaTransaccion(() => ejecutarCierreEjercicio(E, N + 1));
+
+    const e = await error(anular(E));
+
+    expect(colada.resultado).toBeTruthy();
+    expect(await aplicaciones(E, ['REVERSED'])).toBe(0);
+    expect(conSaldo(await saldosPorCuenta(E, enN1))).toEqual({});
+    expect(e?.statusCode).toBe(409);
   });
 });
