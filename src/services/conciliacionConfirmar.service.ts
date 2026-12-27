@@ -9,7 +9,7 @@ import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.s
 import { prisma } from '../config/database';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, type Reversion } from './nominas/tesoreria';
 import { asegurarCuentas } from './nominas/plan';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
 
 /** invoiceType del asiento de una conciliacion contra cuenta (invoiceId = id del movimiento). */
@@ -99,6 +99,16 @@ export async function conciliarMovimientoConFactura(
         data: { conciliado: true, referencia: `cobro:${cobroId}` },
       });
       if (count !== 1) throw conflict('El movimiento se ha conciliado mientras tanto: vuelve a cargarlo.');
+      // B9-5-02: crea un cobro con su asiento, asi que queda anotado quien lo hizo, como las otras
+      // conciliaciones. Dentro de la transaccion: o quedan el cobro y su rastro, o ninguno de los dos.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: userId || 'unknown',
+        companyId,
+        action: 'CONCILIAR_CON_FACTURA',
+        resourceType: 'BankMovement',
+        resourceId: movimientoId,
+        meta: { cobroId, facturaId, tipo, importe: mov.importe, fecha: mov.fecha, cuentaBancariaId: mov.cuentaBancariaId },
+      });
     },
   );
   return { estado: estadoDeResumen(resumen), movimientoConciliado: true, cobroId: cobro.id };

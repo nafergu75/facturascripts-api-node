@@ -52,10 +52,11 @@ export const bancosController = {
   }),
 
   // Patron Quipu: validar conciliacion movimiento<->factura = cobro contabilizado.
+  // B9-5-02: con el usuario, para que el cobro y la auditoria digan quien lo hizo (esta ruta es solo de ventas).
   conciliarConFactura: asyncHandler(async (req, res) => {
     const facturaId = String(req.body?.facturaId ?? '');
     if (!facturaId) throw badRequest('facturaId obligatorio.');
-    sendOk(res, await conciliarMovimientoConFactura(req.companyId!, req.params.movId, facturaId), undefined, 201);
+    sendOk(res, await conciliarMovimientoConFactura(req.companyId!, req.params.movId, facturaId, 'INGRESO', req.user?.userId), undefined, 201);
   }),
 
   // Patron Quipu: conciliar movimiento sin documento contra cuenta (555 por defecto).
