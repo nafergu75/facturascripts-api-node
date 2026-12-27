@@ -13,7 +13,10 @@
  *
  * Idempotente: una segunda pasada no cambia nada. No imprime valores. La
  * ENCRYPTION_KEY tiene que ser la MISMA que usa la app: con otra, la app no
- * podria leer lo cifrado. La logica esta en src/services/nominas/migrarCifradoEmpleados.ts.
+ * podria leer lo cifrado. Si ya hay datos cifrados de trabajadores y la clave no
+ * abre ninguno, el script se niega a empezar (salida 2) sin tocar nada; si aun
+ * no hay ninguno, no puede comprobarla. La logica esta en
+ * src/services/nominas/migrarCifradoEmpleados.ts.
  */
 import { PrismaClient } from '@prisma/client';
 import { main } from '../src/services/nominas/migrarCifradoEmpleados';

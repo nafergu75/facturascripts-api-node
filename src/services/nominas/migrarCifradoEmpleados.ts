@@ -11,6 +11,10 @@
  *     manda: solo se pone a NULL el claro. Pero antes se comprueba que ese
  *     cifrado se abre con la clave y el contexto de la fila (B7-E5-H1): si no
  *     se abre, la fila se deja entera como esta y sale como error (salida 1).
+ *   - Antes de empezar (B7-E5-H2), si ya hay valores cifrados en Empleado y
+ *     ninguno se abre con la clave recibida, la clave no es la de la aplicacion:
+ *     el script se niega (salida 2) sin tocar nada, tambien con --simular. Si
+ *     no hay ningun valor cifrado, no hay con que comprobarla y sigue.
  *   - Cada fila se escribe sola y solo si no ha cambiado mientras tanto.
  *   - Con --simular no escribe nada: solo cuenta.
  *   - Nunca imprime valores, ni cifrados ni en claro: solo recuentos e ids.
@@ -101,6 +105,46 @@ export async function migrarCifradoEmpleados(
   return r;
 }
 
+/**
+ * B7-E5-H2: ¿la clave recibida es la de la aplicacion? Busca entre los valores
+ * cifrados que ya hay en Empleado (los escribio la aplicacion) uno que se abra
+ * con ella. Basta uno: un valor estropeado suelto no bloquea la migracion (ese
+ * sale despues como error de su fila). Solo lee.
+ */
+export async function claveAbreLoCifrado(
+  prisma: PrismaClient,
+  clave: Buffer,
+  companyIds?: string[],
+): Promise<{ cifrados: number; abre: boolean }> {
+  const LOTE = 500;
+  let cifrados = 0;
+  let desde: string | undefined;
+  for (;;) {
+    const filas = await prisma.empleado.findMany({
+      where: {
+        ...(companyIds ? { companyId: { in: companyIds } } : {}),
+        ...(desde ? { id: { gt: desde } } : {}),
+        OR: [{ nafEnc: { not: null } }, { discapacidadEnc: { not: null } }],
+      },
+      select: { id: true, companyId: true, nafEnc: true, discapacidadEnc: true },
+      orderBy: { id: 'asc' },
+      take: LOTE,
+    });
+    for (const e of filas) {
+      if (e.nafEnc) {
+        cifrados += 1;
+        if (seAbre(clave, e.nafEnc, contexto(e.companyId, 'naf'))) return { cifrados, abre: true };
+      }
+      if (e.discapacidadEnc) {
+        cifrados += 1;
+        if (seAbre(clave, e.discapacidadEnc, contexto(e.companyId, 'discapacidad'))) return { cifrados, abre: true };
+      }
+    }
+    if (filas.length < LOTE) return { cifrados, abre: false };
+    desde = filas[filas.length - 1].id;
+  }
+}
+
 /** Texto del resumen: recuentos e ids, nunca valores. */
 export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): string {
   const l: string[] = [];
@@ -113,7 +157,8 @@ export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): strin
 
 /**
  * Punto de entrada del script. Devuelve el codigo de salida: 0 si todo bien,
- * 1 si hay errores, 2 si faltan argumentos o la clave.
+ * 1 si hay errores, 2 si faltan argumentos o la clave, o si la clave no es la
+ * de la aplicacion.
  */
 export async function main(
   argv: string[],
@@ -136,6 +181,13 @@ export async function main(
   }
   const prisma = crearCliente();
   try {
+    const prueba = await claveAbreLoCifrado(prisma, clave, opciones.companyIds);
+    if (prueba.cifrados > 0 && !prueba.abre) {
+      escribir(
+        `La ENCRYPTION_KEY recibida no abre ninguno de los ${prueba.cifrados} valores cifrados que ya hay en Empleado: la clave no es la de la aplicacion (o esos valores estan estropeados). No se ha tocado nada.\n`,
+      );
+      return 2;
+    }
     const r = await migrarCifradoEmpleados(prisma, { simular: argv.includes('--simular'), clave, companyIds: opciones.companyIds });
     escribir(resumenMigracionEmpleados(r));
     return r.errores.length > 0 ? 1 : 0;

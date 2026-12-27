@@ -149,6 +149,8 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     await alta('nulos', E, 81000009);
     await alta('otraClaro', OTRA, 81000001, { naf: N.otra, discapacidad: 1 });
     await alta('otraCifrado', OTRA, 81000002, { nafEnc: enc(OTRA, 'naf', N.otraCifrado) });
+    // En RARA, un cifrado que se abre con la clave: sin el, el script no sabria si la clave es la buena (B7-E5-H2).
+    await alta('testigoRara', RARA, 83000000, { nafEnc: enc(RARA, 'naf', naf(28, 53000000)) });
 
     filasAntes = await filas([E, OTRA]);
     apiAntes = await fotoApi();
@@ -320,6 +322,45 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     const f = await crudo(e.id);
     expect([f.naf, dec(CORTE, 'naf', f.nafEnc!)]).toEqual([null, nuevo]);
     await prisma.empleado.delete({ where: { id: e.id } });
+  });
+
+  // B7-E5-H2. Antes: con una clave bien formada que no era la de la aplicacion, el script cifraba con ella y
+  // borraba el claro: la aplicacion ya no podia leer esos datos. Ahora, si ya hay valores cifrados y ninguno se
+  // abre con la clave recibida, se niega a empezar sin tocar nada.
+  it('con una clave que no es la de la aplicacion se niega a empezar y no toca nada', async () => {
+    const victima = await prisma.empleado.create({ data: { companyId: E, nif: nif(84000001), nombre: 'Victima', naf: naf(28, 54000001), discapacidad: 1 } });
+    const otraClave = { ENCRYPTION_KEY: randomBytes(32).toString('hex') };
+    try {
+      const antes = json(await filas([E, OTRA]));
+      for (const args of [['--simular'], []]) {
+        const r = await migrar(args, [E, OTRA], otraClave);
+        expect(r.codigo).toBe(2);
+        expect(r.salida).toMatch(/la clave no es la de la aplicacion/);
+        expect(r.salida).toContain('No se ha tocado nada.');
+        expect(r.salida).not.toMatch(/SIMULACION|MIGRACION/);
+        expect(r.salida).not.toContain(otraClave.ENCRYPTION_KEY);
+        expect(json(await filas([E, OTRA]))).toEqual(antes);
+      }
+      // Con la buena, sigue: la fila en claro se cifra.
+      expect((await migrar([], [E, OTRA])).codigo).toBe(0);
+      const f = await crudo(victima.id);
+      expect([f.naf, f.discapacidad, dec(E, 'naf', f.nafEnc!), dec(E, 'discapacidad', f.discapacidadEnc!)]).toEqual([null, null, naf(28, 54000001), '1']);
+    } finally {
+      await prisma.empleado.delete({ where: { id: victima.id } });
+    }
+  });
+
+  it('un solo cifrado estropeado entre otros que se abren no hace que se niegue; sin ningun cifrado, no hay nada que comprobar', async () => {
+    // RARA tiene su testigo (se abre) y aqui un valor estropeado: la clave es buena, se sigue.
+    const rota = await prisma.empleado.create({ data: { companyId: RARA, nif: nif(84000002), nombre: 'Rota', nafEnc: 'v1:esto-no-es-un-cifrado' } });
+    try {
+      expect((await migrar(['--simular'], [RARA])).codigo).toBe(0);
+    } finally {
+      await prisma.empleado.delete({ where: { id: rota.id } });
+    }
+    // CORTE no tiene ningun valor cifrado: no se puede comprobar la clave y no se niega (solo simulando).
+    expect(await prisma.empleado.count({ where: { companyId: CORTE } })).toBe(0);
+    expect((await migrar(['--simular'], [CORTE], { ENCRYPTION_KEY: randomBytes(32).toString('hex') })).codigo).toBe(0);
   });
 
   // B7-E5-H1. Antes: si la fila tenia el NAF en claro Y un nafEnc que no se descifra (basura, o un
