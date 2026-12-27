@@ -1025,10 +1025,24 @@ export class AccountingEngineController {
         );
       }
 
-      // Actualizar línea
-      const lineaActualizada = await prisma.journalEntryLine.update({
-        where: { id: lineId },
-        data,
+      // Actualizar línea. B9-2-04: con el asiento bloqueado y su estado releido, porque
+      // entre la lectura de arriba y esta escritura pueden haberlo aprobado (o anulado) y
+      // quedaba un asiento definitivo con la linea cambiada despues. El estado sale de la
+      // propia lectura con bloqueo, que da lo ultimo confirmado tambien en TiDB.
+      const lineaActualizada = await prisma.$transaction(async (tx) => {
+        const [ahora] = await tx.$queryRaw<Array<{ estado: string }>>`
+          SELECT estado FROM JournalEntry WHERE id = ${journalEntryId} AND companyId = ${companyId} FOR UPDATE`;
+        if (!ahora) throw notFound(`Asiento ${journalEntryId} no encontrado.`);
+        if (ahora.estado === 'SUSTITUIDO') throw conflict(TEXTO_SUSTITUIDO, { estado: ahora.estado });
+        if (!['DRAFT', 'PENDING_REVIEW'].includes(ahora.estado)) {
+          throw badRequest(
+            `No se puede ajustar un asiento en estado ${ahora.estado}. Solo se pueden ajustar asientos en DRAFT o PENDING_REVIEW.`
+          );
+        }
+        return tx.journalEntryLine.update({
+          where: { id: lineId },
+          data,
+        });
       });
 
       // Auditoría
