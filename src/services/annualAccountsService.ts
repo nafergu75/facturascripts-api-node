@@ -327,6 +327,9 @@ export const annualAccountsService = {
     if ((await estadoEjercicioCuentas(fy)) === 'ABIERTO') {
       throw conflict('El ejercicio no está cerrado: ciérralo y genera una versión nueva. Esto no se puede saltar.');
     }
+    // B8-X-03: como al presentar. Un borrador de antes del cierre vigente (se deshizo y se volvió
+    // a cerrar) lleva cifras que pueden no ser ya las del libro: tampoco se marca como lista.
+    if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
     const datos = (c.dataJson ?? {}) as { bloqueos?: string[]; bloqueosNoForzables?: string[] } & Record<string, unknown>;
     const bloqueos = datos.bloqueos ?? [];
     // Versiones de antes de guardar bloqueosNoForzables: todo lo que no sea la memoria.
