@@ -29,7 +29,9 @@ import { consultaListadoAsientos, MAX_LISTADO_SIN_PAGINAR } from '../utils/lista
 export const accountingEngineRoutes = Router({ mergeParams: true });
 
 /**
- * Respuesta de error de estas rutas ({ error, details }): un HttpError, con su
+ * Respuesta de error de estas rutas ({ error, message, statusCode, details }: la
+ * forma comun de error.middleware mas `error`, que es lo que leia la pantalla y
+ * se conserva): un HttpError, con su
  * codigo y sus details; un fallo de la base de datos que nadie haya traducido,
  * con el 503 claro (utils/errores-bd), nunca un 400 con el texto de Prisma; el
  * resto (error no previsto), 500 con un texto generico y el detalle solo en el
@@ -40,14 +42,14 @@ function responderError(req: Request, res: Response, err: unknown): void {
   if (!(e instanceof HttpError)) {
     const x = e as { name?: unknown; code?: unknown; message?: unknown; stack?: unknown };
     logger.error(`Unhandled error en ${req.method} ${req.originalUrl.split('?')[0]}`, { name: x?.name, code: x?.code, message: x?.message ?? String(e), stack: x?.stack });
-    res.status(500).json({ error: 'Error interno del servidor' });
+    res.status(500).json({ error: 'Error interno del servidor', message: 'Error interno del servidor', statusCode: 500 });
     return;
   }
   const statusCode = e.statusCode;
   const message = e.message;
   // Los details (p. ej. { motivo: 'periodo_bloqueado', enlace } o { codigo: 'FALLO_BD' }) dicen a la pantalla que hacer.
   const details = e instanceof HttpError && e.details !== undefined ? { details: e.details } : {};
-  res.status(statusCode).json({ error: message, ...details });
+  res.status(statusCode).json({ error: message, message, statusCode, ...details });
 }
 
 /**
