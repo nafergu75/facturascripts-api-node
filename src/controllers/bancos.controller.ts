@@ -7,7 +7,7 @@ import { autorizado } from '../services/rbac.service';
 import { esSubcuentaDeBanco } from '../services/subcuentaBanco.service';
 import { enmascararIban } from '../utils/iban';
 import { treasuryService } from '../services/treasury.service';
-import { auditarAltaCuentaBancaria } from './treasury.controller';
+import { auditarAltaCuentaBancaria, auditarImportacionExtracto } from './treasury.controller';
 import {
   conciliarMovimientoConFactura,
   conciliarMovimientoConCuenta,
@@ -46,6 +46,7 @@ export const bancosController = {
     const csv = typeof req.body === 'string' ? req.body : (req.body?.csv as string);
     if (!csv) throw badRequest('Envia el contenido CSV (texto) en el cuerpo o en { csv }.');
     const movs = await importarMovimientosDesdeCSV(req.companyId!, req.params.cuentaId, csv);
+    await auditarImportacionExtracto(req, req.params.cuentaId, { via: 'csv', importados: movs.length });
     sendOk(res, { importados: movs.length, movimientos: movs }, undefined, 201);
   }),
   listarMovs: asyncHandler(async (req, res) => {
