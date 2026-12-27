@@ -312,12 +312,16 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
     expect(res.body.message).not.toContain('4 MB');
   });
 
-  // FALLO REAL: el fichero puede traer nominas de un año que el resto de la aplicacion no
-  // admite (2031; el alta a mano lo rechaza, ver arriba). Con «contabilizar» crea el
-  // ejercicio y un asiento contabilizado con fecha 31/12/2031, sin aviso.
-  it.failing('una nomina de 2031 en el fichero se rechaza igual que en el alta a mano', async () => {
+  // B7-E3-05 (arreglado): el fichero podia traer nominas de un año que el resto de la
+  // aplicacion no admite (2031; el alta a mano lo rechaza, ver arriba). Con «contabilizar»
+  // creaba el ejercicio y un asiento contabilizado con fecha 31/12/2031, sin aviso.
+  it('una nomina de 2031 en el fichero se rechaza igual que en el alta a mano', async () => {
     const antes = await foto();
-    const res = await pedir('importar', { buffer: hoja([filas('12/2031')[0]]), campos: { contabilizar: 'true' } });
+    const fichero = () => ({ buffer: hoja([filas('12/2031')[0]]), campos: { contabilizar: 'true' } });
+    const vista = await pedir('importar/vista-previa', fichero());
+    expect(vista.body.data.puedeConfirmar).toBe(false);
+    expect(vista.body.data.filas[0].errores.join(' ')).toMatch(/La nómina es de 12\/2031 y ese año no se puede importar \(tiene que estar entre 1990 y \d{4}\)/);
+    const res = await pedir('importar', fichero());
     expect(res.status).toBe(400);
     expect(await foto()).toEqual(antes);
   });

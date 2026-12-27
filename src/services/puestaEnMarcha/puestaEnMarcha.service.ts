@@ -27,6 +27,7 @@ import { analizarCuentas, crearCuentasNuevas, prepararPlanEmpresa, type CuentaNu
 // Cerrado: con asientos de regularizacion o cierre (los de ahora y los de cierres anteriores) o marcado CLOSED.
 import { ejercicioCerrado, ENLACE_ARRANQUE, listarPeriodos, llevanzaExterna, textoLlevanzaExterna } from '../periodos.service';
 import { anioEspana, hoyEspana } from '../../utils/fechas';
+import { validarEjercicio } from '../../utils/anios';
 
 
 /**
@@ -140,10 +141,21 @@ export async function asegurarEjercicio(tx: Tx, companyId: string, ejercicio: nu
   });
 }
 
-function validarEjercicio(raw: unknown): number {
-  const e = Number(raw);
-  if (!Number.isInteger(e) || e < 1990 || e > 2100) throw badRequest('Indica el ejercicio (año) correcto.');
-  return e;
+/**
+ * B7-E3-05: el ejercicio que sale de las fechas del fichero pasa por la regla
+ * comun de años (utils/anios: de 1990 al año que viene), igual que el que se
+ * indica a mano. Un diario con fechas de 1985 o de 2031 no abre ese ejercicio.
+ */
+function ejercicioDelFichero(anio: number, queEs: string): number {
+  try {
+    return validarEjercicio(anio);
+  } catch (e) {
+    const limites = /entre \d{4} y \d{4}/.exec(e instanceof Error ? e.message : '')?.[0];
+    throw badRequest(
+      `${queEs} es del año ${anio}, que no se puede importar${limites ? ` (tiene que estar ${limites})` : ''}. Revisa que el año de las fechas esté bien escrito.`,
+      { campo: 'ejercicio' },
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -201,7 +213,7 @@ export async function previsualizarApertura(
   if (opciones.fecha) {
     fecha = String(opciones.fecha);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(Date.parse(fecha))) throw badRequest('La fecha de apertura tiene que ser AAAA-MM-DD.');
-    ejercicio = opciones.ejercicio !== undefined && opciones.ejercicio !== '' ? validarEjercicio(opciones.ejercicio) : Number(fecha.slice(0, 4));
+    ejercicio = opciones.ejercicio !== undefined && opciones.ejercicio !== '' ? validarEjercicio(opciones.ejercicio) : ejercicioDelFichero(Number(fecha.slice(0, 4)), 'La fecha de apertura');
     if (Number(fecha.slice(0, 4)) !== ejercicio) throw badRequest(`La fecha de apertura (${fechaEs(fecha)}) no es del ejercicio ${ejercicio}.`);
   } else {
     ejercicio = validarEjercicio(opciones.ejercicio ?? anioEspana());
@@ -390,7 +402,7 @@ async function prepararDiario(companyId: string, lectura: LecturaDiario, opcione
   const ejercicio =
     opciones.ejercicio !== undefined && opciones.ejercicio !== ''
       ? validarEjercicio(opciones.ejercicio)
-      : [...anios.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      : ejercicioDelFichero([...anios.entries()].sort((a, b) => b[1] - a[1])[0][0], 'El diario');
 
   const delEjercicio = lectura.apuntes.filter((a) => a.fecha.startsWith(String(ejercicio)));
   const fueraDeEjercicio = lectura.apuntes.length - delEjercicio.length;

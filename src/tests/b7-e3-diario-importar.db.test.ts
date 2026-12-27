@@ -381,19 +381,33 @@ describeBd('importar la contabilidad de la gestoria: diario y apertura (bloque 7
     expect(await foto()).toMatchObject({ publicados: 3, lineas: 8, debe: TOTAL, haber: TOTAL });
   });
 
-  // FALLO REAL: el ejercicio se deduce de las fechas del fichero y no pasa por la regla comun
-  // de años (de 1990 al año siguiente). Un diario con fechas «05/12/85» o de 2031 se da por
-  // bueno, crea el ejercicio 1985 o 2031 y deja asientos contabilizados en el.
-  it.failing.each([
-    ['1985 (año de dos cifras: «05/12/85»)', (f: Celda[]) => con(f, { 1: String(f[1]).replace('2026', '85') })],
-    ['2031', (f: Celda[]) => con(f, { 1: String(f[1]).replace('2026', '2031') })],
-  ] as Array<[string, (f: Celda[]) => Celda[]]>)('un diario con fechas de %s no se importa ni abre ese ejercicio', async (_nombre, cambio) => {
+  // B7-E3-05 (arreglado): el ejercicio se deducia de las fechas del fichero sin pasar por la
+  // regla comun de años (de 1990 al año siguiente). Un diario con fechas «05/12/85» o de 2031
+  // se daba por bueno, creaba el ejercicio 1985 o 2031 y dejaba asientos contabilizados en el.
+  it.each([
+    ['1985 (año de dos cifras: «05/12/85»)', 1985, (f: Celda[]) => con(f, { 1: String(f[1]).replace('2026', '85') })],
+    ['2031', 2031, (f: Celda[]) => con(f, { 1: String(f[1]).replace('2026', '2031') })],
+  ] as Array<[string, number, (f: Celda[]) => Celda[]]>)('un diario con fechas de %s no se importa ni abre ese ejercicio', async (_nombre, anio, cambio) => {
     await vaciar();
     const antes = await foto();
     const fichero = { buffer: hoja(DIARIO().map(cambio)) };
     const vista = await pedir('diario/vista-previa', fichero);
     const res = await pedir('diario', fichero);
     expect({ vistaPuede: vista.body?.data?.puedeConfirmar ?? false, estado: res.status }).toEqual({ vistaPuede: false, estado: 400 });
+    expect(res.body.message).toMatch(new RegExp(`El diario es del año ${anio}, que no se puede importar \\(tiene que estar entre 1990 y \\d{4}\\)`));
+    expect(await foto()).toEqual(antes);
+  });
+
+  it('un balance de apertura del ejercicio 2031 (indicado, o por su fecha) no se importa ni abre ese ejercicio', async () => {
+    await vaciar();
+    const antes = await foto();
+    const buffer = xlsx([['Balance'], ['Cuenta', 'Descripción', 'Saldo deudor', 'Saldo acreedor'], ['100', 'Capital social', 0, 3000], ['57200001', 'Banco', 3000, 0]]);
+    for (const campos of [{ ejercicio: '2031' }, { fecha: '2031-01-01' }] as Array<Record<string, string>>) {
+      const vista = await pedir('apertura/vista-previa', { buffer, nombre: 'balance.xlsx', campos });
+      const res = await pedir('apertura', { buffer, nombre: 'balance.xlsx', campos });
+      expect({ campos, vista: vista.status, estado: res.status }).toEqual({ campos, vista: 400, estado: 400 });
+      expect(res.body.message).toMatch(/entre 1990 y \d{4}/);
+    }
     expect(await foto()).toEqual(antes);
   });
 });

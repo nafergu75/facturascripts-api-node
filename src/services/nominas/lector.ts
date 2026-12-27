@@ -28,6 +28,7 @@ import {
 } from '../puestaEnMarcha/lectorContable';
 import { badRequest } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
+import { validarEjercicio } from '../../utils/anios';
 import { errorNaf, errorNifPersona, normalizarNaf, normalizarNif } from '../../utils/nif';
 import { TIPOS_NOMINA, type CuadreNomina, type ImportesNomina, type TipoNomina } from '../../domain/nominas.model';
 import { cuadreNomina, fmtEuros, mensajeDescuadre } from './calculo';
@@ -454,6 +455,15 @@ export function validarFilaNomina(f: FilaNomina): FilaNomina {
   if (!f.nombre.trim() && !f.apellidos.trim()) avisos.push('Falta el nombre del trabajador.');
   if (!(Number.isInteger(f.ejercicio) && f.ejercicio >= 2000 && f.ejercicio <= 2100 && Number.isInteger(f.mes) && f.mes >= 1 && f.mes <= 12)) {
     errores.push('Falta el mes de la nómina: añade una columna "Mes" o indícalo al importar.');
+  } else {
+    // B7-E3-05: el año de la nomina pasa por la regla comun (utils/anios), como
+    // en el alta a mano: una nomina de 2031 no se importa ni se contabiliza.
+    try {
+      validarEjercicio(f.ejercicio);
+    } catch (e) {
+      const limites = /entre \d{4} y \d{4}/.exec(e instanceof Error ? e.message : '')?.[0];
+      errores.push(`La nómina es de ${String(f.mes).padStart(2, '0')}/${f.ejercicio} y ese año no se puede importar${limites ? ` (tiene que estar ${limites})` : ''}.`);
+    }
   }
   for (const [k, v] of Object.entries(f) as Array<[string, unknown]>) {
     if (['fila', 'ejercicio', 'mes', 'porcentajeIrpf', 'costeTotal', 'ejercicioDevengo'].includes(k)) continue;
