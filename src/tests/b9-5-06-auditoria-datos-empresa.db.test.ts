@@ -66,7 +66,12 @@ describeBd('B9-5-06: cambiar los datos de la empresa o quitar el logo deja rastr
     for (const dato of ['600000000', 'nadie@ejemplo.test', 'Apellido Inventado', 'Calle de Mentira', '46001']) expect(texto).not.toContain(dato);
   }, 60_000);
 
-  it('quitar el logo deja su fila', async () => {
+  it('quitar el logo deja su fila; si no había logo, no deja ninguna (B9-5-06-R1)', async () => {
+    // Sin logo: 200 como siempre, pero no hay borrado que anotar.
+    expect((await e.pide('delete', '/legal-config/logo')).status).toBe(200);
+    expect(await rastro('DELETE_COMPANY_LOGO')).toHaveLength(0);
+
+    await prisma.legalConfig.update({ where: { companyId: e.id }, data: { logo: Buffer.from([1, 2, 3]), logoMime: 'image/png' } });
     const r = await e.pide('delete', '/legal-config/logo');
     expect(r.status).toBe(200);
     const filas = await rastro('DELETE_COMPANY_LOGO');

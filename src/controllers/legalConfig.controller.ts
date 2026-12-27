@@ -57,14 +57,15 @@ export const legalConfigController = {
 
   /** DELETE /logo — quita el logo. */
   borrarLogo: asyncHandler(async (req, res) => {
-    await legalConfigService.borrarLogo(req.companyId!);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'DELETE_COMPANY_LOGO',
-      resourceType: 'LEGAL_CONFIG',
-      resourceId: req.companyId!,
-    });
+    if (await legalConfigService.borrarLogo(req.companyId!)) {
+      await registrarAuditoria({
+        userId: req.user!.userId,
+        companyId: req.companyId,
+        action: 'DELETE_COMPANY_LOGO',
+        resourceType: 'LEGAL_CONFIG',
+        resourceId: req.companyId!,
+      });
+    }
     sendMessage(res, 'Logo eliminado.');
   }),
 };

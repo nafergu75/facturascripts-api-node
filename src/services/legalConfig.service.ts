@@ -673,7 +673,9 @@ export const legalConfigService = {
     return cfg?.logo && cfg.logoMime ? { bytes: Buffer.from(cfg.logo), mime: cfg.logoMime } : null;
   },
 
-  async borrarLogo(companyId: string) {
-    await prisma.legalConfig.updateMany({ where: { companyId }, data: { logo: null, logoMime: null } });
+  /** Devuelve si habia logo que quitar (para no anotar en el rastro un borrado que no ocurrio). */
+  async borrarLogo(companyId: string): Promise<boolean> {
+    const r = await prisma.legalConfig.updateMany({ where: { companyId, logo: { not: null } }, data: { logo: null, logoMime: null } });
+    return r.count > 0;
   },
 };
