@@ -6,11 +6,12 @@
  * solo salían con el ejercicio abierto y unas cuentas «listas» no decían nada). Módulo propio
  * para que cierreEjercicio.service y annualAccountsService no se importen entre sí por esto.
  *
- * `todos` son los asientos contabilizados hasta el fin del ejercicio: saldosDelEjercicio descarta
- * la regularización y el cierre, así que los saldos son los de ANTES del asiento de cierre (con
- * él la 472 y la 477 quedan a cero y el aviso no saldría nunca).
+ * `saldos` son los de saldosDelEjercicio sobre los asientos contabilizados hasta el fin del
+ * ejercicio: descarta la regularización y el cierre, así que son los de ANTES del asiento de
+ * cierre (con él la 472 y la 477 quedan a cero y el aviso no saldría nunca). Se reciben ya
+ * calculados (B8-CIE-18-R2): quien llama ya ha leído el diario y no se lee otra vez para esto.
  */
-import { saldosDelEjercicio, type AsientoSimple } from '../contabilidadDatos.service';
+import type { SaldosEjercicio } from '../contabilidadDatos.service';
 import { opcionesCalendarioEmpresa } from '../impuestosModulo.service';
 import { aCentimos } from '../../utils/money';
 import { periodos303SinLiquidar } from './liquidacionIva';
@@ -19,14 +20,14 @@ import { hayAsientoImpuestoSociedades } from './impuestoSociedades';
 export async function avisosLiquidaciones(
   companyId: string,
   ejercicio: number,
-  todos: AsientoSimple[],
+  saldos: Pick<SaldosEjercicio, 'balance' | 'pyg'>,
   resultado: number,
   /** 'cuentas': al generar las cuentas anuales (otro texto para el impuesto y sin el aviso de la 129, que es del cierre). */
   para: 'cierre' | 'cuentas' = 'cierre',
 ): Promise<string[]> {
   const avisos: string[] = [];
   const { autonomo } = await opcionesCalendarioEmpresa(companyId);
-  const { balance, pyg } = saldosDelEjercicio(todos, ejercicio);
+  const { balance, pyg } = saldos;
   const conSaldo = (p: string) => [...balance].some(([c, v]) => c.startsWith(p) && aCentimos(v) !== 0);
   // B8-CIE-18-R1: en las cuentas el texto afirma que el resultado va antes de impuestos. Con
   // movimiento en la 630 (asiento manual o diario importado) eso es falso: no se avisa.

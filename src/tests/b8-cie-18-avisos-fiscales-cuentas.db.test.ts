@@ -8,11 +8,12 @@
  * ANTES del asiento de cierre: despues del cierre la 472 y la 477 estan saldadas por ese asiento
  * y el aviso no saldria nunca. Necesita MySQL; escribe en storage/ y lo borra al acabar.
  */
-import { describe, it, expect, afterAll } from '@jest/globals';
+import { describe, it, expect, afterAll, jest } from '@jest/globals';
 import { rm } from 'fs/promises';
 import { prisma } from '../config/database';
 import { annualAccountsService } from '../services/annualAccountsService';
 import { ejecutarCierreEjercicio } from '../services/cierreEjercicio.service';
+import * as contabilidadDatos from '../services/contabilidadDatos.service';
 import { borrarEmpresas } from './b7-c1-limpieza';
 
 const SUFIJO = Date.now();
@@ -90,5 +91,24 @@ describe('B8-CIE-18: avisos fiscales al generar las cuentas anuales', () => {
     ]);
     const r = await annualAccountsService.generar(fyId, 'PYME');
     expect(r.avisos.join(' | ')).not.toMatch(/Impuesto sobre Sociedades/);
+  });
+
+  // B8-CIE-18-R2: para los avisos se volvia a leer el diario entero (todos los asientos de la
+  // empresa con sus lineas), que el calculo de los estados ya habia leido. Los avisos salen de
+  // los saldos ya calculados: una sola lectura por generacion, y los mismos avisos.
+  it('generar las cuentas lee el diario una sola vez y sigue avisando', async () => {
+    const { E, fyId } = await empresaCerrada('unavez', [
+      ['2024-01-02', [['572', 10000, 0], ['100', 0, 10000]]],
+      ['2024-03-10', [['430', 1210, 0], ['700', 0, 1000], ['477', 0, 210]]],
+    ]);
+    const lecturas = jest.spyOn(contabilidadDatos, 'obtenerAsientosHastaFinDe');
+    try {
+      const r = await annualAccountsService.generar(fyId, 'PYME');
+      expect(lecturas.mock.calls).toEqual([[E, 2024]]);
+      expect(r.avisos.join(' | ')).toContain('No está apuntado el Impuesto sobre Sociedades de 2024');
+      expect(r.avisos.join(' | ')).toContain('La 472 o la 477 tienen saldo');
+    } finally {
+      lecturas.mockRestore();
+    }
   });
 });

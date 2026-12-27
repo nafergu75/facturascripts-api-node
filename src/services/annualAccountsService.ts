@@ -14,7 +14,6 @@ import { anioEspana, hoyEspana } from '../utils/fechas';
 import { comprobarFechaPresentacion } from '../domain/presentacionRegistro';
 import { validarCuentasAnuales } from '../domain/validacionCuentasAnuales';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
-import { obtenerAsientosHastaFinDe } from './contabilidadDatos.service';
 import { avisosLiquidaciones } from './liquidaciones/avisosCierre';
 
 function ejercicioDe(fy: { label: string; fechaFin: string }): number {
@@ -160,8 +159,9 @@ export const annualAccountsService = {
     }
     // Con descuadre (B2/B3) no hay XBRL, asi que su aviso «no cuadra» no se repite aqui.
     // B8-CIE-18: el impuesto sin apuntar y el IVA sin liquidar solo se avisaban en la vista del
-    // cierre, con el ejercicio abierto. Son avisos: no bloquean ni cambian el estado.
-    const avisosFiscales = await avisosLiquidaciones(fy.companyId, ejercicio, await obtenerAsientosHastaFinDe(fy.companyId, ejercicio), estados.pyg.resultadoEjercicio, 'cuentas');
+    // cierre, con el ejercicio abierto. Son avisos: no bloquean ni cambian el estado. Salen de los
+    // saldos ya calculados para los estados (B8-CIE-18-R2), sin volver a leer el diario.
+    const avisosFiscales = await avisosLiquidaciones(fy.companyId, ejercicio, detalle.saldos, estados.pyg.resultadoEjercicio, 'cuentas');
     const avisos = [...v.avisos, ...(xbrl?.avisos ?? []), ...avisosFiscales];
     const xbrlNoGenerado = modelo !== 'NORMAL' && !v.xbrlPermitido ? v.motivoSinXbrl : null;
 

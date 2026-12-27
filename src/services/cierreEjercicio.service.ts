@@ -268,7 +268,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
     }
     const todos = await obtenerAsientosHastaFinDe(companyId, ejercicio);
     calculo = calcularAsientosCierre(todos, ejercicio);
-    avisos.push(...(await avisosLiquidaciones(companyId, ejercicio, todos, calculo.resultado)));
+    avisos.push(...(await avisosLiquidaciones(companyId, ejercicio, saldosDelEjercicio(todos, ejercicio), calculo.resultado)));
     const codigos = [...new Set([...calculo.regularizacion, ...calculo.cierre].map((l) => l.cuenta))];
     const { nombres } = await analizarCuentas(companyId, codigos.map((codigo) => ({ codigo, nombre: '' })));
     const nombrar = (l: LineaCierre[]) => l.map((x) => ({ ...x, nombre: nombres.get(x.cuenta) ?? '' }));
