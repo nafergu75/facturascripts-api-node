@@ -20,7 +20,7 @@ import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
 import { registrarAuditoria } from '../auditoria.service';
 import { opcionesCalendarioEmpresa } from '../impuestosModulo.service';
-import { comprobarFechaAbierta, estadoCierreAnio, fechaAbierta, llevanzaExterna } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, estadoCierreAnio, fechaAbierta, llevanzaExterna, prepararBloqueoFecha } from '../periodos.service';
 import { prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { conReintento, OPCIONES_TX, validarFecha } from '../nominas/tesoreria';
 import { asientoVinculado, cuentaDe, eur, grabarAsientoFiscal, limpiarLineas, saldoPrefijo, saldosA, saldosDePrefijo, TIPO_APLICACION_RESULTADO, type LineaLiq } from './comun';
@@ -195,10 +195,14 @@ export async function aplicarResultado(
     throw badRequest(`${ejercicio} cerró con pérdidas: van enteras a la 121 y no se reparten.`, { campo: 'destino' });
   }
   await comprobarFechaAbierta(companyId, fecha, 'apuntar la aplicación del resultado');
+  await prepararBloqueoFecha(companyId, fecha);
   await prepararPlanEmpresa(companyId);
   const lineas = lineasAplicacionResultado({ saldos129: c.saldos129, destino, cuentas: c.cuentas });
   const asiento = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'apuntar la aplicación del resultado');
       if (await asientoVinculado(tx, companyId, TIPO_APLICACION_RESULTADO, [clave(ejercicio)])) {
         throw conflict(`El resultado de ${ejercicio} ya está aplicado.`, { motivo: 'ya_aplicado' });
       }
