@@ -98,13 +98,18 @@ export const legalizationService = {
     }
     const actualizado = await prisma.legalizationPackage.update({
       where: { id: packageId },
-      data: {
-        status: nuevoEstado,
-        filedAt: datos.filedAt ?? new Date().toISOString(),
-        registryOffice: datos.registryOffice,
-        registryEntryNumber: datos.registryEntryNumber,
-        csv: datos.csvJustificante,
-      },
+      // La fecha y los datos de registro son los de la presentación: solo se escriben
+      // al presentar. Anotar un rechazo cambia el estado y no pisa la fecha en que se presentó.
+      data:
+        nuevoEstado === 'FILED'
+          ? {
+              status: nuevoEstado,
+              filedAt: datos.filedAt ?? new Date().toISOString(),
+              registryOffice: datos.registryOffice,
+              registryEntryNumber: datos.registryEntryNumber,
+              csv: datos.csvJustificante,
+            }
+          : { status: nuevoEstado },
     });
     // Los libros del expediente siguen su estado (ARI-04). Sin guardar sus ids en
     // el paquete, se toman los del ejercicio en el paso anterior.
