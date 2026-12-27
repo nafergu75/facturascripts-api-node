@@ -2,6 +2,7 @@ import { Prisma, type InvoiceSeries } from '@prisma/client';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { SerieDocumento, TipoDocumentoSerie, TIPOS_DOCUMENTO_SERIE, esTipoDocumentoSerie } from '../domain/series.model';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
+import { esClaveRepetida } from '../utils/reintento';
 import { esEmpresaEspanola } from './perfilEmpresa.service';
 import { leerAjustesFacturacion } from './ajustesFacturacion.service';
 import { esSerieHistorica, sembrarSeries, tieneFacturasDeLaApp, type CasillasSeries } from './seriesSemilla.service';
@@ -388,6 +389,22 @@ async function serieTicketsDesactivada(companyId: string): Promise<{ codigo: str
 }
 
 /**
+ * upsert de una serie que aguanta a dos peticiones a la vez: en MySQL el upsert de
+ * Prisma lee y después inserta, y la que pierde recibe P2002. Esa devuelve la serie
+ * que acaba de crear la otra.
+ */
+async function crearSerieSiFalta(args: Prisma.InvoiceSeriesUpsertArgs): Promise<InvoiceSeries> {
+  try {
+    return await prisma.invoiceSeries.upsert(args);
+  } catch (e) {
+    if (!esClaveRepetida(e)) throw e;
+    const ya = await prisma.invoiceSeries.findUnique({ where: args.where });
+    if (!ya) throw e;
+    return ya;
+  }
+}
+
+/**
  * Serie de rectificativas de tickets para la pantalla: la que ya existe y esta
  * activa; la de la empresa que existe pero esta desactivada (`desactivada`: no
  * se crea otra, hay que activarla en Configuracion > Series); o la que se
@@ -421,8 +438,8 @@ export async function obtenerOCrearSerieTickets(companyId: string): Promise<Seri
     });
   }
   for (const codigo of CODIGOS_TICKETS) {
-    // upsert: dos R5 a la vez no chocan con el unico (empresa, codigo).
-    const s = await prisma.invoiceSeries.upsert({
+    // Dos R5 a la vez no chocan con el unico (empresa, codigo): crearSerieSiFalta.
+    const s = await crearSerieSiFalta({
       where: { companyId_codigo: { companyId, codigo } },
       create: { companyId, codigo, descripcion: 'Rectificativas de tickets', tipoDocumento: 'RECTIFICATIVA_SIMPLIFICADA', activa: true, porDefecto: true },
       update: {},
@@ -705,7 +722,7 @@ export async function obtenerOCrearSerieHistorica(
     throw choqueConSerieDeLaApp(existente.codigo, desactivable);
   }
 
-  const s = await prisma.invoiceSeries.upsert({
+  const s = await crearSerieSiFalta({
     where: { companyId_codigo: { companyId, codigo } },
     create: { companyId, codigo, descripcion: `Serie ${codigo} (facturas de otro programa)`, tipoDocumento, activa: false, porDefecto: false },
     update: {},
