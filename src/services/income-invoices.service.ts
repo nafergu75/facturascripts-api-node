@@ -2975,6 +2975,14 @@ export const incomeInvoicesService = {
     // cerrarPlan con la fecha de emision definitiva (R4 que sube el IVA), no la del borrador.
     let fechaOperacion = planRect && !planRect.bloque.legado ? null : actual.fechaOperacion && actual.fechaOperacion !== fechaEmision ? actual.fechaOperacion : null;
     if (planRect && !planRect.bloque.legado) await resolverSerie(companyId, actual.serie, { esRectificativa: true, tipoFactura: actual.tipoFactura });
+    else {
+      // B9-4-05: la serie pudo desactivarse despues de guardar el borrador. No se
+      // emite en una serie retirada (las rectificativas lo miran en resolverSerie).
+      const serieDelBorrador = await buscarSeriePorCodigo(companyId, actual.serie);
+      if (serieDelBorrador && !serieDelBorrador.activa) {
+        throw badRequest(`La serie ${serieDelBorrador.codigo} está desactivada: cambia la serie del borrador antes de emitirlo.`, { campo: 'serie' });
+      }
+    }
     // Tipo de operacion definitivo, con el cliente y la empresa de ahora.
     const original = planRect?.herencia ?? null;
     // P9: una R5 solo rectifica una F2, aunque el tipo se cambiara en el borrador.
