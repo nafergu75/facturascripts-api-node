@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
@@ -582,6 +583,14 @@ async function crearAsiento(
 // conReintento (utils/reintento): si dos asientos a la vez sacan el mismo numero
 // o la misma subcuenta (indice unico), se repite la transaccion.
 
+/**
+ * Aislamiento de las transacciones que bloquean la factura y despues releen lo cobrado
+ * (B8-TIDB-01). En TiDB una lectura normal ve la foto del INICIO de la transaccion: la que
+ * espera el bloqueo no veria el cobro que la otra acaba de confirmar. Con READ COMMITTED
+ * cada lectura ve lo ultimo confirmado. maxWait y timeout siguen siendo los del cliente.
+ */
+const AISLAMIENTO_COBROS = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
 /** Bloquea la fila de la factura hasta el final de la transaccion (dos cobros a la vez no se pasan del total). */
 async function bloquearFactura(tx: Tx, tipo: TipoDocumento, id: string): Promise<void> {
   if (tipo === 'INGRESO') await tx.$queryRaw`SELECT id FROM IncomeInvoice WHERE id = ${id} FOR UPDATE`;
@@ -919,7 +928,7 @@ async function registrarCobroEnBD(
       await actualizarEstadoFactura(tx, actual, tipo);
       await alGrabar?.(tx, pago.id);
       return pago.id;
-    }),
+    }, AISLAMIENTO_COBROS),
   );
   fase.grabado = true;
 
@@ -1031,7 +1040,7 @@ async function anularCobroEnBD(
       }
       await soltarMovimientosDelCobro(tx, companyId, pago);
       await actualizarEstadoFactura(tx, f, tipo);
-    }),
+    }, AISLAMIENTO_COBROS),
   );
   fase.grabado = true;
 
