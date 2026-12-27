@@ -61,3 +61,57 @@ describe('amortización lineal por días', () => {
     expect(() => cuotaDelMes(torno, '2027-13')).toThrow();
   });
 });
+
+/** Cuadro mes a mes como lo hace la app: cada cuota con lo ya dotado antes. */
+function cuadro(a: ActivoParaAmortizar, desde: string, hasta: string): Array<{ periodo: string; importe: number }> {
+  let dotado = 0;
+  const out: Array<{ periodo: string; importe: number }> = [];
+  for (const periodo of mesesEntre(desde, hasta)) {
+    const importe = cuotaDelMes(a, periodo, dotado);
+    if (importe > 0) out.push({ periodo, importe });
+    dotado = suma([dotado, importe]);
+  }
+  return out;
+}
+
+describe('B9-3-05-R1: con importes pequeños el último mes de la vida útil absorbe el resto', () => {
+  // Coeficientes como los guarda el alta con «vidaUtil»: 100/años redondeado hacia arriba a tres decimales.
+  const casos: Array<[number, number, number]> = [
+    [100, 3, 33.334],
+    [160, 3, 33.334],
+    [100, 12, 8.334],
+    [300, 11, 9.091],
+  ];
+  it.each(casos)('%d € a %d años: la vida útil suma el coste entero y el mes siguiente no dota nada', (coste, anios, coeficiente) => {
+    const bien: ActivoParaAmortizar = { coste, valorResidual: 0, amortAcumuladaInicial: 0, coeficiente, fechaInicioAmortizacion: '2027-01-01' };
+    const meses = cuadro(bien, '2027-01', `${2027 + anios}-03`);
+    expect(meses.filter((m) => m.periodo >= `${2027 + anios}-01`)).toEqual([]);
+    expect(suma(meses.map((m) => m.importe))).toBe(coste);
+  });
+
+  it('también si la amortización empieza el día 1 de otro mes (100 € a 3 años desde marzo)', () => {
+    const bien: ActivoParaAmortizar = { coste: 100, valorResidual: 0, amortAcumuladaInicial: 0, coeficiente: 33.334, fechaInicioAmortizacion: '2027-03-01' };
+    const meses = cuadro(bien, '2027-03', '2030-06');
+    expect(meses.filter((m) => m.periodo >= '2030-03')).toEqual([]);
+    expect(suma(meses.map((m) => m.importe))).toBe(100);
+  });
+
+  it('control: los bienes que ya cuadran no cambian (10.000 € a 3 años y 10.000 € al 10 %)', () => {
+    const tres: ActivoParaAmortizar = { coste: 10000, valorResidual: 0, amortAcumuladaInicial: 0, coeficiente: 33.334, fechaInicioAmortizacion: '2027-01-01' };
+    const m3 = cuadro(tres, '2027-01', '2030-03');
+    expect(m3).toHaveLength(36);
+    expect(m3[35]).toEqual({ periodo: '2029-12', importe: 282.91 }); // 283,11 de diciembre menos los 0,20 que sobran
+    expect(suma(m3.map((m) => m.importe))).toBe(10000);
+    const diez: ActivoParaAmortizar = { coste: 10000, valorResidual: 0, amortAcumuladaInicial: 0, coeficiente: 10, fechaInicioAmortizacion: '2027-01-01' };
+    const m10 = cuadro(diez, '2027-01', '2037-03');
+    expect(m10).toHaveLength(120);
+    expect(m10[119].importe).toBe(84.7); // diciembre de un bisiesto: 1000 x 31 / 366
+    expect(suma(m10.map((m) => m.importe))).toBe(10000);
+  });
+
+  it('control: un coeficiente escrito a mano que se queda corto no se completa solo (33,33 % sobre 10.000 deja 1 €)', () => {
+    const corto: ActivoParaAmortizar = { coste: 10000, valorResidual: 0, amortAcumuladaInicial: 0, coeficiente: 33.33, fechaInicioAmortizacion: '2027-01-01' };
+    const meses = cuadro(corto, '2027-01', '2030-03');
+    expect(meses.filter((m) => m.periodo >= '2030-01')).toEqual([{ periodo: '2030-01', importe: 1 }]);
+  });
+});

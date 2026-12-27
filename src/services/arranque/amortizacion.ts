@@ -10,6 +10,7 @@
  *    traidos de la gestoria, que ya llevan la amortizacion acumulada a
  *    31-12-2026) y acaba el dia de la baja.
  *  - Nunca pasa de coste - valor residual - amortizacion ya hecha.
+ *  - El ultimo mes se lleva los centimos que deja el redondeo de la cuota anual.
  *
  * Funciones puras: sin base de datos.
  */
@@ -63,6 +64,17 @@ function acumuladoEnAnio(a: ActivoParaAmortizar, anio: number, hasta: string): n
   return dias ? r2((cuotaAnual(a) * dias) / diasDelAnio(anio)) : 0;
 }
 
+/** ¿Ha pasado ya toda la vida útil del bien (lo pendiente al empezar, a su ritmo anual) al acabar ese mes? */
+function acabaLaVidaUtil(a: ActivoParaAmortizar, anio: number, mes: number): boolean {
+  const base = a.coste - a.valorResidual;
+  const mesesDeVida = (12 * (base - a.amortAcumuladaInicial)) / ((base * a.coeficiente) / 100);
+  const anioInicio = Number(a.fechaInicioAmortizacion.slice(0, 4));
+  const mesInicio = Number(a.fechaInicioAmortizacion.slice(5, 7));
+  const diaInicio = Number(a.fechaInicioAmortizacion.slice(8, 10));
+  const pasados = anio * 12 + mes - (anioInicio * 12 + mesInicio) + 1 - (diaInicio - 1) / ultimoDia(anioInicio, mesInicio);
+  return pasados >= mesesDeVida - 1e-9;
+}
+
 /**
  * Cuota de un mes (AAAA-MM) con lo ya dotado antes en la app (`dotadoAntes`):
  * nunca pasa de lo que queda por amortizar. 0 antes del inicio o despues de la baja.
@@ -76,7 +88,14 @@ export function cuotaDelMes(a: ActivoParaAmortizar, periodo: string, dotadoAntes
   const finAnterior = mes === 1 ? null : `${anio}-${String(mes - 1).padStart(2, '0')}-${String(ultimoDia(anio, mes - 1)).padStart(2, '0')}`;
   const cuota = r2(acumuladoEnAnio(a, anio, finMes) - (finAnterior ? acumuladoEnAnio(a, anio, finAnterior) : 0));
   const tope = pendienteDeAmortizar(a, dotadoAntes);
-  return aCentimos(cuota) > aCentimos(tope) ? tope : Math.max(0, cuota);
+  if (aCentimos(cuota) > aCentimos(tope)) return tope;
+  // La cuota anual va redondeada a céntimos: con bases pequeñas la vida útil entera se queda
+  // hasta medio céntimo por año corta (100 € a 3 años: 33,33 x 3 = 99,99) y ese resto se dotaba
+  // en el mes siguiente al último. Si este mes es el último de la vida útil y tras su cuota solo
+  // queda ese redondeo, se lleva el resto (B9-3-05-R1).
+  const resto = aCentimos(tope) - aCentimos(cuota);
+  if (cuota > 0 && resto > 0 && resto <= Math.ceil(100 / a.coeficiente / 2) && acabaLaVidaUtil(a, anio, mes)) return tope;
+  return Math.max(0, cuota);
 }
 
 /** Meses de `desde` a `hasta` (AAAA-MM, los dos incluidos). */
