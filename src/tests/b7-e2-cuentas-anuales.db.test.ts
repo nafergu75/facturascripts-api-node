@@ -365,15 +365,20 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       v.deB = deB;
     });
 
-    // FALLO REAL (gravedad baja): el 404 de un id de OTRA empresa dice «Recurso no encontrado.» y el de un id
-    // que no existe dice «Cuentas anuales no encontradas.» (registroMercantil.routes.ts, empresaDelRecurso: el
-    // primero lo pone la ruta y el segundo annualAccountsService.obtener). El texto delata que el id existe,
-    // que es justo lo que el 404 queria evitar (AUTZB-10).
-    it.failing('FALLO REAL: el 404 de un id de otra empresa es igual que el de un id que no existe', async () => {
+    // B7-E2-F3: el 404 de un id de OTRA empresa decia «Recurso no encontrado.» y el de un id que no existe,
+    // «Cuentas anuales no encontradas.» (lo lanzaba el cargador antes de llegar a la ruta). El texto delataba
+    // que el id existe, que es justo lo que el 404 queria evitar (AUTZB-10). Ahora dicen lo mismo.
+    it('el 404 de un id de otra empresa es igual que el de un id que no existe', async () => {
       const ajeno = await como('contable').get(`/annual-accounts/${v.deB}/xbrl`);
       const inventado = await como('contable').get(`/annual-accounts/no-existe-${SUFIJO}/xbrl`);
       expect([ajeno.status, inventado.status]).toEqual([404, 404]);
       expect(ajeno.body).toEqual(inventado.body);
+      expect(JSON.stringify(inventado.body)).toContain('Recurso no encontrado.');
+      // Lo mismo con el ejercicio (mismo cargador de la ruta).
+      const fyAjeno = await como('contable').get(`/fiscal-years/${fyB}/annual-accounts`);
+      const fyInventado = await como('contable').get(`/fiscal-years/no-existe-${SUFIJO}/annual-accounts`);
+      expect([fyAjeno.status, fyInventado.status]).toEqual([404, 404]);
+      expect(fyAjeno.body).toEqual(fyInventado.body);
     });
   });
 

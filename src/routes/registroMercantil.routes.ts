@@ -5,7 +5,7 @@ import { booksController } from '../controllers/books.controller';
 import { legalizationPackagesController } from '../controllers/legalizationPackages.controller';
 import { annualAccountsController } from '../controllers/annualAccounts.controller';
 import { authorize } from '../middleware/authorize.middleware';
-import { conflict, notFound } from '../utils/http-errors';
+import { conflict, HttpError, notFound } from '../utils/http-errors';
 import { assertAccesoEmpresa } from '../services/registroMercantil.helpers';
 import { fiscalYearsService } from '../services/fiscalYears.service';
 import { booksService } from '../services/booksService';
@@ -27,7 +27,12 @@ const router = Router();
 function empresaDelRecurso(cargar: (id: string) => Promise<{ companyId: string } | null>): RequestParamHandler {
   return async (req, _res, next, id: string) => {
     try {
-      const recurso = await cargar(id);
+      // El cargador lanza su propio 404 («Cuentas anuales no encontradas.»): se responde con el
+      // mismo texto que para un id de otra empresa, o el texto diria cual de los dos es (B7-E2-F3).
+      const recurso = await cargar(id).catch((e: unknown) => {
+        if (e instanceof HttpError && e.statusCode === 404) return null;
+        throw e;
+      });
       if (!recurso) throw notFound('Recurso no encontrado.');
       // Un recurso de otra empresa responde como uno inexistente (AUTZB-10):
       // un 403 confirmaria que el id existe.
