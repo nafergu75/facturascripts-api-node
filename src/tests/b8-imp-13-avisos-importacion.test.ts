@@ -8,6 +8,7 @@ import * as XLSX from 'xlsx';
 import { leerExtracto, leerFilasArchivo } from '../services/extractoBancario.service';
 import { leerNominas, leerNominasDeFilas } from '../services/nominas/lector';
 import { leerDiario } from '../services/puestaEnMarcha/lectorContable';
+import { generarPlantillaNominas } from '../services/nominas.service';
 
 const CAB_NOMINAS = ['Trabajador', 'Apellidos', 'NIF', 'Mes', 'Total devengado', 'SS trabajador', 'IRPF', 'Líquido a percibir', 'SS empresa'];
 const nomina = (nombre: string, apellidos: string, nif: string) => [nombre, apellidos, nif, '06/2026', '1.800,00', '114,30', '270,00', '1.415,70', '540,00'];
@@ -62,5 +63,26 @@ describe('Excel con más de una hoja con datos (B8-IMP-13)', () => {
       ['05/12/2026', 'Luz', -80.5, 919.5],
     ];
     expect(leerExtracto(excel([['Enero', extracto], ['Febrero', extracto]]), 'extracto.xlsx').avisos).toContain(AVISO);
+  });
+
+  // B8-IMP-13-R1: la plantilla de nóminas que da la aplicación trae una hoja «Instrucciones»
+  // con texto. Quien la rellenaba y la importaba veía siempre el aviso de más hojas.
+  it('la hoja «Instrucciones» de la plantilla de nóminas no dispara el aviso', () => {
+    const libro = XLSX.read(generarPlantillaNominas(), { type: 'buffer' });
+    expect(libro.SheetNames).toEqual(['Nóminas', 'Instrucciones']);
+    const titulos = XLSX.utils.sheet_to_json<unknown[]>(libro.Sheets['Nóminas'], { header: 1 })[0] as string[];
+    const instrucciones = XLSX.utils.sheet_to_json<unknown[]>(libro.Sheets['Instrucciones'], { header: 1 });
+    expect(instrucciones.length).toBeGreaterThan(5);
+    const fila = titulos.map((t) => (t === 'NIF' ? '00000001R' : t === 'Total devengado' ? '1.800,00' : t === 'Líquido a percibir' ? '1.800,00' : ''));
+    const rellena = excel([['Nóminas', [titulos, fila]], ['Instrucciones', instrucciones]]);
+    expect(leerFilasArchivo(rellena, 'plantilla-nominas.xlsx').avisos).toEqual([]);
+    expect(leerNominas(rellena, 'plantilla-nominas.xlsx').avisos.join(' ')).not.toMatch(/más hojas con datos/);
+    // Con otro nombre de hoja escrito de otra forma, tampoco.
+    expect(leerFilasArchivo(excel([['Nóminas', [titulos, fila]], [' INSTRUCCIONES ', instrucciones]]), 'p.xlsx').avisos).toEqual([]);
+  });
+
+  it('con «Instrucciones» y otra hoja con datos, el aviso nombra solo la otra', () => {
+    const r = leerFilasArchivo(excel([['Enero', DIARIO], ['Instrucciones', [['Una fila por apunte.']]], ['Febrero', DIARIO]]), 'diario.xlsx');
+    expect(r.avisos).toEqual([AVISO]);
   });
 });

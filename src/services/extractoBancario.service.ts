@@ -186,7 +186,10 @@ function hojaConDatos(hoja: XLSX.WorkSheet | undefined): boolean {
 function celdasYAvisos(contenido: Buffer, formato: ExtractoLeido['formato']): { filas: unknown[][]; avisos: string[] } {
   if (formato === 'csv') return { filas: celdasDe(contenido, formato).filas, avisos: [] };
   const { filas, libro } = celdasDe(contenido, formato);
-  const deMas = (libro?.SheetNames ?? []).slice(1).filter((n) => hojaConDatos(libro!.Sheets[n]));
+  // B8-IMP-13-R1: la hoja «Instrucciones» de las plantillas de la aplicacion (la de nominas) es
+  // ayuda, no datos que se queden sin leer.
+  const esAyuda = (n: string) => n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase() === 'instrucciones';
+  const deMas = (libro?.SheetNames ?? []).slice(1).filter((n) => !esAyuda(n) && hojaConDatos(libro!.Sheets[n]));
   if (!deMas.length) return { filas, avisos: [] };
   const nombres = deMas.slice(0, 5).map((n) => n.slice(0, 31)).join(', ') + (deMas.length > 5 ? '...' : '');
   return { filas, avisos: [`El libro tiene más hojas con datos (${nombres}): solo se ha leído la primera (${libro!.SheetNames[0]}).`] };
