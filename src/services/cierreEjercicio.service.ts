@@ -595,6 +595,11 @@ export async function deshacerCierreEjercicio(
   if (!vista.puedeDeshacer) throw badRequest(vista.motivoNoDeshacer ?? 'No se puede deshacer el cierre.');
 
   return prisma.$transaction(async (tx) => {
+    // B8-CIE-14: como el cierre (B7-E1-01), se bloquea la fila del ejercicio y, con ella bloqueada,
+    // se releen los asientos de cierre (READ COMMITTED: el que espera ve lo que el otro confirmó).
+    // Dos deshacer a la vez, o un deshacer cruzado con un cierre, ya no pasan los dos.
+    const fy = await tx.fiscalYear.findFirst({ where: { companyId, label: String(ejercicio) } });
+    if (fy) await tx.$queryRaw`SELECT id FROM FiscalYear WHERE id = ${fy.id} FOR UPDATE`;
     const sig = await tx.journalEntry.count({
       where: { companyId, estado: 'POSTED', NOT: FILTRO_ASIENTOS_APERTURA, fecha: rangoEjercicio(ejercicio + 1) },
     });
@@ -603,6 +608,7 @@ export async function deshacerCierreEjercicio(
       where: { companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: rangoEjercicio(ejercicio) },
       select: { id: true },
     });
+    if (delCierre.length === 0) throw badRequest('El ejercicio no está cerrado.');
     const aperturas = await tx.journalEntry.findMany({
       where: { companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_APERTURA, fecha: rangoEjercicio(ejercicio + 1) },
       select: { id: true },
@@ -610,7 +616,6 @@ export async function deshacerCierreEjercicio(
     const anulados = await anularAsientos(tx, companyId, [...delCierre, ...aperturas].map((a) => a.id));
 
     let cuentasAnualesRetiradas: CuentasAnualesRetiradas[] = [];
-    const fy = await tx.fiscalYear.findFirst({ where: { companyId, label: String(ejercicio) } });
     if (fy) {
       await tx.fiscalYear.update({
         where: { id: fy.id },
@@ -623,5 +628,5 @@ export async function deshacerCierreEjercicio(
       cuentasAnualesRetiradas = await retirarCuentasAnuales(tx, fy.id);
     }
     return { anulados, cuentasAnualesRetiradas };
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_CIERRE);
 }
