@@ -17,7 +17,7 @@ const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
 let e: EmpresaDePrueba;
 
 /** Original de base 100 al 21 %: cuota 21, total 121. */
-const original = () => incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, fechaEmision: '2026-10-01', lineas: [linea(100)] });
+const original = () => incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, lineas: [linea(100)] });
 
 const rectificar = (originalId: string, lineas: unknown[], extra: Record<string, unknown> = {}) =>
   e.pide('post', '/income-invoices', {
