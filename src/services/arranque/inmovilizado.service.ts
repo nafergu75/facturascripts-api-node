@@ -154,7 +154,9 @@ export interface DatosActivo {
 const digitos = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\D/g, '') : '');
 const importe = (v: unknown, campo: string, nombre: string): number => {
   if (v === undefined || v === null || v === '') return 0;
-  const n = typeof v === 'number' ? v : Number(String(v).replace(',', '.'));
+  // «10.000» y «1.210,50» llevan punto de miles: sin quitarlo, 10.000 se guardaba como 10,00 (B9-3-06).
+  const t = String(v).trim();
+  const n = typeof v === 'number' ? v : Number((/^[+-]?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t) ? t.replace(/\./g, '') : t).replace(',', '.'));
   if (!Number.isFinite(n) || n < 0) throw badRequest(`${nombre}: escribe un importe positivo.`, { campo });
   return r2(n);
 };
