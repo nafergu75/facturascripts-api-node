@@ -1870,6 +1870,7 @@ const partesDe = (enlaces: EnlaceVenta[]) =>
     .map(({ e, indice }) => ({
       originalId: e.originalId!,
       base: e.baseRectificada,
+      cuota: e.cuotaRectificada,
       total: (aCentimos(e.baseRectificada) + aCentimos(e.cuotaRectificada) - aCentimos(e.retencionRectificada)) / 100,
       indice,
     }));
