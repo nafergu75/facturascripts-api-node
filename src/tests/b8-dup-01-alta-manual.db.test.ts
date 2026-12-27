@@ -8,7 +8,8 @@
  *  - mismo numero: duplicada, y posibleRepetida null;
  *  - otro proveedor, otra empresa, un centimo de diferencia, otra fecha, la
  *    anulada o la propia factura (excluirId): nada;
- *  - sin permiso de compras: 403.
+ *  - sin permiso de compras ni de contabilidad: 403 (compras:read o contabilidad:read,
+ *    como las demas lecturas de compras).
  *
  * Sobre BD real (solo la local desechable). Cada caso crea su empresa y al final
  * se borran todas.
@@ -160,13 +161,16 @@ describe('B8-DUP-01 · GET /expense-invoices/posible-repetida', () => {
     expect((await consultar(E, { supplierId: sup, fecha: '2026-03-04' })).body.data).toEqual(nada);
   });
 
-  it('un perfil sin compras recibe 403', async () => {
+  it('un perfil sin compras ni contabilidad recibe 403; quien lee Contabilidad la ve, como las demas lecturas de compras', async () => {
     const { E, sup } = await nuevaEmpresa('permiso');
     await grabada(E, sup, { numero: 'A-77', total: 242 });
 
-    const r = await consultar(E, { supplierId: sup, ...IGUAL, numero: 'B-01' }, ['ventas:read', 'ventas:write', 'contabilidad:read']);
+    const r = await consultar(E, { supplierId: sup, ...IGUAL, numero: 'B-01' }, ['ventas:read', 'ventas:write']);
 
     expect(r.status).toBe(403);
     expect(JSON.stringify(r.body)).not.toContain('A-77');
+
+    const contable = await consultar(E, { supplierId: sup, ...IGUAL, numero: 'B-01' }, ['contabilidad:read']);
+    expect(contable.status).toBe(200);
   });
 });
