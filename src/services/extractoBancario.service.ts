@@ -147,6 +147,8 @@ export function leerFilasArchivo(contenido: Buffer, nombreArchivo = ''): { forma
   return { formato, filas: celdas(contenido, formato) };
 }
 
+export const MENSAJE_EXCEL_DANADO = 'El fichero está dañado o no es un Excel válido: ábrelo y vuelve a guardarlo.';
+
 /** Filas del fichero como matriz de celdas. */
 function celdas(contenido: Buffer, formato: ExtractoLeido['formato']): unknown[][] {
   if (formato === 'csv') {
@@ -155,10 +157,21 @@ function celdas(contenido: Buffer, formato: ExtractoLeido['formato']): unknown[]
     const sep = primera.includes(';') ? ';' : primera.includes('\t') ? '\t' : ',';
     return texto.split(/\r?\n/).map((l) => partirCsv(l, sep));
   }
-  const libro = XLSX.read(contenido, { type: 'buffer', cellDates: false, dense: true });
+  // B7-E3-03: un Excel cortado o dañado hace saltar la lectura del libro. Es un
+  // fichero que no vale (400 con que hacer), no un fallo del servidor (500).
+  let libro: XLSX.WorkBook;
+  try {
+    libro = XLSX.read(contenido, { type: 'buffer', cellDates: false, dense: true });
+  } catch {
+    throw badRequest(MENSAJE_EXCEL_DANADO);
+  }
   const hoja = libro.Sheets[libro.SheetNames[0]];
   if (!hoja) throw badRequest('El Excel no tiene ninguna hoja.');
-  return XLSX.utils.sheet_to_json<unknown[]>(hoja, { header: 1, raw: true, defval: '', blankrows: true });
+  try {
+    return XLSX.utils.sheet_to_json<unknown[]>(hoja, { header: 1, raw: true, defval: '', blankrows: true });
+  } catch {
+    throw badRequest(MENSAJE_EXCEL_DANADO);
+  }
 }
 
 /** Una linea CSV respetando comillas ("Pago, con coma"). */

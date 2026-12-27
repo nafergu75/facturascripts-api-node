@@ -260,14 +260,20 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
     expect(res.status === 400 || (res.status === 201 && Number(guardado?.brutoDinerario) === 1200)).toBe(true);
   });
 
-  // FALLO REAL: un .xlsx cortado (empieza por «PK», asi que pasa la comprobacion de tipo)
-  // hace saltar la lectura del libro y responde 500 «Error interno del servidor» en la
-  // vista previa y al importar, en vez de un 400 que diga que el fichero esta dañado.
-  it.failing('un Excel dañado (ZIP truncado) se rechaza con 400, no con 500', async () => {
-    const roto = BIEN().buffer.subarray(0, 300);
-    const vista = await pedir('importar/vista-previa', { buffer: roto });
-    const res = await pedir('importar', { buffer: roto });
+  // B7-E3-03 (arreglado): un .xlsx cortado (empieza por «PK», asi que pasa la comprobacion
+  // de tipo) hacia saltar la lectura del libro y respondia 500 «Error interno del servidor».
+  // Ahora es un 400 que dice que el fichero esta dañado y que hacer, y no escribe nada.
+  it.each([
+    ['un .xlsx cortado (ZIP truncado)', () => BIEN().buffer.subarray(0, 300)],
+    ['un .xlsx con el final machacado', () => Buffer.concat([BIEN().buffer.subarray(0, 2000), Buffer.alloc(3000, 7)])],
+    ['un .xls antiguo cortado', () => Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(600, 1)])],
+  ] as Array<[string, () => Buffer]>)('un Excel dañado se rechaza con 400 y dice que hacer, no con 500: %s', async (_nombre, roto) => {
+    const antes = await foto();
+    const vista = await pedir('importar/vista-previa', { buffer: roto() });
+    const res = await pedir('importar', { buffer: roto() });
     expect([vista.status, res.status]).toEqual([400, 400]);
+    for (const r of [vista, res]) expect(r.body.message).toBe('El fichero está dañado o no es un Excel válido: ábrelo y vuelve a guardarlo.');
+    expect(await foto()).toEqual(antes);
   });
 
   // FALLO REAL: un importe que no cabe en la columna (1e15) pasa la vista previa con
