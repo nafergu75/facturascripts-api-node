@@ -67,7 +67,17 @@ describeBd('B9-5-15: anular un documento del archivo o cambiar su estado deja ra
     const filas = await rastro(id, 'CAMBIAR_ESTADO_DOCUMENTO_ARCHIVO');
     expect(filas).toHaveLength(1);
     expect(filas[0]).toMatchObject({ companyId: e.id, userId: idUsuario });
-    expect(filas[0].meta).toEqual({ estado: 'reemplazado' });
+    expect(filas[0].meta).toEqual({ antes: 'activo', despues: 'reemplazado' });
+
+    // B9-5-15-R1: repetir el mismo estado no deja otra fila, y anular por PATCH queda como anulación.
+    const patch = e.pide as unknown as (v: string, ruta: string, c: unknown) => ReturnType<EmpresaDePrueba['pide']>;
+    expect((await patch('patch', `/archivo/${id}/estado`, { estado: 'reemplazado' })).status).toBe(200);
+    expect(await rastro(id, 'CAMBIAR_ESTADO_DOCUMENTO_ARCHIVO')).toHaveLength(1);
+    expect((await patch('patch', `/archivo/${id}/estado`, { estado: 'anulado' })).status).toBe(200);
+    const anulaciones = await rastro(id, 'ANULAR_DOCUMENTO_ARCHIVO');
+    expect(anulaciones).toHaveLength(1);
+    expect(anulaciones[0].meta).toEqual({ antes: 'reemplazado', despues: 'anulado' });
+    expect(await rastro(id, 'CAMBIAR_ESTADO_DOCUMENTO_ARCHIVO')).toHaveLength(1);
   }, 60_000);
 
   it('lo que no se hace no deja fila: un documento que no existe y un estado que no vale', async () => {

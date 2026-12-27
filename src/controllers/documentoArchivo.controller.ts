@@ -8,7 +8,7 @@ import {
   listarDocumentosPorPeriodo,
   obtenerDocumento,
   descargarArchivo,
-  actualizarEstadoDocumento,
+  cambiarEstadoDocumento,
   eliminarDocumento,
   obtenerEstadisticasPeriodo,
   buscarDocumentos,
@@ -175,8 +175,18 @@ export const documentoArchivoController = {
       throw badRequest('Estado debe ser "activo", "reemplazado" o "anulado"');
     }
 
-    const documento = await actualizarEstadoDocumento(companyId, id, estado, observaciones);
-    await registrarAuditoria({ userId: req.user!.userId, companyId, action: 'CAMBIAR_ESTADO_DOCUMENTO_ARCHIVO', resourceType: 'DOCUMENTO_ARCHIVO', resourceId: id, meta: { estado } });
+    const { documento, estadoAnterior } = await cambiarEstadoDocumento(companyId, id, estado, observaciones);
+    // Con el estado de antes; anular por aqui queda como anulacion, y repetir el mismo estado no se anota.
+    if (estadoAnterior !== estado) {
+      await registrarAuditoria({
+        userId: req.user!.userId,
+        companyId,
+        action: estado === 'anulado' ? 'ANULAR_DOCUMENTO_ARCHIVO' : 'CAMBIAR_ESTADO_DOCUMENTO_ARCHIVO',
+        resourceType: 'DOCUMENTO_ARCHIVO',
+        resourceId: id,
+        meta: { antes: estadoAnterior, despues: estado },
+      });
+    }
     sendOk(res, documento);
   }),
 
