@@ -286,16 +286,21 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
     expect({ vistaPuede: vista.body?.data?.puedeConfirmar, estado: res.status }).toEqual({ vistaPuede: false, estado: 400 });
   });
 
-  // FALLO REAL: un CSV guardado desde Excel en Windows (Windows-1252) se lee como UTF-8:
-  // se importa con 201 y el trabajador nuevo queda como «Bego�a Ord��ez», sin aviso.
-  it.failing('un CSV en Windows-1252 no guarda los nombres con las tildes y las eñes rotas', async () => {
-    const nuevo = nif(BASE + 4);
-    const csv = [CAB, ['Begoña', 'Ordóñez Peña', nuevo, '04/2026', 'Mensual', '1200,00', '76,20', '60,00', '1063,80', '360,00']].map((l) => l.join(';')).join('\r\n');
-    const res = await pedir('importar', { buffer: Buffer.from(csv, 'latin1'), nombre: 'nominas.csv' });
+  // B7-E3-04 (arreglado): un CSV guardado desde Excel en Windows (Windows-1252) se leia como
+  // UTF-8 y el trabajador nuevo quedaba como «Bego�a Ord��ez», sin aviso. Ahora se lee
+  // como UTF-8 y, si no lo es, como Windows-1252: el nombre se guarda igual en los dos casos.
+  it.each([
+    ['Windows-1252', 'latin1', 4, '04/2026'],
+    ['UTF-8', 'utf8', 5, '03/2026'],
+    ['UTF-8 con BOM', 'bom', 6, '02/2026'],
+  ] as Array<[string, 'latin1' | 'utf8' | 'bom', number, string]>)('un CSV en %s guarda los nombres con sus tildes y sus eñes', async (_nombre, codificacion, n, mes) => {
+    const nuevo = nif(BASE + n);
+    const csv = [CAB, ['Begoña', 'Ordóñez Peña', nuevo, mes, 'Mensual', '1200,00', '76,20', '60,00', '1063,80', '360,00']].map((l) => l.join(';')).join('\r\n');
+    const buffer = codificacion === 'bom' ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(csv, 'utf8')]) : Buffer.from(csv, codificacion);
+    const res = await pedir('importar', { buffer, nombre: 'nominas.csv' });
+    expect(res.status).toBe(201);
     const guardado = await prisma.empleado.findFirst({ where: { companyId: E, nif: nuevo } });
-    // O se rechaza diciendo que la codificacion no vale, o el nombre se guarda bien.
-    expect(res.status === 400 || guardado?.nombre === 'Begoña').toBe(true);
-    expect(`${guardado?.nombre ?? ''} ${guardado?.apellidos ?? ''}`).not.toContain('\uFFFD');
+    expect(`${guardado?.nombre} ${guardado?.apellidos}`).toBe('Begoña Ordóñez Peña');
   });
 
   // FALLO REAL: la ruta de nominas admite 10 MB, pero el 413 dice «el máximo son 4 MB por

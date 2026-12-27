@@ -363,16 +363,22 @@ describeBd('importar la contabilidad de la gestoria: diario y apertura (bloque 7
     expect({ vistaPuede: vista.body?.data?.puedeConfirmar, estado: res.status }).toEqual({ vistaPuede: false, estado: 400 });
   });
 
-  // FALLO REAL: un CSV guardado desde Excel en Windows (Windows-1252) se lee como UTF-8: se
-  // importa con 201 y los conceptos quedan como «Asesor�a de diciembre  se�or N��ez».
-  it.failing('un CSV en Windows-1252 no guarda los conceptos con las tildes y las eñes rotas', async () => {
+  // B7-E3-04 (arreglado): un CSV guardado desde Excel en Windows (Windows-1252) se leia como
+  // UTF-8 y los conceptos quedaban como «Asesor�a de diciembre  se�or N��ez». Ahora se
+  // lee como UTF-8 y, si no lo es, como Windows-1252.
+  // Windows-1252 de verdad: la raya (—) es el byte 0x97, que en Latin-1 no es un caracter.
+  const win1252 = (t: string) => Buffer.from([...t].map((c) => (c === '—' ? 0x97 : c.charCodeAt(0))));
+  it.each([
+    ['Windows-1252', win1252],
+    ['UTF-8', (t: string) => Buffer.from(t, 'utf8')],
+  ] as Array<[string, (t: string) => Buffer]>)('un CSV en %s guarda los conceptos con sus tildes, sus eñes y su raya', async (_nombre, codificar) => {
     await vaciar();
     const csv = [CAB, ...DIARIO().map((f) => comoTexto(f, es))].map((l) => l.join(';')).join('\r\n');
-    const res = await pedir('diario', { buffer: Buffer.from(csv, 'latin1'), nombre: 'diario.csv' });
-    const conceptos = (await vivos()).map((a) => a.descripcion).join(' | ');
-    // O se rechaza diciendo que la codificacion no vale, o los conceptos se guardan bien.
-    expect(res.status === 400 || conceptos.includes('Asesoría de diciembre')).toBe(true);
-    expect(conceptos).not.toContain('\uFFFD');
+    const res = await pedir('diario', { buffer: codificar(csv), nombre: 'diario.csv' });
+    expect(res.status).toBe(201);
+    const asientos = await vivos();
+    expect(asientos.map((a) => a.descripcion)).toEqual(['Asesoría de diciembre — señor Núñez', 'Factura de diseño', 'Luz de diciembre']);
+    expect(await foto()).toMatchObject({ publicados: 3, lineas: 8, debe: TOTAL, haber: TOTAL });
   });
 
   // FALLO REAL: el ejercicio se deduce de las fechas del fichero y no pasa por la regla comun

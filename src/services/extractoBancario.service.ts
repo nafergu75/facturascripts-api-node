@@ -147,12 +147,26 @@ export function leerFilasArchivo(contenido: Buffer, nombreArchivo = ''): { forma
   return { formato, filas: celdas(contenido, formato) };
 }
 
+/**
+ * Texto de un CSV. Excel en Windows los guarda en Windows-1252 salvo que se
+ * elija «CSV UTF-8»: leidos como UTF-8, las tildes y las eñes quedaban como el
+ * caracter de sustitucion (B7-E3-04). Se lee como UTF-8 estricto y, si no lo
+ * es, como Windows-1252 (que no falla nunca: todos los bytes tienen caracter).
+ */
+function textoDeCsv(contenido: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(contenido);
+  } catch {
+    return new TextDecoder('windows-1252').decode(contenido);
+  }
+}
+
 export const MENSAJE_EXCEL_DANADO = 'El fichero está dañado o no es un Excel válido: ábrelo y vuelve a guardarlo.';
 
 /** Filas del fichero como matriz de celdas. */
 function celdas(contenido: Buffer, formato: ExtractoLeido['formato']): unknown[][] {
   if (formato === 'csv') {
-    const texto = contenido.toString('utf8').replace(/^﻿/, '');
+    const texto = textoDeCsv(contenido).replace(/^﻿/, '');
     const primera = texto.split(/\r?\n/).find((l) => l.trim()) ?? '';
     const sep = primera.includes(';') ? ';' : primera.includes('\t') ? '\t' : ',';
     return texto.split(/\r?\n/).map((l) => partirCsv(l, sep));
