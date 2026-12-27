@@ -769,6 +769,17 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     }
     return colsImporte.some((c) => importeDeCelda(f[c], decimal) !== 0);
   };
+  /** Rotulo que precede al codigo en un encabezado de cuenta de un mayor (sobre normalizarTitulo). */
+  const ROTULO_DE_CUENTA = /^((sub)?(cuenta|cta)|cod(igo)?|n(um(ero)?)? (sub)?cuenta|account|mayor)\b/;
+  /**
+   * Columna sin mapear que lleva importes: la que se titula como un saldo o un importe
+   * y cualquiera a la derecha de la ultima columna de importe (el saldo del mayor).
+   */
+  const columnasMapeadas = new Set(Object.values(mapeo));
+  const ultimaDeImporte = Math.max(...colsImporte);
+  const esColumnaDeSaldo = (i: number): boolean =>
+    !columnasMapeadas.has(i) &&
+    (i > ultimaDeImporte || /^(saldo|importe|total|acumulado|debe|haber|cargo|abono)/.test(normalizarTitulo(filas[fila]?.[i])));
   let asientoAnterior = '';
   let fechaAnterior = '';
 
@@ -786,17 +797,28 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
       if (mayorPorCuenta) {
         const primera = f.findIndex((c) => texto(c) !== '');
         if (!ES_TOTAL.test(normalizarTitulo(f[primera]))) {
-          let soloRotulos = true; // hasta aqui la fila solo trae "Cuenta", "Subcuenta:", "Cta."
+          // B8-IMP-01-R1: vuelven a valer los rotulos que el lector ya da por titulo de cuenta
+          // ("Codigo", "Cod. cuenta", "N. cuenta", "Subcta.", "Mayor de la cuenta") y el codigo
+          // suelto de 6 cifras o mas aunque no abra la fila ("Cliente SL | 43000001"). Este
+          // ultimo, solo si la fila no trae importes ni es de saldo o de total, y nunca en una
+          // columna de importe o de saldo: un saldo "100000" no es una cuenta.
+          const sueltoLargoVale = !f.some((c) => ES_TOTAL.test(normalizarTitulo(c))) &&
+            !colsImporte.some((c) => {
+              const n = importeDeCelda(f[c], decimal);
+              return !Number.isNaN(n) && n !== 0;
+            });
+          let soloRotulos = true; // hasta aqui la fila solo trae "Cuenta", "Subcuenta:", "Cta.", "Codigo"...
           for (let i = primera; i < f.length; i++) {
             const c = f[i];
             if (texto(c) === '') continue;
             const cn = colsImporte.includes(i) ? null : cuentaYNombre(c);
             const suelto = cn !== null && cn.nombre === '' && /^\d/.test(texto(c));
-            if (cn && texto(c).length >= cn.codigo.length && (!suelto || soloRotulos)) {
+            const sueltoLargo = suelto && sueltoLargoVale && /^\d{6,}$/.test(texto(c)) && !esColumnaDeSaldo(i);
+            if (cn && texto(c).length >= cn.codigo.length && (!suelto || soloRotulos || sueltoLargo)) {
               cuentaActual = cn;
               break;
             }
-            if (!/^((sub)?cuenta|cta)\b/.test(normalizarTitulo(c))) soloRotulos = false;
+            if (!ROTULO_DE_CUENTA.test(normalizarTitulo(c))) soloRotulos = false;
           }
         }
       }
