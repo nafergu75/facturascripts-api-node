@@ -180,7 +180,11 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     const r = await migrar(['--simular'], [E, OTRA]);
     expect(r.codigo).toBe(0);
     expect(r.salida).toBe(
-      BD + 'SIMULACION (no se ha escrito nada).\n  Trabajadores con datos en claro: 8.\n  Trabajadores que cambiarian: 8 (NAF cifrados 5; discapacidades cifradas 4).\n',
+      BD +
+        'SIMULACION (no se ha escrito nada).\n  Trabajadores con datos en claro: 8.\n  Trabajadores que cambiarian: 8 (NAF cifrados 5; discapacidades cifradas 4).\n' +
+        // B8-IMP-07: una linea por empresa, por su id.
+        `  Empresa ${E}: con datos en claro 7; cambiarian 7 (NAF cifrados 4; discapacidades cifradas 3); errores 0.\n` +
+        `  Empresa ${OTRA}: con datos en claro 1; cambiarian 1 (NAF cifrados 1; discapacidades cifradas 1); errores 0.\n`,
     );
     expect((await migrar(['--simular'], [E])).salida).toContain('Trabajadores que cambiarian: 7 (NAF cifrados 4; discapacidades cifradas 3).');
     expect((await migrar(['--simular'], [OTRA])).salida).toContain('Trabajadores que cambiarian: 1 (NAF cifrados 1; discapacidades cifradas 1).');
@@ -191,7 +195,13 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
   it('la pasada real cifra lo que estaba en claro, no recifra lo ya cifrado y respeta los nulos', async () => {
     const r = await migrar([], [E, OTRA]);
     expect(r.codigo).toBe(0);
-    expect(r.salida).toBe(BD + 'MIGRACION aplicada.\n  Trabajadores con datos en claro: 8.\n  Trabajadores cambiados: 8 (NAF cifrados 5; discapacidades cifradas 4).\n');
+    expect(r.salida).toBe(
+      BD +
+        'MIGRACION aplicada.\n  Trabajadores con datos en claro: 8.\n  Trabajadores cambiados: 8 (NAF cifrados 5; discapacidades cifradas 4).\n' +
+        // B8-IMP-07: una linea por empresa, por su id.
+        `  Empresa ${E}: con datos en claro 7; cambiados 7 (NAF cifrados 4; discapacidades cifradas 3); errores 0.\n` +
+        `  Empresa ${OTRA}: con datos en claro 1; cambiados 1 (NAF cifrados 1; discapacidades cifradas 1); errores 0.\n`,
+    );
     // No imprime valores.
     for (const v of [...Object.values(N), TILDES, FALSO]) expect(r.salida).not.toContain(v);
 

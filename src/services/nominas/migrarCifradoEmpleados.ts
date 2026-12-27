@@ -39,6 +39,16 @@ export interface ResultadoMigracionEmpleados {
   nafCifrados: number;
   discapacidadesCifradas: number;
   errores: Array<{ id: string; motivo: string }>;
+  /** B8-IMP-07: los mismos recuentos por empresa (companyId); `errores` es el numero de lineas ERROR de sus filas. */
+  porEmpresa: Record<string, RecuentoEmpresa>;
+}
+
+export interface RecuentoEmpresa {
+  revisados: number;
+  registrosCambiados: number;
+  nafCifrados: number;
+  discapacidadesCifradas: number;
+  errores: number;
 }
 
 /** El cifrado se abre con esa clave y ese contexto (y, si se pide, lo descifrado vale). Nunca devuelve el valor. */
@@ -58,7 +68,7 @@ export async function migrarCifradoEmpleados(
   opciones: { simular: boolean; clave: Buffer; companyIds?: string[] },
 ): Promise<ResultadoMigracionEmpleados> {
   const { simular, clave, companyIds } = opciones;
-  const r: ResultadoMigracionEmpleados = { simulado: simular, revisados: 0, registrosCambiados: 0, nafCifrados: 0, discapacidadesCifradas: 0, errores: [] };
+  const r: ResultadoMigracionEmpleados = { simulado: simular, revisados: 0, registrosCambiados: 0, nafCifrados: 0, discapacidadesCifradas: 0, errores: [], porEmpresa: {} };
   const filas = await prisma.empleado.findMany({
     where: {
       ...(companyIds ? { companyId: { in: companyIds } } : {}),
@@ -69,21 +79,28 @@ export async function migrarCifradoEmpleados(
   });
   for (const e of filas) {
     r.revisados += 1;
+    // B8-IMP-07: lo mismo, por empresa.
+    const emp = (r.porEmpresa[e.companyId] ??= { revisados: 0, registrosCambiados: 0, nafCifrados: 0, discapacidadesCifradas: 0, errores: 0 });
+    emp.revisados += 1;
+    const error = (motivo: string): void => {
+      r.errores.push({ id: e.id, motivo });
+      emp.errores += 1;
+    };
     const data: { naf?: null; nafEnc?: string; discapacidad?: null; discapacidadEnc?: string } = {};
     // B7-E5-H1: el claro solo se borra si el cifrado que ya hay se puede leer.
     if (e.naf !== null && e.nafEnc && !seAbre(clave, e.nafEnc, contexto(e.companyId, 'naf'))) {
-      r.errores.push({ id: e.id, motivo: 'el NAF cifrado que ya hay no se puede leer con esta clave: se deja como esta' });
+      error('el NAF cifrado que ya hay no se puede leer con esta clave: se deja como esta');
       continue;
     }
     if (e.discapacidad !== null && e.discapacidadEnc && !seAbre(clave, e.discapacidadEnc, contexto(e.companyId, 'discapacidad'), esGrado)) {
-      r.errores.push({ id: e.id, motivo: 'la discapacidad cifrada que ya hay no se puede leer con esta clave: se deja como esta' });
+      error('la discapacidad cifrada que ya hay no se puede leer con esta clave: se deja como esta');
       continue;
     }
     if (e.naf !== null) {
       const nafEnc = !e.nafEnc && e.naf !== '' ? cifrarV1Con(clave, e.naf, contexto(e.companyId, 'naf')) : undefined;
       if (nafEnc !== undefined && nafEnc.length > LARGO_COLUMNA_ENC) {
         // B8-X-04: no cabe en la columna (un NAF real tiene 12 cifras). Se dice por que; la discapacidad de la fila sigue.
-        r.errores.push({ id: e.id, motivo: 'NAF demasiado largo para cifrarlo: corrige el dato' });
+        error('NAF demasiado largo para cifrarlo: corrige el dato');
       } else {
         data.naf = null;
         if (nafEnc !== undefined) data.nafEnc = nafEnc;
@@ -92,7 +109,7 @@ export async function migrarCifradoEmpleados(
     if (e.discapacidad !== null) {
       if (![0, 1, 2, 3].includes(e.discapacidad)) {
         // B8-IMP-09: el error es solo de la discapacidad; el NAF de la fila se cifra igual.
-        r.errores.push({ id: e.id, motivo: 'discapacidad fuera de 0..3: se deja como esta' });
+        error('discapacidad fuera de 0..3: se deja como esta');
       } else {
         data.discapacidad = null;
         if (!e.discapacidadEnc) data.discapacidadEnc = cifrarV1Con(clave, String(e.discapacidad), contexto(e.companyId, 'discapacidad'));
@@ -104,17 +121,24 @@ export async function migrarCifradoEmpleados(
       try {
         const n = await prisma.empleado.updateMany({ where: { id: e.id, naf: e.naf, discapacidad: e.discapacidad, nafEnc: e.nafEnc, discapacidadEnc: e.discapacidadEnc }, data });
         if (n.count !== 1) {
-          r.errores.push({ id: e.id, motivo: 'cambio mientras se migraba: volver a ejecutar' });
+          error('cambio mientras se migraba: volver a ejecutar');
           continue;
         }
       } catch (err) {
-        r.errores.push({ id: e.id, motivo: `no se pudo guardar (${err instanceof Error ? err.name : 'error'})` });
+        error(`no se pudo guardar (${err instanceof Error ? err.name : 'error'})`);
         continue;
       }
     }
-    if (data.nafEnc) r.nafCifrados += 1;
-    if (data.discapacidadEnc) r.discapacidadesCifradas += 1;
+    if (data.nafEnc) {
+      r.nafCifrados += 1;
+      emp.nafCifrados += 1;
+    }
+    if (data.discapacidadEnc) {
+      r.discapacidadesCifradas += 1;
+      emp.discapacidadesCifradas += 1;
+    }
     r.registrosCambiados += 1;
+    emp.registrosCambiados += 1;
   }
   return r;
 }
@@ -167,6 +191,12 @@ export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): strin
   l.push(r.simulado ? 'SIMULACION (no se ha escrito nada).' : aplicada);
   l.push(`  Trabajadores con datos en claro: ${r.revisados}.`);
   l.push(`  Trabajadores ${r.simulado ? 'que cambiarian' : 'cambiados'}: ${r.registrosCambiados} (NAF cifrados ${r.nafCifrados}; discapacidades cifradas ${r.discapacidadesCifradas}).`);
+  // B8-IMP-07: una linea por empresa, por su id (sin nombre ni valores). Las tres de arriba no cambian.
+  for (const [companyId, c] of Object.entries(r.porEmpresa).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    l.push(
+      `  Empresa ${companyId}: con datos en claro ${c.revisados}; ${r.simulado ? 'cambiarian' : 'cambiados'} ${c.registrosCambiados} (NAF cifrados ${c.nafCifrados}; discapacidades cifradas ${c.discapacidadesCifradas}); errores ${c.errores}.`,
+    );
+  }
   for (const e of r.errores) l.push(`  ERROR Empleado ${e.id}: ${e.motivo}.`);
   return l.join('\n') + '\n';
 }

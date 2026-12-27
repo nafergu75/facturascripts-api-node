@@ -9,7 +9,7 @@ jest.mock('../services/rotacionClave.service', () => ({ contextoEmpleadoRotacion
 import { describe, it, expect } from '@jest/globals';
 import { resumenMigracionEmpleados, type ResultadoMigracionEmpleados } from '../services/nominas/migrarCifradoEmpleados';
 
-const base: ResultadoMigracionEmpleados = { simulado: false, revisados: 8, registrosCambiados: 8, nafCifrados: 5, discapacidadesCifradas: 4, errores: [] };
+const base: ResultadoMigracionEmpleados = { simulado: false, revisados: 8, registrosCambiados: 8, nafCifrados: 5, discapacidadesCifradas: 4, errores: [], porEmpresa: {} };
 const ERROR = { id: 'emp-1', motivo: 'cambio mientras se migraba: volver a ejecutar' };
 
 describe('B8-IMP-10: primera linea del resumen de la migracion de empleados', () => {
