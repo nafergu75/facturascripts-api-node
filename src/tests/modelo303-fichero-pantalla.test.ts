@@ -167,7 +167,7 @@ describe('pantalla del 303 = fichero del 303', () => {
 
   it('con domiciliacion, el fichero lleva la pagina DID con el IBAN de la cuenta elegida (en pantalla, tapado)', async () => {
     const pantalla = await taxModelsService.generarModelo303('e1', 2026, 2, 'u1', { tipoDeclaracion: 'U' });
-    expect(pantalla.cuentas).toEqual([{ id: 'cb1', iban: 'ES91 **** 1332', banco: 'Banco' }]);
+    expect(pantalla.cuentas).toEqual([{ id: 'cb1', iban: 'ES** **** **** 1332', banco: 'Banco' }]);
     expect(pantalla.cuentaBancariaId).toBe('cb1');
     const { contenido } = await generarTxt303Trimestre('e1', 2026, 2, { tipoDeclaracion: 'U', cuentaBancariaId: 'cb1' });
     const did = contenido.slice(contenido.indexOf('<T303DID00>'));

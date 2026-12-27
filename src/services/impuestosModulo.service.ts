@@ -7,6 +7,7 @@ import { fichaModelo } from './impuestosTextos';
 import { generarPdfA } from '../utils/pdf-a';
 import { getObject, putObject } from '../utils/storage';
 import { nombreSeguro } from '../utils/nombre-seguro';
+import { enmascararIban } from '../utils/iban';
 import {
   EstadoModeloImpuesto,
   ModeloImpuestoDetalle,
@@ -1229,11 +1230,6 @@ export interface CuentaBorrador303 {
   banco: string | null;
 }
 
-const ibanTapado = (iban: string): string => {
-  const limpio = iban.replace(/\s+/g, '');
-  return limpio.length > 8 ? `${limpio.slice(0, 4)} **** ${limpio.slice(-4)}` : limpio;
-};
-
 /**
  * Ajustes fiscales que usa el 303 (REDEME, SII, criterio de caja): el regimen
  * vigente el primer dia del periodo (B.7, por fecha de efecto), no el de hoy.
@@ -1278,7 +1274,7 @@ async function contextoEmpresa303(
       criterioCaja: ajustes.criterioCaja,
       iban: elegida?.iban ?? null,
     },
-    cuentas: activas.map((c) => ({ id: c.id, iban: ibanTapado(c.iban), banco: c.bancoNombre ?? null })),
+    cuentas: activas.map((c) => ({ id: c.id, iban: enmascararIban(c.iban), banco: c.bancoNombre ?? null })),
     cuentaBancariaId: elegida?.id ?? null,
     // Liquidacion mensual (art. 71.3 RIVA): REDEME, SII, gran empresa o asi elegida en los ajustes.
     mensual: ajustes.periodicidadIva === 'MENSUAL' || ajustes.redeme || ajustes.sii || ajustes.granEmpresa,
