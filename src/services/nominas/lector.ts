@@ -675,6 +675,8 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
       // Excel guarda "15 %" como 0,15 si la celda tiene formato de porcentaje.
       if (typeof pctRaw === 'number' && p > 0 && p < 1) p = Math.round(p * 10000) / 100;
       porcentajeIrpf = Number.isFinite(p) ? p : null;
+      // B8-IMP-12: «15.5» en un fichero de coma (o un texto cualquiera) se quedaba vacio sin decirlo.
+      if (porcentajeIrpf === null) filaAvisos.push(`No entiendo el % de IRPF «${texto(pctRaw).slice(0, 20)}»: no se guardará.`);
     }
 
     const coste = celda('costeTotal');
