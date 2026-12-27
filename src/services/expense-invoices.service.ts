@@ -430,6 +430,13 @@ function resolverFechasGasto(dto: { fechaEmision?: string; fechaVencimiento?: st
 // ---------------------------------------------------------------------------
 
 const OPCIONES_TX = { timeout: 60_000, maxWait: 15_000 };
+/**
+ * Alta, correccion y anulacion bloquean la factura (y las originales de un abono) con FOR UPDATE y
+ * despues calculan con lecturas normales: pagos, compensaciones, asiento vigente. En TiDB esas lecturas
+ * ven la foto del inicio de la transaccion salvo en READ COMMITTED (como AISLAMIENTO_CIERRE): la que
+ * espera el bloqueo tiene que ver lo que la otra acaba de confirmar (B8-TIDB-03).
+ */
+const AISLAMIENTO_GASTO = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 /** Linea guardada (los importes se leen como number: ver config/decimales.ts). */
 interface LineaGuardada {
@@ -1438,7 +1445,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
         // Un abono en firme resta de lo pendiente de su original (las del lector, al aprobar el asiento).
         if (rect && opciones.contabilizar === 'POSTED') await crearCompensacionesAuto(tx, companyId, f.id, { fuera: rect.compensarFuera, userId: opciones.userId });
         return { id: f.id, asientoId, supplierId: supplier.id };
-      }, OPCIONES_TX);
+      }, AISLAMIENTO_GASTO);
     } catch (e) {
       if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
       if (esDuplicado(e, 'nifCif')) {
@@ -1828,7 +1835,7 @@ export async function editarGasto(
       );
       if (asiento.estado !== 'DRAFT') await tx.journalEntry.update({ where: { id: nuevo.asientoId }, data: { estado: asiento.estado } });
       return { asientoNuevo: nuevo.asientoId, supplierId: supplier.id };
-    }, OPCIONES_TX));
+    }, AISLAMIENTO_GASTO));
   } catch (e) {
     if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
     if (esDuplicado(e, 'nifCif')) throw conflict('Ya existe un proveedor con ese NIF.', { campo: 'proveedor.nifCif' });
@@ -1992,7 +1999,7 @@ export async function anularGasto(
       },
     });
     return contra;
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_GASTO);
 
   await registrarAuditoria({
     userId: ctx.userId ?? 'SYSTEM',
