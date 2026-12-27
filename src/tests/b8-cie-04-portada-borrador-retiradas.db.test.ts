@@ -17,6 +17,7 @@ import { leerArtefacto } from '../services/registroMercantil.helpers';
 import * as pdfA from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
 import { borrarEmpresas } from './b7-c1-limpieza';
+import { logger } from '../config/logger';
 
 const E = `b8cie04-${Date.now()}`;
 let fyId = '';
@@ -137,5 +138,50 @@ describe('B8-CIE-04: portada de borrador en el PDF de las cuentas retiradas', ()
       clearTimeout(reloj);
       espia.mockRestore();
     }
+  });
+
+  // B8-CIE-04-R2: el fichero se sobrescribe con el mismo nombre ANTES de guardar su huella. Si
+  // esa escritura en base fallaba, el PDF ya llevaba la portada y la huella guardada seguia siendo
+  // la del PDF anterior, con solo un aviso sin datos. Se reintenta una vez y, si vuelve a fallar,
+  // queda anotado como error con la huella del fichero que hay en el almacen.
+  describe('B8-CIE-04-R2: la huella del PDF rehecho', () => {
+    async function retiradaConPdfLimpio() {
+      await ejecutarCierreEjercicio(E, 2024);
+      const generada = await annualAccountsService.generar(fyId, 'PYME');
+      await annualAccountsService.forzarLista(generada.accountId, 'usuario-prueba');
+      const antes = await prisma.annualAccounts.findUniqueOrThrow({ where: { id: generada.accountId } });
+      const r = await deshacerCierreEjercicio(E, 2024);
+      return { id: generada.accountId, antes, retiradas: r.cuentasAnualesRetiradas };
+    }
+
+    it('si guardar la huella falla una vez, se reintenta y queda la del fichero', async () => {
+      const { id, antes, retiradas } = await retiradaConPdfLimpio();
+      const guardar = jest.spyOn(prisma.annualAccounts, 'updateMany').mockRejectedValueOnce(new Error('conexión perdida'));
+      try {
+        await ponerPortadaBorrador(retiradas);
+        expect(guardar).toHaveBeenCalledTimes(2);
+      } finally {
+        guardar.mockRestore();
+      }
+      const fila = await prisma.annualAccounts.findUniqueOrThrow({ where: { id } });
+      expect(fila.hash).not.toBe(antes.hash);
+      expect(sha256(await leerArtefacto(fila.filePath))).toBe(fila.hash);
+    });
+
+    it('si falla también el reintento, queda anotado como error con la huella nueva', async () => {
+      const { id, antes, retiradas } = await retiradaConPdfLimpio();
+      const guardar = jest.spyOn(prisma.annualAccounts, 'updateMany').mockRejectedValue(new Error('conexión perdida'));
+      const error = jest.spyOn(logger, 'error').mockImplementation(() => undefined);
+      try {
+        await expect(ponerPortadaBorrador(retiradas)).resolves.toBeUndefined();
+        const enAlmacen = sha256(await leerArtefacto(antes.filePath));
+        expect(enAlmacen).not.toBe(antes.hash); // el fichero ya es el de la portada
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(error.mock.calls[0][1]).toMatchObject({ annualAccountsId: id, hashFichero: enAlmacen, hashGuardado: antes.hash });
+      } finally {
+        guardar.mockRestore();
+        error.mockRestore();
+      }
+    });
   });
 });

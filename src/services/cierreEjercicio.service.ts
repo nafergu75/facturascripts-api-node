@@ -578,7 +578,17 @@ export async function ponerPortadaBorrador(retiradas: CuentasAnualesRetiradas[])
         logger.warn('cuentas anuales retiradas sin datos para rehacer su PDF con la portada de borrador', { annualAccountsId: r.id });
         continue;
       }
-      await prisma.annualAccounts.updateMany({ where: { id: r.id, status: 'DRAFT' }, data: fichero });
+      // B8-CIE-04-R2: el fichero ya está sobrescrito. Si no se guarda su huella, la de la base es
+      // la del PDF anterior: se reintenta una vez y, si no, queda anotado con la huella nueva.
+      const guardar = () => prisma.annualAccounts.updateMany({ where: { id: r.id, status: 'DRAFT' }, data: fichero });
+      await guardar().catch(guardar).catch((e) => {
+        logger.error('el PDF de unas cuentas anuales retiradas se rehízo con la portada de borrador, pero no se pudo guardar su huella', {
+          annualAccountsId: r.id,
+          hashFichero: fichero.hash,
+          hashGuardado: c.hash,
+          error: e instanceof Error ? e.name : 'desconocido',
+        });
+      });
     } catch (e) {
       logger.warn('no se pudo rehacer el PDF de unas cuentas anuales retiradas al deshacer el cierre', { annualAccountsId: r.id, error: e instanceof Error ? e.name : 'desconocido' });
     }
