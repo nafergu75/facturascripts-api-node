@@ -498,10 +498,13 @@ async function respuestaDe(fila: FilaLectura): Promise<RespuestaLectura> {
       validacionesAlDia = alDia;
       guardadoAlDia = { ...guardado, campos: val.campos };
       filaAlDia = { ...fila, estadoValidacion: val.estado };
-      await prisma.lecturaDocumento.updateMany({
-        where: { id: fila.id, estado: 'LISTA' },
+      // Solo si la fila sigue como se cargo (B8-DUP-07-R1): si entretanto se cambio (el origen del proveedor,
+      // por ejemplo), no se pisa con esta copia; se vuelve a cargar y se responde con lo que hay.
+      const escrita = await prisma.lecturaDocumento.updateMany({
+        where: { id: fila.id, estado: 'LISTA', updatedAt: fila.updatedAt },
         data: { estadoValidacion: val.estado, resultado: json(guardadoAlDia), validaciones: json(alDia) },
       });
+      if (escrita.count === 0) return respuestaDe(await recargar(fila.id));
       g = aGastoExtraido(guardado.lectura, alDia, fila.confianza);
     }
     // La cuenta que suele llevar ese proveedor: la pantalla la propone en cada linea leida.
