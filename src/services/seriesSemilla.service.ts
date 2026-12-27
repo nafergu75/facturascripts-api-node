@@ -169,6 +169,12 @@ export async function sembrarSeries(companyId: string, casillas: () => Promise<C
  * una sola PC y dejan una sola predeterminada. Si aun así la PC ya existe
  * (P2002), no se hace nada.
  */
+/**
+ * B8-TIDB-05: tras el FOR UPDATE de las series de proformas, lo demas son lecturas normales.
+ * En TiDB solo ven lo ultimo confirmado si la transaccion se abre en READ COMMITTED.
+ */
+const AISLAMIENTO_SERIE_PC = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
 async function incorporarSeriePC(companyId: string): Promise<void> {
   const tipo = SERIE_PC.tipoDocumento;
   for (let intento = 0; ; intento++) {
@@ -188,7 +194,7 @@ async function incorporarSeriePC(companyId: string): Promise<void> {
         await tx.invoiceSeries.create({
           data: { companyId, ...SERIE_PC, activa: true, porDefecto: !conProformas, observacionesDefecto: actual?.observacionesDefecto ?? null },
         });
-      });
+      }, AISLAMIENTO_SERIE_PC);
       return;
     } catch (err) {
       if (esClaveRepetida(err)) return;
