@@ -327,14 +327,16 @@ export const annualAccountsService = {
     if ((await estadoEjercicioCuentas(fy)) === 'ABIERTO') {
       throw conflict('El ejercicio no está cerrado: ciérralo y genera una versión nueva. Esto no se puede saltar.');
     }
-    // B8-X-03: como al presentar. Un borrador de antes del cierre vigente (se deshizo y se volvió
-    // a cerrar) lleva cifras que pueden no ser ya las del libro: tampoco se marca como lista.
-    if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
     const datos = (c.dataJson ?? {}) as { bloqueos?: string[]; bloqueosNoForzables?: string[] } & Record<string, unknown>;
     const bloqueos = datos.bloqueos ?? [];
     // Versiones de antes de guardar bloqueosNoForzables: todo lo que no sea la memoria.
     const noForzables = datos.bloqueosNoForzables ?? bloqueos.filter((b) => !b.startsWith('La memoria tiene'));
     if (noForzables.length) throw conflict(`No se puede marcar como lista: ${noForzables.join(' ')}`);
+    // B8-X-03: como al presentar. Un borrador de antes del cierre vigente (se deshizo y se volvió
+    // a cerrar) lleva cifras que pueden no ser ya las del libro: tampoco se marca como lista.
+    // Va detrás de los bloqueos guardados (B8-X-03-R1): el borrador hecho con el ejercicio abierto
+    // también es anterior al cierre, y su motivo es ese, no un cierre deshecho.
+    if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
     const forzadaLista = { userId, fecha: new Date().toISOString(), bloqueos };
     // El PDF del borrador empieza por «BORRADOR: NO PRESENTAR»: se rehace sin esa
     // portada con lo guardado al generar (cifras y memoria de esa version).
