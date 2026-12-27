@@ -40,11 +40,11 @@
  * usan la B y series.service.
  */
 import { Prisma, type InvoiceSeries } from '@prisma/client';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { logger } from '../config/logger';
 import type { TipoDocumentoSerie } from '../domain/series.model';
 import { normalizarPlantillaId } from '../domain/plantillasFactura';
-import { esClaveRepetida } from '../utils/reintento';
+import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 
 /** Serie de proformas de servicios (usa sola la plantilla C; al pasarla a factura, va a la C). */
 export const SERIE_PC = { codigo: 'PC', descripcion: 'Proformas de servicios', tipoDocumento: 'PROFORMA' } as const;
@@ -169,6 +169,12 @@ export async function sembrarSeries(companyId: string, casillas: () => Promise<C
  * una sola PC y dejan una sola predeterminada. Si aun así la PC ya existe
  * (P2002), no se hace nada.
  */
+/**
+ * B8-TIDB-05: tras el FOR UPDATE de las series de proformas, lo demas son lecturas normales.
+ * En TiDB solo ven lo ultimo confirmado si la transaccion se abre en READ COMMITTED.
+ */
+const AISLAMIENTO_SERIE_PC = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
 async function incorporarSeriePC(companyId: string): Promise<void> {
   const tipo = SERIE_PC.tipoDocumento;
   for (let intento = 0; ; intento++) {
@@ -188,7 +194,7 @@ async function incorporarSeriePC(companyId: string): Promise<void> {
         await tx.invoiceSeries.create({
           data: { companyId, ...SERIE_PC, activa: true, porDefecto: !conProformas, observacionesDefecto: actual?.observacionesDefecto ?? null },
         });
-      });
+      }, AISLAMIENTO_SERIE_PC);
       return;
     } catch (err) {
       if (esClaveRepetida(err)) return;
@@ -199,13 +205,12 @@ async function incorporarSeriePC(companyId: string): Promise<void> {
   }
 }
 
-/** Conflicto de escritura o interbloqueo de MySQL/TiDB (P2034, o 1213 en una consulta directa). */
-const esInterbloqueo = (e: unknown) =>
-  e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || (e.code === 'P2010' && /1213|deadlock/i.test(JSON.stringify(e.meta ?? {}))));
+/** Conflicto de escritura o interbloqueo de MySQL/TiDB: el criterio comun de utils/reintento. */
+const esInterbloqueo = (e: unknown) => esConflictoEscritura(e);
 
 /** ¿Hay en la serie alguna factura que no llegara del lector (la emitio la app)? */
-export async function tieneFacturasDeLaApp(companyId: string, serie: string): Promise<boolean> {
-  const n = await prisma.incomeInvoice.count({
+export async function tieneFacturasDeLaApp(companyId: string, serie: string, bd: Pick<Tx, 'incomeInvoice'> = prisma): Promise<boolean> {
+  const n = await bd.incomeInvoice.count({
     where: {
       companyId,
       serie,

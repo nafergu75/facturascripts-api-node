@@ -240,6 +240,14 @@ export const puestaEnMarchaController = {
   confirmarComparativo: asyncHandler(async (req, res) => {
     const b = req.body ?? {};
     const r = await confirmarComparativo(req.companyId!, await entradaSaldos(req as ConFichero), { ejercicio: b.ejercicio, parte: (b.parte || 'todo') as ParteComparativo });
+    await registrarAuditoria({
+      userId: req.user!.userId,
+      companyId: req.companyId,
+      action: 'IMPORTAR_COMPARATIVO',
+      resourceType: 'PriorYearData',
+      resourceId: String(r.ejercicio),
+      meta: { ejercicio: r.ejercicio, parte: r.parte, cuentas: r.cuentas.length },
+    });
     await limpiarSubida(req as ConFichero);
     sendOk(res, r, undefined, 201);
   }),

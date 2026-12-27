@@ -11,6 +11,7 @@
  *
  * Necesita MySQL.
  */
+import { permisosDeRoles } from '../services/rbac.service';
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import express from 'express';
@@ -54,7 +55,8 @@ function app(permisos: string[], empresa = E1) {
   a.use(errorMiddleware);
   return a;
 }
-const CONTABLE = ['contabilidad:read'];
+// Bloque 7 (A2): el coste de las nominas solo sale con el permiso de Nominas; con solo Contabilidad, sin el.
+const CONTABLE = ['contabilidad:read', 'nominas:read'];
 const get = (ruta: string, permisos = CONTABLE, empresa = E1) => request(app(permisos, empresa)).get(`/movements${ruta}`);
 const datos = (r: request.Response) => r.body.data;
 
@@ -469,6 +471,14 @@ describe('permisos', () => {
     expect(categorias.some((c) => c.clave === 'personal')).toBe(false);
     const proveedores = datos(await get('/stats/gastos-por-proveedor?anio=2026', T)) as Array<{ id: string | null }>;
     expect(proveedores.some((p) => p.id === null)).toBe(false);
+  });
+
+  it('con solo Contabilidad en lectura (perfil Solo lectura) tampoco sale el coste de las nóminas', async () => {
+    for (const permisos of [['contabilidad:read'], permisosDeRoles(['solo_lectura'])]) {
+      expect(datos(await get('/stats/summary?anio=2026', permisos))).toMatchObject({ totalIncome: 3300, totalExpense: 600, gastoPersonal: 0, nominas: 0, nominasIncluidas: false });
+      const categorias = datos(await get('/stats/by-category?anio=2026', permisos)) as Array<{ clave: string }>;
+      expect(categorias.some((c) => c.clave === 'personal')).toBe(false);
+    }
   });
 
   it('con Nóminas además de Tesorería, sí lo ve', async () => {

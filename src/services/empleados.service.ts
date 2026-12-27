@@ -18,9 +18,58 @@ import { datosCifradosEmpleado, leerDiscapacidad, leerNaf } from './nominas/cifr
 
 type FilaEmpleado = Awaited<ReturnType<typeof prisma.empleado.findFirstOrThrow>>;
 
+/**
+ * La ficha tal como sale por la API. `datoIlegible: true` (B7-E4-F1) marca la
+ * ficha con un dato cifrado (NAF o discapacidad) que no se abre con la clave de
+ * la aplicacion: ese dato sale a null. Solo aparece en el listado; ver o editar
+ * esa ficha responde 409 (exigirLegible).
+ */
+export type EmpleadoSalida = EmpleadoDTO & { datoIlegible?: true };
+
+const CODIGO_ILEGIBLE = 'EMPLEADO_DATO_ILEGIBLE';
+const NOMBRE_CAMPO = { naf: 'número de afiliación', discapacidad: 'discapacidad' } as const;
+type CampoCifrado = keyof typeof NOMBRE_CAMPO;
+
+/**
+ * Descifra NAF y discapacidad sin dejar que un valor que no se abre (rotacion de
+ * clave a medias, la API con otra clave o un dato estropeado) tumbe la peticion.
+ * No registra ni devuelve nada del valor cifrado ni del error de descifrado.
+ */
+function leerCifrados(e: FilaEmpleado): { naf: string | null; discapacidad: number | null; ilegibles: CampoCifrado[] } {
+  const ilegibles: CampoCifrado[] = [];
+  let naf: string | null = null;
+  let discapacidad: number | null = null;
+  try {
+    naf = leerNaf(e);
+  } catch {
+    ilegibles.push('naf');
+  }
+  try {
+    discapacidad = leerDiscapacidad(e);
+  } catch {
+    ilegibles.push('discapacidad');
+  }
+  return { naf, discapacidad, ilegibles };
+}
+
+/**
+ * 409 si algun dato cifrado de la ficha no se puede leer (como el certificado:
+ * «No se puede leer el certificado guardado…»). Se llama ANTES de escribir.
+ */
+function exigirLegible(e: FilaEmpleado, alEditar: boolean): void {
+  const { ilegibles } = leerCifrados(e);
+  if (ilegibles.length === 0) return;
+  const campos = ilegibles.map((c) => NOMBRE_CAMPO[c]).join(' y ');
+  throw conflict(
+    `No se pueden leer los datos protegidos de este trabajador (${campos}).${alEditar ? ' No se ha guardado ningún cambio.' : ''} Avisa a quien administra la aplicación.`,
+    { codigo: CODIGO_ILEGIBLE, code: CODIGO_ILEGIBLE, campos: ilegibles },
+  );
+}
+
 export const nombreCompleto = (e: { nombre: string; apellidos: string }): string => [e.nombre, e.apellidos].filter((s) => s?.trim()).join(' ').trim();
 
-export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoDTO {
+export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoSalida {
+  const cifrados = leerCifrados(e);
   return {
     id: e.id,
     companyId: e.companyId,
@@ -29,7 +78,7 @@ export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoDTO {
     apellidos: e.apellidos,
     nombreCompleto: nombreCompleto(e),
     // SEG-06: cifrados en reposo (o en claro si son anteriores).
-    naf: leerNaf(e),
+    naf: cifrados.naf,
     fechaAlta: e.fechaAlta,
     fechaBaja: e.fechaBaja,
     tipoContrato: e.tipoContrato,
@@ -42,14 +91,49 @@ export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoDTO {
     anioNacimiento: e.anioNacimiento,
     situacionFamiliar: e.situacionFamiliar,
     nifConyuge: e.nifConyuge,
-    discapacidad: leerDiscapacidad(e),
+    discapacidad: cifrados.discapacidad,
     movilidadGeografica: e.movilidadGeografica,
     subcuenta465: e.subcuenta465,
     activo: e.activo,
     observaciones: e.observaciones,
     createdAt: e.createdAt,
     updatedAt: e.updatedAt,
+    ...(cifrados.ilegibles.length > 0 ? { datoIlegible: true as const } : {}),
   };
+}
+
+/**
+ * B9-5-14: lo que cambio en una edicion, para la auditoria. Va APARTE de la respuesta: el
+ * controlador lo pide con la ficha devuelta. Del numero de afiliacion, la discapacidad (dato
+ * de salud), los datos familiares, las observaciones (texto libre) y el % de IRPF (de su valor se
+ * deduce la situacion personal) solo queda el nombre del campo.
+ */
+export interface CambiosEmpleado {
+  cambios: Record<string, { antes: unknown; despues: unknown }>;
+  camposSinDetalle?: string[];
+}
+const SIN_DETALLE = new Set(['naf', 'discapacidad', 'situacionFamiliar', 'nifConyuge', 'anioNacimiento', 'observaciones', 'porcentajeIrpfActual']);
+const cambiosPorFicha = new WeakMap<object, CambiosEmpleado>();
+export const cambiosDeEmpleado = (ficha: object): CambiosEmpleado | undefined => cambiosPorFicha.get(ficha);
+
+/** Compara la ficha de antes con la guardada, solo en los campos escritos. Nunca lanza. */
+function anotarCambios(antes: FilaEmpleado, escritos: string[], despues: EmpleadoSalida): void {
+  try {
+    const a = aEmpleadoDTO(antes) as unknown as Record<string, unknown>;
+    const d = despues as unknown as Record<string, unknown>;
+    const cambios: CambiosEmpleado['cambios'] = {};
+    const sinDetalle: string[] = [];
+    for (const campo of [...escritos].sort()) {
+      const va = a[campo] ?? null;
+      const vd = d[campo] ?? null;
+      if (va === vd) continue;
+      if (SIN_DETALLE.has(campo)) sinDetalle.push(campo);
+      else cambios[campo] = { antes: va, despues: vd };
+    }
+    cambiosPorFicha.set(despues, sinDetalle.length ? { cambios, camposSinDetalle: sinDetalle } : { cambios });
+  } catch {
+    // El rastro no rompe la edicion.
+  }
 }
 
 const esDuplicado = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
@@ -71,7 +155,7 @@ export interface FiltroEmpleados {
   q?: string;
 }
 
-export async function listarEmpleados(companyId: string, filtro: FiltroEmpleados = {}): Promise<EmpleadoDTO[]> {
+export async function listarEmpleados(companyId: string, filtro: FiltroEmpleados = {}): Promise<EmpleadoSalida[]> {
   const q = filtro.q?.trim();
   const filas = await prisma.empleado.findMany({
     where: {
@@ -87,6 +171,7 @@ export async function listarEmpleados(companyId: string, filtro: FiltroEmpleados
 
 export async function obtenerEmpleado(companyId: string, id: string): Promise<EmpleadoDTO & { nominas: number }> {
   const e = await cargar(companyId, id);
+  exigirLegible(e, false);
   const nominas = await prisma.nomina.count({ where: { companyId, empleadoId: id } });
   return { ...aEmpleadoDTO(e), nominas };
 }
@@ -132,6 +217,8 @@ export async function crearEmpleado(companyId: string, body: unknown): Promise<E
 export async function actualizarEmpleado(companyId: string, id: string, body: unknown): Promise<EmpleadoDTO> {
   const d: EmpleadoActualizar = parsear(empleadoActualizarSchema, body);
   const actual = await cargar(companyId, id);
+  // B7-E4-F1: antes de escribir nada (si no, se guardaba y despues se respondia 500).
+  exigirLegible(actual, true);
   comprobarFechas({ fechaAlta: d.fechaAlta === undefined ? actual.fechaAlta : d.fechaAlta, fechaBaja: d.fechaBaja === undefined ? actual.fechaBaja : d.fechaBaja });
   if (d.nif && d.nif !== actual.nif) {
     // Las nominas ya registradas se declaran con este NIF (111, 190).
@@ -154,7 +241,9 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
   try {
     // La subcuenta 465 no lleva el nombre (ver etiquetaTrabajador): no hay que renombrarla.
     const e = await prisma.empleado.update({ where: { id: actual.id }, data });
-    return aEmpleadoDTO(e);
+    const ficha = aEmpleadoDTO(e);
+    anotarCambios(actual, Object.keys(d).filter((k) => (d as Record<string, unknown>)[k] !== undefined), ficha);
+    return ficha;
   } catch (e) {
     if (esDuplicado(e)) throw conflict(`Ya hay un trabajador con el NIF ${d.nif}.`);
     throw e;
@@ -165,6 +254,7 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
 export async function darDeBajaEmpleado(companyId: string, id: string, body: unknown): Promise<EmpleadoDTO> {
   const d = parsear(bajaSchema, body);
   const actual = await cargar(companyId, id);
+  exigirLegible(actual, true);
   comprobarFechas({ fechaAlta: actual.fechaAlta, fechaBaja: d.fechaBaja });
   const e = await prisma.empleado.update({
     where: { id: actual.id },
@@ -174,9 +264,11 @@ export async function darDeBajaEmpleado(companyId: string, id: string, body: unk
 }
 
 /** Borra un trabajador sin nominas (si tiene, hay que darlo de baja). */
-export async function borrarEmpleado(companyId: string, id: string): Promise<void> {
+export async function borrarEmpleado(companyId: string, id: string): Promise<{ nif: string; nombre: string }> {
   const actual = await cargar(companyId, id);
   const nominas = await prisma.nomina.count({ where: { companyId, empleadoId: id } });
   if (nominas > 0) throw conflict(`El trabajador tiene ${nominas} nómina(s): no se puede borrar. Dale de baja.`);
   await prisma.empleado.delete({ where: { id: actual.id } });
+  // B9-5-14: a quien correspondia, para la auditoria (tras el borrado ya no se puede leer).
+  return { nif: actual.nif, nombre: nombreCompleto(actual) };
 }

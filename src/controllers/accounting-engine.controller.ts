@@ -10,7 +10,7 @@
  */
 
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import type { PaginationParams } from '../utils/pagination';
 import { diaCompleto, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
@@ -23,7 +23,7 @@ import { repartoIngresos } from '../domain/ieepnr';
 import { aCentimos, cuadraEnCentimos } from '../utils/money';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { asegurarCuentasDelPgc } from '../services/puestaEnMarcha/planCuentas';
-import { comprobarFechaAbierta, exigirFechaContabilizable, periodoNoAbierto } from '../services/periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, periodoNoAbierto, prepararBloqueoFecha } from '../services/periodos.service';
 import { esEmpresaEspanola, perfilEmpresa } from '../services/perfilEmpresa.service';
 import { motivoSinTipoFijado, notaDivisa } from '../domain/divisas';
 import { esTipoOperacion, fechaDevengoVenta } from '../domain/tipo-operacion.model';
@@ -329,6 +329,7 @@ export class AccountingEngineController {
       }
       // Ni en un mes bloqueado ni en un ejercicio cerrado (tambien desde el hook AUTO).
       await comprobarFechaAbierta(companyId, factura.fechaEmision, 'contabilizar la factura');
+      await prepararBloqueoFecha(companyId, factura.fechaEmision);
       // Cuenta del IEEPNR (plantilla A): la que la factura guardo al emitirse
       // (la de los ajustes de entonces o, en una rectificativa, la de su
       // original), no la de hoy. null = la de ingresos de cada linea.
@@ -351,6 +352,9 @@ export class AccountingEngineController {
       const result = await conReintentoSubcuenta(async () => {
         const preparada = await prepararSubcuentaCliente(companyId, factura.customer);
         return prisma.$transaction(async (tx) => {
+          // B9-2-02: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+          // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+          await bloquearYComprobarFechaAbierta(tx, companyId, factura.fechaEmision, 'contabilizar la factura');
           const cliente = preparada ? await aplicarSubcuentaPreparada(tx, companyId, preparada) : await subcuentaClienteParaApunte(tx, companyId, factura.customerId);
           const asiento = await accountingEngineService.contabilizarFacturaIngreso(
             companyId,
@@ -379,7 +383,7 @@ export class AccountingEngineController {
               notaDescripcion: `${rect?.nota ?? ''}${notaDivisa(factura, monedaCuenta)}`,
               ...(rect ? { observacionesLibro: rect.libro } : {}),
               estadoAsiento: desdeOcr ? 'DRAFT' : 'POSTED',
-              // Ya comprobada arriba con comprobarFechaAbierta.
+              // Ya comprobada arriba, dentro de esta transaccion.
               fechaComprobada: true,
             },
             tx,
@@ -494,6 +498,7 @@ export class AccountingEngineController {
       // Ni en un mes bloqueado ni en un ejercicio cerrado. Cuenta la fecha del
       // asiento (la de registro si se recibio mas tarde), no la de expedicion.
       await comprobarFechaAbierta(companyId, fechaContableGasto(factura), 'contabilizar la factura de gasto');
+      await prepararBloqueoFecha(companyId, fechaContableGasto(factura));
 
       // Transacción atómica: crear asiento + líneas + VATBook + RetentionBook + marcar factura
       // Los mismos datos que el alta: la fecha de registro (si se recibio mas
@@ -507,19 +512,30 @@ export class AccountingEngineController {
       const result = await conReintentoSubcuenta(async () => {
         const subcuenta = cuentaAcreedor ? null : await prepararSubcuentaProveedor(companyId, factura.supplier, factura.tipoGasto);
         return prisma.$transaction(async (tx) => {
+          // B9-2-02 y B9-2-01-R1: la fecha se comprobo arriba, fuera de la transaccion. Otra vez
+          // aqui, con el ejercicio y el mes bloqueados: si entretanto cerraron el ejercicio o
+          // bloquearon el mes, el asiento no se confirma en un periodo que ya no admite apuntes.
+          await bloquearYComprobarFechaAbierta(tx, companyId, fechaContableGasto(factura), 'contabilizar la factura de gasto');
+          // B9-2-06: la factura se leyo arriba, fuera de la transaccion. Bloqueada y marcada solo si
+          // sigue sin contabilizar ni anular: si la anularon mientras tanto, no vuelve a ACCOUNTED
+          // con un asiento definitivo (misma guarda que aprobarAsiento).
+          await bloquearFacturasGasto(tx, [invoiceId]);
+          const marcada = await tx.expenseInvoice.updateMany({
+            // updatedAt: tampoco si la han corregido entretanto (el asiento saldria con los importes leidos antes).
+            where: { id: invoiceId, companyId, updatedAt: factura.updatedAt, estado: { notIn: ['ACCOUNTED', 'ANULADA', 'DRAFT'] } },
+            data: { estado: 'ACCOUNTED' },
+          });
+          if (marcada.count !== 1) {
+            throw conflict('La factura ha cambiado mientras se contabilizaba (la han modificado, la han anulado o ya está contabilizada). Vuelve a cargarla.');
+          }
           const datos = await datosContablesGastoConSubcuenta(tx, companyId, factura, factura.supplier, { estadoAsiento: 'POSTED', cuentaAcreedor }, { subcuenta, nombresCuentas });
           const asiento = await accountingEngineService.contabilizarFacturaGasto(
             companyId,
             invoiceId,
-            // Fecha ya comprobada arriba con comprobarFechaAbierta.
+            // Fecha ya comprobada arriba, dentro de esta transaccion.
             { ...datos, sinLibroIva, fechaComprobada: true },
             tx,
           );
-
-          await tx.expenseInvoice.update({
-            where: { id: invoiceId },
-            data: { estado: 'ACCOUNTED' },
-          });
 
           return asiento;
         });
@@ -614,6 +630,21 @@ export class AccountingEngineController {
               },
             })
           : null;
+      // El 409 del borrador de una factura de gasto cuyo periodo no admite apuntes. campo y facturaId: la
+      // pantalla abre la factura con «¿La recibiste más tarde?» desplegado. Si el mes solo esta bloqueado
+      // (no presentado), la factura puede ser de ese mes: se dice como desbloquearlo.
+      const errorPeriodoGasto = async (motivo: string, db: ClienteBD | TransaccionBD = prisma) => {
+        const periodo = await periodoNoAbierto(companyId, fechaAsiento, db);
+        const siTeLlego = !periodo
+          ? ''
+          : periodo.motivo === 'periodo_bloqueado'
+            ? ' Si te llegó en ese mes, desbloquéalo antes en Configuración > Ejercicios y periodos.'
+            : ' Si te llegó en ese periodo, consúltalo con tu asesor: está cerrado.';
+        return conflict(
+          `${motivo}. Si la factura te llegó más tarde, ábrela y pon la fecha de recepción en «¿La recibiste más tarde?». Después aprueba el asiento.${siTeLlego}`,
+          { campo: 'fechaRegistro', facturaId: asiento.invoiceId },
+        );
+      };
       // Abono que reduce el IVA de un 303 ya presentado, confirmado ahora (seccion 11): se guarda la marca al aprobar.
       let confirmado303: BloqueoPeriodo | null = null;
       if (gasto && asiento.invoiceId) {
@@ -632,23 +663,16 @@ export class AccountingEngineController {
           confirmado303 = b;
         }
         const motivo = b && !abonoQueReduce ? b.motivo : null;
-        if (motivo) {
-          // campo y facturaId: la pantalla abre la factura con «¿La recibiste más tarde?» desplegado.
-          // Si el mes solo esta bloqueado (no presentado), la factura puede ser de ese mes: se dice como desbloquearlo.
-          const periodo = await periodoNoAbierto(companyId, fechaAsiento);
-          const siTeLlego = !periodo
-            ? ''
-            : periodo.motivo === 'periodo_bloqueado'
-              ? ' Si te llegó en ese mes, desbloquéalo antes en Configuración > Ejercicios y periodos.'
-              : ' Si te llegó en ese periodo, consúltalo con tu asesor: está cerrado.';
-          throw conflict(
-            `${motivo}. Si la factura te llegó más tarde, ábrela y pon la fecha de recepción en «¿La recibiste más tarde?». Después aprueba el asiento.${siTeLlego}`,
-            { campo: 'fechaRegistro', facturaId: asiento.invoiceId },
-          );
-        }
+        if (motivo) throw await errorPeriodoGasto(motivo);
       } else {
         await comprobarFechaAbierta(companyId, fechaAsiento, 'aprobar el asiento');
       }
+      await prepararBloqueoFecha(companyId, fechaAsiento);
+      // El borrador de una factura de gasto tiene sus propias reglas de periodo (arriba): lo presentado
+      // se mira solo fuera, pero el mes y el ejercicio abiertos los exigen siempre (bloqueoPeriodoGasto
+      // empieza por comprobarFechaAbierta), asi que dentro se vuelven a mirar como en los demas
+      // borradores (B9-2-02-R3), con su mismo 409.
+      const esBorradorDeGasto = !!(gasto && asiento.invoiceId);
 
       // Validar debe = haber
       const totalDebe = asiento.lineas.reduce((s, l) => s + (l.debe || 0), 0);
@@ -715,6 +739,18 @@ export class AccountingEngineController {
         // (en orden de id, como el alta y los pagos). Si no, la compensacion se
         // calculaba con una foto de antes de un pago confirmado mientras tanto y
         // la original quedaba pagada dos veces.
+        // En READ COMMITTED (B8-TIDB-03): en TiDB, si no, lo que se lee despues del bloqueo es la foto del
+        // inicio de la transaccion y la que espera no ve el pago que la otra acaba de confirmar.
+        // B9-2-02: y antes que eso, la fecha otra vez, con el ejercicio y el mes bloqueados: si los
+        // cerraron o bloquearon despues de la comprobacion de arriba, el borrador no pasa a definitivo.
+        if (!esBorradorDeGasto) await bloquearYComprobarFechaAbierta(tx, companyId, fechaAsiento, 'aprobar el asiento');
+        else {
+          await bloquearYComprobarFechaAbierta(tx, companyId, fechaAsiento).catch(async (e: unknown) => {
+            // Mes bloqueado o ejercicio cerrado (400): el motivo, como lo da bloqueoPeriodoGasto. El año de la gestoria (409) sigue igual.
+            if (!(e instanceof Error) || (e as { statusCode?: number }).statusCode !== 400) throw e;
+            throw await errorPeriodoGasto(e.message.replace(/: no se pueden añadir asientos con esa fecha\.?$/, '').replace(/\.$/, ''), tx);
+          });
+        }
         if (asiento.origen === 'FACTURA_GASTO' && asiento.invoiceId) await bloquearFacturasGasto(tx, [asiento.invoiceId, ...originalesAbono]);
         // Solo si sigue sin aprobar: dos aprobaciones a la vez no pasan las dos.
         const aprobado = await tx.journalEntry.updateMany({
@@ -733,7 +769,7 @@ export class AccountingEngineController {
           // Un abono del lector resta de lo pendiente de su original al aprobarlo.
           if (asiento.invoiceId) await crearCompensacionesAuto(tx, companyId, asiento.invoiceId, { userId });
         }
-      });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
       if (confirmado303 && gasto && asiento.invoiceId) await marcarRectificar303(companyId, asiento.invoiceId, confirmado303, Number(gasto.ivaTotal), userId);
 
@@ -1023,10 +1059,24 @@ export class AccountingEngineController {
         );
       }
 
-      // Actualizar línea
-      const lineaActualizada = await prisma.journalEntryLine.update({
-        where: { id: lineId },
-        data,
+      // Actualizar línea. B9-2-04: con el asiento bloqueado y su estado releido, porque
+      // entre la lectura de arriba y esta escritura pueden haberlo aprobado (o anulado) y
+      // quedaba un asiento definitivo con la linea cambiada despues. El estado sale de la
+      // propia lectura con bloqueo, que da lo ultimo confirmado tambien en TiDB.
+      const lineaActualizada = await prisma.$transaction(async (tx) => {
+        const [ahora] = await tx.$queryRaw<Array<{ estado: string }>>`
+          SELECT estado FROM JournalEntry WHERE id = ${journalEntryId} AND companyId = ${companyId} FOR UPDATE`;
+        if (!ahora) throw notFound(`Asiento ${journalEntryId} no encontrado.`);
+        if (ahora.estado === 'SUSTITUIDO') throw conflict(TEXTO_SUSTITUIDO, { estado: ahora.estado });
+        if (!['DRAFT', 'PENDING_REVIEW'].includes(ahora.estado)) {
+          throw badRequest(
+            `No se puede ajustar un asiento en estado ${ahora.estado}. Solo se pueden ajustar asientos en DRAFT o PENDING_REVIEW.`
+          );
+        }
+        return tx.journalEntryLine.update({
+          where: { id: lineId },
+          data,
+        });
       });
 
       // Auditoría

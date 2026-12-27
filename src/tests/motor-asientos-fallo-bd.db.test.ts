@@ -83,7 +83,8 @@ const URL_BASE = () => `/companies/${COMPANY_ID}/accounting/journal-entries`;
 
 describe('rutas del motor contable si falla la base de datos', () => {
   it('ajustar una linea: 503 con el texto claro (no un 400 con el de Prisma) y la linea sin cambiar', async () => {
-    jest.spyOn(prisma.journalEntryLine, 'update').mockRejectedValueOnce(poolAgotado() as never);
+    // B9-2-04: la linea se escribe ahora dentro de una transaccion (con el asiento bloqueado).
+    jest.spyOn(prisma, '$transaction').mockRejectedValueOnce(poolAgotado() as never);
     const r = await request(appMotor()).patch(`${URL_BASE()}/${asientoId}/lines/${lineaId}`).send({ debe: 100 });
     expect(r.status).toBe(503);
     expect(r.body.error).toBe('La base de datos ha tardado demasiado en responder. La línea no se ha cambiado: vuelve a intentarlo dentro de un momento.');

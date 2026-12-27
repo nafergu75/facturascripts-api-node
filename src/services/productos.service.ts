@@ -516,8 +516,10 @@ export function leerProductosArchivo(contenido: Buffer, nombre: string) {
  * Importa (o actualiza, si el codigo ya existe) los productos de un Excel o
  * CSV. Las familias se buscan por codigo o nombre y, si no existen, se crean.
  */
-export async function importarProductos(companyId: string, contenido: Buffer, nombre: string, vistaPrevia = false) {
-  const filas = leerProductosArchivo(contenido, nombre);
+export async function importarProductos(companyId: string, contenido: Buffer, nombre: string, vistaPrevia = false, opciones: { sinPrecioCompra?: boolean } = {}) {
+  let filas = leerProductosArchivo(contenido, nombre);
+  // Quien no ve el coste (Ventas sin Compras ni Contabilidad) tampoco lo pisa desde el fichero.
+  if (opciones.sinPrecioCompra) filas = filas.map((f) => ({ ...f, precioCompra: null }));
   const existentes = new Set(
     (await prisma.product.findMany({ where: { companyId, referencia: { in: filas.map((f) => f.referencia) } }, select: { referencia: true } })).map((p) => p.referencia),
   );

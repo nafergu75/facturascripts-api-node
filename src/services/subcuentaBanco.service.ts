@@ -59,7 +59,8 @@ export function exigirSubcuentaDeBanco(
 ): void {
   if (esSubcuentaDeBanco(cuenta.subcuentaCodigo)) return;
   throw badRequest(
-    `La cuenta bancaria ${cuenta.bancoNombre || cuenta.iban} tiene como subcuenta «${cuenta.subcuentaCodigo}», que no es de bancos. Cámbiala en Tesorería > Cuentas bancarias por una 572 (por ejemplo 57200001) y vuelve a ${accion}.`,
+    // B8-ABD-06: sin nombre de banco, «Banco …1234» y no el IBAN completo.
+    `La cuenta bancaria ${cuenta.bancoNombre?.trim() || nombreSubcuentaBanco(null, cuenta.iban)} tiene como subcuenta «${cuenta.subcuentaCodigo}», que no es de bancos. Cámbiala en Tesorería > Cuentas bancarias por una 572 (por ejemplo 57200001) y vuelve a ${accion}.`,
     { codigo: CODIGO_SUBCUENTA_NO_VALIDA, cuentaBancariaId: cuenta.id, subcuenta: cuenta.subcuentaCodigo },
   );
 }

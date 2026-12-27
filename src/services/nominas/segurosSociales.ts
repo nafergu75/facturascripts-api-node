@@ -24,10 +24,12 @@ import { badRequest, conflict } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { crearAsientoConApuntes } from '../asientos.service';
 import { comprobarFechaAbierta } from '../cobrosPagos.service';
+import { bloquearYComprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { NOMBRES_CUENTAS, fmtEuros, ultimoDiaMes } from './calculo';
 import { asegurarCuentas, cuentasNominasEmpresa, prepararPlanEmpresa } from './plan';
 import {
   OPCIONES_TX,
+  bloquearFechasDeAnulacion,
   comprobarImporteMovimiento,
   conReintento,
   conciliarMovimiento,
@@ -315,6 +317,7 @@ export async function pagarSegurosSociales(
   if (rlc <= 0) throw badRequest('El importe del RLC tiene que ser mayor que cero.');
   comprobarImporteMovimiento(t, rlc, 'el importe del RLC');
   await comprobarFechaAbierta(companyId, t.fecha);
+  await prepararBloqueoFecha(companyId, t.fecha);
   await prepararPlanEmpresa(companyId);
 
   const diferencia = rlc + compensacionIt - totalPrevisto;
@@ -339,6 +342,9 @@ export async function pagarSegurosSociales(
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, t.fecha);
       const marcada = await tx.liquidacionSS.updateMany({
         where: { id: fila.id, estado: 'PENDIENTE' },
         data: {
@@ -401,6 +407,7 @@ export async function anularPagoSegurosSociales(
   const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, fechaAsiento ? [fechaAsiento] : [], opciones.fecha);
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearFechasDeAnulacion(tx, companyId, abiertos, fechaAnulacion);
       const r = original
         ? await revertirAsiento(tx, companyId, original.id, {
             abierto: abiertos.get(fechaAsiento!) ?? true,

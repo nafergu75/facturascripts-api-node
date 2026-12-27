@@ -1,9 +1,8 @@
-import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { avisoMonedaCuentaBancaria, importeConMoneda, monedaOpcional } from '../domain/divisas';
 import { aCentimos } from '../utils/money';
-import { esClaveRepetida } from '../utils/reintento';
+import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 import { isValidIban } from '../utils/validateIban';
 import { TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { registrarAuditoria } from './auditoria.service';
@@ -92,9 +91,7 @@ const normalizarIban = (iban: string) => iban.replace(/[\s-]+/g, '').toUpperCase
  * transaccion y la segunda ve lo que hizo la primera.
  */
 const esChoqueDeAltas = (e: unknown) =>
-  esClaveRepetida(e, [INDICE_SUBCUENTA_BANCO]) ||
-  (e instanceof Prisma.PrismaClientKnownRequestError &&
-    (e.code === 'P2034' || (e.code === 'P2010' && /1213|deadlock/i.test(JSON.stringify(e.meta ?? {})))));
+  esClaveRepetida(e, [INDICE_SUBCUENTA_BANCO]) || esConflictoEscritura(e);
 
 async function conReintentoDeAltas<T>(fn: () => Promise<T>): Promise<T> {
   for (let intento = 0; ; intento++) {
@@ -169,6 +166,7 @@ export async function crearCuentaBancaria(
     prisma.$transaction(async (tx) => {
       // El IBAN repetido se mira dentro de la transaccion y con bloqueo: dos altas
       // a la vez del mismo IBAN se ponen en cola y la segunda ve la primera.
+      await bloquearEmpresa(tx, companyId);
       const existe = (await cuentasBloqueadas(tx, companyId)).find((c) => normalizarIban(c.iban) === iban);
       if (existe?.activa) throw badRequest(`Ya tienes dada de alta una cuenta con el IBAN ${iban}.`, { campo: 'iban' });
       if (existe) {
@@ -179,6 +177,17 @@ export async function crearCuentaBancaria(
       return conAvisos(aCuenta(await tx.bankAccount.create({ data: { ...datosCuenta, subcuentaCodigo } })));
     }),
   );
+}
+
+/**
+ * Bloquea la fila de la empresa hasta el final de la transaccion (B8-TIDB-07). BankAccount no
+ * tiene indice unico de IBAN y el bloqueo de cuentasBloqueadas solo alcanza a las cuentas que
+ * ya existen: en MariaDB tambien cierra el hueco, pero en TiDB no, asi que dos altas a la vez
+ * de la PRIMERA cuenta de una empresa no se esperarian. La fila de la empresa existe siempre:
+ * con ella bloqueada antes, la segunda alta espera y ve la cuenta de la primera.
+ */
+async function bloquearEmpresa(tx: TransaccionBD, companyId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM Company WHERE id = ${companyId} FOR UPDATE`;
 }
 
 /** Cuentas bancarias de la empresa leidas con bloqueo (hasta el final de la transaccion). */
@@ -205,6 +214,8 @@ export async function cambiarSubcuentaCuentaBancaria(companyId: string, accountI
 
   const actualizada = await conReintentoDeAltas(() =>
     prisma.$transaction(async (tx) => {
+      // El mismo orden que el alta (empresa -> cuentas), para no interbloquearse con ella.
+      await bloquearEmpresa(tx, companyId);
       await cuentasBloqueadas(tx, companyId);
       const sumas = await tx.journalEntryLine.aggregate({
         where: { companyId, accountCode: antes, entry: { estado: { not: 'REVERSED' } } },
@@ -330,7 +341,7 @@ export async function conciliarMovimiento(
     case 'asiento':
       return conciliarMovimientoConAsiento(companyId, movementId, id, userId);
     case 'cuenta':
-      return conciliarMovimientoConCuenta(companyId, movementId, id);
+      return conciliarMovimientoConCuenta(companyId, movementId, id, undefined, userId);
     default:
       throw badRequest("tipoOrigen tiene que ser 'factura_ingreso', 'factura_gasto', 'asiento' o 'cuenta'.");
   }

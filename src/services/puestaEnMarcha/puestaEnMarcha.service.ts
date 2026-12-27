@@ -16,7 +16,9 @@ import type { SaldosEjercicio } from '../contabilidadDatos.service';
 import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo, type Tx } from './asientosEnBloque';
 import {
   agruparAsientos,
+  IMPORTE_MAXIMO,
   normalizarCuenta,
+  TEXTO_IMPORTE_MAXIMO,
   totalesSaldos,
   type Agrupacion,
   type CuentaSaldo,
@@ -27,6 +29,7 @@ import { analizarCuentas, crearCuentasNuevas, prepararPlanEmpresa, type CuentaNu
 // Cerrado: con asientos de regularizacion o cierre (los de ahora y los de cierres anteriores) o marcado CLOSED.
 import { ejercicioCerrado, ENLACE_ARRANQUE, listarPeriodos, llevanzaExterna, textoLlevanzaExterna } from '../periodos.service';
 import { anioEspana, hoyEspana } from '../../utils/fechas';
+import { validarEjercicio } from '../../utils/anios';
 
 
 /**
@@ -123,6 +126,8 @@ export function cuentasDesdeJson(valor: unknown): CuentaSaldo[] {
     const codigo = normalizarCuenta(item?.codigo);
     const saldo = Number(item?.saldo);
     if (!codigo || !Number.isFinite(saldo)) throw badRequest(`Cuenta o saldo no válido: ${JSON.stringify(item).slice(0, 80)}`);
+    // B7-E3-06: un saldo que no cabe en la columna es un 400, no un 500 al guardar.
+    if (Math.abs(saldo) > IMPORTE_MAXIMO) throw badRequest(`El saldo de la cuenta ${codigo} es demasiado grande (el máximo es ${TEXTO_IMPORTE_MAXIMO}).`);
     const previa = out.get(codigo);
     if (previa) previa.saldo = round2(previa.saldo + saldo);
     else out.set(codigo, { codigo, nombre: String(item.nombre ?? '').slice(0, 150), saldo: round2(saldo) });
@@ -140,10 +145,21 @@ export async function asegurarEjercicio(tx: Tx, companyId: string, ejercicio: nu
   });
 }
 
-function validarEjercicio(raw: unknown): number {
-  const e = Number(raw);
-  if (!Number.isInteger(e) || e < 1990 || e > 2100) throw badRequest('Indica el ejercicio (año) correcto.');
-  return e;
+/**
+ * B7-E3-05: el ejercicio que sale de las fechas del fichero pasa por la regla
+ * comun de años (utils/anios: de 1990 al año que viene), igual que el que se
+ * indica a mano. Un diario con fechas de 1985 o de 2031 no abre ese ejercicio.
+ */
+function ejercicioDelFichero(anio: number, queEs: string): number {
+  try {
+    return validarEjercicio(anio);
+  } catch (e) {
+    const limites = /entre \d{4} y \d{4}/.exec(e instanceof Error ? e.message : '')?.[0];
+    throw badRequest(
+      `${queEs} es del año ${anio}, que no se puede importar${limites ? ` (tiene que estar ${limites})` : ''}. Revisa que el año de las fechas esté bien escrito.`,
+      { campo: 'ejercicio' },
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -201,7 +217,7 @@ export async function previsualizarApertura(
   if (opciones.fecha) {
     fecha = String(opciones.fecha);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(Date.parse(fecha))) throw badRequest('La fecha de apertura tiene que ser AAAA-MM-DD.');
-    ejercicio = opciones.ejercicio !== undefined && opciones.ejercicio !== '' ? validarEjercicio(opciones.ejercicio) : Number(fecha.slice(0, 4));
+    ejercicio = opciones.ejercicio !== undefined && opciones.ejercicio !== '' ? validarEjercicio(opciones.ejercicio) : ejercicioDelFichero(Number(fecha.slice(0, 4)), 'La fecha de apertura');
     if (Number(fecha.slice(0, 4)) !== ejercicio) throw badRequest(`La fecha de apertura (${fechaEs(fecha)}) no es del ejercicio ${ejercicio}.`);
   } else {
     ejercicio = validarEjercicio(opciones.ejercicio ?? anioEspana());
@@ -209,7 +225,8 @@ export async function previsualizarApertura(
     fecha = fy?.fechaInicio && fy.fechaInicio.startsWith(String(ejercicio)) ? fy.fechaInicio : `${ejercicio}-01-01`;
   }
 
-  const errores: string[] = [];
+  // Lo que el lector no ha podido leer bien (B7-E3) impide confirmar.
+  const errores: string[] = [...(entrada.lectura?.errores ?? [])];
   const avisos: string[] = [...(entrada.lectura?.avisos ?? [])];
   if (await aperturaDeCarga(companyId, ejercicio)) errores.push(TEXTO_DE_CARGA);
   if (await llevanzaExterna(companyId, ejercicio)) errores.push(textoLlevanzaExterna(ejercicio));
@@ -380,7 +397,8 @@ export interface VistaDiario {
 }
 
 async function prepararDiario(companyId: string, lectura: LecturaDiario, opciones: OpcionesDiario) {
-  const errores: string[] = [];
+  // Lo que el lector no ha podido leer bien (B7-E3) impide confirmar.
+  const errores: string[] = [...(lectura.errores ?? [])];
   const avisos: string[] = [...lectura.avisos];
 
   const anios = new Map<number, number>();
@@ -388,7 +406,7 @@ async function prepararDiario(companyId: string, lectura: LecturaDiario, opcione
   const ejercicio =
     opciones.ejercicio !== undefined && opciones.ejercicio !== ''
       ? validarEjercicio(opciones.ejercicio)
-      : [...anios.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      : ejercicioDelFichero([...anios.entries()].sort((a, b) => b[1] - a[1])[0][0], 'El diario');
 
   const delEjercicio = lectura.apuntes.filter((a) => a.fecha.startsWith(String(ejercicio)));
   const fueraDeEjercicio = lectura.apuntes.length - delEjercicio.length;
@@ -604,7 +622,7 @@ export async function previsualizarComparativo(
   const parte: ParteComparativo = opciones.parte ?? 'todo';
   const leidas = entrada.lectura?.cuentas ?? entrada.cuentas ?? [];
   const avisos = [...(entrada.lectura?.avisos ?? [])];
-  const errores: string[] = [];
+  const errores: string[] = [...(entrada.lectura?.errores ?? [])];
   const cuentas = leidas.filter((c) => parte === 'todo' || (parte === 'pyg' ? esPyg(c.codigo) : !esPyg(c.codigo)));
   if (cuentas.length < leidas.length) avisos.push(`Se ignoran ${leidas.length - cuentas.length} cuenta(s) que no son ${parte === 'pyg' ? 'de gastos e ingresos' : 'de balance'}.`);
   if (cuentas.length === 0) errores.push(parte === 'pyg' ? 'El fichero no trae cuentas de los grupos 6 y 7.' : 'El fichero no trae cuentas de balance.');

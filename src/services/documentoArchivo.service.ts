@@ -290,6 +290,16 @@ export async function actualizarEstadoDocumento(
   nuevoEstado: 'activo' | 'reemplazado' | 'anulado',
   observaciones?: string,
 ): Promise<DocumentoArchivoDTO> {
+  return (await cambiarEstadoDocumento(companyId, documentoId, nuevoEstado, observaciones)).documento;
+}
+
+/** Lo mismo, y ademas el estado que tenia antes (para el rastro: B9-5-15-R1). */
+export async function cambiarEstadoDocumento(
+  companyId: string,
+  documentoId: string,
+  nuevoEstado: 'activo' | 'reemplazado' | 'anulado',
+  observaciones?: string,
+): Promise<{ documento: DocumentoArchivoDTO; estadoAnterior: string }> {
   const documento = await obtenerDocumento(companyId, documentoId);
 
   const actualizado = await prisma.documentoArchivo.update({
@@ -301,7 +311,7 @@ export async function actualizarEstadoDocumento(
     },
   });
 
-  return mapearDocumento(actualizado);
+  return { documento: mapearDocumento(actualizado), estadoAnterior: documento.estado };
 }
 
 /**

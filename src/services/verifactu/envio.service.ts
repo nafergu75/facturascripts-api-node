@@ -35,6 +35,7 @@ import { config } from '../../config/env';
 import { logger } from '../../config/logger';
 import { formatearHusoMadrid } from '../../utils/fechas';
 import { normalizarNif } from '../../utils/nif';
+import { esConflictoEscritura } from '../../utils/reintento';
 import type { EntornoVerifactu } from './cadena';
 import { certificadoParaConexion } from './certificado.service';
 import { enviarSoap, urlServicio, type RespuestaSoap } from './cliente-aeat';
@@ -65,7 +66,7 @@ const MAX_VUELTAS = 20;
 /** Repeticiones de la transaccion de la respuesta ante un interbloqueo. */
 const INTENTOS_TRANSACCION = 3;
 
-export type MotivoOmitida = 'PRODUCCION_BLOQUEADA' | 'SIN_CERTIFICADO' | 'CERTIFICADO_CADUCADO' | 'CERTIFICADO_ILEGIBLE' | 'BLOQUEADO' | 'ERROR';
+export type MotivoOmitida = 'PRODUCCION_BLOQUEADA' | 'EMPRESA_DE_PRUEBAS' | 'SIN_CERTIFICADO' | 'CERTIFICADO_CADUCADO' | 'CERTIFICADO_ILEGIBLE' | 'BLOQUEADO' | 'ERROR';
 
 export interface ResumenEnvio {
   /** Cadenas con algun lote enviado. */
@@ -164,9 +165,8 @@ export function elegirLote<R extends { estadoEnvio: string; proximoIntento: Date
   return lote;
 }
 
-/** Conflicto de escritura o interbloqueo de MySQL/TiDB (P2034, o 1213 en una consulta directa). */
-const esInterbloqueo = (e: unknown) =>
-  e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || (e.code === 'P2010' && /1213|deadlock/i.test(JSON.stringify(e.meta ?? {}))));
+/** Conflicto de escritura o interbloqueo de MySQL/TiDB: el criterio comun de utils/reintento. */
+const esInterbloqueo = (e: unknown) => esConflictoEscritura(e);
 
 interface Cadena {
   companyId: string;
@@ -452,11 +452,18 @@ async function actualizarFacturas(tx: TransaccionBD, companyId: string, altas: A
   }
 }
 
+/**
+ * B8-TIDB-05: actualizarFacturas bloquea las facturas y despues lee sus altas con una lectura
+ * normal; en TiDB solo ve una subsanacion recien confirmada si la transaccion se abre en
+ * READ COMMITTED. A guardarResultado no le cambia nada: lee con su propio FOR UPDATE.
+ */
+const AISLAMIENTO_ENVIO = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
 /** Una transaccion corta, repetida si hay un interbloqueo. */
 async function enTransaccion<T>(fn: (tx: TransaccionBD) => Promise<T>): Promise<T> {
   for (let intento = 1; ; intento++) {
     try {
-      return await prisma.$transaction(fn);
+      return await prisma.$transaction(fn, AISLAMIENTO_ENVIO);
     } catch (e) {
       if (!esInterbloqueo(e) || intento >= INTENTOS_TRANSACCION) throw e;
       await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
@@ -513,6 +520,16 @@ async function enviarCadena(c: Cadena, reloj: () => Date, restanteMs: () => numb
 
   // 2. Candado de produccion y certificado: sin tocar nada.
   if (c.entorno === 'PRODUCCION' && !config.verifactu.produccion) return { tipo: 'OMITIDA', motivo: 'PRODUCCION_BLOQUEADA' };
+  // B7-E4-O6 (defensa en profundidad): una empresa de pruebas no envia nunca al entorno real, aunque el
+  // candado este abierto. Ninguna ruta deja un registro de PRODUCCION en una empresa de pruebas; si lo hay
+  // (alguien ha tocado la base a mano), no sale.
+  if (c.entorno === 'PRODUCCION') {
+    const empresa = await prisma.company.findUnique({ where: { id: c.companyId }, select: { pruebasVerifactuDe: true } });
+    if (empresa?.pruebasVerifactuDe != null) {
+      logger.warn(`[verifactu] envío: la empresa ${c.companyId} es una empresa de pruebas y tiene registros de PRODUCCION sin enviar; no se envían.`);
+      return { tipo: 'OMITIDA', motivo: 'EMPRESA_DE_PRUEBAS' };
+    }
+  }
   const cert = await prisma.verifactuCertificado.findUnique({ where: { companyId: c.companyId }, select: { caducaEn: true, tipoCertificado: true } });
   if (!cert) return { tipo: 'OMITIDA', motivo: 'SIN_CERTIFICADO' };
   if (cert.caducaEn.getTime() <= ahora.getTime()) return { tipo: 'OMITIDA', motivo: 'CERTIFICADO_CADUCADO' };

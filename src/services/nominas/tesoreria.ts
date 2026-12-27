@@ -31,14 +31,14 @@ import type { CuentasNominas } from '../../domain/nominas.model';
 import { crearAsientoConApuntes } from '../asientos.service';
 import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
 import { comprobarFechaAbierta } from '../cobrosPagos.service';
-import { fechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { calcularModelo111, esEmpresaEspanolaFiscal, MENSAJE_SIN_MODELOS } from '../impuestosCalculo.service';
 import { obtenerReglas } from '../reglasContables.service';
 import { nombreCompleto } from '../empleados.service';
 import { NOMBRES_CUENTAS, conceptoSubcuenta465, etiquetaTrabajador, fmtEuros } from './calculo';
 import { asegurarCuentas, cuentasNominasEmpresa, prepararPlanEmpresa } from './plan';
 import { periodoFiscal } from './fiscal';
-import { exigirSubcuentaDeBanco } from '../subcuentaBanco.service';
+import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from '../subcuentaBanco.service';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 
 export const OPCIONES_TX = { timeout: 120_000, maxWait: 15_000 };
@@ -102,7 +102,7 @@ export async function resolverMedioPago(companyId: string, medio: MedioPago, cue
     exigirSubcuentaDeBanco(mov.cuentaBancaria, 'registrar el pago');
     return {
       cuenta: mov.cuentaBancaria.subcuentaCodigo,
-      nombre: mov.cuentaBancaria.bancoNombre || mov.cuentaBancaria.iban,
+      nombre: mov.cuentaBancaria.bancoNombre || nombreSubcuentaBanco(null, mov.cuentaBancaria.iban),
       bankAccountId: mov.cuentaBancariaId,
       fecha: mov.fecha,
       movimiento: { id: mov.id, importe: Number(mov.importe), fecha: mov.fecha, concepto: mov.concepto },
@@ -115,14 +115,14 @@ export async function resolverMedioPago(companyId: string, medio: MedioPago, cue
     if (!c) throw badRequest('La cuenta bancaria no existe en esta empresa.');
     if (!c.activa) throw badRequest('La cuenta bancaria está desactivada.');
     exigirSubcuentaDeBanco(c, 'registrar el pago');
-    return { cuenta: c.subcuentaCodigo, nombre: c.bancoNombre || c.iban, bankAccountId: c.id, fecha, movimiento: null };
+    return { cuenta: c.subcuentaCodigo, nombre: c.bancoNombre || nombreSubcuentaBanco(null, c.iban), bankAccountId: c.id, fecha, movimiento: null };
   }
   const c = await prisma.bankAccount.findFirst({ where: { companyId, activa: true }, orderBy: { createdAt: 'asc' } });
   if (!c) {
     throw badRequest('No hay ninguna cuenta bancaria activa para apuntar el pago. Créala en Tesorería > Cuentas bancarias (con su subcuenta 572), o indica que es en efectivo (caja).');
   }
   exigirSubcuentaDeBanco(c, 'registrar el pago');
-  return { cuenta: c.subcuentaCodigo, nombre: c.bancoNombre || c.iban, bankAccountId: c.id, fecha, movimiento: null };
+  return { cuenta: c.subcuentaCodigo, nombre: c.bancoNombre || nombreSubcuentaBanco(null, c.iban), bankAccountId: c.id, fecha, movimiento: null };
 }
 
 /** El cargo del banco tiene que ser exactamente lo que se paga. */
@@ -162,10 +162,31 @@ export async function periodoAbiertoEn(companyId: string, fecha: string): Promis
 export async function fechaAnulacionPara(companyId: string, fechasAsientos: string[], fecha?: string): Promise<{ abiertos: Map<string, boolean>; fechaAnulacion: string }> {
   const abiertos = new Map<string, boolean>();
   for (const f of new Set(fechasAsientos)) abiertos.set(f, await periodoAbiertoEn(companyId, f));
-  if (![...abiertos.values()].some((v) => !v)) return { abiertos, fechaAnulacion: '' };
-  const fechaAnulacion = validarFecha(fecha);
-  await comprobarFechaAbierta(companyId, fechaAnulacion);
+  let fechaAnulacion = '';
+  if ([...abiertos.values()].some((v) => !v)) {
+    fechaAnulacion = validarFecha(fecha);
+    await comprobarFechaAbierta(companyId, fechaAnulacion);
+  }
+  // Deja creada la fila del mes de cada fecha que bloquearFechasDeAnulacion va a bloquear.
+  for (const f of fechasQueTocaLaAnulacion(abiertos, fechaAnulacion)) await prepararBloqueoFecha(companyId, f);
   return { abiertos, fechaAnulacion };
+}
+
+/** Fechas en las que una anulacion toca el diario: la de cada asiento que pasa a REVERSED y la de los contraasientos. */
+function fechasQueTocaLaAnulacion(abiertos: Map<string, boolean>, fechaAnulacion: string): string[] {
+  const fechas = [...abiertos].filter(([, abierto]) => abierto).map(([f]) => f);
+  if (fechaAnulacion) fechas.push(fechaAnulacion);
+  return [...new Set(fechas)].sort();
+}
+
+/**
+ * B9-2-02-R3: lo que decidio fechaAnulacionPara (fuera de la transaccion) se comprueba otra
+ * vez DENTRO, con el ejercicio y el mes de cada fecha bloqueados. Si entretanto bloquearon el
+ * mes o cerraron el ejercicio, no se anula nada (400) y al repetir ya sale por el otro camino
+ * (contraasiento). Va lo primero de la transaccion, antes de bloquear nada mas.
+ */
+export async function bloquearFechasDeAnulacion(tx: TransaccionBD, companyId: string, abiertos: Map<string, boolean>, fechaAnulacion: string): Promise<void> {
+  for (const f of fechasQueTocaLaAnulacion(abiertos, fechaAnulacion)) await bloquearYComprobarFechaAbierta(tx, companyId, f);
 }
 
 export interface Reversion {
@@ -380,6 +401,7 @@ export async function pagarNominas(companyId: string, ejercicio: number, mes: nu
   const t = await resolverMedioPago(companyId, opciones, cuentas);
   comprobarImporteMovimiento(t, total, `el líquido de las nóminas${embargos ? ' más los embargos' : ''}`);
   await comprobarFechaAbierta(companyId, t.fecha);
+  await prepararBloqueoFecha(companyId, t.fecha);
   const avisos: string[] = [];
   if (t.fecha < `${ejercicio}-${mm(mes)}-01`) avisos.push('La fecha de pago es anterior al mes de la nómina (¿un anticipo?).');
 
@@ -442,6 +464,9 @@ export async function pagarNominas(companyId: string, ejercicio: number, mes: nu
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, t.fecha);
       const idsPago = aPagar.map((n) => n.id);
       // Primero el estado: si otro proceso paga lo mismo a la vez, uno de los dos para aqui.
       const marcadas = await tx.nomina.updateMany({
@@ -556,6 +581,7 @@ export async function anularPagoNominas(
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearFechasDeAnulacion(tx, companyId, abiertos, fechaAnulacion);
       const asientosRevertidos: string[] = [];
       const contraasientos: Array<{ id: string; numero: string }> = [];
       let movimientos = 0;
@@ -725,6 +751,7 @@ export async function pagarModelo111(
   const t = await resolverMedioPago(companyId, opciones, cuentas);
   comprobarImporteMovimiento(t, total, `el ${imp.fuente === 'calculado' ? 'resultado' : 'importe presentado'} del 111`);
   await comprobarFechaAbierta(companyId, t.fecha);
+  await prepararBloqueoFecha(companyId, t.fecha);
   await prepararPlanEmpresa(companyId);
 
   // Una linea por cuenta (la del resumen antiguo puede ser la misma que la de profesionales).
@@ -748,6 +775,9 @@ export async function pagarModelo111(
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, t.fecha);
       const otro = await tx.journalEntry.findFirst({
         where: { companyId, invoiceType: TIPO_PAGO_111, invoiceId: `${ejercicio}-${periodo.periodo}`, estado: { not: 'REVERSED' } },
         select: { numeroAsiento: true },
@@ -805,6 +835,7 @@ export async function anularPagoModelo111(
   const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [fechaAsiento], opciones.fecha);
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearFechasDeAnulacion(tx, companyId, abiertos, fechaAnulacion);
       const r = await revertirAsiento(tx, companyId, pago.id, {
         abierto: abiertos.get(fechaAsiento) ?? true,
         fechaAnulacion,

@@ -39,7 +39,7 @@ jest.mock('../services/proveedores.service', () => ({
 }));
 jest.mock('../services/clientes.service', () => ({
   ...jest.requireActual('../services/clientes.service'),
-  clientesService: { create: jest.fn(async () => ({ id: 'c1' })), update: jest.fn(async () => ({ id: 'c1' })) },
+  clientesService: { create: jest.fn(async () => ({ id: 'c1' })), update: jest.fn(async () => ({ id: 'c1' })), getById: jest.fn(async () => ({ id: 'c1' })) },
 }));
 jest.mock('../services/productos.service', () => ({
   ...jest.requireActual('../services/productos.service'),
@@ -147,6 +147,16 @@ describe('SEG-07 esquemas de entrada en las rutas', () => {
     // Las fichas de proveedor miran antes en la base que el proveedor es de la empresa: aqui basta con no dar 400.
     const r = await request(app())[metodo](`${B}${ruta}`).send(valido);
     expect(r.status).not.toBe(400);
+  });
+
+  // B9-5-03-R2: la ficha del cliente lee el «antes» (getById) para el rastro; sin él en el simulacro
+  // la ruta daba 500 y la prueba de arriba (solo «no es 400») lo dejaba pasar sin llegar al servicio.
+  it('put /clientes/c1: el cuerpo correcto llega de verdad a clientesService.update', async () => {
+    const { clientesService } = require('../services/clientes.service') as { clientesService: { update: jest.Mock } };
+    clientesService.update.mockClear();
+    const r = await request(app()).put(`${B}/clientes/c1`).send({ email: 'a@b.es' });
+    expect(r.status).toBe(200);
+    expect(clientesService.update).toHaveBeenCalledWith(EMPRESA, 'c1', { email: 'a@b.es' });
   });
 
   it('una linea de asiento con un campo de mas da 400 con la ruta de la linea', async () => {

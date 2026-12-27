@@ -16,7 +16,7 @@
  * Por ahora solo en euros: una partida en otra moneda no se liquida desde
  * aqui (no hay su contravalor a 31-12 para calcular la diferencia de cambio).
  */
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
@@ -24,13 +24,19 @@ import { hoyEspana } from '../../utils/fechas';
 import { conReintento } from '../../utils/reintento';
 import { registrarAuditoria } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
-import { comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
-import { exigirSubcuentaDeBanco } from '../subcuentaBanco.service';
+import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from '../subcuentaBanco.service';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CUENTA_CAJA = '570';
+/**
+ * Aislamiento de las transacciones que bloquean la partida y despues releen lo liquidado
+ * (B8-TIDB-02): en TiDB una lectura normal ve la foto del inicio de la transaccion y la
+ * que espera el bloqueo no veria lo que la otra acaba de confirmar. Con READ COMMITTED si.
+ */
+const AISLAMIENTO_PARTIDAS = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 const CUENTA_COMISION = '626';
 
 export type TipoPartida = 'COBRO' | 'PAGO';
@@ -555,7 +561,7 @@ async function tesoreriaDe(db: Db, companyId: string, d: { cuentaBancariaId?: un
   if (!c.activa) throw badRequest('La cuenta bancaria está desactivada.', { campo: 'cuentaBancariaId' });
   if (!c.subcuentaCodigo) throw badRequest('La cuenta bancaria no tiene subcuenta de tesorería (572): ponla en Tesorería > Cuentas bancarias.');
   exigirSubcuentaDeBanco(c, `apuntar el ${TXT[tipo].cobro}`);
-  return { cuenta: c.subcuentaCodigo, bankAccountId: c.id as string | null, nombre: c.bancoNombre || c.iban };
+  return { cuenta: c.subcuentaCodigo, bankAccountId: c.id as string | null, nombre: c.bancoNombre || nombreSubcuentaBanco(null, c.iban) };
 }
 
 async function siguienteNumero(tx: TransaccionBD, companyId: string, prefijo: string): Promise<string> {
@@ -632,11 +638,15 @@ export async function liquidarPartida(
   if (comision < 0) throw badRequest('La comisión no puede ser negativa.', { campo: 'comision' });
   const nota = typeof datos.nota === 'string' && datos.nota.trim() ? datos.nota.trim().slice(0, 1000) : null;
   await comprobarFechaAbierta(companyId, fecha, `apuntar el ${t.cobro}`);
+  await prepararBloqueoFecha(companyId, fecha);
   const tesoreria = await tesoreriaDe(prisma, companyId, datos, tipo);
   if (comision) await asegurarPlanContableEmpresa(companyId);
 
   const pagoId = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo fuera de la transaccion. Otra vez aqui, con el ejercicio
+      // y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha, `apuntar el ${t.cobro}`);
       await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${partidaId} FOR UPDATE`;
       const f = await tx.partidaPendiente.findUniqueOrThrow({ where: { id: partidaId } });
       if (f.estado === 'ANULADA') throw conflict('Esta factura pendiente está anulada.');
@@ -699,7 +709,7 @@ export async function liquidarPartida(
       if (movimiento) await tx.bankMovement.update({ where: { id: movimiento.id }, data: { referencia: `partida:${pago.id}` } });
       await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(inicial, r2(liquidado + importe)) } });
       return pago.id;
-    }),
+    }, AISLAMIENTO_PARTIDAS),
   );
   await registrarAuditoria({ userId, companyId, action: 'PARTIDA_LIQUIDADA', resourceType: 'PartidaPendiente', resourceId: partidaId, meta: { pagoId, movimientoId: opciones.movimientoId ?? null } });
   const partida = await detallePartida(companyId, partidaId, tipos);
@@ -731,10 +741,16 @@ export async function anularLiquidacion(
   if (!abierto && !FECHA_RE.test(fechaRaw)) throw badRequest('La fecha no es válida (AAAA-MM-DD).', { campo: 'fecha' });
   const fechaAnulacion = abierto ? pago.fecha : fechaRaw;
   if (!abierto) await comprobarFechaAbierta(companyId, fechaAnulacion, `anular el ${t.cobro}`);
+  await prepararBloqueoFecha(companyId, fechaAnulacion);
   const original = pago.journalEntryId ? await prisma.journalEntry.findFirst({ where: { id: pago.journalEntryId, companyId }, include: { lineas: true } }) : null;
 
   await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: fuera se decidio si el mes del cobro seguia abierto (REVERSED) o no
+      // (contraasiento con otra fecha). La fecha en la que se va a tocar el diario se comprueba
+      // otra vez aqui, bloqueada: si entretanto bloquearon el mes o cerraron el ejercicio, no se
+      // anula nada y al repetir ya sale por el otro camino.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fechaAnulacion, `anular el ${t.cobro}`);
       await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${f.id} FOR UPDATE`;
       const r = await tx.invoicePayment.updateMany({ where: { id: pago.id, estado: 'ACTIVO' }, data: { estado: 'ANULADO', anuladoEn: new Date() } });
       if (r.count !== 1) throw conflict(`El ${t.cobro} ya está anulado.`);
@@ -758,7 +774,7 @@ export async function anularLiquidacion(
       if (original) await soltarMovimientosDeAsiento(tx, companyId, original.id);
       const liquidado = (await liquidadoPorPartida(tx, companyId, [f.id])).get(f.id) ?? 0;
       if (f.estado !== 'ANULADA') await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(Number(f.importePendiente), liquidado) } });
-    }),
+    }, AISLAMIENTO_PARTIDAS),
   );
   await registrarAuditoria({ userId, companyId, action: 'PARTIDA_LIQUIDACION_ANULADA', resourceType: 'PartidaPendiente', resourceId: f.id, meta: { pagoId, contraasiento: !abierto } });
   return { partida: await detallePartida(companyId, f.id, tipos), contraasiento: !abierto };

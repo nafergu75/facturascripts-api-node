@@ -2,6 +2,8 @@
 // probar el slice sin BD real. La factoria FS ya no se usa en clientes.
 jest.mock('../config/database', () => ({
   prisma: {
+    // authMiddleware mira en cada peticion si la sesion del token esta cerrada.
+    revokedToken: { findUnique: jest.fn(async () => null) },
     // authMiddleware lee el usuario de la BD en cada peticion: admin de la empresa 1.
     user: {
       findUnique: jest.fn(async () => ({

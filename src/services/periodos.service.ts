@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, HttpError } from '../utils/http-errors';
 import { EstadoPeriodo, PeriodoContable } from '../domain/periodos.model';
@@ -56,7 +56,7 @@ export async function listarPeriodos(companyId: string, ejercicio: number): Prom
         skipDuplicates: true,
       });
     } catch (e) {
-      const conflicto = e instanceof Prisma.PrismaClientKnownRequestError && (e.code === 'P2034' || e.code === 'P2002');
+      const conflicto = esConflictoEscritura(e) || esClaveRepetida(e);
       if (!conflicto || intento >= 3) throw e;
       await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
     }
@@ -187,6 +187,19 @@ export async function periodoNoAbierto(companyId: string, fecha: string, db: Db 
   const ejercicio = Number(fecha.slice(0, 4));
   const deshacerCierre =
     'Esta factura cuenta en ese periodo: para contabilizarla o corregirla hay que deshacer antes el cierre en Contabilidad > Cierre y traspaso de saldos. Consúltalo antes con tu asesor.';
+  // El ejercicio antes que el mes (B8-X-01, como la rama general desde B7-E1-O1): el cierre
+  // bloquea sus meses y con el ejercicio cerrado no se desbloquean (409). Decir «desbloquéalo»
+  // mandaba a una pantalla que no deja; lo que toca es deshacer el cierre o reabrir el ejercicio.
+  const estadoEj = await estadoCierreAnio(companyId, ejercicio, db);
+  if (estadoEj !== 'ABIERTO') {
+    const sinAsientos = estadoEj === 'CERRADO_SIN_ASIENTOS';
+    return {
+      motivo: 'ejercicio_cerrado',
+      situacion: `el ejercicio ${ejercicio} está cerrado`,
+      queHacer: sinAsientos ? await textoReabrir(companyId, ejercicio, db) : deshacerCierre,
+      enlace: sinAsientos ? ENLACE_CONFIG_EJERCICIOS : enlaceCierre(ejercicio),
+    };
+  }
   if (estado === 'bloqueado') {
     return {
       motivo: 'periodo_bloqueado',
@@ -199,15 +212,7 @@ export async function periodoNoAbierto(companyId: string, fecha: string, db: Db 
   if (estado === 'cerrado') {
     return { motivo: 'periodo_cerrado', situacion: `el mes ${mes} está cerrado`, queHacer: deshacerCierre, enlace: enlaceCierre(ejercicio) };
   }
-  const estadoEj = await estadoCierreAnio(companyId, ejercicio, db);
-  if (estadoEj === 'ABIERTO') return null;
-  const sinAsientos = estadoEj === 'CERRADO_SIN_ASIENTOS';
-  return {
-    motivo: 'ejercicio_cerrado',
-    situacion: `el ejercicio ${ejercicio} está cerrado`,
-    queHacer: sinAsientos ? await textoReabrir(companyId, ejercicio, db) : deshacerCierre,
-    enlace: sinAsientos ? ENLACE_CONFIG_EJERCICIOS : enlaceCierre(ejercicio),
-  };
+  return null;
 }
 
 /**
@@ -238,20 +243,9 @@ export async function comprobarFechaAbierta(companyId: string, fecha: string, ac
       enlace: p.enlace,
     });
   }
-  const estado = await estadoPeriodoEnFecha(companyId, fecha, db);
-  const mes = `${fecha.slice(5, 7)}/${fecha.slice(0, 4)}`;
-  if (estado === 'cerrado' || estado === 'bloqueado') {
-    if (accion) {
-      throw badRequest(
-        `No se puede ${accion} con fecha ${ddmmaaaa(fecha)}: el mes ${mes} está ${estado}. ` +
-          (estado === 'bloqueado'
-            ? 'Usa otra fecha o desbloquea ese mes en Configuración > Ejercicios y periodos.'
-            : 'Usa otra fecha: ese mes ya se cerró.'),
-        { ...campoFecha(accion), motivo: `periodo_${estado}` },
-      );
-    }
-    throw badRequest(`El periodo de ${mes} está ${estado}: no se pueden añadir asientos con esa fecha.`);
-  }
+  // El ejercicio antes que el mes (B7-E1-O1): el cierre bloquea sus meses, y con el ejercicio
+  // cerrado esos meses no se desbloquean. Decir «desbloquea ese mes» mandaba a una pantalla que
+  // responde 409; lo que hay que hacer es deshacer el cierre.
   const ejercicio = Number(fecha.slice(0, 4));
   const estadoEj = await estadoCierreAnio(companyId, ejercicio, db);
   if (estadoEj !== 'ABIERTO') {
@@ -268,6 +262,102 @@ export async function comprobarFechaAbierta(companyId: string, fecha: string, ac
     }
     throw badRequest(`El ejercicio ${ejercicio} está cerrado: no se pueden añadir asientos con esa fecha.`);
   }
+  const estado = await estadoPeriodoEnFecha(companyId, fecha, db);
+  const mes = `${fecha.slice(5, 7)}/${fecha.slice(0, 4)}`;
+  if (estado === 'cerrado' || estado === 'bloqueado') {
+    if (accion) {
+      throw badRequest(
+        `No se puede ${accion} con fecha ${ddmmaaaa(fecha)}: el mes ${mes} está ${estado}. ` +
+          (estado === 'bloqueado'
+            ? 'Usa otra fecha o desbloquea ese mes en Configuración > Ejercicios y periodos.'
+            : 'Usa otra fecha: ese mes ya se cerró.'),
+        { ...campoFecha(accion), motivo: `periodo_${estado}` },
+      );
+    }
+    throw badRequest(`El periodo de ${mes} está ${estado}: no se pueden añadir asientos con esa fecha.`);
+  }
+}
+
+/** Año y mes de una fecha yyyy-mm-dd, o null si no lo es. */
+function anioYMes(fecha: string): { ejercicio: number; mes: number } | null {
+  const m = /^(\d{4})-(\d{2})-\d{2}/.exec(fecha);
+  const mes = m ? Number(m[2]) : 0;
+  return m && mes >= 1 && mes <= 12 ? { ejercicio: Number(m[1]), mes } : null;
+}
+
+/** Crea, si falta, la fila del mes (abierta, como la crean el cierre y listarPeriodos). */
+async function crearFilaDelMes(db: Db, companyId: string, ejercicio: number, mes: number): Promise<void> {
+  await db.periodo.createMany({ data: [{ companyId, ejercicio, mes, estado: 'abierto', fechaApertura: new Date().toISOString() }], skipDuplicates: true });
+}
+
+/**
+ * Antes de abrir la transaccion que graba un asiento en firme: deja creada la fila del mes de
+ * su fecha, que es la que bloquearYComprobarFechaAbierta bloquea dentro. Sin fila no hay nada
+ * que bloquear, y crearla dentro serian mas viajes a la base con la transaccion abierta. Va
+ * despues de comprobarFechaAbierta: en una fecha que no admite apuntes no se crea nada.
+ *
+ * La fila del EJERCICIO no se crea aqui (B9-2-02-R1): un ejercicio que nadie abrio adelanta
+ * el «inicio en la app» deducido al 1 de enero (utils/anios primerDiaConDatos), sale en los
+ * desplegables de año y puede pisar a otro de distinto nombre que ya cubre ese año. Un mes sin
+ * fila ya cuenta como abierto, asi que crearla no cambia nada.
+ */
+export async function prepararBloqueoFecha(companyId: string, fecha: string): Promise<void> {
+  const f = anioYMes(fecha);
+  if (!f) return;
+  const periodo = await prisma.periodo.findUnique({ where: { companyId_ejercicio_mes: { companyId, ejercicio: f.ejercicio, mes: f.mes } }, select: { id: true } });
+  if (!periodo) await crearFilaDelMes(prisma, companyId, f.ejercicio, f.mes);
+}
+
+/**
+ * La comprobacion de la fecha DENTRO de la transaccion que va a grabar el asiento, con el
+ * ejercicio y el mes bloqueados (B9-2-02, B9-2-01-R1). La de antes de la transaccion
+ * (comprobarFechaAbierta) no basta: entre ella y el INSERT pueden cerrar el ejercicio o
+ * bloquear el mes, y el asiento quedaria confirmado en un periodo que ya no admite apuntes.
+ *
+ *  - Bloquea la fila del ejercicio SI EXISTE (la misma que bloquean el cierre y «Deshacer
+ *    cierre»): o este asiento se confirma antes de que el cierre lea el diario, o espera al
+ *    cierre y lo ve. Si no existe no se crea (B9-2-02-R1, ver prepararBloqueoFecha): cerrar o
+ *    pasar el año a la gestoria exige que esa fila exista, y el cierre bloquea antes los meses.
+ *  - Bloquea la fila del mes: bloquearlo a mano es un UPDATE de esa fila, que o ya esta
+ *    confirmado (y se ve aqui) o espera a que esta transaccion termine. El cierre del ejercicio
+ *    bloquea cada mes abierto antes de abrir su transaccion, asi que tambien espera aqui.
+ *  - Se decide con lo que devuelven esas dos lecturas con bloqueo: son las unicas que ven lo
+ *    ultimo confirmado. Tras esperar un bloqueo, las lecturas normales de la transaccion pueden
+ *    seguir viendo la foto de su inicio (TiDB la toma en el BEGIN).
+ *
+ * Son dos sentencias si todo sigue abierto (la fila del mes la deja creada prepararBloqueoFecha).
+ * Va lo primero de la transaccion, antes de bloquear facturas o cuentas: el mismo orden en
+ * todos los caminos, para que los bloqueos no se crucen.
+ */
+export async function bloquearYComprobarFechaAbierta(tx: TransaccionBD, companyId: string, fecha: string, accion?: string): Promise<void> {
+  const f = anioYMes(fecha);
+  if (!f) return comprobarFechaAbierta(companyId, fecha, accion, tx);
+  const { ejercicio, mes } = f;
+  const label = String(ejercicio);
+  const leerEjercicio = () =>
+    tx.$queryRaw<Array<{ estado: string; llevanza: string }>>`SELECT estado, llevanza FROM FiscalYear WHERE companyId = ${companyId} AND label = ${label} FOR UPDATE`;
+  const leerMes = () =>
+    tx.$queryRaw<Array<{ estado: string }>>`SELECT estado FROM Periodo WHERE companyId = ${companyId} AND ejercicio = ${ejercicio} AND mes = ${mes} FOR UPDATE`;
+  // Sin fila de ejercicio no hay nada que bloquear, y no se crea (B9-2-02-R1).
+  const fy = await leerEjercicio();
+  let periodo = await leerMes();
+  if (!periodo.length) {
+    // No paso por prepararBloqueoFecha (o borraron la fila): se crea aqui y se bloquea.
+    await crearFilaDelMes(tx, companyId, ejercicio, mes);
+    periodo = await leerMes();
+  }
+  const estadoMes = periodo[0]?.estado ?? 'abierto';
+  const ejercicioAbierto = !fy.length || (fy[0].estado !== 'CLOSED' && fy[0].llevanza !== 'EXTERNA');
+  if (ejercicioAbierto && estadoMes === 'abierto') return;
+  // Ya no admite apuntes: el error, con sus textos de siempre (año de la gestoria, ejercicio
+  // cerrado, mes bloqueado o cerrado).
+  await comprobarFechaAbierta(companyId, fecha, accion, tx);
+  // Solo llega aqui si la lectura normal no ve todavia lo que las lecturas con bloqueo si.
+  const queNo = accion ? `No se puede ${accion} con fecha ${ddmmaaaa(fecha)}: ` : 'No se pueden añadir asientos con esa fecha: ';
+  if (!ejercicioAbierto) {
+    throw badRequest(`${queNo}el ejercicio ${ejercicio} está cerrado.`, { motivo: 'ejercicio_cerrado', enlace: enlaceCierre(ejercicio) });
+  }
+  throw badRequest(`${queNo}el mes ${String(mes).padStart(2, '0')}/${ejercicio} está ${estadoMes}.`, { motivo: `periodo_${estadoMes}` });
 }
 
 /**

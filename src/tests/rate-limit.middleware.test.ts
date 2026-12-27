@@ -98,3 +98,40 @@ describe('rateLimit', () => {
     });
   });
 });
+
+describe('marca devolvible y limite por usuario (B1)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { limitePorUsuario } = require('../middleware/rate-limit.middleware') as typeof import('../middleware/rate-limit.middleware');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const expressB1 = require('express') as typeof import('express');
+  const app = (maxIp: number, maxUsuario: number) => {
+    const a = expressB1();
+    a.use(rateLimit({ ventanaMs: 60_000, max: maxIp, devolvible: true }));
+    a.use((req, _res, next) => {
+      const id = req.header('x-usuario');
+      if (id) (req as unknown as { user: { userId: string } }).user = { userId: id };
+      next();
+    });
+    a.use(limitePorUsuario({ ventanaMs: 60_000, max: maxUsuario }));
+    a.get('/', (_req, res) => res.json({ ok: true }));
+    return a;
+  };
+
+  it('con usuario, la peticion devuelve exactamente su marca de IP; sin usuario, la gasta', async () => {
+    const a = app(2, 100);
+    for (let i = 0; i < 6; i++) expect((await request(a).get('/').set('x-usuario', 'u1')).status).toBe(200);
+    expect((await request(a).get('/')).status).toBe(200);
+    expect((await request(a).get('/')).status).toBe(200);
+    expect((await request(a).get('/')).status).toBe(429);
+    // Con la IP agotada tampoco pasa quien trae usuario: el corte por IP va delante.
+    expect((await request(a).get('/').set('x-usuario', 'u1')).status).toBe(429);
+  });
+
+  it('sin limitador por IP delante no falla, y sin usuario no limita', async () => {
+    const a = expressB1();
+    a.use(limitePorUsuario({ max: 1 }));
+    a.get('/', (_req, res) => res.json({ ok: true }));
+    expect((await request(a).get('/')).status).toBe(200);
+    expect((await request(a).get('/')).status).toBe(200);
+  });
+});

@@ -19,8 +19,12 @@ import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import request from 'supertest';
 import { app } from '../app';
+import { PrismaClient } from '@prisma/client';
 import { prisma } from '../config/database';
 import { authService, huellaContrasena } from '../services/auth.service';
+import * as adminService from '../services/admin.service';
+import { actualizarUsuario, asignarRol } from '../services/admin.service';
+import { forbidden } from '../utils/http-errors';
 import { areasDePerfil, permisosDeAreas, type Areas } from '../services/rbac.service';
 import { DIAS_CONTRASENA_PROVISIONAL, hashPassword, verifyPassword } from '../utils/password';
 
@@ -315,12 +319,16 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       const res = await como(tokenG).post(`/companies/${A}/usuarios`, { nombre: 'Otro Nombre', email: ` ${soloB.email.toUpperCase()}`, rol: 'solo_lectura' });
       expect(res.status).toBe(200);
       expect(res.body.data.usuarioNuevo).toBe(false);
-      expect(res.body.data.contrasenaProvisional).toBeUndefined();
-      expect(res.body.data.usuario).toMatchObject({ userId: soloB.id, rol: 'solo_lectura', estado: 'activo' });
+      expect(res.body.data.usuario).toMatchObject({ userId: soloB.id, rol: 'solo_lectura' });
       expect(await prisma.user.count({ where: { email: soloB.email } })).toBe(1);
-      // Ni la contraseña ni su nombre: es el mismo usuario, que ya tenía los suyos.
-      const despues = await prisma.user.findUniqueOrThrow({ where: { id: soloB.id }, select: { passwordHash: true, nombre: true } });
-      expect(despues).toEqual(antes);
+      // Su nombre no cambia: es el mismo usuario. La contraseña SÍ se restablece (AUT-02, bloque 7):
+      // no consta quién se la puso, y al entrar en otra empresa la provisional la ve solo quien da el acceso.
+      const despues = await prisma.user.findUniqueOrThrow({ where: { id: soloB.id }, select: { passwordHash: true, nombre: true, debeCambiarContrasena: true } });
+      expect(despues.nombre).toBe(antes.nombre);
+      expect(despues.passwordHash).not.toBe(antes.passwordHash);
+      expect(despues.debeCambiarContrasena).toBe(true);
+      expect(res.body.data.contrasenaProvisional).toHaveLength(16);
+      expect(res.body.data.usuario.estado).toBe('contrasena_pendiente');
       expect(await acceso(soloB.id, A)).toMatchObject({ role: 'solo_lectura' });
       expect(await acceso(soloB.id, B)).toMatchObject({ role: 'solo_lectura' });
       const [log] = await auditoria('ASIGNAR_USUARIO_EMPRESA', soloB.id);
@@ -646,6 +654,337 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       const global = await como(tokenG).post(`/companies/${A}/usuarios/${desactivado.id}/contrasena-provisional`);
       expect(global.status).toBe(200);
       expect(typeof global.body.data.contrasenaProvisional).toBe('string');
+    });
+
+    // B7-D1-R1: dar acceso a otra empresa puede restablecer la contraseña; a una cuenta desactivada, solo el global.
+    it('el administrador de dos empresas no da acceso (ni contraseña nueva) a una cuenta desactivada; el global sí', async () => {
+      const adminAyC = await usuario('admin-a-y-c-0', [[A, 'admin'], [C, 'admin']]);
+      const parado = await usuario('desactivado-alta', [[A, 'ventas']]);
+      await prisma.user.update({ where: { id: parado.id }, data: { isActive: false } });
+      const antes = await prisma.user.findUniqueOrThrow({ where: { id: parado.id }, select: { passwordHash: true } });
+
+      const res = await como(await tokenDe(adminAyC.id)).post(`/companies/${C}/usuarios`, { email: parado.email, rol: 'ventas' });
+      expect(res.status).toBe(403);
+      expect(res.body.message).toContain('desactivado');
+      expect(res.body.data?.contrasenaProvisional).toBeUndefined();
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: parado.id }, select: { passwordHash: true } })).toEqual(antes);
+      expect(await prisma.membership.count({ where: { userId: parado.id, companyId: C } })).toBe(0);
+
+      const global = await como(tokenG).post(`/companies/${C}/usuarios`, { email: parado.email, rol: 'ventas' });
+      expect(global.status).toBeLessThan(300);
+    });
+  });
+  // AUT-02 / AUTZB-01 (bloque 7, D1). Nadie comprueba de quién es un correo: quien da de alta
+  // una cuenta conoce su contraseña (o se la pone). Si después esa cuenta recibe acceso a OTRA
+  // empresa, quien la creó entraría en ella. Al dar el acceso nuevo, la contraseña se restablece
+  // en el mismo acto y la provisional solo la ve quien da el acceso.
+  describe('Toma de cuenta con la contraseña provisional (AUT-02 / AUTZB-01)', () => {
+    /** adminA da de alta la cuenta y, si se pide, entra con ella y le pone una contraseña suya. */
+    async function cuentaTomada(nombre: string, quedarsela: boolean): Promise<{ id: string; email: string; provisional: string; propia?: string; token?: string }> {
+      const email = correo(nombre);
+      const alta = await como(tokenAdminA).post(`/companies/${A}/usuarios`, { nombre: 'Gestor Externo', email, rol: 'solo_lectura' });
+      expect(alta.status).toBe(201);
+      const provisional: string = alta.body.data.contrasenaProvisional;
+      const id: string = alta.body.data.usuario.userId;
+      if (!quedarsela) return { id, email, provisional };
+      const login = await authService.login({ email, password: provisional });
+      const propia = randomBytes(18).toString('base64url');
+      const cambio = await como(login.token).post('/auth/cambiar-contrasena', { actual: provisional, nueva: propia });
+      expect(cambio.status).toBe(200);
+      return { id, email, provisional, propia, token: cambio.body.data.token };
+    }
+    /** El propio usuario entra con la provisional y pone la suya. */
+    async function ponSuContrasena(email: string, provisional: string): Promise<string> {
+      const login = await authService.login({ email, password: provisional });
+      const propia = randomBytes(18).toString('base64url');
+      expect((await como(login.token).post('/auth/cambiar-contrasena', { actual: provisional, nueva: propia })).status).toBe(200);
+      return propia;
+    }
+    const noEntra = (email: string, password: string) => expect(authService.login({ email, password })).rejects.toMatchObject({ statusCode: 401 });
+
+    it('PoC: el global le da acceso a otra empresa desde Administración → la contraseña de quien la creó deja de valer', async () => {
+      const v = await cuentaTomada('toma-put', true);
+      const res = await como(tokenG).put(`/admin/usuarios/${v.id}/empresas/${B}`, { rol: 'admin' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.cambiado).toBe(true);
+      expect(res.headers['cache-control']).toBe('no-store');
+      const nueva: string = res.body.data.contrasenaProvisional;
+      expect(typeof nueva).toBe('string');
+      expect(nueva).toHaveLength(16);
+      // Ni la contraseña que puso adminA, ni la provisional vieja, ni la sesión que abrió.
+      await noEntra(v.email, v.propia!);
+      await noEntra(v.email, v.provisional);
+      expect((await como(v.token!).get(`/companies/${B}/usuarios`)).status).toBe(401);
+      // La nueva sí, y obliga a cambiarla.
+      const login = await authService.login({ email: v.email, password: nueva });
+      expect(login.user.debeCambiarContrasena).toBe(true);
+      const bd = await prisma.user.findUniqueOrThrow({ where: { id: v.id }, select: { debeCambiarContrasena: true, contrasenaProvisionalHasta: true } });
+      expect(bd.debeCambiarContrasena).toBe(true);
+      expect(bd.contrasenaProvisionalHasta!.getTime()).toBeGreaterThan(Date.now());
+      const [log] = await auditoria('UPDATE_USUARIO', v.id);
+      expect(log).toMatchObject({ userId: G.id });
+      expect(log.meta).toMatchObject({ contrasenaRestablecida: true });
+      expect(JSON.stringify(log.meta)).not.toContain(nueva);
+    });
+
+    it('lo mismo si el global le da el acceso desde Configuración > Usuarios de la otra empresa', async () => {
+      const v = await cuentaTomada('toma-post', true);
+      const res = await como(tokenG).post(`/companies/${B}/usuarios`, { email: v.email, rol: 'admin' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.usuarioNuevo).toBe(false);
+      const nueva: string = res.body.data.contrasenaProvisional;
+      expect(nueva).toHaveLength(16);
+      expect(res.body.data.usuario).toMatchObject({ userId: v.id, estado: 'contrasena_pendiente' });
+      await noEntra(v.email, v.propia!);
+      expect((await authService.login({ email: v.email, password: nueva })).user.debeCambiarContrasena).toBe(true);
+    });
+
+    it('con la provisional todavía sin usar: también deja de valer', async () => {
+      const v = await cuentaTomada('toma-pendiente', false);
+      const res = await como(tokenG).put(`/admin/usuarios/${v.id}/empresas/${B}`, { rol: 'contable' });
+      expect(res.body.data.contrasenaProvisional).toHaveLength(16);
+      await noEntra(v.email, v.provisional);
+    });
+
+    it('coadministradores: quien administra A y C recibe en C una cuenta que creó OTRO administrador de A → restablecida', async () => {
+      const adminAyC = await usuario('admin-a-y-c', [[A, 'admin'], [C, 'admin']]);
+      const v = await cuentaTomada('toma-coadmin', true);
+      const res = await como(await tokenDe(adminAyC.id)).post(`/companies/${C}/usuarios`, { email: v.email, rol: 'contable' });
+      expect(res.status).toBe(200);
+      const nueva: string = res.body.data.contrasenaProvisional;
+      expect(nueva).toHaveLength(16);
+      await noEntra(v.email, v.propia!);
+      const [log] = await auditoria('UPDATE_USUARIO', v.id);
+      expect(log).toMatchObject({ userId: adminAyC.id, companyId: C });
+    });
+
+    it('si el acceso nuevo lo da quien le puso la contraseña, no se restablece', async () => {
+      const adminAyC2 = await usuario('admin-a-y-c-2', [[A, 'admin'], [C, 'admin']]);
+      const t = como(await tokenDe(adminAyC2.id));
+      const alta = await t.post(`/companies/${A}/usuarios`, { nombre: 'Propia Alta', email: correo('toma-mia'), rol: 'ventas' });
+      const id: string = alta.body.data.usuario.userId;
+      await ponSuContrasena(correo('toma-mia'), alta.body.data.contrasenaProvisional);
+      const antes = await prisma.user.findUniqueOrThrow({ where: { id }, select: { passwordHash: true } });
+      const res = await t.post(`/companies/${C}/usuarios`, { email: correo('toma-mia'), rol: 'ventas' });
+      expect(res.status).toBe(200);
+      expect(res.body.data.contrasenaProvisional).toBeUndefined();
+      expect(await prisma.user.findUniqueOrThrow({ where: { id }, select: { passwordHash: true } })).toEqual(antes);
+    });
+
+    it('con la provisional aún pendiente y otro administrador en su empresa, se restablece aunque el rastro diga que fue quien da el acceso', async () => {
+      // Otro administrador de A pudo ponerle una provisional sin que haya quedado anotado todavía.
+      const adminAyC3 = await usuario('admin-a-y-c-3', [[A, 'admin'], [C, 'admin']]);
+      const t = como(await tokenDe(adminAyC3.id));
+      const alta = await t.post(`/companies/${A}/usuarios`, { nombre: 'Pendiente Aun', email: correo('toma-pendiente-mia'), rol: 'ventas' });
+      const res = await t.post(`/companies/${C}/usuarios`, { email: correo('toma-pendiente-mia'), rol: 'ventas' });
+      expect(res.body.data.contrasenaProvisional).toHaveLength(16);
+      await noEntra(correo('toma-pendiente-mia'), alta.body.data.contrasenaProvisional);
+    });
+
+    it('no se restablece: cuenta creada por el global, cambio de rol donde ya entra, ni un administrador global', async () => {
+      // Creada por el global y luego otra empresa.
+      const alta = await como(tokenG).post(`/companies/${A}/usuarios`, { nombre: 'Del Global', email: correo('toma-del-global'), rol: 'ventas' });
+      const id: string = alta.body.data.usuario.userId;
+      const hash = () => prisma.user.findUniqueOrThrow({ where: { id }, select: { passwordHash: true } });
+      await ponSuContrasena(correo('toma-del-global'), alta.body.data.contrasenaProvisional);
+      const antes = await hash();
+      const otra = await como(tokenG).put(`/admin/usuarios/${id}/empresas/${B}`, { rol: 'ventas' });
+      expect(otra.status).toBe(200);
+      expect(otra.body.data.contrasenaProvisional).toBeUndefined();
+      expect(await hash()).toEqual(antes);
+      // Cambiar el rol donde ya entra no es un acceso nuevo.
+      const v = await cuentaTomada('toma-mismo-sitio', true);
+      const rol = await como(tokenG).put(`/admin/usuarios/${v.id}/empresas/${A}`, { rol: 'contable' });
+      expect(rol.body.data).toMatchObject({ cambiado: true });
+      expect(rol.body.data.contrasenaProvisional).toBeUndefined();
+      await authService.login({ email: v.email, password: v.propia! });
+      // A un administrador global no se le toca la contraseña por darle una empresa.
+      const g2 = await usuario('toma-global', [], { isGlobalAdmin: true });
+      const aGlobal = await como(tokenG).put(`/admin/usuarios/${g2.id}/empresas/${B}`, { rol: 'admin' });
+      expect(aGlobal.body.data.contrasenaProvisional).toBeUndefined();
+      await authService.login({ email: g2.email, password: CONTRASENA });
+    });
+
+    it('una cuenta sin rastro de quién le puso la contraseña se restablece (la opción segura)', async () => {
+      const sinRastro = await usuario('toma-sin-rastro', [[A, 'ventas']]);
+      const res = await como(tokenG).put(`/admin/usuarios/${sinRastro.id}/empresas/${B}`, { rol: 'ventas' });
+      expect(res.body.data.contrasenaProvisional).toHaveLength(16);
+      await noEntra(sinRastro.email, CONTRASENA);
+    });
+
+    it('carrera (mecanismo de admin.service, llamado directo): la «nueva contraseña provisional» de adminA no pisa la cuenta si entretanto ya entra en otra empresa', async () => {
+      const v = await cuentaTomada('toma-carrera', false);
+      // adminA ya pasó su comprobación (la cuenta solo entraba en A) y entonces llega el acceso a B.
+      await prisma.membership.create({ data: { userId: v.id, companyId: B, role: 'contable' } });
+      const antes = await prisma.user.findUniqueOrThrow({ where: { id: v.id }, select: { passwordHash: true } });
+      const soloEnLasMias = (empresas: string[]) => {
+        if (!empresas.every((c) => c === A)) throw forbidden('entra en otras empresas');
+      };
+      await expect(actualizarUsuario(adminA.id, v.id, { restablecerContrasena: true }, { comprobarEmpresas: soloEnLasMias })).rejects.toMatchObject({ statusCode: 403 });
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: v.id }, select: { passwordHash: true } })).toEqual(antes);
+    });
+
+    it('carrera (mecanismo de admin.service, llamado directo): el alta vuelve a mirar, ya con la cuenta bloqueada, en qué empresas entra', async () => {
+      const v = await cuentaTomada('toma-carrera-alta', false);
+      await prisma.membership.create({ data: { userId: v.id, companyId: B, role: 'contable' } });
+      const antes = await prisma.user.findUniqueOrThrow({ where: { id: v.id }, select: { passwordHash: true } });
+      const soloEnLasMias = (empresas: string[]) => {
+        if (!empresas.every((c) => c === A)) throw forbidden('entra en otras empresas');
+      };
+      await expect(
+        asignarRol(v.id, C, 'ventas', undefined, { restablecerSiAccesoNuevo: { actorId: adminA.id, comprobarEmpresas: soloEnLasMias } }),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(await acceso(v.id, C)).toBeNull();
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: v.id }, select: { passwordHash: true } })).toEqual(antes);
+    });
+
+    // B8-ABD-16. Las dos pruebas «carrera» de arriba llaman a admin.service con una comprobación escrita en
+    // la propia prueba: si el servicio de empresa dejara de pasar la suya (comprobarEmpresas en
+    // nuevaContrasenaEnEmpresa y en altaEnEmpresa), seguirían en verde. Las de aquí van por HTTP, con el
+    // servicio de verdad, y cuelan el acceso a B justo entre su comprobación previa y su transacción.
+    describe('B8-ABD-16: la carrera, por el servicio de empresa de verdad', () => {
+      const hashDe = (id: string) => prisma.user.findUniqueOrThrow({ where: { id }, select: { passwordHash: true } });
+      /** Aislamiento de las transacciones interactivas abiertas desde que se creó el espía. */
+      const aislamientos = (espia: { mock: { calls: unknown[][] } }) =>
+        espia.mock.calls.filter((c) => typeof c[0] === 'function').map((c) => (c[1] as { isolationLevel?: string } | undefined)?.isolationLevel);
+      let tokenAdminAyC = '';
+
+      beforeAll(async () => {
+        tokenAdminAyC = await tokenDe((await usuario('b8abd16-admin-a-c', [[A, 'admin'], [C, 'admin']])).id);
+      });
+
+      it('«nueva contraseña provisional» por HTTP: el acceso a B llega tras la comprobación previa → 403 y la contraseña no cambia', async () => {
+        const v = await cuentaTomada('b8abd16-clave', false);
+        const antes = await hashDe(v.id);
+        const real = adminService.actualizarUsuario;
+        const espia = jest.spyOn(adminService, 'actualizarUsuario').mockImplementationOnce(async (...args) => {
+          // El servicio de empresa ya ha mirado (la cuenta solo entraba en A): ahora otro le da B.
+          await prisma.membership.create({ data: { userId: v.id, companyId: B, role: 'contable' } });
+          return real(...args);
+        });
+        const transacciones = jest.spyOn(prisma, '$transaction');
+        try {
+          const res = await como(tokenAdminA).post(`/companies/${A}/usuarios/${v.id}/contrasena-provisional`);
+          expect(res.status).toBe(403);
+          expect(JSON.stringify(res.body)).not.toContain('contrasenaProvisional');
+          // El servicio de empresa pasó SU comprobación (no la de la prueba) y pidió restablecer.
+          expect(espia).toHaveBeenCalledTimes(1);
+          expect(espia.mock.calls[0][2]).toEqual({ restablecerContrasena: true });
+          expect(typeof espia.mock.calls[0][3]?.comprobarEmpresas).toBe('function');
+          // La transacción que bloquea la cuenta y relee sus accesos va en READ COMMITTED (TiDB).
+          expect(aislamientos(transacciones)).toEqual(['ReadCommitted']);
+        } finally {
+          espia.mockRestore();
+          transacciones.mockRestore();
+        }
+        expect(await hashDe(v.id)).toEqual(antes);
+        await authService.login({ email: v.email, password: v.provisional });
+      });
+
+      it('alta de un correo que ya existe, por HTTP: el acceso a B llega tras la comprobación previa → 403, sin acceso nuevo ni contraseña cambiada', async () => {
+        const v = await cuentaTomada('b8abd16-alta', false);
+        const antes = await hashDe(v.id);
+        const real = adminService.asignarRol;
+        const espia = jest.spyOn(adminService, 'asignarRol').mockImplementationOnce(async (...args) => {
+          await prisma.membership.create({ data: { userId: v.id, companyId: B, role: 'contable' } });
+          return real(...args);
+        });
+        const transacciones = jest.spyOn(prisma, '$transaction');
+        try {
+          const res = await como(tokenAdminAyC).post(`/companies/${C}/usuarios`, { email: v.email, rol: 'ventas' });
+          expect(res.status).toBe(403);
+          expect(JSON.stringify(res.body)).not.toContain('contrasenaProvisional');
+          expect(espia).toHaveBeenCalledTimes(1);
+          expect(espia.mock.calls[0].slice(0, 3)).toEqual([v.id, C, 'ventas']);
+          expect(typeof espia.mock.calls[0][4]?.restablecerSiAccesoNuevo?.comprobarEmpresas).toBe('function');
+          expect(aislamientos(transacciones)).toEqual(['ReadCommitted']);
+        } finally {
+          espia.mockRestore();
+          transacciones.mockRestore();
+        }
+        expect(await acceso(v.id, C)).toBeNull();
+        expect(await hashDe(v.id)).toEqual(antes);
+      });
+
+      // Y sin espías: dos conexiones de verdad. Otra «persona» (su propio cliente, para no quedarse con la única
+      // conexión de la aplicación cuando connection_limit=1) tiene bloqueada la fila de la cuenta mientras le da
+      // el acceso a B. La petición pasa su comprobación previa (ese acceso aún no está confirmado), se para en el
+      // FOR UPDATE del servicio y, al soltar, ya ve B y se rechaza. Sin el bloqueo habría restablecido la contraseña.
+      // (MariaDB. El comportamiento de TiDB con el aislamiento por defecto no se puede reproducir en local.)
+      async function conLaCuentaBloqueada(userId: string, lanzar: () => PromiseLike<{ status: number }>) {
+        const otro = new PrismaClient();
+        let soltar: () => void = () => undefined;
+        try {
+          let avisar: () => void = () => undefined;
+          const suelto = new Promise<void>((r) => (soltar = r));
+          const bloqueada = new Promise<void>((r) => (avisar = r));
+          let esperando = false;
+          // Con connection_limit=1 este cliente tambien tiene una sola conexion, la del candado: se mira por ella.
+          let mirar: () => Promise<number> = async () => 0;
+          const candado = otro.$transaction(
+            async (tx) => {
+              mirar = async () =>
+                Number(
+                  (
+                    await tx.$queryRaw<Array<{ c: bigint | number }>>`
+                      SELECT COUNT(*) AS c FROM information_schema.innodb_trx
+                      WHERE trx_state = 'LOCK WAIT' AND trx_query LIKE '%FROM \`User\` WHERE id%FOR UPDATE%'`
+                  )[0].c,
+                );
+              await tx.$queryRaw`SELECT id FROM \`User\` WHERE id = ${userId} FOR UPDATE`;
+              await tx.membership.create({ data: { userId, companyId: B, role: 'contable' } });
+              avisar();
+              await suelto;
+            },
+            { timeout: 30_000, maxWait: 15_000 },
+          );
+          await Promise.race([bloqueada, candado]);
+          let acabada = false;
+          const enVuelo = (async () => {
+            try {
+              return await lanzar();
+            } finally {
+              acabada = true;
+            }
+          })();
+          // Hasta que la petición esté parada en el bloqueo (o, si no se pueden mirar las transacciones, un rato).
+          for (let i = 0; i < 40 && !esperando && !acabada; i++) {
+            await new Promise((r) => setTimeout(r, 150));
+            try {
+              esperando = (await mirar()) >= 1;
+            } catch {
+              // Sin permiso para mirar las transacciones: se espera el tiempo entero.
+            }
+          }
+          const acabadaAntesDeSoltar = acabada;
+          soltar();
+          await candado;
+          return { res: await enVuelo, acabadaAntesDeSoltar };
+        } finally {
+          soltar();
+          await otro.$disconnect();
+        }
+      }
+
+      it('carrera real (dos conexiones): «nueva contraseña provisional» espera a que se confirme el acceso a B y entonces se rechaza', async () => {
+        const v = await cuentaTomada('b8abd16-real-clave', false);
+        const antes = await hashDe(v.id);
+        const { res, acabadaAntesDeSoltar } = await conLaCuentaBloqueada(v.id, () => como(tokenAdminA).post(`/companies/${A}/usuarios/${v.id}/contrasena-provisional`));
+        expect(acabadaAntesDeSoltar).toBe(false);
+        expect(res.status).toBe(403);
+        expect(await acceso(v.id, B)).toMatchObject({ role: 'contable' });
+        expect(await hashDe(v.id)).toEqual(antes);
+      });
+
+      it('carrera real (dos conexiones): el alta en C espera a que se confirme el acceso a B y entonces se rechaza', async () => {
+        const v = await cuentaTomada('b8abd16-real-alta', false);
+        const antes = await hashDe(v.id);
+        const { res, acabadaAntesDeSoltar } = await conLaCuentaBloqueada(v.id, () => como(tokenAdminAyC).post(`/companies/${C}/usuarios`, { email: v.email, rol: 'ventas' }));
+        expect(acabadaAntesDeSoltar).toBe(false);
+        expect(res.status).toBe(403);
+        expect(await acceso(v.id, C)).toBeNull();
+        expect(await hashDe(v.id)).toEqual(antes);
+      });
     });
   });
 });

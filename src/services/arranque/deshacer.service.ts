@@ -27,7 +27,8 @@ import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
 import { registrarAuditoria } from '../auditoria.service';
 import type { CreadoPorPlan } from '../puestaEnMarcha/planAnterior';
-import { OPCIONES_TX, rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
+import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
+import { AISLAMIENTO_CARGA } from './aislamiento';
 import { longitudSubcuentasGuardada } from '../terceros/subcuentas';
 import { NOTA_CUENTA_DESHECHA, numeroDe } from './aplicar.service';
 import { deshacerBancos } from './bancos.service';
@@ -363,7 +364,7 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
     await tx.cargaArranque.update({ where: { id: c.id }, data: { estado: 'DESHECHA' } });
     if (creado.sustituyeA) await tx.cargaArranque.updateMany({ where: { id: String(creado.sustituyeA), estado: 'SUSTITUIDA' }, data: { estado: 'CONFIRMADA' } });
     return { fichasBorradas };
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_CARGA);
 
   await registrarAuditoria({
     userId,

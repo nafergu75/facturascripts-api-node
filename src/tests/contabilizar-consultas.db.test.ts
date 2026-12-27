@@ -63,16 +63,17 @@ describe('contabilizar una venta desde su ficha', () => {
 
     // Una sola transaccion. Antes de este arreglo mandaba 16 sentencias (y
     // leia la fecha por otra conexion mientras tanto); ahora 5: alta de la
-    // subcuenta, asiento con sus lineas (3) y libro de IVA.
+    // subcuenta, asiento con sus lineas (3) y libro de IVA. Mas 2 desde B9-2-02: el bloqueo
+    // de la fila del ejercicio y de la del mes, que tiene que ir dentro.
     expect(porTransaccion).toHaveLength(1);
-    expect(porTransaccion[0]).toBeLessThanOrEqual(5);
+    expect(porTransaccion[0]).toBeLessThanOrEqual(7);
 
     // La segunda venta del mismo cliente: la subcuenta ya esta en el plan, no se toca.
     const f2 = await crear('2');
     const segunda = await consultasEnTransacciones(() => motor.contabilizarFacturaIngreso(E, f2.id, 'MANUAL'));
     expect(await asientoPorCuenta(segunda.resultado.journalEntryId)).toEqual({ [ficha.subcuenta430!]: [1210, 0], '701': [0, 1000], '477': [0, 210] });
     expect(segunda.porTransaccion).toHaveLength(1);
-    expect(segunda.porTransaccion[0]).toBeLessThanOrEqual(4); // antes, 13
+    expect(segunda.porTransaccion[0]).toBeLessThanOrEqual(6); // antes, 13 (4 + las 2 del bloqueo de B9-2-02)
   });
 });
 
@@ -127,8 +128,9 @@ describe('contabilizar una compra desde su ficha', () => {
     expect(await prisma.expenseInvoice.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({ estado: 'ACCOUNTED' });
 
     // Antes: 28 sentencias. Ahora 9: alta de la subcuenta, asiento con sus
-    // lineas (3), los dos libros y la factura marcada como contabilizada (3).
+    // lineas (3), los dos libros y la factura marcada como contabilizada (3). Mas 2 desde
+    // B9-2-02: el bloqueo de la fila del ejercicio y de la del mes.
     expect(porTransaccion).toHaveLength(1);
-    expect(porTransaccion[0]).toBeLessThanOrEqual(9);
+    expect(porTransaccion[0]).toBeLessThanOrEqual(11);
   });
 });

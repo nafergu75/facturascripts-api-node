@@ -833,7 +833,7 @@ export async function exigirLimites(
   db: Db,
   companyId: string,
   originales: Array<{ id: string; numeroCompleto: string | null; baseTotal: number; ivaTotal: number; totalFactura: number }>,
-  partes: Array<{ originalId: string; base: number; total: number; indice: number }>,
+  partes: Array<{ originalId: string; base: number; cuota: number; total: number; indice: number }>,
   excluirId?: string,
 ): Promise<void> {
   if (!partes.length) return;
@@ -851,11 +851,17 @@ export async function exigirLimites(
       1;
     const sumaTotal = aCentimos(r.total) + aCentimos(p.total);
     const sumaBase = aCentimos(r.base) + aCentimos(p.base);
-    if (sumaTotal * signo >= 0 && sumaBase * signo >= 0) continue;
+    // La cuota tambien (B9-4-03): cabiendo en base y en total, bajar la cuota y compensarla
+    // con base a otro tipo devolvia mas IVA del repercutido. Subirla no tiene tope.
+    const sumaCuota = aCentimos(r.cuota) + aCentimos(p.cuota);
+    const cabeLoDemas = sumaTotal * signo >= 0 && sumaBase * signo >= 0;
+    if (cabeLoDemas && sumaCuota * signo >= 0) continue;
     const numero = o.numeroCompleto ?? 'original';
     const lista = r.previas.map((x) => x.numeroCompleto).filter(Boolean).join(', ');
     throw conflict(
-      !r.previas.length
+      cabeLoDemas
+        ? `La rectificativa devuelve más IVA (${importeTexto(p.cuota)}) del que queda en la factura ${numero}: ${importeTexto(r.cuota)}${lista ? `, después de la ${lista}` : ''}.`
+        : !r.previas.length
         ? r.sustituta
           ? `La rectificativa (${importeTexto(p.total)}) es mayor que lo que queda de la factura ${numero}: ${importeTexto(r.referencia.total)}, el total de la ${r.sustituta.numeroCompleto ?? 'rectificativa'} que la sustituyó.`
           : `La rectificativa (${importeTexto(p.total)}) es mayor que la factura ${numero} (${importeTexto(r.referencia.total)}).`
@@ -930,6 +936,7 @@ export async function exigirRectificablesEnTx(
     .map(({ e, indice }) => ({
       originalId: e.originalId!,
       base: e.baseRectificada,
+      cuota: e.cuotaRectificada,
       total: euros(aCentimos(e.baseRectificada) + aCentimos(e.cuotaRectificada) - aCentimos(e.retencionRectificada)),
       indice,
     }));

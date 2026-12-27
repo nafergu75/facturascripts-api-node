@@ -4,6 +4,8 @@ import { crearZip, sha256, ZipEntry } from '../utils/zip';
 import { guardarArtefacto, leerArtefacto } from './registroMercantil.helpers';
 import { fiscalYearsService } from './fiscalYears.service';
 import { EstadoPaquete, puedeTransicionarPaquete } from '../domain/registroMercantil.model';
+import { comprobarFechaPresentacion } from '../domain/presentacionRegistro';
+import { hoyEspana } from '../utils/fechas';
 
 export interface PresentacionInput {
   status?: string; // se espera 'FILED'
@@ -81,6 +83,10 @@ export const legalizationService = {
     if (!puedeTransicionarPaquete(p.status as EstadoPaquete, nuevoEstado)) {
       throw badRequest(`Transición de estado no válida: ${p.status} -> ${nuevoEstado}.`);
     }
+    // B8-CIE-02: sin fecha se anota la de hoy (AAAA-MM-DD, hora de España), y esa también tiene
+    // que ser válida: un ejercicio cerrado antes de su último día quedaba presentado con fecha
+    // anterior a su fin. Mismo criterio que las cuentas anuales (B7-E2-F2).
+    const hoy = hoyEspana();
     if (nuevoEstado === 'FILED') {
       // Solo se presenta un ZIP que sigue siendo el de los libros actuales: si se
       // deshizo el cierre o se regeneraron los libros, ya no hay ninguno en el
@@ -95,16 +101,22 @@ export const legalizationService = {
       if (!enExpediente || posterior) {
         throw conflict('El ZIP de este expediente ya no corresponde a los libros actuales: prepara uno nuevo.');
       }
+      if (!datos.filedAt) comprobarFechaPresentacion(hoy, fy);
     }
     const actualizado = await prisma.legalizationPackage.update({
       where: { id: packageId },
-      data: {
-        status: nuevoEstado,
-        filedAt: datos.filedAt ?? new Date().toISOString(),
-        registryOffice: datos.registryOffice,
-        registryEntryNumber: datos.registryEntryNumber,
-        csv: datos.csvJustificante,
-      },
+      // La fecha y los datos de registro son los de la presentación: solo se escriben
+      // al presentar. Anotar un rechazo cambia el estado y no pisa la fecha en que se presentó.
+      data:
+        nuevoEstado === 'FILED'
+          ? {
+              status: nuevoEstado,
+              filedAt: datos.filedAt ?? hoy,
+              registryOffice: datos.registryOffice,
+              registryEntryNumber: datos.registryEntryNumber,
+              csv: datos.csvJustificante,
+            }
+          : { status: nuevoEstado },
     });
     // Los libros del expediente siguen su estado (ARI-04). Sin guardar sus ids en
     // el paquete, se toman los del ejercicio en el paso anterior.

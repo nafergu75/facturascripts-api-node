@@ -29,6 +29,7 @@ import type { TipoDocumentoSerie } from '../domain/series.model';
 import { MENSAJE_IVA_5, devengoMasAntiguo, tipoIvaVigente } from '../domain/tipos-iva-vigentes';
 import { listarCobros, recalcularEstadoCobroVenta, registrarCobroFactura, tieneCobrosActivos, type DatosCobro } from './cobrosPagos.service';
 import { comprobarFechaAbierta } from './periodos.service';
+import { clientePorNif } from './lectura/terceros-lector';
 import {
   calcularImportesFactura,
   lineasEspejo,
@@ -58,6 +59,7 @@ import { diferenciasDeSustituciones } from './resumenFiscal.service';
 import { fechaTexto, hoyEspana, sumarDiasISO } from '../utils/fechas';
 import { inicioLlevanzaApp, periodo303FueraDeLaApp, regimenFiscalEn } from '../utils/anios';
 import { aCentimos, importeTexto } from '../utils/money';
+import { esClaveRepetida } from '../utils/reintento';
 import { copiaAlEmitir, cuentaBancariaDeCobro, leerAjustesFacturacion } from './ajustesFacturacion.service';
 import { FORMAS_PAGO, type FormaPago } from '../domain/ajustes.model';
 import { leerPais } from './clientes.service';
@@ -730,20 +732,33 @@ async function resolverCliente(
 
   const n = customerData.nuevo;
   const nifCif = n.nifCif.replace(/[\s-]/g, '').toUpperCase();
-  // Con su subcuenta 430 asignada en la misma transaccion que el alta.
-  const customer = await crearClienteConSubcuenta({
-    companyId,
-    nombreFiscal: n.nombreFiscal,
-    nifCif,
-    direccion: n.direccion,
-    pais: paisClienteNuevo(n.pais, nifCif),
-    provincia: n.provincia,
-    municipio: n.municipio,
-    cp: n.cp,
-    email: n.email,
-  });
-
-  return { id: customer.id, fiscal: clienteFiscal(customer) };
+  // B7-E4-F2: si el NIF ya es de un cliente de la empresa, se dice (409 con su id,
+  // como POST /clientes) en vez de dejar que la base rechace el duplicado (500).
+  const repetido = async () => {
+    const ya = await clientePorNif(companyId, nifCif);
+    return ya ? conflict(`Ya existe un cliente con ese NIF: ${ya.nombreFiscal}.`, { campo: 'nifCif', clienteId: ya.id }) : null;
+  };
+  const yaEsta = await repetido();
+  if (yaEsta) throw yaEsta;
+  try {
+    // Con su subcuenta 430 asignada en la misma transaccion que el alta.
+    const customer = await crearClienteConSubcuenta({
+      companyId,
+      nombreFiscal: n.nombreFiscal,
+      nifCif,
+      direccion: n.direccion,
+      pais: paisClienteNuevo(n.pais, nifCif),
+      provincia: n.provincia,
+      municipio: n.municipio,
+      cp: n.cp,
+      email: n.email,
+    });
+    return { id: customer.id, fiscal: clienteFiscal(customer) };
+  } catch (e) {
+    // Dos altas a la vez con el mismo NIF: la segunda choca con el indice unico.
+    if ((e as { code?: unknown } | null)?.code === 'P2002') throw (await repetido()) ?? e;
+    throw e;
+  }
 }
 
 /** Comprueba las lineas antes de guardarlas: una factura con datos absurdos no se emite. */
@@ -1076,6 +1091,14 @@ function cuentaDeLinea(v: unknown): string | undefined {
 
 interface ConLineasDeVenta {
   lineas: Array<{ accountCode: string | null; productoServicioId?: string | null }>;
+}
+
+/** Quita de las lineas el enlace a un producto que no es del catalogo de la empresa (solo el enlace). */
+async function soltarProductosAjenos(companyId: string, lineas: LineaEntrada[]): Promise<void> {
+  const ids = [...new Set(lineas.map((l) => l.productoServicioId).filter((x): x is string => !!x))];
+  if (!ids.length) return;
+  const propios = new Set((await prisma.product.findMany({ where: { companyId, id: { in: ids } }, select: { id: true } })).map((p) => p.id));
+  for (const l of lineas) if (l.productoServicioId && !propios.has(l.productoServicioId)) l.productoServicioId = undefined;
 }
 
 /**
@@ -1847,6 +1870,7 @@ const partesDe = (enlaces: EnlaceVenta[]) =>
     .map(({ e, indice }) => ({
       originalId: e.originalId!,
       base: e.baseRectificada,
+      cuota: e.cuotaRectificada,
       total: (aCentimos(e.baseRectificada) + aCentimos(e.cuotaRectificada) - aCentimos(e.retencionRectificada)) / 100,
       indice,
     }));
@@ -2027,8 +2051,11 @@ async function prepararAlta(
   const moneda = original ? original.moneda : validarMoneda(dto.moneda ?? perfil.monedaCuenta, perfil.monedasFactura);
   comprobarMonedaLineas(dto.lineas, moneda, false);
   // Las cuentas de las facturas que se rectifican valen aunque se hayan desactivado.
-  // Una copia sale de una factura guardada: sus productos ya se miraron al crearla.
-  if (origen !== 'copia') await comprobarProductos(dto.companyId, lineasPedidas, [...(plan?.originalesApp ?? []), ...(interno.previa ? [interno.previa] : [])]);
+  // Una copia sale de una factura guardada: sus productos ya se miraron al crearla. Si la original
+  // es anterior a esa comprobacion y lleva un producto de otra empresa, el documento NUEVO no lo
+  // hereda (B7-C3-01): la linea conserva su texto, precio y cuenta, sin el enlace al producto.
+  if (origen === 'copia') await soltarProductosAjenos(dto.companyId, lineasPedidas);
+  else await comprobarProductos(dto.companyId, lineasPedidas, [...(plan?.originalesApp ?? []), ...(interno.previa ? [interno.previa] : [])]);
   let lineas = await conCuentasDeVenta(dto.companyId, lineasPedidas, plan?.originalesApp ?? null);
 
   // Sin forma de pago o sin vencimiento: los de Configuración > Facturación.
@@ -2330,13 +2357,27 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
   if (dto.numero) {
     const numero = dto.numero;
     const numeroCompleto = numeroCompletoLeido(opciones.numeroLeido, serie) ?? `${serie}-${numero}`;
+    // La ya grabada con ese numero y el error que la cuenta (B8-DUP-05): cliente, importe, si el importe
+    // es el de la que se guarda, y su id para enlazarla. Sigue siendo 400 FACTURA_DUPLICADA en el numero.
+    const buscarRepetida = (db: Pick<Tx, 'incomeInvoice'>) =>
+      db.incomeInvoice.findFirst({
+        where: { companyId: dto.companyId, OR: [{ serie, numero }, { numeroCompleto }] },
+        select: { id: true, numeroCompleto: true, totalFactura: true, totalFacturaDoc: true, customer: { select: { nombreFiscal: true } } },
+      });
+    const errorRepetida = (f: NonNullable<Awaited<ReturnType<typeof buscarRepetida>>>) => {
+      const grabada = Number(f.totalFacturaDoc ?? f.totalFactura);
+      const aqui = Number(comunes.totalFacturaDoc ?? comunes.totalFactura);
+      const comparacion = aCentimos(aqui) === aCentimos(grabada) ? 'Mismo importe.' : `El importe es distinto: ${importeTexto(aqui)} aquí, ${importeTexto(grabada)} en la grabada.`;
+      return badRequest(`La factura ${f.numeroCompleto ?? numeroCompleto} ya existe: cliente ${f.customer.nombreFiscal}, de ${importeTexto(grabada)}. ${comparacion}`, {
+        codigo: 'FACTURA_DUPLICADA',
+        campo: 'numero',
+        facturaId: f.id,
+      });
+    };
     const factura = await transaccion(async (tx) => {
       if (rect) await exigirRectificablesEnTx(tx, dto.companyId, rect);
-      const existe = await tx.incomeInvoice.findFirst({
-        where: { companyId: dto.companyId, OR: [{ serie, numero }, { numeroCompleto }] },
-        select: { numeroCompleto: true },
-      });
-      if (existe) throw badRequest(`La factura ${existe.numeroCompleto ?? numeroCompleto} ya existe.`, { codigo: 'FACTURA_DUPLICADA', campo: 'numero' });
+      const existe = await buscarRepetida(tx);
+      if (existe) throw errorRepetida(existe);
       const creada = await tx.incomeInvoice.create({
         data: {
           ...comunes,
@@ -2355,7 +2396,14 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
         data: { ultimoNumero: numero },
       });
       return creada;
-    }, rect ? AISLAMIENTO_RECTIFICATIVAS : undefined);
+    }, rect ? AISLAMIENTO_RECTIFICATIVAS : undefined).catch(async (e: unknown) => {
+      // Dos a la vez con el mismo numero: la que pierde choca con el indice unico. Es el mismo «ya existe».
+      if (esClaveRepetida(e, ['serie_numero', 'numeroCompleto'])) {
+        const ya = await buscarRepetida(prisma);
+        if (ya) throw errorRepetida(ya);
+      }
+      throw e;
+    });
     return respuesta(factura, ctx);
   }
 
@@ -2715,7 +2763,20 @@ export const incomeInvoicesService = {
     const actual = await cargar(companyId, id);
     exigirEditable(actual, 'borrar');
     await prisma.$transaction(async (tx) => {
-      await tx.incomeInvoice.delete({ where: { id } });
+      // Solo si sigue como se leyo (B9-4-01): si mientras tanto se ha emitido el borrador o
+      // se ha pasado la proforma a factura, no se borra una factura emitida ni una proforma aceptada.
+      const borrada = await tx.incomeInvoice.deleteMany({
+        where: {
+          id,
+          companyId,
+          estadoDocumento: actual.estadoDocumento,
+          updatedAt: actual.updatedAt,
+          ...(actual.estadoDocumento === ESTADO_PROFORMA ? { estado: 'PENDIENTE' } : {}),
+        },
+      });
+      if (borrada.count !== 1) {
+        throw conflict('El documento ha cambiado (o se ha emitido) mientras se borraba: vuelve a abrirlo.', { codigo: 'DOCUMENTO_CAMBIADO' });
+      }
       if (actual.estadoDocumento === ESTADO_PROFORMA && actual.numero) {
         await tx.invoiceSeries.updateMany({
           where: { companyId, codigo: actual.serie, ultimoNumero: actual.numero },
@@ -2761,6 +2822,8 @@ export const incomeInvoicesService = {
     const hoy = hoyISO();
     const tipoFactura = p.tipoFactura.startsWith('R') ? 'F1' : p.tipoFactura;
     let lineas = lineasDocGuardadas(p);
+    // B7-C3-01: la factura que nace de la proforma no hereda el enlace a un producto de otra empresa.
+    await soltarProductosAjenos(companyId, lineas);
     const fiscal = await resolverFiscalidad(
       {
         companyId,
@@ -2912,6 +2975,14 @@ export const incomeInvoicesService = {
     // cerrarPlan con la fecha de emision definitiva (R4 que sube el IVA), no la del borrador.
     let fechaOperacion = planRect && !planRect.bloque.legado ? null : actual.fechaOperacion && actual.fechaOperacion !== fechaEmision ? actual.fechaOperacion : null;
     if (planRect && !planRect.bloque.legado) await resolverSerie(companyId, actual.serie, { esRectificativa: true, tipoFactura: actual.tipoFactura });
+    else {
+      // B9-4-05: la serie pudo desactivarse despues de guardar el borrador. No se
+      // emite en una serie retirada (las rectificativas lo miran en resolverSerie).
+      const serieDelBorrador = await buscarSeriePorCodigo(companyId, actual.serie);
+      if (serieDelBorrador && !serieDelBorrador.activa) {
+        throw badRequest(`La serie ${serieDelBorrador.codigo} está desactivada: cambia la serie del borrador antes de emitirlo.`, { campo: 'serie' });
+      }
+    }
     // Tipo de operacion definitivo, con el cliente y la empresa de ahora.
     const original = planRect?.herencia ?? null;
     // P9: una R5 solo rectifica una F2, aunque el tipo se cambiara en el borrador.
@@ -3016,6 +3087,16 @@ export const incomeInvoicesService = {
     const factura = await transaccion(async (tx) => {
       if (rect) await exigirRectificablesEnTx(tx, companyId, rect, id);
       const numero = await asignarNumero(tx, companyId, actual.serie, fechaEmision);
+      // B9-4-05-R1: la serie pudo desactivarse entre la comprobacion de arriba y este
+      // punto. asignarNumero ya tiene bloqueada su fila, asi que aqui la lectura es firme;
+      // el rollback devuelve el numero.
+      const serieAhora = await tx.invoiceSeries.findUnique({
+        where: { companyId_codigo: { companyId, codigo: actual.serie } },
+        select: { activa: true },
+      });
+      if (serieAhora && !serieAhora.activa) {
+        throw badRequest(`La serie ${actual.serie} está desactivada: cambia la serie del borrador antes de emitirlo.`, { campo: 'serie' });
+      }
       // Emisor y cliente tal como salen en la factura (el PDF y el registro los toman de aqui).
       const instantanea = await instantaneaDeEmision(tx, companyId, actual.customerId);
       // Solo se finaliza si sigue en borrador y sin cambios desde que se leyo (otra

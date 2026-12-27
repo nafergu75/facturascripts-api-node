@@ -312,6 +312,9 @@ export async function conciliarMovimientoConAsiento(
       const [bloqueado] = await tx.$queryRaw<Array<{ estado: string }>>`SELECT estado FROM JournalEntry WHERE id = ${asientoId} AND companyId = ${companyId} FOR UPDATE`;
       if (!bloqueado) throw notFound('Asiento no encontrado.');
       const mov = await movimientoConCuenta(tx, companyId, movimientoId);
+      // B7-C2-03: si otra peticion lo ha conciliado mientras esta esperaba el bloqueo, se dice
+      // eso (409) y no «ese asiento no corresponde», que seria falso.
+      if (mov.conciliado) throw conflict('El movimiento ya está conciliado.');
       const [casa] = bloqueado.estado === 'POSTED' ? await asientosDelMovimiento(tx, companyId, mov, asientoId) : [];
       if (!casa) {
         throw badRequest(

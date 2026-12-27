@@ -467,6 +467,8 @@ export const authService = {
         throw unauthorized('Refresh token revocado. Inicia sesion de nuevo.');
       }
     }
+    // Un refresh sin sesion (anterior al 20-12-2026) no se puede cerrar: no se renueva (bloque 7, B3).
+    if (!sid) throw unauthorized('La sesión es antigua. Inicia sesión de nuevo.');
     if (await sesionCerrada(sid)) throw unauthorized('La sesión se ha cerrado. Inicia sesion de nuevo.');
 
     const user = await prisma.user.findUnique({
@@ -568,7 +570,8 @@ export const authService = {
         esAdminGlobal: user.esAdminGlobal ?? false,
         empresaSeleccionada: user.empresaSeleccionada,
         pwd: user.huellaContrasena,
-        sid: user.sid,
+        // Siempre con sesion: el middleware rechaza los tokens sin ella (bloque 7, B3).
+        sid: user.sid ?? randomUUID(),
       },
       config.jwtSecret,
       { expiresIn: expiresIn as jwt.SignOptions['expiresIn'] },

@@ -1,7 +1,7 @@
 import { prisma } from '../config/database';
 import { Prisma } from '@prisma/client';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { generarPdfA } from '../utils/pdf-a';
+import { generarPdfA, type FilaPdf } from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
 import { guardarArtefacto } from './registroMercantil.helpers';
 import { estadoEfectivoEjercicio, fiscalYearsService } from './fiscalYears.service';
@@ -10,9 +10,11 @@ import { filasCuentasAnuales, filasMemoria } from './cuentasAnualesPdf';
 import { generarMemoria, limpiarNotasMemoria, NotasMemoria } from './memoria.service';
 import { generarXbrl } from './xbrl.service';
 import { EstadoCuentas, ModeloCuentas, puedeTransicionarCuentas, RESOLUCIONES_CUENTAS } from '../domain/registroMercantil.model';
-import { anioEspana } from '../utils/fechas';
+import { anioEspana, hoyEspana } from '../utils/fechas';
+import { comprobarFechaPresentacion } from '../domain/presentacionRegistro';
 import { validarCuentasAnuales } from '../domain/validacionCuentasAnuales';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
+import { avisosLiquidaciones } from './liquidaciones/avisosCierre';
 
 function ejercicioDe(fy: { label: string; fechaFin: string }): number {
   const n = Number(fy.label);
@@ -55,6 +57,45 @@ export async function estadoEjercicioCuentas(fy: EjercicioFechas) {
     where: { companyId: fy.companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: await rangoFechasEjercicio(fy) },
   });
   return estadoEfectivoEjercicio(fy.estado, asientosCierre > 0);
+}
+
+/**
+ * B7-E1-02: la version se genero antes del cierre vigente (se deshizo el cierre y se volvio a
+ * cerrar despues de generarla): sus cifras pueden no ser ya las del libro. Lo es si hay asientos
+ * de cierre contabilizados del ejercicio grabados despues que ella.
+ */
+async function anteriorAlCierreVigente(c: { createdAt: Date }, fy: EjercicioFechas): Promise<boolean> {
+  const posteriores = await prisma.journalEntry.count({
+    where: { companyId: fy.companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: await rangoFechasEjercicio(fy), createdAt: { gt: c.createdAt } },
+  });
+  return posteriores > 0;
+}
+const cierreDeshecho = (dataJson: unknown): boolean => !!(dataJson as { cierreDeshecho?: unknown } | null)?.cierreDeshecho;
+const VERSION_DE_OTRO_CIERRE = 'Esta versión se generó antes del cierre actual del ejercicio (el cierre se deshizo después): genera una versión nueva de las cuentas.';
+
+/** Portada del PDF de una versión que no se puede presentar: el aviso y sus motivos. Sin bloqueos no hay portada. */
+export function filasPortadaBorrador(bloqueos: string[]): FilaPdf[] {
+  return bloqueos.length ? [{ texto: 'BORRADOR: NO PRESENTAR' }, ...bloqueos.map((b) => ({ texto: `- ${b}` })), { texto: '' }] : [];
+}
+
+/**
+ * Rehace el PDF de una versión con lo guardado al generarla (cifras y memoria de esa versión) y lo
+ * guarda con su mismo nombre. Con `bloqueosPortada` empieza por «BORRADOR: NO PRESENTAR» (versión
+ * retirada al deshacer el cierre, B8-CIE-04); sin ellos sale limpio (al marcarla como lista).
+ * Devuelve null si la versión no guarda lo necesario (las de antes de guardar estados y memoria).
+ */
+export async function rehacerPdfCuentas(
+  c: { companyId: string; fiscalYearId: string; version: number; modelo: string; dataJson: unknown },
+  bloqueosPortada: string[],
+): Promise<{ filePath: string; hash: string } | null> {
+  const d = (c.dataJson ?? {}) as { estados?: Parameters<typeof filasCuentasAnuales>[0]; memoria?: Parameters<typeof filasMemoria>[0]; ejercicio?: number };
+  if (!d.estados || !d.memoria || !d.ejercicio) return null;
+  const pdf = await generarPdfA(`Cuentas anuales ${d.ejercicio} - ${d.estados.sociedad?.denominacion || 'Empresa'}`, [
+    ...filasPortadaBorrador(bloqueosPortada),
+    ...filasCuentasAnuales(d.estados, c.modelo as ModeloCuentas),
+    ...filasMemoria(d.memoria, d.ejercicio),
+  ]);
+  return { filePath: await guardarArtefacto(c.companyId, c.fiscalYearId, `cuentas-anuales-${d.ejercicio}-v${c.version}.pdf`, pdf), hash: sha256(pdf) };
 }
 
 export const annualAccountsService = {
@@ -117,7 +158,11 @@ export const annualAccountsService = {
       });
     }
     // Con descuadre (B2/B3) no hay XBRL, asi que su aviso «no cuadra» no se repite aqui.
-    const avisos = [...v.avisos, ...(xbrl?.avisos ?? [])];
+    // B8-CIE-18: el impuesto sin apuntar y el IVA sin liquidar solo se avisaban en la vista del
+    // cierre, con el ejercicio abierto. Son avisos: no bloquean ni cambian el estado. Salen de los
+    // saldos ya calculados para los estados (B8-CIE-18-R2), sin volver a leer el diario.
+    const avisosFiscales = await avisosLiquidaciones(fy.companyId, ejercicio, detalle.saldos, estados.pyg.resultadoEjercicio, 'cuentas');
+    const avisos = [...v.avisos, ...(xbrl?.avisos ?? []), ...avisosFiscales];
     const xbrlNoGenerado = modelo !== 'NORMAL' && !v.xbrlPermitido ? v.motivoSinXbrl : null;
 
     const dataJson = {
@@ -133,9 +178,7 @@ export const annualAccountsService = {
       xbrlNoGenerado,
     };
 
-    const borrador = v.bloqueos.length
-      ? [{ texto: 'BORRADOR: NO PRESENTAR' }, ...v.bloqueos.map((b) => ({ texto: `- ${b}` })), { texto: '' }]
-      : [];
+    const borrador = filasPortadaBorrador(v.bloqueos);
     const pdf = await generarPdfA(`Cuentas anuales ${ejercicio} - ${estados.sociedad.denominacion || 'Empresa'}`, [
       ...borrador,
       ...filasCuentasAnuales(estados, modelo),
@@ -182,6 +225,9 @@ export const annualAccountsService = {
   /** Fichero XBRL guardado al generar esa version de las cuentas. */
   async obtenerXbrl(id: string): Promise<{ companyId: string; xml: string; nombre: string }> {
     const c = await this.obtener(id);
+    // Retirada al deshacer el cierre (B7-E1-02): su XBRL lleva las cifras del cierre anterior
+    // y es el fichero que se importa en D2 para presentar.
+    if (cierreDeshecho(c.dataJson)) throw conflict('Esta versión dejó de valer al deshacerse el cierre: genera una versión nueva.');
     const datos = (c.dataJson ?? {}) as { xbrl?: string | null; ejercicio?: number; xbrlNoGenerado?: string | null };
     if (datos.xbrlNoGenerado) throw conflict(`No se generó el XBRL de esta versión: ${datos.xbrlNoGenerado}`);
     if (!datos.xbrl) {
@@ -231,6 +277,10 @@ export const annualAccountsService = {
   /** Registra la presentación en el Registro (status READY -> FILED). */
   async registrarPresentacion(id: string, datos: { filedAt?: string; registryEntryNumber?: string; csv?: string }) {
     const c = await this.obtener(id);
+    // Retirada al deshacer el cierre (B7-E1-02): se dice antes que «esta en borrador».
+    if (cierreDeshecho(c.dataJson) && c.status === 'DRAFT') {
+      throw conflict('Esta versión dejó de valer al deshacerse el cierre del ejercicio: con el ejercicio cerrado, genera una versión nueva de las cuentas.');
+    }
     if (!puedeTransicionarCuentas(c.status as EstadoCuentas, 'FILED')) {
       throw badRequest(`No se puede presentar desde el estado ${c.status} (debe estar READY o tras DEFECTOS).`);
     }
@@ -243,11 +293,16 @@ export const annualAccountsService = {
     if ((await estadoEjercicioCuentas(fy)) === 'ABIERTO') {
       throw conflict('El ejercicio no está cerrado: ciérralo antes de anotar la presentación de las cuentas.');
     }
+    if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
+    // B7-E2-F2: sin fecha se anota la de hoy, y esa tambien tiene que ser valida (un ejercicio
+    // cerrado antes de su ultimo dia quedaba presentado con fecha anterior a su fin).
+    const hoy = hoyEspana();
+    if (!datos.filedAt) comprobarFechaPresentacion(hoy, fy);
     return prisma.annualAccounts.update({
       where: { id },
       data: {
         status: 'FILED',
-        filedAt: datos.filedAt ?? new Date().toISOString(),
+        filedAt: datos.filedAt ?? hoy,
         registryEntryNumber: datos.registryEntryNumber,
         csv: datos.csv,
       },
@@ -277,18 +332,15 @@ export const annualAccountsService = {
     // Versiones de antes de guardar bloqueosNoForzables: todo lo que no sea la memoria.
     const noForzables = datos.bloqueosNoForzables ?? bloqueos.filter((b) => !b.startsWith('La memoria tiene'));
     if (noForzables.length) throw conflict(`No se puede marcar como lista: ${noForzables.join(' ')}`);
+    // B8-X-03: como al presentar. Un borrador de antes del cierre vigente (se deshizo y se volvió
+    // a cerrar) lleva cifras que pueden no ser ya las del libro: tampoco se marca como lista.
+    // Va detrás de los bloqueos guardados (B8-X-03-R1): el borrador hecho con el ejercicio abierto
+    // también es anterior al cierre, y su motivo es ese, no un cierre deshecho.
+    if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
     const forzadaLista = { userId, fecha: new Date().toISOString(), bloqueos };
     // El PDF del borrador empieza por «BORRADOR: NO PRESENTAR»: se rehace sin esa
     // portada con lo guardado al generar (cifras y memoria de esa version).
-    const d = datos as { estados?: Parameters<typeof filasCuentasAnuales>[0]; memoria?: Parameters<typeof filasMemoria>[0]; ejercicio?: number };
-    let fichero: { filePath: string; hash: string } | null = null;
-    if (d.estados && d.memoria && d.ejercicio) {
-      const pdf = await generarPdfA(`Cuentas anuales ${d.ejercicio} - ${d.estados.sociedad?.denominacion || 'Empresa'}`, [
-        ...filasCuentasAnuales(d.estados, c.modelo as ModeloCuentas),
-        ...filasMemoria(d.memoria, d.ejercicio),
-      ]);
-      fichero = { filePath: await guardarArtefacto(c.companyId, c.fiscalYearId, `cuentas-anuales-${d.ejercicio}-v${c.version}.pdf`, pdf), hash: sha256(pdf) };
-    }
+    const fichero = await rehacerPdfCuentas(c, []);
     // Solo si sigue en borrador (dos clics a la vez no hacen nada raro).
     const r = await prisma.annualAccounts.updateMany({
       where: { id, status: 'DRAFT' },

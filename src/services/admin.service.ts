@@ -589,7 +589,18 @@ async function comprobarQuedaAdminEmpresa(tx: TransaccionBD, companyId: string, 
 export interface OpcionesAcceso {
   /** Configuracion > Usuarios: no dejar la empresa sin administrador activo. */
   protegerUltimoAdmin?: boolean;
+  /**
+   * AUT-02 / AUTZB-01: si el acceso es NUEVO (la cuenta no entraba en esta
+   * empresa) y su contrasena la pudo conocer alguien que no es quien da el
+   * acceso ni un administrador global, se restablece en la misma transaccion.
+   * `comprobarEmpresas` recibe las empresas en que la cuenta entra, leidas ya
+   * con su fila bloqueada: lanza si quien da el acceso no puede darlo.
+   */
+  restablecerSiAccesoNuevo?: { actorId: string; comprobarEmpresas?: ComprobarEmpresas };
 }
+
+/** Recibe las empresas en que entra la cuenta, leidas con su fila bloqueada. Lanza para deshacer. */
+export type ComprobarEmpresas = (empresas: string[]) => void;
 
 /** Lo que hay en la columna para comparar (null = perfil). */
 const columnaComparable = (valor: unknown): string => JSON.stringify(valor ?? null);
@@ -726,11 +737,50 @@ export async function asignarRol(
   if (empresa.pruebasVerifactuDe && !usuario.isGlobalAdmin) throw errorEmpresaPruebasSoloAdmin();
 
   const nuevo = { role: rol, permisosPersonalizados: personalizados };
+  // AUT-02: la provisional se genera y se hashea fuera de la transaccion (scrypt tarda),
+  // solo si puede hacer falta: acceso que hoy no existe, a otra cuenta que no es global.
+  const vigilar = opciones.restablecerSiAccesoNuevo;
+  const puedeHacerFalta =
+    !!vigilar &&
+    vigilar.actorId !== userId &&
+    !usuario.isGlobalAdmin &&
+    !(await prisma.membership.findUnique({ where: { userId_companyId: { userId, companyId } }, select: { userId: true } }));
+  const provisional = puedeHacerFalta ? generarContrasenaProvisional() : null;
+  const hashProvisional = provisional ? await hashPassword(provisional) : null;
+
   return prisma.$transaction(async (tx) => {
+    // Con `vigilar`, primero se bloquea la fila de la cuenta: «nueva contraseña provisional»
+    // (actualizarUsuario) bloquea la misma, y las dos operaciones van una detras de otra.
+    if (vigilar) await tx.$queryRaw`SELECT id FROM \`User\` WHERE id = ${userId} FOR UPDATE`;
     const anterior = await tx.membership.findUnique({
       where: { userId_companyId: { userId, companyId } },
       select: { role: true, permisosPersonalizados: true },
     });
+    let restablecida: { contrasenaProvisional: string; emailUsuario: string; cambiosUsuario: CambiosUsuario } | null = null;
+    if (vigilar && !anterior) {
+      const cuenta = await tx.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: { email: true, isGlobalAdmin: true, debeCambiarContrasena: true, memberships: { select: { companyId: true } } },
+      });
+      const empresas = cuenta.memberships.map((m) => m.companyId);
+      vigilar.comprobarEmpresas?.(empresas);
+      if (
+        provisional &&
+        hashProvisional &&
+        !cuenta.isGlobalAdmin &&
+        (await contrasenaConocidaPorOtro(tx, userId, vigilar.actorId, cuenta.debeCambiarContrasena, empresas))
+      ) {
+        await tx.user.update({
+          where: { id: userId },
+          data: { passwordHash: hashProvisional, debeCambiarContrasena: true, contrasenaProvisionalHasta: caducidadContrasenaProvisional() },
+        });
+        restablecida = {
+          contrasenaProvisional: provisional,
+          emailUsuario: cuenta.email,
+          cambiosUsuario: { contrasenaRestablecida: true, contrasenaProvisional: true, contrasenaGenerada: true },
+        };
+      }
+    }
     // Se compara la columna tal cual: un valor manipulado a mano se limpia al guardar.
     const cambiado =
       !anterior || String(anterior.role) !== rol || columnaComparable(anterior.permisosPersonalizados) !== columnaComparable(personalizados);
@@ -753,8 +803,67 @@ export async function asignarRol(
       areas: areasDeAcceso(nuevo),
       areasAnteriores: anterior ? areasDeAcceso(anterior) : null,
       cambiado,
+      ...(restablecida ?? {}),
     };
+  }, vigilar ? AISLAMIENTO_CUENTA : undefined);
+}
+
+/**
+ * READ COMMITTED para las transacciones que bloquean la fila de una cuenta y
+ * despues leen sus accesos: en TiDB, con el aislamiento por defecto, la
+ * transaccion leeria la instantanea de su inicio y no veria el acceso que otra
+ * acaba de confirmar (mismo motivo que AISLAMIENTO_RECTIFICATIVAS).
+ */
+const AISLAMIENTO_CUENTA = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
+/** Acciones de AuditLog que ponen contrasena a una cuenta (resourceId = la cuenta). */
+const ACCIONES_QUE_PONEN_CONTRASENA = ['CREATE_USUARIO', 'UPDATE_USUARIO', 'RESCATE_CONTRASENA'];
+const ACTOR_RESCATE = 'script:rescatar-admin';
+
+/**
+ * AUT-02 / AUTZB-01: ¿pudo conocer la contrasena de esta cuenta alguien que no
+ * es `actorId` ni un administrador global? Nadie comprueba de quien es un
+ * correo: quien da de alta una cuenta (o le pone una provisional) la conoce, y
+ * puede habersela quedado cambiandola por una suya. Se mira quien fue el ULTIMO
+ * que le puso contrasena segun la auditoria (el cambio que hace el propio
+ * usuario no cuenta: pudo hacerlo el impostor).
+ *
+ * - Sin rastro en la auditoria: si (la opcion segura; la auditoria se escribe
+ *   «a mejor esfuerzo» y una cuenta sembrada o antigua no lo tiene).
+ * - El ultimo fue quien da el acceso, un administrador global activo o el
+ *   script de rescate: no... salvo que la cuenta tenga la provisional pendiente
+ *   y exista otro administrador (no global) de todas sus empresas: cubre el
+ *   hueco entre que ese administrador le pone una provisional y se anota.
+ */
+async function contrasenaConocidaPorOtro(
+  tx: TransaccionBD,
+  userId: string,
+  actorId: string,
+  provisionalPendiente: boolean,
+  empresas: string[],
+): Promise<boolean> {
+  const rastro = await tx.auditLog.findMany({
+    where: { resourceId: userId, action: { in: ACCIONES_QUE_PONEN_CONTRASENA } },
+    orderBy: { timestamp: 'desc' },
+    take: 200,
+    select: { userId: true, action: true, meta: true },
   });
+  const ultimo = rastro.find(
+    (r) => r.action !== 'UPDATE_USUARIO' || (r.meta as { contrasenaRestablecida?: unknown } | null)?.contrasenaRestablecida === true,
+  );
+  if (!ultimo) return true;
+  if (ultimo.userId !== actorId && ultimo.userId !== ACTOR_RESCATE) {
+    const autor = await tx.user.findUnique({ where: { id: ultimo.userId }, select: { isGlobalAdmin: true, isActive: true } });
+    if (!autor?.isGlobalAdmin || !autor.isActive) return true;
+  }
+  if (!provisionalPendiente || empresas.length === 0) return false;
+  const admins = await tx.membership.findMany({
+    where: { companyId: { in: empresas }, role: 'admin', userId: { notIn: [userId, actorId] }, user: { isActive: true, isGlobalAdmin: false } },
+    select: { userId: true },
+  });
+  const veces = new Map<string, number>();
+  for (const a of admins) veces.set(a.userId, (veces.get(a.userId) ?? 0) + 1);
+  return [...veces.values()].some((n) => n === empresas.length);
 }
 
 /**
@@ -836,6 +945,7 @@ export async function actualizarUsuario(
     nombre?: unknown;
     telefono?: unknown;
   },
+  opciones: { comprobarEmpresas?: ComprobarEmpresas } = {},
 ): Promise<{ usuario: UsuarioAdmin; cambios: CambiosUsuario; contrasenaProvisional?: string }> {
   const activo = leerBooleano(datos.activo, 'activo');
   // Nombre: si viene, tiene que ser valido (no se borra); telefono: vacio lo borra.
@@ -882,6 +992,13 @@ export async function actualizarUsuario(
   const nuevoHash = nuevaContrasena ? await hashPassword(nuevaContrasena) : null;
 
   return prisma.$transaction(async (tx) => {
+    if (opciones.comprobarEmpresas) {
+      // AUT-02: se bloquea la cuenta y se vuelve a mirar en que empresas entra. Dar un acceso
+      // nuevo (asignarRol) bloquea la misma fila: si llego antes, aqui ya se ve y se rechaza.
+      await tx.$queryRaw`SELECT id FROM \`User\` WHERE id = ${userId} FOR UPDATE`;
+      const accesos = await tx.membership.findMany({ where: { userId }, select: { companyId: true } });
+      opciones.comprobarEmpresas(accesos.map((m) => m.companyId));
+    }
     const objetivo = await tx.user.findUnique({
       where: { id: userId },
       select: { email: true, isActive: true, isGlobalAdmin: true, debeCambiarContrasena: true, nombre: true, telefono: true },
@@ -945,5 +1062,5 @@ export async function actualizarUsuario(
       ? await tx.user.update({ where: { id: userId }, data, select: SELECT_USUARIO })
       : await tx.user.findUniqueOrThrow({ where: { id: userId }, select: SELECT_USUARIO });
     return { usuario: aUsuarioAdmin(u), cambios, ...(generada ? { contrasenaProvisional: generada } : {}) };
-  });
+  }, opciones.comprobarEmpresas ? AISLAMIENTO_CUENTA : undefined);
 }

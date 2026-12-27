@@ -17,6 +17,7 @@ import { normalizarNif } from '../../utils/nif';
 import {
   cuentaYNombre,
   detectarSeparadorDecimal,
+  falloDeImporte,
   letraColumna,
   leerBalanceDeFilas,
   leerDiarioDeFilas,
@@ -30,8 +31,10 @@ import {
   type LecturaBalance,
   type LecturaDiario,
   type Mapeo,
+  type SeparadorDecimal,
 } from '../puestaEnMarcha/lectorContable';
 import { leerPlanDeFilas } from '../puestaEnMarcha/planAnterior';
+import { coeficienteDeVidaUtil } from './amortizacion';
 import type { CabeceraDetectada, Campo } from './campos';
 import type { TipoHoja } from './clasificador';
 import { expandirCodigoConPunto, quitarCabecerasRepetidas } from './lectorLibros';
@@ -429,7 +432,7 @@ function mapeoSumasSaldosPorContenido(filas: unknown[][]): Partial<Record<Campo,
     const vals = muestra.map((f) => f[j]).filter((v) => texto(v) !== '');
     if (!vals.length) continue;
     const codigos = vals.filter((v) => codigoDe(v)).length / vals.length;
-    const nums = vals.filter((v) => typeof v === 'number' || !Number.isNaN(parsearImporte(v))).length / vals.length;
+    const nums = vals.filter((v) => typeof v === 'number' || !Number.isNaN(parsearImporte(v, ',')) || !Number.isNaN(parsearImporte(v, '.'))).length / vals.length;
     const letras = vals.filter((v) => /[a-zA-ZñÑ]{3,}/.test(texto(v))).length / vals.length;
     if (cuenta === undefined && codigos >= 0.8) cuenta = j;
     else if (nombre === undefined && letras >= 0.6) nombre = j;
@@ -540,20 +543,49 @@ function extraerCartera(filas: unknown[][], m: Partial<Record<Campo, number>>, d
   return { partidas, avisos };
 }
 
+/** Por que no vale el primer importe ilegible de la fila, entre esas columnas (null si valen todos). */
+function falloDeImporteEnColumnas(f: unknown[], columnas: number[], decimal: SeparadorDecimal): string | null {
+  for (const c of columnas) {
+    const fallo = falloDeImporte(f[c], decimal);
+    if (fallo) return fallo.texto;
+  }
+  return null;
+}
+
 function extraerInmovilizado(filas: unknown[][], m: Partial<Record<Campo, number>>, desde: number): { activos: ActivoLeido[]; avisos: string[] } {
   const avisos: string[] = [];
   const cols = [m.coste, m.amortAcumulada, m.valorResidual].filter((c): c is number => c !== undefined);
   const datos = filas.slice(desde + 1);
   const decimal = detectarSeparadorDecimal(datos.flatMap((f) => cols.map((c) => f?.[c])));
-  const num = (f: unknown[], c?: number) => (c === undefined ? 0 : parsearImporte(f[c], decimal));
+  // Un guion suelto en una celda de importe es «nada»: 0, como la celda vacia. Tambien con
+  // el simbolo de moneda (« -   € », el cero del formato Contabilidad de Excel): B8-IMP-11-R1.
+  const esGuion = (v: unknown) => /^[-–—]+$/.test(texto(v).replace(/€|eur(os)?/gi, '').trim());
+  const num = (f: unknown[], c?: number) => (c === undefined || esGuion(f[c]) ? 0 : parsearImporte(f[c], decimal));
   const activos: ActivoLeido[] = [];
+  // B8-X-05: bienes con el coste, la amortizacion acumulada o el valor residual escritos
+  // y que no se entienden. Antes el coste ilegible quitaba el bien de la lista y los otros
+  // dos entraban como 0 (valor neto y amortizacion futura falsos), sin decirlo.
+  const ilegibles: Array<{ fila: number; motivo: string }> = [];
   let sinCuentaDelGrupo2 = 0;
   datos.forEach((f, k) => {
     if (esFilaVacia(f) || esTotal(f)) return;
     const descripcion = textoCelda(f, m.nombre).slice(0, 191);
-    const coste = num(f, m.coste);
-    if (!descripcion || Number.isNaN(coste) || round2(coste) === 0) return;
+    if (!descripcion) return;
     const cuenta = (c?: number) => (c === undefined ? undefined : (codigoDe(f[c])?.codigo ?? undefined));
+    // B8-X-05-R1: solo es ilegible la fila que es un bien. Sin coste (vacio, guion o 0) la
+    // fila se salta como siempre, traiga lo que traiga en las otras columnas. Un coste
+    // escrito sin ninguna cifra es un titulo o un rotulo («Valor adquisición»), salvo que
+    // la fila traiga la cuenta del bien o su fecha de alta: entonces es un bien («mil»).
+    const coste = num(f, m.coste);
+    if (round2(coste) === 0) return;
+    const celdaCoste = m.coste === undefined ? '' : texto(f[m.coste]);
+    const traeDatosDeBien = /^2[0-3]\d/.test(cuenta(m.cuenta) ?? '') || (m.fechaAlta !== undefined && parsearFecha(f[m.fechaAlta]) !== null);
+    if (!/\d/.test(celdaCoste) && !traeDatosDeBien) return;
+    const fallo = falloDeImporteEnColumnas(f, cols.filter((c) => !esGuion(f[c])), decimal);
+    if (fallo) {
+      ilegibles.push({ fila: desde + 2 + k, motivo: fallo });
+      return;
+    }
     // La cuenta del bien es del grupo 2 (20 a 23): un «1», «2»... es el numero del bien, no su cuenta.
     const cuentaBien = cuenta(m.cuenta);
     if (m.cuenta !== undefined && !(cuentaBien && /^2[0-3]\d/.test(cuentaBien))) sinCuentaDelGrupo2++;
@@ -565,7 +597,7 @@ function extraerInmovilizado(filas: unknown[][], m: Partial<Record<Campo, number
       if (Number.isFinite(n) && n > 0) coeficiente = n < 1 ? round2(n * 100) : n;
     } else if (m.vidaUtil !== undefined) {
       const anios = parsearImporte(f[m.vidaUtil], '.');
-      if (Number.isFinite(anios) && anios > 0) coeficiente = Math.round((100 / anios) * 1000) / 1000;
+      if (Number.isFinite(anios) && anios > 0) coeficiente = coeficienteDeVidaUtil(anios);
     }
     const acum = num(f, m.amortAcumulada);
     const residual = num(f, m.valorResidual);
@@ -578,11 +610,18 @@ function extraerInmovilizado(filas: unknown[][], m: Partial<Record<Campo, number
       ...(m.fechaAlta !== undefined && parsearFecha(f[m.fechaAlta]) ? { fechaAlta: parsearFecha(f[m.fechaAlta])! } : {}),
       ...(m.fechaInicioAmort !== undefined && parsearFecha(f[m.fechaInicioAmort]) ? { fechaInicioAmort: parsearFecha(f[m.fechaInicioAmort])! } : {}),
       coste: round2(coste),
-      amortAcumulada: Number.isNaN(acum) ? 0 : round2(Math.abs(acum)),
+      amortAcumulada: round2(Math.abs(acum)),
       ...(coeficiente !== undefined ? { coeficiente } : {}),
-      valorResidual: Number.isNaN(residual) ? 0 : round2(residual),
+      valorResidual: round2(residual),
     });
   });
+  if (ilegibles.length) {
+    throw new Error(
+      `${ilegibles.length === 1 ? 'Hay 1 bien' : `Hay ${ilegibles.length} bienes`} con un importe que no se entiende ` +
+        `(${ilegibles.length === 1 ? '' : 'el primero, '}fila ${ilegibles[0].fila}: ${ilegibles[0].motivo}). ` +
+        'Corrige el coste, la amortización acumulada o el valor residual y vuelve a subir el fichero.',
+    );
+  }
   if (activos.some((a) => a.coeficiente === undefined)) avisos.push('Algún bien no trae el coeficiente ni la vida útil: hará falta para calcular la amortización.');
   // Si en mas de la mitad de los bienes la columna de la cuenta no trae una 2xx, la columna esta mal elegida.
   if (activos.length && m.cuenta !== undefined && sinCuentaDelGrupo2 * 2 > activos.length) {
@@ -698,11 +737,15 @@ export function extraerHoja(tipo: TipoHoja, filasHoja: unknown[][], opciones: Op
       }
       case 'SUMAS_Y_SALDOS': {
         const lectura = leerBalanceDeFilas(filas, { mapeo: aMapeo(m, CAMPOS_BALANCE), filaCabecera: desde + 1, conservarCeros: true }, formato);
+        // B7-E3-R2: un importe ambiguo o que no cabe no se salta: la hoja no vale hasta corregirla.
+        if (lectura.errores?.length) throw new Error(lectura.errores[0]);
         avisos.push(...lectura.avisos);
         return { ...conMapeo, extraccion: { tipo, lectura } };
       }
       case 'DIARIO': {
         const lectura = leerDiarioDeFilas(filas, { mapeo: aMapeo(m, CAMPOS_DIARIO), filaCabecera: desde + 1 }, formato);
+        // B7-E3-R2: fecha ilegible o importe ambiguo: la hoja no vale hasta corregirla.
+        if (lectura.errores?.length) throw new Error(lectura.errores[0]);
         avisos.push(...lectura.avisos);
         return { ...conMapeo, extraccion: { tipo, lectura } };
       }

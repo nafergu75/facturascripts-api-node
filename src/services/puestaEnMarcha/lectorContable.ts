@@ -97,6 +97,21 @@ export function detectarSeparadorDecimal(valores: unknown[]): SeparadorDecimal {
  * Vacio -> 0. Si no es un importe -> NaN.
  */
 export function parsearImporte(v: unknown, decimal: SeparadorDecimal = ','): number {
+  const n = leerNumero(v, decimal);
+  return Math.abs(n) > IMPORTE_MAXIMO ? NaN : n;
+}
+
+/**
+ * B7-E3-06: el mayor importe que se lee de un fichero. Las columnas de importe
+ * son DECIMAL(14,2): algo mayor daba un 500 de la base de datos al confirmar.
+ * Se deja una cifra de margen; por encima no es un importe (NaN) y quien lee
+ * lo da como error en la vista previa.
+ */
+export const IMPORTE_MAXIMO = 99_999_999_999.99;
+export const TEXTO_IMPORTE_MAXIMO = '99.999.999.999,99 €';
+
+/** parsearImporte sin el tope. */
+function leerNumero(v: unknown, decimal: SeparadorDecimal): number {
   if (typeof v === 'number') return Number.isFinite(v) ? round2(v) : NaN;
   let s = texto(v);
   if (!s) return 0;
@@ -122,13 +137,44 @@ export function parsearImporte(v: unknown, decimal: SeparadorDecimal = ','): num
     s = s.slice(1).trim();
   } else if (s.startsWith('+')) s = s.slice(1).trim();
   s = s.replace(/\s/g, '');
-  if (!/^[\d.,]+$/.test(s)) return NaN;
+  if (!/^[\d.,]+$/.test(s) || !/\d/.test(s)) return NaN;
+  // B7-E3-01: el otro separador solo vale como separador de miles, y entonces
+  // va en grupos de tres cifras en la parte entera ("1.234,56"). "1200.00" con
+  // coma decimal no es 120.000: no es un importe de este fichero (NaN), y quien
+  // lee lo da como error en vez de guardarlo multiplicado por 100.
   const miles = decimal === ',' ? '.' : ',';
-  s = s.split(miles).join('');
-  if (decimal === ',') s = s.replace(',', '.');
-  if ((s.match(/\./g) ?? []).length > 1) return NaN;
-  const n = Number(s);
+  const partes = s.split(decimal);
+  if (partes.length > 2) return NaN;
+  const [entera, fraccion = ''] = partes;
+  if (fraccion.includes(miles)) return NaN;
+  if (entera.includes(miles) && !/^\d{1,3}(?:[.,]\d{3})+$/.test(entera)) return NaN;
+  const n = Number(`${entera.split(miles).join('') || '0'}.${fraccion || '0'}`);
   return Number.isFinite(n) ? round2(signo * n) : NaN;
+}
+
+const NOMBRE_SEPARADOR: Record<SeparadorDecimal, string> = { ',': 'la coma', '.': 'el punto' };
+
+/**
+ * Por que una celda no vale como importe con el separador decimal del fichero
+ * (null si vale). 'ambiguo': se entiende con el otro separador, o sea que el
+ * fichero mezcla importes con coma decimal y con punto decimal. 'grande': pasa
+ * del tope (B7-E3-06). Quien lee da los dos como error, nunca los convierte ni
+ * los salta. 'ilegible': no es un importe.
+ */
+export function falloDeImporte(v: unknown, decimal: SeparadorDecimal): { tipo: 'ambiguo' | 'grande' | 'ilegible'; texto: string } | null {
+  if (!Number.isNaN(parsearImporte(v, decimal))) return null;
+  const celda = texto(v).slice(0, 20);
+  if (!Number.isNaN(leerNumero(v, decimal))) {
+    return { tipo: 'grande', texto: `el importe «${celda}» es demasiado grande (el máximo es ${TEXTO_IMPORTE_MAXIMO})` };
+  }
+  const otro: SeparadorDecimal = decimal === ',' ? '.' : ',';
+  if (!Number.isNaN(parsearImporte(v, otro))) {
+    return {
+      tipo: 'ambiguo',
+      texto: `importe ambiguo: «${celda}» lleva ${NOMBRE_SEPARADOR[otro]} como separador decimal y el resto del fichero usa ${NOMBRE_SEPARADOR[decimal]}`,
+    };
+  }
+  return { tipo: 'ilegible', texto: `«${celda}» no es un importe` };
 }
 
 /**
@@ -348,6 +394,94 @@ export interface FilaDescartada {
   motivo: string;
 }
 
+/**
+ * Un guion suelto en una celda de importe es «nada», como la celda vacia (B8-IMP-11).
+ * Tambien con el simbolo de moneda: el cero del formato Contabilidad de Excel sale en
+ * el CSV como « -   € » (B8-IMP-11-R1). Se quita igual que al leer el importe.
+ */
+const esGuion = (v: unknown): boolean => /^[-–—]+$/.test(texto(v).replace(/€|eur(os)?/gi, '').trim());
+
+/** Importe de una celda del diario o del balance: parsearImporte, con el guion suelto como 0. */
+function importeDeCelda(v: unknown, decimal: SeparadorDecimal): number {
+  return esGuion(v) ? 0 : parsearImporte(v, decimal);
+}
+
+/** Primer importe de la fila que no vale con ese separador, entre esas columnas. */
+function falloDeImporteEnFila(f: unknown[], columnas: number[], decimal: SeparadorDecimal): ReturnType<typeof falloDeImporte> {
+  for (const c of columnas) {
+    if (esGuion(f[c])) continue;
+    const fallo = falloDeImporte(f[c], decimal);
+    if (fallo) return fallo;
+  }
+  return null;
+}
+
+/** Error del fichero por las filas con el importe en el otro separador decimal (B7-E3-01). */
+function errorImportesAmbiguos(ambiguas: FilaDescartada[]): string[] {
+  if (ambiguas.length === 0) return [];
+  return [
+    `${ambiguas.length === 1 ? 'Hay 1 fila' : `Hay ${ambiguas.length} filas`} con el importe escrito con otro separador decimal que el resto del fichero ` +
+      `(${ambiguas.length === 1 ? '' : 'la primera, '}fila ${ambiguas[0].fila}: ${ambiguas[0].motivo}). ` +
+      'Escribe todos los importes igual (por ejemplo 1.234,56) y vuelve a subir el fichero.',
+  ];
+}
+
+/**
+ * El motivo «Fecha ilegible: «12/20/2026»» lleva una fecha nn/nn/aaaa con el mes delante
+ * (segundo numero de 13 a 31) y esa fecha existe leida como mes/dia: «02/30/2026» no
+ * existe de ninguna de las dos formas (B8-IMP-16-R1).
+ */
+function pareceMesDia(motivo: string): boolean {
+  const m = /«(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})»/.exec(motivo);
+  if (!m) return false;
+  const mes = Number(m[1]);
+  const dia = Number(m[2]);
+  if (!(mes >= 1 && mes <= 12 && dia > 12 && dia <= 31)) return false;
+  let anio = Number(m[3]);
+  if (anio < 100) anio += anio < 70 ? 2000 : 1900;
+  const f = new Date(Date.UTC(anio, mes - 1, dia));
+  return f.getUTCFullYear() === anio && f.getUTCMonth() === mes - 1 && f.getUTCDate() === dia;
+}
+
+/**
+ * Error del fichero por los apuntes cuya fecha no se entiende (B7-E3-02).
+ * `hayDiaMayorQue12`: algun apunte leido bien tiene el dia mayor que 12, asi que el fichero
+ * viene en dia/mes y la fecha ilegible es un error suelto, no el formato del fichero.
+ */
+function errorFechasIlegibles(sinFecha: FilaDescartada[], hayDiaMayorQue12: boolean): string[] {
+  if (sinFecha.length === 0) return [];
+  return [
+    `${sinFecha.length === 1 ? 'Hay 1 apunte' : `Hay ${sinFecha.length} apuntes`} con una fecha que no se entiende ` +
+      `(${sinFecha.length === 1 ? '' : 'el primero, '}fila ${sinFecha[0].fila}: ${sinFecha[0].motivo.replace('Fecha ilegible: ', '')}). ` +
+      'Escribe las fechas como día/mes/año (20/12/2026) y vuelve a subir el fichero: sin ellos faltarían asientos.' +
+      // B8-IMP-16: «12/20/2026» no vale como día/mes pero sí como mes/día: se dice, al final del texto.
+      // B8-IMP-16-R1: solo si ningun apunte leido desmiente que el fichero venga en mes/día.
+      (!hayDiaMayorQue12 && sinFecha.some((d) => pareceMesDia(d.motivo)) ? ' El fichero parece venir en mes/día: cámbialo a día/mes.' : ''),
+  ];
+}
+
+/**
+ * Error del fichero por las filas con un importe que no es un numero (B8-IMP-11):
+ * antes solo iban a «filas descartadas» y un asiento entero o una cuenta podian
+ * desaparecer sin que nada impidiera confirmar.
+ */
+function errorImportesIlegibles(ilegibles: FilaDescartada[]): string[] {
+  if (ilegibles.length === 0) return [];
+  return [
+    `${ilegibles.length === 1 ? 'Hay 1 fila' : `Hay ${ilegibles.length} filas`} con un importe que no se entiende ` +
+      `(${ilegibles.length === 1 ? '' : 'la primera, '}fila ${ilegibles[0].fila}: ${ilegibles[0].motivo}). Corrige el fichero y vuelve a subirlo.`,
+  ];
+}
+
+/** Error del fichero por las filas con un importe que pasa del tope (B7-E3-06). */
+function errorImportesGrandes(grandes: FilaDescartada[]): string[] {
+  if (grandes.length === 0) return [];
+  return [
+    `${grandes.length === 1 ? 'Hay 1 fila' : `Hay ${grandes.length} filas`} con un importe que no se puede guardar ` +
+      `(${grandes.length === 1 ? '' : 'la primera, '}fila ${grandes[0].fila}: ${grandes[0].motivo}). Corrige el fichero y vuelve a subirlo.`,
+  ];
+}
+
 export interface LecturaBalance {
   formato: string;
   filaCabecera: number; // 1-based; 0 si no hay titulos
@@ -360,6 +494,12 @@ export interface LecturaBalance {
   agregadasOmitidas: string[];
   filasDescartadas: FilaDescartada[];
   avisos: string[];
+  /**
+   * Lo que impide importar el fichero (B7-E3): filas que no se pueden leer bien
+   * y que no se pueden saltar sin que falte o cambie algo. Quien confirma tiene
+   * que rechazar el fichero si hay alguno.
+   */
+  errores?: string[];
 }
 
 export interface OpcionesLectura<C extends string> {
@@ -393,6 +533,9 @@ export function totalesSaldos(cuentas: CuentaSaldo[]): { deudor: number; acreedo
   return { deudor, acreedor, diferencia: round2(deudor - acreedor) };
 }
 
+/** «de el diario» -> «del diario» (B7-E3-12). */
+const de = (queEs: string): string => (queEs.startsWith('el ') ? `del ${queEs.slice(3)}` : `de ${queEs}`);
+
 function resolverCabecera<C extends string>(
   filas: unknown[][],
   opciones: OpcionesLectura<C>,
@@ -411,7 +554,7 @@ function resolverCabecera<C extends string>(
       fila = buscarCabecera(filas, patrones, (m) => Object.keys(m).length >= 2)?.fila ?? -1;
     }
     if (!util(manual)) {
-      throw badRequest(`Faltan columnas en el mapeo de ${queEs}: indica al menos ${queEs === 'el diario' ? 'la fecha' : 'la cuenta'} y los importes (Debe y Haber, o el saldo o importe).`, {
+      throw badRequest(`Faltan columnas en el mapeo ${de(queEs)}: indica al menos ${queEs === 'el diario' ? 'la fecha' : 'la cuenta'} y los importes (Debe y Haber, o el saldo o importe).`, {
         columnas: describirColumnas(filas, fila),
         mapeo: manual,
         necesitaMapeo: true,
@@ -422,7 +565,7 @@ function resolverCabecera<C extends string>(
   const cab = buscarCabecera(filas, patrones, util, ajuste);
   if (!cab) {
     throw badRequest(
-      `No encuentro la fila de títulos de ${queEs} (por ejemplo "Cuenta", "Debe", "Haber", "Saldo"). Indica a mano qué columna es cada dato.`,
+      `No encuentro la fila de títulos ${de(queEs)} (por ejemplo "Cuenta", "Debe", "Haber", "Saldo"). Indica a mano qué columna es cada dato.`,
       { columnas: describirColumnas(filas, -1), necesitaMapeo: true },
     );
   }
@@ -441,6 +584,9 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
   const datos = filas.slice(fila + 1);
   const decimal = opciones.separadorDecimal ?? detectarSeparadorDecimal(datos.flatMap((f) => colsImporte.map((c) => f?.[c])));
 
+  const ambiguas: FilaDescartada[] = [];
+  const grandes: FilaDescartada[] = [];
+  const ilegibles: FilaDescartada[] = [];
   const porCodigo = new Map<string, CuentaSaldo>();
   let duplicadas = 0;
   let saldoUnico = false;
@@ -464,7 +610,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
       }
       return;
     }
-    const imp = (c?: number) => (c === undefined ? 0 : parsearImporte(f[c], decimal));
+    const imp = (c?: number) => (c === undefined ? 0 : importeDeCelda(f[c], decimal));
     let saldo: number;
     if (mapeo.saldoDeudor !== undefined || mapeo.saldoAcreedor !== undefined) {
       const sd = imp(mapeo.saldoDeudor);
@@ -477,7 +623,14 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
       saldo = round2(imp(mapeo.debe) - imp(mapeo.haber));
     }
     if (Number.isNaN(saldo)) {
-      descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${codigo}` });
+      const fallo = falloDeImporteEnFila(f, colsImporte, decimal);
+      if (fallo?.tipo === 'ambiguo' || fallo?.tipo === 'grande') {
+        (fallo.tipo === 'ambiguo' ? ambiguas : grandes).push({ fila: nFila, motivo: fallo.texto });
+        descartadas.push({ fila: nFila, motivo: `Cuenta ${codigo}: ${fallo.texto}` });
+      } else {
+        ilegibles.push({ fila: nFila, motivo: fallo?.texto ?? 'importe ilegible' });
+        descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${codigo}` });
+      }
       return;
     }
     const previa = porCodigo.get(codigo);
@@ -550,6 +703,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
     agregadasOmitidas: agregadas,
     filasDescartadas: descartadas.slice(0, 50),
     avisos,
+    errores: [...errorImportesAmbiguos(ambiguas), ...errorImportesGrandes(grandes), ...errorImportesIlegibles(ilegibles)],
   };
 }
 
@@ -579,6 +733,12 @@ export interface LecturaDiario {
   apuntes: ApunteLeido[];
   filasDescartadas: FilaDescartada[];
   avisos: string[];
+  /**
+   * Lo que impide importar el fichero (B7-E3): filas que no se pueden leer bien
+   * y que no se pueden saltar sin que falte o cambie algo. Quien confirma tiene
+   * que rechazar el fichero si hay alguno.
+   */
+  errores?: string[];
 }
 
 function esDebe(v: unknown): boolean | null {
@@ -599,8 +759,44 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
   const decimal = opciones.separadorDecimal ?? detectarSeparadorDecimal(datos.flatMap((f) => colsImporte.map((c) => f?.[c])));
   const mayorPorCuenta = mapeo.cuenta === undefined;
 
+  const ambiguas: FilaDescartada[] = [];
+  const grandes: FilaDescartada[] = [];
+  const ilegibles: FilaDescartada[] = [];
+  const sinFecha: FilaDescartada[] = [];
   const apuntes: ApunteLeido[] = [];
   let cuentaActual: { codigo: string; nombre: string } | null = null;
+
+  const ES_TOTAL = /^(saldo anterior|saldo inicial|suma y sigue|sumas? y saldos?|sumas?|total|totales|saldo)\b/;
+  /**
+   * La fila es un apunte (trae cuenta e importe) y su celda de fecha tiene algo
+   * que no se entiende como fecha. No lo son los titulos ni los totales. En un
+   * listado de mayor (sin columna de cuenta) solo cuenta lo que parece un
+   * intento de fecha, porque ahi la primera columna lleva tambien otros textos.
+   */
+  const esApunteConFechaIlegible = (f: unknown[]): boolean => {
+    const celdaFecha = texto(f[mapeo.fecha!]);
+    if (!celdaFecha || ES_TOTAL.test(normalizarTitulo(celdaFecha))) return false;
+    if (mapeo.concepto !== undefined && ES_TOTAL.test(normalizarTitulo(f[mapeo.concepto]))) return false;
+    if (mapeo.cuenta !== undefined) {
+      if (!normalizarCuenta(f[mapeo.cuenta]) && !cuentaYNombre(f[mapeo.cuenta])) return false;
+    } else {
+      if (!cuentaActual) return false;
+      const pareceFecha = /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/.test(celdaFecha) || /^\d{1,2} (de )?[a-z]{3,} (de )?\d{2,4}$/.test(normalizarTitulo(celdaFecha));
+      if (!pareceFecha) return false;
+    }
+    return colsImporte.some((c) => importeDeCelda(f[c], decimal) !== 0);
+  };
+  /** Rotulo que precede al codigo en un encabezado de cuenta de un mayor (sobre normalizarTitulo). */
+  const ROTULO_DE_CUENTA = /^((sub)?(cuenta|cta)|cod(igo)?|n(um(ero)?)? (sub)?cuenta|account|mayor)\b/;
+  /**
+   * Columna sin mapear que lleva importes: la que se titula como un saldo o un importe
+   * y cualquiera a la derecha de la ultima columna de importe (el saldo del mayor).
+   */
+  const columnasMapeadas = new Set(Object.values(mapeo));
+  const ultimaDeImporte = Math.max(...colsImporte);
+  const esColumnaDeSaldo = (i: number): boolean =>
+    !columnasMapeadas.has(i) &&
+    (i > ultimaDeImporte || /^(saldo|importe|total|acumulado|debe|haber|cargo|abono)/.test(normalizarTitulo(filas[fila]?.[i])));
   let asientoAnterior = '';
   let fechaAnterior = '';
 
@@ -611,14 +807,43 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
 
     if (!fecha) {
       // Encabezado de cuenta en un mayor: "Cuenta: 4300000001 Cliente S.L."
+      // B8-IMP-01: no lo son las filas de saldo o de total ("Saldo anterior | 100",
+      // "Total 43000001 | 1310 | 1210"), ni las celdas de importe, ni un numero
+      // suelto que no abre la fila (un saldo): antes pasaban a ser la cuenta de
+      // los apuntes siguientes.
       if (mayorPorCuenta) {
-        for (const c of f) {
-          const cn = cuentaYNombre(c);
-          if (cn && texto(c).length >= cn.codigo.length) {
-            cuentaActual = cn;
-            break;
+        const primera = f.findIndex((c) => texto(c) !== '');
+        if (!ES_TOTAL.test(normalizarTitulo(f[primera]))) {
+          // B8-IMP-01-R1: vuelven a valer los rotulos que el lector ya da por titulo de cuenta
+          // ("Codigo", "Cod. cuenta", "N. cuenta", "Subcta.", "Mayor de la cuenta") y el codigo
+          // suelto de 6 cifras o mas aunque no abra la fila ("Cliente SL | 43000001"). Este
+          // ultimo, solo si la fila no trae importes ni es de saldo o de total, y nunca en una
+          // columna de importe o de saldo: un saldo "100000" no es una cuenta.
+          const sueltoLargoVale = !f.some((c) => ES_TOTAL.test(normalizarTitulo(c))) &&
+            !colsImporte.some((c) => {
+              const n = importeDeCelda(f[c], decimal);
+              return !Number.isNaN(n) && n !== 0;
+            });
+          let soloRotulos = true; // hasta aqui la fila solo trae "Cuenta", "Subcuenta:", "Cta.", "Codigo"...
+          for (let i = primera; i < f.length; i++) {
+            const c = f[i];
+            if (texto(c) === '') continue;
+            const cn = colsImporte.includes(i) ? null : cuentaYNombre(c);
+            const suelto = cn !== null && cn.nombre === '' && /^\d/.test(texto(c));
+            const sueltoLargo = suelto && sueltoLargoVale && /^\d{6,}$/.test(texto(c)) && !esColumnaDeSaldo(i);
+            if (cn && texto(c).length >= cn.codigo.length && (!suelto || soloRotulos || sueltoLargo)) {
+              cuentaActual = cn;
+              break;
+            }
+            if (!ROTULO_DE_CUENTA.test(normalizarTitulo(c))) soloRotulos = false;
           }
         }
+      }
+      // B7-E3-02: un apunte (cuenta e importe) con una fecha escrita que no se
+      // entiende ("12/20/2026", "31/02/2026", "20 de diciembre de 2026") no se
+      // salta en silencio: se apunta y el fichero no se puede importar.
+      if (esApunteConFechaIlegible(f)) {
+        sinFecha.push({ fila: nFila, motivo: `Fecha ilegible: «${texto(f[mapeo.fecha!]).slice(0, 30)}»` });
       }
       return; // titulos, "Saldo anterior", "Suma y sigue", totales...
     }
@@ -648,10 +873,10 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     let debe = 0;
     let haber = 0;
     if (mapeo.debe !== undefined && mapeo.haber !== undefined) {
-      debe = parsearImporte(f[mapeo.debe], decimal);
-      haber = parsearImporte(f[mapeo.haber], decimal);
+      debe = importeDeCelda(f[mapeo.debe], decimal);
+      haber = importeDeCelda(f[mapeo.haber], decimal);
     } else {
-      const importe = parsearImporte(f[mapeo.importe!], decimal);
+      const importe = importeDeCelda(f[mapeo.importe!], decimal);
       const lado = mapeo.signo !== undefined ? esDebe(f[mapeo.signo]) : null;
       if (lado === true) debe = importe;
       else if (lado === false) haber = importe;
@@ -659,7 +884,14 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
       else haber = -importe;
     }
     if (Number.isNaN(debe) || Number.isNaN(haber)) {
-      descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${cuenta}` });
+      const fallo = falloDeImporteEnFila(f, colsImporte, decimal);
+      if (fallo?.tipo === 'ambiguo' || fallo?.tipo === 'grande') {
+        (fallo.tipo === 'ambiguo' ? ambiguas : grandes).push({ fila: nFila, motivo: fallo.texto });
+        descartadas.push({ fila: nFila, motivo: `Cuenta ${cuenta}: ${fallo.texto}` });
+      } else {
+        ilegibles.push({ fila: nFila, motivo: fallo?.texto ?? 'importe ilegible' });
+        descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${cuenta}` });
+      }
       return;
     }
     // Importes negativos o con debe y haber a la vez: se deja el neto en su lado.
@@ -701,8 +933,14 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     separadorDecimal: decimal,
     mayorPorCuenta,
     apuntes,
-    filasDescartadas: descartadas.slice(0, 50),
+    filasDescartadas: [...sinFecha, ...descartadas].sort((a, b) => a.fila - b.fila).slice(0, 50),
     avisos,
+    errores: [
+      ...errorFechasIlegibles(sinFecha, apuntes.some((a) => Number(a.fecha.slice(8, 10)) > 12)),
+      ...errorImportesAmbiguos(ambiguas),
+      ...errorImportesGrandes(grandes),
+      ...errorImportesIlegibles(ilegibles),
+    ],
   };
 }
 
@@ -829,11 +1067,13 @@ export function agruparAsientos(apuntes: ApunteLeido[], agrupacion: Agrupacion =
 // ---------------------------------------------------------------------------
 
 export function leerBalance(contenido: Buffer, nombreArchivo: string, opciones: OpcionesLectura<CampoBalance> = {}): LecturaBalance {
-  const { formato, filas } = leerFilasArchivo(contenido, nombreArchivo);
-  return leerBalanceDeFilas(filas, opciones, formato);
+  const { formato, filas, avisos } = leerFilasArchivo(contenido, nombreArchivo);
+  const lectura = leerBalanceDeFilas(filas, opciones, formato);
+  return avisos.length ? { ...lectura, avisos: [...avisos, ...lectura.avisos] } : lectura;
 }
 
 export function leerDiario(contenido: Buffer, nombreArchivo: string, opciones: OpcionesLectura<CampoDiario> = {}): LecturaDiario {
-  const { formato, filas } = leerFilasArchivo(contenido, nombreArchivo);
-  return leerDiarioDeFilas(filas, opciones, formato);
+  const { formato, filas, avisos } = leerFilasArchivo(contenido, nombreArchivo);
+  const lectura = leerDiarioDeFilas(filas, opciones, formato);
+  return avisos.length ? { ...lectura, avisos: [...avisos, ...lectura.avisos] } : lectura;
 }

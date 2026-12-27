@@ -1,4 +1,5 @@
 import { asyncHandler } from '../utils/async-handler';
+import { registrarAuditoria } from '../services/auditoria.service';
 import { sendOk, sendMessage } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { MIME_XLS, MIME_XLSX, tipoPermitido } from '../utils/archivo-subido';
@@ -7,7 +8,7 @@ import {
   listarDocumentosPorPeriodo,
   obtenerDocumento,
   descargarArchivo,
-  actualizarEstadoDocumento,
+  cambiarEstadoDocumento,
   eliminarDocumento,
   obtenerEstadisticasPeriodo,
   buscarDocumentos,
@@ -174,7 +175,18 @@ export const documentoArchivoController = {
       throw badRequest('Estado debe ser "activo", "reemplazado" o "anulado"');
     }
 
-    const documento = await actualizarEstadoDocumento(companyId, id, estado, observaciones);
+    const { documento, estadoAnterior } = await cambiarEstadoDocumento(companyId, id, estado, observaciones);
+    // Con el estado de antes; anular por aqui queda como anulacion, y repetir el mismo estado no se anota.
+    if (estadoAnterior !== estado) {
+      await registrarAuditoria({
+        userId: req.user!.userId,
+        companyId,
+        action: estado === 'anulado' ? 'ANULAR_DOCUMENTO_ARCHIVO' : 'CAMBIAR_ESTADO_DOCUMENTO_ARCHIVO',
+        resourceType: 'DOCUMENTO_ARCHIVO',
+        resourceId: id,
+        meta: { antes: estadoAnterior, despues: estado },
+      });
+    }
     sendOk(res, documento);
   }),
 
@@ -185,6 +197,7 @@ export const documentoArchivoController = {
   eliminar: asyncHandler(async (req, res) => {
     const { companyId, id } = req.params;
     await eliminarDocumento(companyId, id);
+    await registrarAuditoria({ userId: req.user!.userId, companyId, action: 'ANULAR_DOCUMENTO_ARCHIVO', resourceType: 'DOCUMENTO_ARCHIVO', resourceId: id });
     sendMessage(res, 'Documento anulado correctamente');
   }),
 

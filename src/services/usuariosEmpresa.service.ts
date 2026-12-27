@@ -345,7 +345,8 @@ export type ResultadoAlta =
 /**
  * Alta desde la empresa. Si el correo ya tiene usuario no se crea otro: se le
  * da acceso a esta empresa con el rol y los permisos elegidos (sin tocar su
- * contrasena ni su nombre, que son de su cuenta). Si ya entraba, 409. Si es
+ * nombre, que es de su cuenta; la contrasena se restablece si la pudo conocer
+ * otro: AUT-02). Si ya entraba, 409. Si es
  * el administrador global, una cuenta sin ninguna empresa o una que entra en
  * empresas que quien da el alta no administra, solo el global (403).
  * Si es nuevo, la contrasena la genera siempre el servidor y es provisional.
@@ -361,7 +362,7 @@ export async function altaEnEmpresa(actor: Actor, companyId: string, datos: Dato
   if (datos.nombre !== undefined && datos.nombre !== null && datos.nombre !== '') normalizarNombrePersona(datos.nombre);
   const existente = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, isGlobalAdmin: true, memberships: { select: { companyId: true } } },
+    select: { id: true, isGlobalAdmin: true, isActive: true, memberships: { select: { companyId: true } } },
   });
   if (existente) {
     const empresas = existente.memberships.map((m) => m.companyId);
@@ -371,8 +372,20 @@ export async function altaEnEmpresa(actor: Actor, companyId: string, datos: Dato
         userId: existente.id,
       });
     }
-    exigir(motivoNoDarAccesoACuenta(actor, { isGlobalAdmin: existente.isGlobalAdmin, empresas }, await empresasAdministradas(actor)));
-    const acceso = await asignarRol(existente.id, companyId, datos.rol, datos.areas);
+    // B7-D1-R1: a una cuenta desactivada solo le da acceso el administrador global. Dar el acceso
+    // puede restablecerle la contraseña, y esa regla ya valia para «Nueva contraseña provisional».
+    if (!existente.isActive && !actor.esAdminGlobal) throw forbidden(MENSAJE_DESACTIVADO);
+    const administradas = await empresasAdministradas(actor);
+    exigir(motivoNoDarAccesoACuenta(actor, { isGlobalAdmin: existente.isGlobalAdmin, empresas }, administradas));
+    // AUT-02: con la cuenta ya bloqueada se vuelve a mirar en que empresas entra (otro pudo
+    // darle un acceso entretanto) y, si su contrasena la pudo conocer otro, se restablece.
+    const acceso = await asignarRol(existente.id, companyId, datos.rol, datos.areas, {
+      restablecerSiAccesoNuevo: {
+        actorId: actor.userId,
+        comprobarEmpresas: (actuales) =>
+          exigir(motivoNoDarAccesoACuenta(actor, { isGlobalAdmin: existente.isGlobalAdmin, empresas: actuales }, administradas)),
+      },
+    });
     return { usuarioNuevo: false, userId: existente.id, acceso };
   }
   const usuarioCreado = await crearUsuario(
@@ -421,7 +434,14 @@ export async function nuevaContrasenaEnEmpresa(
 ): Promise<{ email: string; cambios: CambiosUsuario; contrasenaProvisional: string; contrasenaProvisionalHasta: string | null }> {
   const { objetivo, administradas } = await contexto(actor, companyId, userId);
   exigir(motivoNoNuevaContrasena(actor, objetivo, administradas));
-  const r = await actualizarUsuario(actor.userId, userId, { restablecerContrasena: true });
+  // AUT-02: la comprobacion se repite dentro de la transaccion, con la cuenta bloqueada: si
+  // entretanto ha recibido acceso a una empresa que quien pide no administra, no se le pone.
+  const r = await actualizarUsuario(
+    actor.userId,
+    userId,
+    { restablecerContrasena: true },
+    { comprobarEmpresas: (actuales) => exigir(motivoNoNuevaContrasena(actor, { ...objetivo, empresas: actuales }, administradas)) },
+  );
   return {
     email: r.usuario.email,
     cambios: r.cambios,

@@ -139,26 +139,84 @@ function tipoDeFichero(contenido: Buffer, nombre: string): ExtractoLeido['format
 
 /**
  * Filas de un Excel (.xlsx/.xls, primera hoja) o CSV como matriz de celdas.
- * Lo usan tambien otras importaciones (productos).
+ * Lo usan tambien otras importaciones (productos). B8-IMP-13: en «avisos» va
+ * que el libro tiene mas hojas con datos y solo se ha leido la primera.
  */
-export function leerFilasArchivo(contenido: Buffer, nombreArchivo = ''): { formato: ExtractoLeido['formato']; filas: unknown[][] } {
+export function leerFilasArchivo(contenido: Buffer, nombreArchivo = ''): { formato: ExtractoLeido['formato']; filas: unknown[][]; avisos: string[] } {
   if (!contenido?.length) throw badRequest('El fichero está vacío.');
   const formato = tipoDeFichero(contenido, nombreArchivo);
-  return { formato, filas: celdas(contenido, formato) };
+  return { formato, ...celdasYAvisos(contenido, formato) };
 }
+
+/**
+ * Texto de un CSV. Excel en Windows los guarda en Windows-1252 salvo que se
+ * elija «CSV UTF-8»: leidos como UTF-8, las tildes y las eñes quedaban como el
+ * caracter de sustitucion (B7-E3-04). Se lee como UTF-8 estricto y, si no lo
+ * es, como Windows-1252 (que no falla nunca: todos los bytes tienen caracter).
+ */
+function textoDeCsv(contenido: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(contenido);
+  } catch {
+    return new TextDecoder('windows-1252').decode(contenido);
+  }
+}
+
+export const MENSAJE_EXCEL_DANADO = 'El fichero está dañado o no es un Excel válido: ábrelo y vuelve a guardarlo.';
 
 /** Filas del fichero como matriz de celdas. */
 function celdas(contenido: Buffer, formato: ExtractoLeido['formato']): unknown[][] {
+  return celdasYAvisos(contenido, formato).filas;
+}
+
+/** La hoja tiene alguna celda con algo escrito. */
+function hojaConDatos(hoja: XLSX.WorkSheet | undefined): boolean {
+  if (!hoja) return false;
+  // Libro leido en modo «dense»: las celdas van en !data, sin convertir la hoja entera.
+  const densa = (hoja as { '!data'?: Array<Array<{ v?: unknown } | undefined> | undefined> })['!data'];
+  if (Array.isArray(densa)) return densa.some((f) => f?.some((c) => c?.v !== undefined && String(c.v).trim() !== '') ?? false);
+  try {
+    return XLSX.utils.sheet_to_json<unknown[]>(hoja, { header: 1, raw: true, defval: '', blankrows: false }).some((f) => f.some((c) => String(c ?? '').trim() !== ''));
+  } catch {
+    return false;
+  }
+}
+
+/** Las filas y, si es un Excel con mas hojas con datos que la primera, el aviso (B8-IMP-13). */
+function celdasYAvisos(contenido: Buffer, formato: ExtractoLeido['formato']): { filas: unknown[][]; avisos: string[] } {
+  if (formato === 'csv') return { filas: celdasDe(contenido, formato).filas, avisos: [] };
+  const { filas, libro } = celdasDe(contenido, formato);
+  // B8-IMP-13-R1: la hoja «Instrucciones» de las plantillas de la aplicacion (la de nominas) es
+  // ayuda, no datos que se queden sin leer.
+  const esAyuda = (n: string) => n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase() === 'instrucciones';
+  const deMas = (libro?.SheetNames ?? []).slice(1).filter((n) => !esAyuda(n) && hojaConDatos(libro!.Sheets[n]));
+  if (!deMas.length) return { filas, avisos: [] };
+  const nombres = deMas.slice(0, 5).map((n) => n.slice(0, 31)).join(', ') + (deMas.length > 5 ? '...' : '');
+  return { filas, avisos: [`El libro tiene más hojas con datos (${nombres}): solo se ha leído la primera (${libro!.SheetNames[0]}).`] };
+}
+
+function celdasDe(contenido: Buffer, formato: ExtractoLeido['formato']): { filas: unknown[][]; libro?: XLSX.WorkBook } {
   if (formato === 'csv') {
-    const texto = contenido.toString('utf8').replace(/^﻿/, '');
+    const texto = textoDeCsv(contenido).replace(/^﻿/, '');
     const primera = texto.split(/\r?\n/).find((l) => l.trim()) ?? '';
     const sep = primera.includes(';') ? ';' : primera.includes('\t') ? '\t' : ',';
-    return texto.split(/\r?\n/).map((l) => partirCsv(l, sep));
+    return { filas: texto.split(/\r?\n/).map((l) => partirCsv(l, sep)) };
   }
-  const libro = XLSX.read(contenido, { type: 'buffer', cellDates: false, dense: true });
+  // B7-E3-03: un Excel cortado o dañado hace saltar la lectura del libro. Es un
+  // fichero que no vale (400 con que hacer), no un fallo del servidor (500).
+  let libro: XLSX.WorkBook;
+  try {
+    libro = XLSX.read(contenido, { type: 'buffer', cellDates: false, dense: true });
+  } catch {
+    throw badRequest(MENSAJE_EXCEL_DANADO);
+  }
   const hoja = libro.Sheets[libro.SheetNames[0]];
   if (!hoja) throw badRequest('El Excel no tiene ninguna hoja.');
-  return XLSX.utils.sheet_to_json<unknown[]>(hoja, { header: 1, raw: true, defval: '', blankrows: true });
+  try {
+    return { filas: XLSX.utils.sheet_to_json<unknown[]>(hoja, { header: 1, raw: true, defval: '', blankrows: true }), libro };
+  } catch {
+    throw badRequest(MENSAJE_EXCEL_DANADO);
+  }
 }
 
 /** Una linea CSV respetando comillas ("Pago, con coma"). */
@@ -185,9 +243,9 @@ function partirCsv(linea: string, sep: string): string[] {
 export function leerExtracto(contenido: Buffer, nombreArchivo = ''): ExtractoLeido {
   if (!contenido?.length) throw badRequest('El fichero está vacío.');
   const formato = tipoDeFichero(contenido, nombreArchivo);
-  const filas = celdas(contenido, formato);
+  const { filas, avisos: avisosLibro } = celdasYAvisos(contenido, formato);
   const { indice, columnas, titulos } = buscarCabecera(filas);
-  const avisos: string[] = [];
+  const avisos: string[] = [...avisosLibro];
   const errores: string[] = [];
   const movimientos: FilaExtracto[] = [];
   const colFecha = columnas.fecha ?? columnas.fechaValor!;

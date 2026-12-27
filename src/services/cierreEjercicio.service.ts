@@ -9,8 +9,9 @@
  * que deshacer el cierre, y solo se puede mientras el ejercicio siguiente no
  * tenga mas asientos que la apertura.
  */
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
-import { obtenerAsientosHastaFinDe, saldosDelEjercicio, AsientoSimple } from './contabilidadDatos.service';
+import { obtenerAsientosHastaFinDe, saldosDelEjercicio, tipoAsiento, AsientoSimple } from './contabilidadDatos.service';
 import { listarPeriodos, cambiarEstadoPeriodo, ENLACE_ARRANQUE, llevanzaExterna } from './periodos.service';
 import { obtenerCierreConfig } from './cierreConfig.service';
 import { calcularCuadreBancos } from './cuadreBancos.service';
@@ -18,38 +19,16 @@ import { legalConfigService } from './legalConfig.service';
 import { calcularPlazos, TipoLibro } from '../domain/registroMercantil.model';
 import { badRequest, conflict } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
-import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo } from './puestaEnMarcha/asientosEnBloque';
+import { hoyEspana } from '../utils/fechas';
+import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo, type Tx } from './puestaEnMarcha/asientosEnBloque';
 import { analizarCuentas } from './puestaEnMarcha/planCuentas';
 import { asegurarEjercicio, cuentaResultado } from './puestaEnMarcha/puestaEnMarcha.service';
 import { FILTRO_ASIENTOS_APERTURA, FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 import { ENLACE_CONFIG_EJERCICIOS, mensajeCerradoSinAsientos, reaperturaDelAnio } from './fiscalYears.service';
-import { opcionesCalendarioEmpresa } from './impuestosModulo.service';
-import { periodos303SinLiquidar } from './liquidaciones/liquidacionIva';
-import { hayAsientoImpuestoSociedades } from './liquidaciones/impuestoSociedades';
+import { avisosLiquidaciones } from './liquidaciones/avisosCierre';
 import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.service';
-
-/**
- * Avisos del cierre por asientos fiscales que faltan (MC-01). No bloquean: el
- * usuario puede llevarlos fuera de la app o con asientos manuales.
- */
-async function avisosLiquidaciones(companyId: string, ejercicio: number, todos: AsientoSimple[], resultado: number): Promise<string[]> {
-  const avisos: string[] = [];
-  const { autonomo } = await opcionesCalendarioEmpresa(companyId);
-  const balance = saldosDelEjercicio(todos, ejercicio).balance;
-  const conSaldo = (p: string) => [...balance].some(([c, v]) => c.startsWith(p) && aCentimos(v) !== 0);
-  if (!autonomo && aCentimos(resultado) > 0 && !(await hayAsientoImpuestoSociedades(companyId, ejercicio))) {
-    avisos.push(
-      `No está apuntado el Impuesto sobre Sociedades de ${ejercicio}: el resultado se cerraría antes de impuestos. Apúntalo en Fiscal > Modelo 200.`,
-    );
-  }
-  const sinLiquidar = await periodos303SinLiquidar(companyId, ejercicio);
-  if (sinLiquidar.length) avisos.push(`IVA sin liquidar: ${sinLiquidar.join(', ')}. Apunta la liquidación desde la pantalla del modelo 303.`);
-  else if (conSaldo('472') || conSaldo('477')) avisos.push('La 472 o la 477 tienen saldo: hay IVA sin liquidar. Apunta la liquidación desde la pantalla del modelo 303.');
-  if (!autonomo && conSaldo('129')) {
-    avisos.push(`La 129 tiene el resultado de ${ejercicio - 1} sin aplicar: se mezclaría con el resultado de ${ejercicio}. Aplícalo antes en Cierre y traspaso de saldos.`);
-  }
-  return avisos;
-}
+import { rehacerPdfCuentas } from './annualAccountsService';
+import { logger } from '../config/logger';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -283,9 +262,13 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
   if (cerrado) {
     motivos.push(`El ejercicio ${ejercicio} ya está cerrado.`);
   } else {
+    // El cierre fecha sus asientos a 31-12 y bloquea los meses: si el año no ha acabado (el 31 incluido), se avisa. No bloquea.
+    if (hoyEspana() <= `${ejercicio}-12-31`) {
+      avisos.push(`El ejercicio ${ejercicio} todavía no ha terminado: si cierras ahora, lo que falte hasta el 31/12 no se podrá apuntar sin deshacer el cierre.`);
+    }
     const todos = await obtenerAsientosHastaFinDe(companyId, ejercicio);
     calculo = calcularAsientosCierre(todos, ejercicio);
-    avisos.push(...(await avisosLiquidaciones(companyId, ejercicio, todos, calculo.resultado)));
+    avisos.push(...(await avisosLiquidaciones(companyId, ejercicio, saldosDelEjercicio(todos, ejercicio), calculo.resultado)));
     const codigos = [...new Set([...calculo.regularizacion, ...calculo.cierre].map((l) => l.cuenta))];
     const { nombres } = await analizarCuentas(companyId, codigos.map((codigo) => ({ codigo, nombre: '' })));
     const nombrar = (l: LineaCierre[]) => l.map((x) => ({ ...x, nombre: nombres.get(x.cuenta) ?? '' }));
@@ -307,7 +290,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
           ? ` Con ellos el resultado sería ${((aCentimos(calculo.resultado) + aCentimos(borradores.efectoResultado)) / 100).toFixed(2)} € en lugar de ${calculo.resultado.toFixed(2)} €.`
           : '';
       motivos.push(
-        `Hay ${n} asiento(s) en borrador con fecha de ${ejercicio} (${lista}): no entran en el cierre y después ya no se podrán aprobar.${efecto} Apruébalos en el Motor contable antes de cerrar; si alguno no debe contar, anula la factura o la amortización de la que sale.`,
+        `Hay ${n} asiento(s) en borrador con fecha de ${ejercicio} (${lista}): no entran en el cierre y después ya no se podrán aprobar.${efecto} Apruébalos en el Motor contable antes de cerrar; si alguno no debe contar, anúlalo: el asiento manual, desde el propio asiento; el que sale de una factura o de una amortización, anulando esa factura o amortización.`,
       );
     }
     // Ventas emitidas sin asiento (CAL-02): cuentan en el IVA, no en el diario, y después del cierre ya no se pueden contabilizar.
@@ -389,6 +372,40 @@ export interface ResultadoCierre {
   numeros: Record<string, string>;
 }
 
+const mensajeYaCerrado = (ejercicio: number, numeros: string[]) =>
+  `El ejercicio ${ejercicio} ya está cerrado (${numeros.join(', ')}). Si tienes que rehacerlo, usa "Deshacer cierre".`;
+
+/**
+ * READ COMMITTED: tras esperar el bloqueo de la fila del ejercicio, la transaccion lee lo que
+ * la otra acaba de confirmar (con el nivel por defecto leeria la foto de su inicio, tambien en
+ * TiDB). Mismo motivo que AISLAMIENTO_RECTIFICATIVAS y AISLAMIENTO_CUENTA.
+ */
+const AISLAMIENTO_CIERRE = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
+/**
+ * Lo que saldria ahora mismo de regularizacion, cierre y apertura, leido con la transaccion
+ * del cierre (B9-2-01). Mismo criterio que obtenerAsientosHastaFinDe, que lee con el cliente
+ * global y por eso no sirve dentro: con una sola conexion se quedaria esperandose a si misma.
+ */
+async function calculoDentroDeTx(tx: Tx, companyId: string, ejercicio: number): Promise<CalculoCierre> {
+  const filas = await tx.journalEntry.findMany({
+    where: { companyId, estado: 'POSTED', fecha: { lt: new Date(Date.UTC(ejercicio + 1, 0, 1)) } },
+    select: { fecha: true, numeroAsiento: true, descripcion: true, origen: true, lineas: { select: { accountCode: true, debe: true, haber: true } } },
+    orderBy: { fecha: 'asc' },
+  });
+  const todos: AsientoSimple[] = filas.map((a) => ({
+    fecha: a.fecha.toISOString().slice(0, 10),
+    numero: a.numeroAsiento,
+    concepto: a.descripcion,
+    tipo: tipoAsiento(a.origen, a.descripcion),
+    lineas: a.lineas.map((l) => ({ subcuenta: l.accountCode, debe: Number(l.debe ?? 0), haber: Number(l.haber ?? 0) })),
+  }));
+  return calcularAsientosCierre(todos, ejercicio);
+}
+
+/** Cuentas e importes (en centimos) de unas lineas de cierre, para comparar dos calculos. */
+const huellaLineas = (lineas: LineaCierre[] = []) => lineas.map((l) => `${l.cuenta}:${aCentimos(l.debe)}:${aCentimos(l.haber)}`).join('|');
+
 /**
  * Ejecuta el cierre. Los meses que sigan abiertos se bloquean (antes se exigia
  * hacerlo a mano mes a mes). Rechaza un segundo cierre del mismo ejercicio.
@@ -400,12 +417,12 @@ export async function ejecutarCierreEjercicio(
 ): Promise<ResultadoCierre> {
   const yaCerrado = await asientosDeCierre(companyId, ejercicio);
   if (yaCerrado.length) {
-    throw conflict(
-      `El ejercicio ${ejercicio} ya está cerrado (${yaCerrado.map((a) => a.numeroAsiento).join(', ')}). Si tienes que rehacerlo, usa "Deshacer cierre".`,
-    );
+    throw conflict(mensajeYaCerrado(ejercicio, yaCerrado.map((a) => a.numeroAsiento)));
   }
   const vista = await previsualizarCierre(companyId, ejercicio, opciones);
   if (!vista.puedeCerrar) {
+    // Otra peticion lo cerro entre la comprobacion de arriba y la vista (B7-E1-01).
+    if (vista.cierreExistente.length) throw conflict(mensajeYaCerrado(ejercicio, vista.cierreExistente.map((a) => a.numero)));
     if (!vista.bancos.cuadra) throw conflict(vista.motivosBloqueo.join(' '), { bancos: vista.bancos });
     throw badRequest(vista.motivosBloqueo.join(' '));
   }
@@ -417,12 +434,17 @@ export async function ejecutarCierreEjercicio(
   const fin = `${ejercicio}-12-31`;
   const plazos = calcularPlazos(fin);
   const resultado = await prisma.$transaction(async (tx) => {
-    // Otra peticion pudo cerrar mientras tanto.
-    const otra = await tx.journalEntry.findFirst({
+    // Dos cierres a la vez (B7-E1-01): se bloquea la fila del ejercicio y, con ella
+    // bloqueada, se vuelve a mirar si ya hay asientos de cierre. Va con READ COMMITTED
+    // (AISLAMIENTO_CIERRE): el que espera tiene que ver lo que el otro acaba de confirmar.
+    const fy = await asegurarEjercicio(tx, companyId, ejercicio);
+    await tx.$queryRaw`SELECT id FROM FiscalYear WHERE id = ${fy.id} FOR UPDATE`;
+    const otra = await tx.journalEntry.findMany({
       where: { companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: rangoEjercicio(ejercicio) },
-      select: { id: true },
+      select: { numeroAsiento: true },
+      orderBy: { numeroAsiento: 'asc' },
     });
-    if (otra) throw conflict(`El ejercicio ${ejercicio} ya está cerrado.`);
+    if (otra.length) throw conflict(mensajeYaCerrado(ejercicio, otra.map((a) => a.numeroAsiento)));
     // Pudo entrar un borrador (lector, amortizacion) entre la vista y el cierre.
     const pendientes = await tx.journalEntry.count({ where: { companyId, estado: { in: ESTADOS_BORRADOR }, fecha: rangoEjercicio(ejercicio) } });
     if (pendientes) throw conflict(`Hay ${pendientes} asiento(s) en borrador con fecha de ${ejercicio}: apruébalos en el Motor contable antes de cerrar.`);
@@ -433,6 +455,20 @@ export async function ejecutarCierreEjercicio(
       throw conflict(
         `Hay ${sinAsientoTx.total} factura(s) de venta de ${ejercicio} sin asiento: no se ha cerrado. Los meses de ${ejercicio} ya han quedado bloqueados; desbloquea el mes de cada factura en Configuración > Ejercicios y periodos, contabilízalas desde su ficha y vuelve a cerrar.`,
         { ventasSinAsiento: sinAsientoTx.total, enlace: ENLACE_VENTAS },
+      );
+    }
+
+    // B9-2-01: la vista se calculo antes de bloquear los meses. Si entre tanto se contabilizo
+    // algo del año (su comprobacion de fecha paso: el mes seguia abierto), los asientos de la
+    // vista ya no saldan las cuentas: no se graban.
+    const ahora = await calculoDentroDeTx(tx, companyId, ejercicio);
+    const previsto = (tipo: AsientoCierrePrevisto['tipo']) => vista.asientos.find((a) => a.tipo === tipo)?.lineas;
+    if (
+      huellaLineas(previsto('REGULARIZACION')) !== huellaLineas(ahora.regularizacion) ||
+      huellaLineas(previsto('CIERRE')) !== huellaLineas(ahora.cierre)
+    ) {
+      throw conflict(
+        `Mientras se cerraba el ejercicio ${ejercicio} se ha contabilizado algún asiento que cambia sus saldos: no se ha cerrado, para no dejarlo fuera. Los meses de ${ejercicio} ya han quedado bloqueados. Vuelve a cerrar: el cierre recogerá los saldos actuales.`,
       );
     }
 
@@ -452,7 +488,6 @@ export async function ejecutarCierreEjercicio(
     }));
     const creados = await grabarAsientos(tx, companyId, nuevos);
 
-    const fy = await asegurarEjercicio(tx, companyId, ejercicio);
     await tx.fiscalYear.update({
       where: { id: fy.id },
       data: {
@@ -466,7 +501,17 @@ export async function ejecutarCierreEjercicio(
     });
     await asegurarEjercicio(tx, companyId, ejercicio + 1);
     return { creados, fyId: fy.id };
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_CIERRE).catch(async (e: unknown) => {
+    // Red por si el bloqueo no basta (el ejercicio se crea a la vez, otra base): el indice unico
+    // del numero de asiento o del ejercicio corta al segundo. Es un 409, no un fallo de la base.
+    if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') throw e;
+    const hechos = await asientosDeCierre(companyId, ejercicio);
+    throw conflict(
+      hechos.length
+        ? mensajeYaCerrado(ejercicio, hechos.map((a) => a.numeroAsiento))
+        : `No se ha cerrado el ejercicio ${ejercicio}: otra operación estaba grabando asientos a la vez. Vuelve a intentarlo.`,
+    );
+  });
 
   await crearLibrosPendientes(companyId, resultado.fyId);
 
@@ -501,15 +546,112 @@ async function crearLibrosPendientes(companyId: string, fiscalYearId: string): P
   }
 }
 
+/** Bloqueo (no forzable) de unas cuentas anuales generadas antes de deshacer el cierre. */
+export const BLOQUEO_CIERRE_DESHECHO =
+  'Se deshizo el cierre del ejercicio después de generar esta versión: sus cifras pueden no ser ya las de la contabilidad. Cierra el ejercicio y genera una versión nueva.';
+
+export interface CuentasAnualesRetiradas {
+  id: string;
+  version: number;
+  estadoAnterior: string;
+  forzada: boolean;
+}
+
+/**
+ * B7-E1-02: las cuentas anuales en borrador o «listas» reflejan el cierre que se deshace, como
+ * los libros generados. No hay estado OBSOLETO en AnnualAccounts: vuelven a DRAFT, pierden la
+ * marca de forzada y ganan un bloqueo que no se puede forzar, para que no se presenten con
+ * cifras viejas tras volver a cerrar. Lo que eran queda en dataJson.cierreDeshecho y en la
+ * auditoria del deshacer. Las presentadas (FILED y posteriores) no se tocan.
+ */
+async function retirarCuentasAnuales(tx: Tx, fiscalYearId: string): Promise<CuentasAnualesRetiradas[]> {
+  const vivas = await tx.annualAccounts.findMany({
+    where: { fiscalYearId, status: { in: ['DRAFT', 'READY'] } },
+    select: { id: true, version: true, status: true, dataJson: true },
+    orderBy: { version: 'asc' },
+  });
+  const fecha = new Date().toISOString();
+  const lista = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const retiradas: CuentasAnualesRetiradas[] = [];
+  for (const c of vivas) {
+    const datos = (c.dataJson && typeof c.dataJson === 'object' && !Array.isArray(c.dataJson) ? c.dataJson : {}) as Record<string, unknown>;
+    if (datos.cierreDeshecho) continue; // ya se retiro al deshacer un cierre anterior
+    const { forzadaLista, ...resto } = datos;
+    const bloqueos = lista(datos.bloqueos);
+    // Versiones de antes de guardar bloqueosNoForzables: todo lo que no sea la memoria.
+    const noForzables = Array.isArray(datos.bloqueosNoForzables) ? lista(datos.bloqueosNoForzables) : bloqueos.filter((b) => !b.startsWith('La memoria tiene'));
+    await tx.annualAccounts.update({
+      where: { id: c.id },
+      data: {
+        status: 'DRAFT',
+        dataJson: {
+          ...resto,
+          bloqueos: [...bloqueos, BLOQUEO_CIERRE_DESHECHO],
+          bloqueosNoForzables: [...noForzables, BLOQUEO_CIERRE_DESHECHO],
+          cierreDeshecho: { fecha, estadoAnterior: c.status, ...(forzadaLista ? { forzadaLista } : {}) },
+        } as Prisma.InputJsonValue,
+      },
+    });
+    retiradas.push({ id: c.id, version: c.version, estadoAnterior: c.status, forzada: !!forzadaLista });
+  }
+  return retiradas;
+}
+
+/**
+ * B8-CIE-04: el PDF de una versión que estaba «lista» (sobre todo forzada, cuyo PDF se rehízo
+ * sin portada) seguía descargándose como documento limpio con cifras que ya no valen. Se rehace
+ * con la portada «BORRADOR: NO PRESENTAR» y sus bloqueos, y se guardan su ruta y su huella.
+ * Va fuera de la transacción (escribe en el almacén) y no revierte el deshacer si falla.
+ * B8-CIE-04-R1: tampoco va dentro del deshacer. Lo lanza el controlador después de anotar la
+ * auditoría, en segundo plano: un PDF/A y una subida por versión no retrasan la respuesta.
+ */
+export async function ponerPortadaBorrador(retiradas: CuentasAnualesRetiradas[]): Promise<void> {
+  for (const r of retiradas.filter((x) => x.estadoAnterior === 'READY')) {
+    try {
+      const c = await prisma.annualAccounts.findUnique({ where: { id: r.id } });
+      if (!c || c.status !== 'DRAFT') continue;
+      const bloqueos = (c.dataJson as { bloqueos?: unknown } | null)?.bloqueos;
+      const fichero = await rehacerPdfCuentas(c, Array.isArray(bloqueos) ? bloqueos.filter((b): b is string => typeof b === 'string') : [BLOQUEO_CIERRE_DESHECHO]);
+      if (!fichero) {
+        logger.warn('cuentas anuales retiradas sin datos para rehacer su PDF con la portada de borrador', { annualAccountsId: r.id });
+        continue;
+      }
+      // B8-CIE-04-R2: el fichero ya está sobrescrito. Si no se guarda su huella, la de la base es
+      // la del PDF anterior: se reintenta una vez y, si no, queda anotado con la huella nueva.
+      const guardar = () => prisma.annualAccounts.updateMany({ where: { id: r.id, status: 'DRAFT' }, data: fichero });
+      await guardar().catch(guardar).catch((e) => {
+        logger.error('el PDF de unas cuentas anuales retiradas se rehízo con la portada de borrador, pero no se pudo guardar su huella', {
+          annualAccountsId: r.id,
+          hashFichero: fichero.hash,
+          hashGuardado: c.hash,
+          error: e instanceof Error ? e.name : 'desconocido',
+        });
+      });
+    } catch (e) {
+      logger.warn('no se pudo rehacer el PDF de unas cuentas anuales retiradas al deshacer el cierre', { annualAccountsId: r.id, error: e instanceof Error ? e.name : 'desconocido' });
+    }
+  }
+}
+
 /**
  * Deshace el cierre: anula regularizacion, cierre y la apertura del siguiente,
  * y reabre el ejercicio. Solo si el siguiente no tiene mas asientos que la apertura.
+ * Devuelve tambien las cuentas anuales que dejan de valer (va a la auditoria); el PDF de las
+ * que estaban «listas» lo rehace despues ponerPortadaBorrador (lo llama quien deshace).
  */
-export async function deshacerCierreEjercicio(companyId: string, ejercicio: number): Promise<{ anulados: number }> {
+export async function deshacerCierreEjercicio(
+  companyId: string,
+  ejercicio: number,
+): Promise<{ anulados: number; mesesBloqueados: number; cuentasAnualesRetiradas: CuentasAnualesRetiradas[] }> {
   const vista = await previsualizarCierre(companyId, ejercicio);
   if (!vista.puedeDeshacer) throw badRequest(vista.motivoNoDeshacer ?? 'No se puede deshacer el cierre.');
 
   return prisma.$transaction(async (tx) => {
+    // B8-CIE-14: como el cierre (B7-E1-01), se bloquea la fila del ejercicio y, con ella bloqueada,
+    // se releen los asientos de cierre (READ COMMITTED: el que espera ve lo que el otro confirmó).
+    // Dos deshacer a la vez, o un deshacer cruzado con un cierre, ya no pasan los dos.
+    const fy = await tx.fiscalYear.findFirst({ where: { companyId, label: String(ejercicio) } });
+    if (fy) await tx.$queryRaw`SELECT id FROM FiscalYear WHERE id = ${fy.id} FOR UPDATE`;
     const sig = await tx.journalEntry.count({
       where: { companyId, estado: 'POSTED', NOT: FILTRO_ASIENTOS_APERTURA, fecha: rangoEjercicio(ejercicio + 1) },
     });
@@ -518,13 +660,14 @@ export async function deshacerCierreEjercicio(companyId: string, ejercicio: numb
       where: { companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: rangoEjercicio(ejercicio) },
       select: { id: true },
     });
+    if (delCierre.length === 0) throw badRequest('El ejercicio no está cerrado.');
     const aperturas = await tx.journalEntry.findMany({
       where: { companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_APERTURA, fecha: rangoEjercicio(ejercicio + 1) },
       select: { id: true },
     });
     const anulados = await anularAsientos(tx, companyId, [...delCierre, ...aperturas].map((a) => a.id));
 
-    const fy = await tx.fiscalYear.findFirst({ where: { companyId, label: String(ejercicio) } });
+    let cuentasAnualesRetiradas: CuentasAnualesRetiradas[] = [];
     if (fy) {
       await tx.fiscalYear.update({
         where: { id: fy.id },
@@ -534,7 +677,11 @@ export async function deshacerCierreEjercicio(companyId: string, ejercicio: numb
       // Los libros ya generados reflejan el cierre deshecho: quedan OBSOLETO y no se
       // empaquetan hasta regenerarlos (ARI-V1). Los presentados o legalizados no se tocan.
       await tx.legalBook.updateMany({ where: { fiscalYearId: fy.id, status: { in: ['GENERATED', 'PACKAGE_READY'] } }, data: { status: 'OBSOLETO' } });
+      cuentasAnualesRetiradas = await retirarCuentasAnuales(tx, fy.id);
     }
-    return { anulados };
-  }, OPCIONES_TX);
+    // B8-CIE-05-R1: deshacer no desbloquea los meses. Se dice cuántos quedan bloqueados para que
+    // la pantalla solo mande a desbloquearlos si los hay (un cierre importado no los bloqueó).
+    const mesesBloqueados = await tx.periodo.count({ where: { companyId, ejercicio, estado: 'bloqueado' } });
+    return { anulados, mesesBloqueados, cuentasAnualesRetiradas };
+  }, AISLAMIENTO_CIERRE);
 }

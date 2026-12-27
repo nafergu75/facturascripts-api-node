@@ -4,12 +4,12 @@ import { crearAsientoConApuntes } from './asientos.service';
 import { EstadoCobro, EstadoCobroFactura } from '../domain/cobros.model';
 import { TEXTO_SUSTITUIDO } from '../domain/asientosCierre';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { comprobarFechaAbierta } from './periodos.service';
-import { exigirSubcuentaDeBanco } from './subcuentaBanco.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from './periodos.service';
+import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.service';
 import { prisma } from '../config/database';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, type Reversion } from './nominas/tesoreria';
 import { asegurarCuentas } from './nominas/plan';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
 
 /** invoiceType del asiento de una conciliacion contra cuenta (invoiceId = id del movimiento). */
@@ -75,7 +75,8 @@ export async function conciliarMovimientoConFactura(
   userId?: string,
 ): Promise<{ estado: EstadoCobroFactura; movimientoConciliado: boolean; cobroId: string }> {
   const mov = await obtenerMovimiento(companyId, movimientoId);
-  if (mov.conciliado) throw badRequest('El movimiento ya esta conciliado.');
+  // B7-C2-04: 409 y no 400, como al enlazar con un asiento: la peticion esta bien, es que ya esta hecho.
+  if (mov.conciliado) throw conflict('El movimiento ya está conciliado.');
   if (!mov.importe) throw badRequest('El movimiento es de 0 €: no cobra ni paga ninguna factura.');
   // El cobro se apunta con la fecha del movimiento: ni en un mes bloqueado ni en un ejercicio cerrado.
   await comprobarFechaAbierta(companyId, mov.fecha, 'conciliar el movimiento');
@@ -98,6 +99,16 @@ export async function conciliarMovimientoConFactura(
         data: { conciliado: true, referencia: `cobro:${cobroId}` },
       });
       if (count !== 1) throw conflict('El movimiento se ha conciliado mientras tanto: vuelve a cargarlo.');
+      // B9-5-02: crea un cobro con su asiento, asi que queda anotado quien lo hizo, como las otras
+      // conciliaciones. Dentro de la transaccion: o quedan el cobro y su rastro, o ninguno de los dos.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: userId || 'unknown',
+        companyId,
+        action: 'CONCILIAR_CON_FACTURA',
+        resourceType: 'BankMovement',
+        resourceId: movimientoId,
+        meta: { cobroId, facturaId, tipo, importe: mov.importe, fecha: mov.fecha, cuentaBancariaId: mov.cuentaBancariaId },
+      });
     },
   );
   return { estado: estadoDeResumen(resumen), movimientoConciliado: true, cobroId: cobro.id };
@@ -120,9 +131,11 @@ export async function conciliarMovimientoConCuenta(
   movimientoId: string,
   subcuenta = '555',
   concepto?: string,
+  userId?: string,
 ): Promise<{ asiento: unknown; movimientoConciliado: boolean }> {
   const mov = await obtenerMovimiento(companyId, movimientoId);
-  if (mov.conciliado) throw badRequest('El movimiento ya esta conciliado.');
+  // B7-C2-04: 409 y no 400, como al enlazar con un asiento: la peticion esta bien, es que ya esta hecho.
+  if (mov.conciliado) throw conflict('El movimiento ya está conciliado.');
   await comprobarFechaAbierta(companyId, mov.fecha, 'conciliar el movimiento');
 
   const codigo = String(subcuenta ?? '').trim();
@@ -138,6 +151,11 @@ export async function conciliarMovimientoConCuenta(
   if (!cuenta?.subcuentaCodigo) throw badRequest('La cuenta bancaria del movimiento no tiene subcuenta de tesorería (572): ponla en Tesorería > Cuentas bancarias.');
   exigirSubcuentaDeBanco(cuenta, 'conciliar el movimiento');
   const subBanco = cuenta.subcuentaCodigo;
+  // B7-C2-01: la contrapartida no puede ser la cuenta del propio banco: saldria un asiento de la
+  // 572 contra si misma, que no mueve nada, y el movimiento quedaria «conciliado» sin explicar.
+  if (codigo === subBanco) {
+    throw badRequest('Esa es la cuenta de este mismo banco: elige la cuenta de la contrapartida (en un traspaso, la 572 de la otra cuenta).', { campo: 'subcuenta' });
+  }
 
   const importe = round2(Math.abs(mov.importe));
   const desc = concepto ?? `Conciliacion ${mov.concepto}`.slice(0, 80);
@@ -153,15 +171,20 @@ export async function conciliarMovimientoConCuenta(
           { subcuenta: subBanco, debe: 0, haber: importe, concepto: desc },
         ];
 
+  await prepararBloqueoFecha(companyId, mov.fecha);
   const asiento = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, mov.fecha, 'conciliar el movimiento');
       const reclamado = await tx.bankMovement.updateMany({
         where: { id: movimientoId, companyId, conciliado: false },
         data: { conciliado: true, referencia: `subcuenta:${codigo}` },
       });
       if (reclamado.count !== 1) throw conflict('El movimiento se ha conciliado mientras tanto: vuelve a cargarlo.');
       // La subcuenta del banco, en el plan (el asiento solo admite cuentas del plan).
-      await asegurarCuentas(tx, companyId, [{ codigo: subBanco, nombre: cuenta.bancoNombre || cuenta.iban }]);
+      // B8-ABD-06: sin nombre de banco, «Banco …1234» y no el IBAN completo.
+      await asegurarCuentas(tx, companyId, [{ codigo: subBanco, nombre: cuenta.bancoNombre || nombreSubcuentaBanco(null, cuenta.iban) }]);
       const creado = await crearAsientoConApuntes(companyId, {
         tx,
         fecha: mov.fecha,
@@ -174,6 +197,16 @@ export async function conciliarMovimientoConCuenta(
       return creado.asiento;
     }, OPCIONES_TX),
   );
+  // B7-C2-02: crea un asiento, asi que queda anotado quien lo hizo y con que cuenta
+  // (como enlazar con un asiento y como los dos «deshacer»).
+  await registrarAuditoria({
+    userId: userId || 'unknown',
+    companyId,
+    action: 'CONCILIAR_CON_CUENTA',
+    resourceType: 'BankMovement',
+    resourceId: movimientoId,
+    meta: { subcuenta: codigo, importe: mov.importe, asiento: (asiento as { numeroAsiento?: string; numero?: string } | null)?.numeroAsiento ?? (asiento as { numero?: string } | null)?.numero ?? null },
+  });
   return { asiento, movimientoConciliado: true };
 }
 
@@ -205,15 +238,22 @@ export async function desconciliarMovimientoConCuenta(
   }
   const fechaAsiento = original.fecha.toISOString().slice(0, 10);
   const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [fechaAsiento], opciones.fecha);
+  const abierto = abiertos.get(fechaAsiento) ?? true;
+  // B9-2-02-R3: la fecha en la que se va a tocar el diario (la del asiento si su mes sigue abierto;
+  // si no, la del contraasiento) se comprueba otra vez dentro, bloqueada. Si entretanto
+  // bloquearon el mes o cerraron el ejercicio, no se deshace nada: al repetir sale el contraasiento.
+  const fechaDelCambio = abierto ? fechaAsiento : fechaAnulacion;
+  await prepararBloqueoFecha(companyId, fechaDelCambio);
   const r = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearYComprobarFechaAbierta(tx, companyId, fechaDelCambio, 'deshacer la conciliación');
       const liberado = await tx.bankMovement.updateMany({
         where: { id: movimientoId, companyId, conciliado: true, referencia },
         data: { conciliado: false, referencia: null },
       });
       if (liberado.count !== 1) throw conflict('El movimiento ha cambiado mientras tanto: vuelve a cargarlo.');
       const rev = await revertirAsiento(tx, companyId, original.id, {
-        abierto: abiertos.get(fechaAsiento) ?? true,
+        abierto,
         fechaAnulacion,
         origen: 'TESORERIA',
         invoiceType: TIPO_CONCILIACION_CUENTA_ANULADA,

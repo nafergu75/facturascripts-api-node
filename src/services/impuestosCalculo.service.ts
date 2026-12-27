@@ -31,7 +31,7 @@ import {
   whereGastosIva,
 } from '../domain/factura-gasto.model';
 import { avisoExcesoRetencion, retencionesPorPerceptor, topeCero } from '../domain/rectificativa-gasto.model';
-import { parteDeducibleCentimos, porcentajeDeducibleDe } from '../domain/iva-deducible.model';
+import { porcentajeDeducibleDe, repartoDeduccionParcial } from '../domain/iva-deducible.model';
 import { diferenciaSustitucion } from '../domain/rectificativa-venta.model';
 import { lineasImportesDe } from './rectificativasVenta.service';
 import {
@@ -95,7 +95,8 @@ const conIvaSoportado = (facturas: FacturaFiscal[]): FacturaFiscal[] =>
  */
 function lineaDeducible(l: FacturaFiscal['lineas'][number], pct: number, tipoIva: number, cuotaCentimos: number): FacturaFiscal['lineas'][number] {
   const { porcentajeDeducible: _pct, ...resto } = l;
-  return { ...resto, tipoIva, base: parteDeducibleCentimos(aCentimos(l.base), pct) / 100, cuota: parteDeducibleCentimos(cuotaCentimos, pct) / 100 };
+  const r = repartoDeduccionParcial(aCentimos(l.base), cuotaCentimos, pct);
+  return { ...resto, tipoIva, base: r.baseDeducibleCentimos / 100, cuota: r.cuotaDeducibleCentimos / 100 };
 }
 
 /**
@@ -444,8 +445,9 @@ export function agregar303(
       else par = conCuota ? (l.inversion ? ['30', '31'] : ['28', '29']) : null;
       if (!par) continue;
       // Mismo redondeo que el asiento (parteDeducibleCentimos): [29] cuadra con la 472 al centimo.
-      suma(par[0], pct >= 100 ? l.base : parteDeducibleCentimos(aCentimos(l.base), pct) / 100);
-      suma(par[1], pct >= 100 ? cuota : parteDeducibleCentimos(aCentimos(cuota), pct) / 100);
+      const r = pct >= 100 ? null : repartoDeduccionParcial(aCentimos(l.base), aCentimos(cuota), pct);
+      suma(par[0], r ? r.baseDeducibleCentimos / 100 : l.base);
+      suma(par[1], r ? r.cuotaDeducibleCentimos / 100 : cuota);
     }
   }
 

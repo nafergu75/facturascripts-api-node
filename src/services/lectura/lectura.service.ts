@@ -36,7 +36,7 @@ import { completarConClaude, decidirComplemento } from './claude-complemento';
 import { direccionParaFicha } from './direccion';
 import { claudeConfigurado, claudeVisionExtractor } from './claude-vision.adapter';
 import { MENSAJE_LECTURA_NO_ENCONTRADA } from './confirmar';
-import { contextoValidacion, gastoDuplicado, proveedorPorNif } from './contexto';
+import { contextoValidacion, proveedorPorNif, repeticionGasto, type GastoDuplicado, type GastoPosibleRepetida } from './contexto';
 import { datosTerceroDeLectura, eleccionGuardada, infoTercero, type EleccionOrigenTercero, type InfoTercero } from './origen-tercero';
 import { clientePorNif, type TerceroExistente } from './terceros-lector';
 import { rectificativaLeida, type RectificativaLeida } from './rectificativa';
@@ -56,7 +56,7 @@ import type {
   ResultadoQr,
   ResultadoValidacion,
 } from './tipos';
-import { validarLectura, type ResultadoValidacionLectura } from './validaciones';
+import { combinar, validarLectura, type ResultadoValidacionLectura } from './validaciones';
 import { compararQr, textoQr } from './verifactu-qr';
 
 /** El cuerpo de una funcion de Vercel no pasa de 4,5 MB; el plan F0 de Azure, 4 MB. */
@@ -124,7 +124,14 @@ export interface LecturaGastoLista {
   estado: 'LISTA';
   /** tramos: uno por tipo de IVA (base y cuota), para poner una linea por tipo. */
   /** rectificativa: si es una rectificativa o un abono, la original propuesta, el tipo y la causa (null si no lo es). */
-  gasto: GastoExtraidoEmpresa & { tramos: TramoGasto[]; rectificativa: RectificativaLeida | null };
+  /** duplicada: la ya grabada de ese proveedor con ese numero, con lo que coincide y el aviso (bloquea). */
+  /** posibleRepetida: sin duplicada, la ya grabada del mismo proveedor con el mismo importe y la misma fecha y otro numero (solo avisa). */
+  gasto: Omit<GastoExtraidoEmpresa, 'duplicada'> & {
+    tramos: TramoGasto[];
+    rectificativa: RectificativaLeida | null;
+    duplicada: GastoDuplicado | null;
+    posibleRepetida: GastoPosibleRepetida | null;
+  };
   lectura: InfoLectura;
 }
 export interface LecturaIngresoLista {
@@ -306,7 +313,7 @@ async function guardarLista(
 }
 
 async function validar(fila: FilaLectura, l: LecturaNormalizada, eleccion = eleccionGuardada(fila.resultado)): Promise<ResultadoValidacionLectura> {
-  const ctx = await contextoValidacion(fila.companyId, fila.lector as Lector, l, { archivoHash: fila.archivoHash, lecturaId: fila.id, origenTercero: eleccion });
+  const ctx = await contextoValidacion(fila.companyId, fila.lector as Lector, l, { archivoHash: fila.archivoHash, lecturaId: fila.id, origenTercero: eleccion, excluirFacturaId: fila.expenseInvoiceId });
   return validarLectura(l, ctx);
 }
 
@@ -393,6 +400,34 @@ function infoLectura(fila: FilaLectura, guardado: ResultadoGuardado, validacione
   };
 }
 
+/**
+ * B8-DUP-07 (a). El aviso de repetida que se guardo al leer (DUPLICADA o POSIBLE_REPETIDA), puesto al
+ * dia con lo que hay grabado AHORA: si la factura grabada se anulo o se corrigio despues de leer, el
+ * aviso se quita (o pasa a citar la que queda), para que el panel diga lo mismo que el recuadro con el
+ * enlace. Devuelve las validaciones nuevas, o null si no cambia nada. Una lectura que no avisaba de
+ * repetida se deja como esta: que una coincidencia aparecida despues de leer exija «He revisado» es
+ * otra decision (partes b y c del hallazgo).
+ */
+export function repetidaAlDia(
+  validaciones: ResultadoValidacion[],
+  duplicada: Pick<GastoDuplicado, 'mensaje'> | null,
+  posibleRepetida: Pick<GastoPosibleRepetida, 'mensaje'> | null,
+): ResultadoValidacion[] | null {
+  const esRepetida = (v: ResultadoValidacion) => v.codigo === 'DUPLICADA' || v.codigo === 'POSIBLE_REPETIDA';
+  const i = validaciones.findIndex(esRepetida);
+  if (i < 0) return null;
+  const ahora: ResultadoValidacion | null = duplicada
+    ? { codigo: 'DUPLICADA', nivel: 'error', campos: ['numero'], mensaje: duplicada.mensaje }
+    : posibleRepetida
+      ? { codigo: 'POSIBLE_REPETIDA', nivel: 'revisar', campos: [], mensaje: posibleRepetida.mensaje }
+      : null;
+  const guardadas = validaciones.filter(esRepetida);
+  if (ahora && guardadas.length === 1 && guardadas[0].codigo === ahora.codigo && guardadas[0].mensaje === ahora.mensaje) return null;
+  const alDia = validaciones.filter((v) => !esRepetida(v));
+  if (ahora) alDia.splice(i, 0, ahora);
+  return alDia;
+}
+
 /** Quita los avisos repetidos (con o sin tildes). */
 function sinRepetidos(textos: string[]): string[] {
   const vistos = new Set<string>();
@@ -433,7 +468,7 @@ async function respuestaDe(fila: FilaLectura): Promise<RespuestaLectura> {
     const lectura = infoLectura(fila, guardado, [], tercero(null));
     if (lector === 'GASTO') {
       const g = aGastoExtraido(guardado.lectura, [], null);
-      return { lecturaId: fila.id, estado: 'LISTA', gasto: { ...g, tramos: [], proveedorExistente: null, duplicada: null, cuentaHabitual: null, rectificativa: null }, lectura };
+      return { lecturaId: fila.id, estado: 'LISTA', gasto: { ...g, tramos: [], proveedorExistente: null, duplicada: null, posibleRepetida: null, cuentaHabitual: null, rectificativa: null }, lectura };
     }
     const vacia = aInvoiceExtraction(guardado.lectura, [], { confianza: null, nombreArchivo: fila.archivoNombre, mime: fila.archivoTipo });
     const ingreso = aIngresoExtraido(fila.incomeReaderDocumentId ?? '', vacia, null, { nifYaValidado: true });
@@ -441,15 +476,43 @@ async function respuestaDe(fila: FilaLectura): Promise<RespuestaLectura> {
   }
 
   if (lector === 'GASTO') {
-    const g = aGastoExtraido(guardado.lectura, validaciones, fila.confianza);
+    let g = aGastoExtraido(guardado.lectura, validaciones, fila.confianza);
     const proveedorExistente = await proveedorPorNif(fila.companyId, g.nifProveedor);
-    const duplicada = proveedorExistente ? await gastoDuplicado(fila.companyId, proveedorExistente.id, g.numeroFactura) : null;
+    // Frente a lo ya grabado de ese proveedor: la duplicada (mismo numero) o la posible repetida (mismo importe y fecha).
+    const { duplicada, posibleRepetida } = proveedorExistente
+      ? await repeticionGasto(fila.companyId, proveedorExistente.id, {
+          numero: g.numeroFactura,
+          fecha: g.fecha,
+          total: guardado.lectura.totales.totalAPagar.valor,
+          excluirFacturaId: fila.expenseInvoiceId,
+        })
+      : { duplicada: null, posibleRepetida: null };
+    // El aviso de repetida guardado al leer, al dia con lo grabado ahora (B8-DUP-07): el panel, el estado
+    // y lo guardado cambian a la vez, para que al confirmar se pida «He revisado» solo si la pantalla lo pide.
+    let filaAlDia = fila;
+    let guardadoAlDia = guardado;
+    let validacionesAlDia = validaciones;
+    const alDia = repetidaAlDia(validaciones, duplicada, posibleRepetida);
+    if (alDia) {
+      const val = combinar(guardado.lectura, alDia);
+      validacionesAlDia = alDia;
+      guardadoAlDia = { ...guardado, campos: val.campos };
+      filaAlDia = { ...fila, estadoValidacion: val.estado };
+      // Solo si la fila sigue como se cargo (B8-DUP-07-R1): si entretanto se cambio (el origen del proveedor,
+      // por ejemplo), no se pisa con esta copia; se vuelve a cargar y se responde con lo que hay.
+      const escrita = await prisma.lecturaDocumento.updateMany({
+        where: { id: fila.id, estado: 'LISTA', updatedAt: fila.updatedAt },
+        data: { estadoValidacion: val.estado, resultado: json(guardadoAlDia), validaciones: json(alDia) },
+      });
+      if (escrita.count === 0) return respuestaDe(await recargar(fila.id));
+      g = aGastoExtraido(guardado.lectura, alDia, fila.confianza);
+    }
     // La cuenta que suele llevar ese proveedor: la pantalla la propone en cada linea leida.
     const cuentaHabitual = proveedorExistente ? await cuentaHabitualDeProveedor(fila.companyId, proveedorExistente.id) : null;
     // Rectificativa o abono: la factura que rectifica y lo que se propone para el formulario.
     const rectificativa = await rectificativaLeida(fila.companyId, guardado.lectura);
-    const lectura = infoLectura(fila, guardado, validaciones, tercero(proveedorExistente?.pais));
-    return { lecturaId: fila.id, estado: 'LISTA', gasto: { ...g, tramos: tramosGasto(guardado.lectura), proveedorExistente, duplicada, cuentaHabitual, rectificativa }, lectura };
+    const lectura = infoLectura(filaAlDia, guardadoAlDia, validacionesAlDia, tercero(proveedorExistente?.pais));
+    return { lecturaId: fila.id, estado: 'LISTA', gasto: { ...g, tramos: tramosGasto(guardado.lectura), proveedorExistente, duplicada, posibleRepetida, cuentaHabitual, rectificativa }, lectura };
   }
   const extraccion = aInvoiceExtraction(guardado.lectura, validaciones, { confianza: fila.confianza, nombreArchivo: fila.archivoNombre, mime: fila.archivoTipo });
   // La direccion del cliente, separada, para darlo de alta con la ficha rellena. Que falte el NIF

@@ -21,6 +21,8 @@ jest.mock('../config/database', () => {
   };
   return {
     prisma: {
+    // authMiddleware mira en cada peticion si la sesion del token esta cerrada.
+    revokedToken: { findUnique: jest.fn(async () => null) },
       user: { findUnique: jest.fn() },
       company: { findUnique: jest.fn(async () => null) },
       $transaction: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
@@ -31,6 +33,7 @@ jest.mock('../config/database', () => {
   };
 });
 
+import { Prisma as PrismaB2 } from '@prisma/client';
 import request from 'supertest';
 import { app } from '../app';
 import { prisma } from '../config/database';
@@ -230,6 +233,56 @@ describe('POST /admin/empresas con datos', () => {
     bd.user.findUnique.mockResolvedValue({ id: 'u1', isActive: true, isGlobalAdmin: true, passwordHash: 'sal:hash', memberships: [] });
     tx.$queryRaw.mockResolvedValue([]);
     tx.company.findFirst.mockResolvedValue(null);
+  });
+
+  // B2 (bloque 7): el alta repite la transaccion entera si choca con otra a la vez, y no
+  // repite lo que pudo llegar a confirmarse. clearMocks no vacia la cola de ...Once: cada caso
+  // consume exactamente los rechazos que encola.
+  describe('choque con otra escritura a la vez', () => {
+    const conflicto = () => new PrismaB2.PrismaClientKnownRequestError('Transaction failed due to a write conflict or a deadlock', { code: 'P2034', clientVersion: 'test' });
+    const directa = () => new PrismaB2.PrismaClientKnownRequestError('Raw query failed', { code: 'P2010', clientVersion: 'test', meta: { code: '1213', message: 'Deadlock found when trying to get lock' } });
+    const corte = () => new PrismaB2.PrismaClientKnownRequestError('Server has closed the connection.', { code: 'P1017', clientVersion: 'test' });
+    let azar: jest.SpiedFunction<typeof Math.random>;
+    beforeEach(() => {
+      azar = jest.spyOn(Math, 'random').mockReturnValue(0); // esperas minimas entre intentos
+    });
+    afterEach(() => azar.mockRestore());
+
+    it.each([['P2034', conflicto], ['P2010 con 1213 (consulta directa)', directa]])('un choque %s: se repite y la empresa se crea una sola vez', async (_n, error) => {
+      bd.$transaction.mockRejectedValueOnce(error());
+      const res = await alta({ datos: IFBIO });
+      expect(res.status).toBe(201);
+      expect(bd.$transaction).toHaveBeenCalledTimes(2);
+      expect(tx.company.create).toHaveBeenCalledTimes(1);
+      expect(tx.membership.create).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([['P2034', conflicto, 'P2034'], ['P2010 con 1213', directa, 'P2010']])('si sigue chocando (%s) tras seis intentos: 503 «vuelve a intentarlo» y nada creado', async (_n, error, codigoBD) => {
+      for (let i = 0; i < 6; i++) bd.$transaction.mockRejectedValueOnce(error());
+      const res = await alta({ datos: IFBIO });
+      expect(res.status).toBe(503);
+      expect(res.body.details).toMatchObject({ codigo: 'FALLO_BD', codigoBD });
+      expect(res.body.message).toMatch(/ocupada/);
+      expect(bd.$transaction).toHaveBeenCalledTimes(6);
+      expect(tx.company.create).not.toHaveBeenCalled();
+    });
+
+    it('un corte de conexion no se repite: pudo llegar a guardarse', async () => {
+      bd.$transaction.mockRejectedValueOnce(corte());
+      const res = await alta({ datos: IFBIO });
+      expect(res.status).toBe(503);
+      expect(res.body.details).toMatchObject({ codigoBD: 'P1017' });
+      expect(bd.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('repetir el alta que si se guardo no crea una segunda empresa: 409 por el NIF, sin reintentos', async () => {
+      tx.$queryRaw.mockResolvedValue([{ companyId: 'E-PRIMERA' }]);
+      tx.company.findFirst.mockResolvedValue({ name: 'IFBIOSOLUCIONES, S.A.', isActive: true });
+      const res = await alta({ datos: IFBIO });
+      expect(res.status).toBe(409);
+      expect(bd.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.company.create).not.toHaveBeenCalled();
+    });
   });
 
   it('crea empresa, acceso de administrador y datos legales en una transaccion; el nombre es la denominacion', async () => {

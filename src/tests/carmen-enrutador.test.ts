@@ -629,6 +629,18 @@ describe('permisos y botones', () => {
     expect(crearMensaje).not.toHaveBeenCalled();
   });
 
+  it('una petición de acción no manda a Ventas a una pantalla que no puede abrir (bloque 7, A1)', async () => {
+    const r = await preguntar('crea un asiento de regularización', {}, ventas);
+    expect(r.cuerpo.texto).toMatch(/no lo hago yo/);
+    expect(r.cuerpo.texto).toMatch(/tu acceso no incluye/);
+    expect(r.cuerpo.texto).not.toMatch(/Motor contable|Puedes hacerlo en/);
+    expect(r.cuerpo.enlaces).toBeUndefined();
+    const suya = await preguntar('créame una factura para Hermanos Ruiz', {}, ventas);
+    expect(suya.cuerpo.enlaces).toEqual([{ texto: 'Ir a Facturas de ingreso', href: '/dashboard/facturas' }]);
+    const deAdmin = await preguntar('crea un asiento de regularización');
+    expect(deAdmin.cuerpo.enlaces).toEqual([{ texto: 'Ir a Motor contable', href: '/dashboard/motor-contable' }]);
+  });
+
   it('el catálogo solo enseña intenciones permitidas', async () => {
     const r = await preguntar('¿qué sabes hacer?', {}, ventas);
     const ids = r.cuerpo.botones!.map((b) => (b.accion.tipo === 'intencion' ? b.accion.id : ''));

@@ -1,12 +1,19 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { registrarAuditoria } from '../services/auditoria.service';
+import { leerImporte } from '../services/extractoBancario.service';
 import {
   anularCobroFactura,
   listarCobros,
   registrarCobroFactura,
   type TipoDocumento,
 } from '../services/cobrosPagos.service';
+
+/**
+ * Texto con coma decimal o con punto de miles (grupos de tres cifras): no es un número de JSON.
+ * Un grupo de miles no empieza por cero: «0.500» son 0,50 con tres decimales, no 500 (B9-3-06-R1).
+ */
+const ES_IMPORTE_A_LA_ESPANOLA = /,|^\s*[+-]?[1-9]\d{0,2}(\.\d{3})+\s*$/;
 
 /**
  * Cobros de facturas de venta (/income-invoices/:id/cobros) y pagos de facturas
@@ -22,7 +29,13 @@ function controlador(tipo: TipoDocumento) {
 
     registrar: asyncHandler(async (req, res) => {
       const b = req.body ?? {};
-      const numero = (v: unknown) => (v === undefined || v === '' || v === null ? undefined : Number(v));
+      // Un importe en texto a la española («1.210», «1.210,50», «12,5») se lee con el lector común:
+      // Number(«1.210») daba 1,21 y el cobro se apuntaba mil veces menor (B9-3-06).
+      const numero = (v: unknown) => {
+        if (v === undefined || v === '' || v === null) return undefined;
+        if (typeof v === 'string' && ES_IMPORTE_A_LA_ESPANOLA.test(v)) return leerImporte(v) ?? undefined;
+        return Number(v);
+      };
       const r = await registrarCobroFactura(req.companyId!, tipo, req.params.id, {
         fecha: b.fecha,
         importe: numero(b.importe),

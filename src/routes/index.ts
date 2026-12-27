@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { authMiddleware } from '../middleware/auth.middleware';
 import { companyScope } from '../middleware/companyScope.middleware';
 
@@ -64,6 +64,12 @@ router.use('/auth', authRoutes);
 
 // --- A partir de aqui, todo requiere JWT valido ---
 router.use(authMiddleware);
+// Cuota por usuario (bloque 7, B1). El limitador lo crea createApp (cada app, su cuenta);
+// montadas las rutas sin el, no limita.
+router.use((req, res, next) => {
+  const limite = req.app.locals.limitePorUsuario as RequestHandler | undefined;
+  return limite ? limite(req, res, next) : next();
+});
 
 // Plan base PGC-PYME (lectura): cualquier usuario con sesion, no acotado a empresa.
 router.use('/plan-contable/base', planContableBaseRoutes);

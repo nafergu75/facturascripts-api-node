@@ -4,7 +4,7 @@ import { nominasController as c } from '../controllers/nominas.controller';
 import { nominasConexionesController as x } from '../controllers/nominasConexiones.controller';
 import { authorize } from '../middleware/authorize.middleware';
 import { soloEmpresaEspanolaEnEuros as espanola } from '../middleware/nominasEmpresa.middleware';
-import { badRequest } from '../utils/http-errors';
+import { badRequest, HttpError } from '../utils/http-errors';
 
 /**
  * Nominas: /companies/:companyId/nominas. Solo admin y contable (nominas:read /
@@ -32,14 +32,29 @@ import { badRequest } from '../utils/http-errors';
  */
 const router = Router({ mergeParams: true });
 
-const subida = multer({
+/** MB que admite el Excel de nominas en una sola peticion. */
+const MB_EXCEL = 10;
+const excel = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  limits: { fileSize: MB_EXCEL * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
     if (/\.(xlsx|xls|csv|txt)$/i.test(file.originalname)) return cb(null, true);
     cb(badRequest('El fichero tiene que ser un Excel (.xlsx, .xls) o un CSV.'));
   },
 });
+/**
+ * B7-E3-07: el 413 general dice «4 MB» (el limite de las demas subidas) y aqui
+ * entran 10: el aviso de esta ruta dice su limite.
+ */
+const subida = {
+  single: (campo: string): RequestHandler => (req, res, next) =>
+    excel.single(campo)(req, res, (err: unknown) => {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        return next(new HttpError(413, `El fichero pesa demasiado: el máximo son ${MB_EXCEL} MB por fichero. Divídelo (por ejemplo, un fichero por mes) y súbelo por partes.`));
+      }
+      next(err as Error | undefined);
+    }),
+};
 const trozo = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 1 } });
 
 /** PDF de la gestoria (o imagen), hasta 4 MB: el limite de una peticion en Vercel. Errores de multer -> 400. */

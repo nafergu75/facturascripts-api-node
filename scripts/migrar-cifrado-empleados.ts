@@ -11,9 +11,16 @@
  *   DATABASE_URL=... ENCRYPTION_KEY=<la de la app> \
  *     npx ts-node scripts/migrar-cifrado-empleados.ts             (cifra)
  *
- * Idempotente: una segunda pasada no cambia nada. No imprime valores. La
+ * Idempotente: una segunda pasada no cambia nada. No imprime valores. Cada 500
+ * filas escribe por donde va («… N de M») y al final un resumen, en total y por
+ * empresa. Lo primero
+ * que escribe es el nombre y el host de la base (sin usuario ni contraseña):
+ * compruebalo con --simular antes de la pasada real. La
  * ENCRYPTION_KEY tiene que ser la MISMA que usa la app: con otra, la app no
- * podria leer lo cifrado. La logica esta en src/services/nominas/migrarCifradoEmpleados.ts.
+ * podria leer lo cifrado. Si ya hay datos cifrados de trabajadores y la clave no
+ * abre ninguno, el script se niega a empezar (salida 2) sin tocar nada; si aun
+ * no hay ninguno, no puede comprobarla. La logica esta en
+ * src/services/nominas/migrarCifradoEmpleados.ts.
  */
 import { PrismaClient } from '@prisma/client';
 import { main } from '../src/services/nominas/migrarCifradoEmpleados';

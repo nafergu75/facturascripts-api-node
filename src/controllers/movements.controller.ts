@@ -22,12 +22,13 @@ import type { Request } from 'express';
 
 /**
  * Lo que ve del panel quien pregunta: el coste de las nominas (dato de
- * personal) solo con permiso de Nominas o de Contabilidad (que ya lo ve en la
- * 640 y la 642); con solo Tesoreria, los gastos van sin nominas y se avisa.
+ * personal) solo con permiso de Nominas (bloque 7, A2: antes bastaba Contabilidad
+ * en lectura y lo veia el perfil Solo lectura). Sin el, los gastos van sin
+ * nominas y `nominasIncluidas` lo dice para que la pantalla avise.
  */
 const puede = (req: Request, companyId: string, permisos: string[]) => !!req.user && autorizado(req.user, companyId, permisos);
 const opcionesPanel = (req: Request, companyId: string): OpcionesPanel => ({
-  incluirNominas: puede(req, companyId, ['nominas:read', 'contabilidad:read']),
+  incluirNominas: puede(req, companyId, ['nominas:read']),
   // AUTZB-04: el detalle por proveedor es de Compras; con solo Tesoreria no sale.
   incluirProveedores: puede(req, companyId, ['compras:read', 'contabilidad:read']),
 });

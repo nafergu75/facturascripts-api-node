@@ -18,15 +18,19 @@
 import { leerFilasArchivo } from '../extractoBancario.service';
 import {
   detectarSeparadorDecimal,
+  falloDeImporte,
+  IMPORTE_MAXIMO,
   letraColumna,
   normalizarTitulo,
   parsearFecha,
   parsearImporte,
   texto,
+  TEXTO_IMPORTE_MAXIMO,
   type SeparadorDecimal,
 } from '../puestaEnMarcha/lectorContable';
 import { badRequest } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
+import { validarEjercicio } from '../../utils/anios';
 import { errorNaf, errorNifPersona, normalizarNaf, normalizarNif } from '../../utils/nif';
 import { TIPOS_NOMINA, type CuadreNomina, type ImportesNomina, type TipoNomina } from '../../domain/nominas.model';
 import { cuadreNomina, fmtEuros, mensajeDescuadre } from './calculo';
@@ -453,9 +457,23 @@ export function validarFilaNomina(f: FilaNomina): FilaNomina {
   if (!f.nombre.trim() && !f.apellidos.trim()) avisos.push('Falta el nombre del trabajador.');
   if (!(Number.isInteger(f.ejercicio) && f.ejercicio >= 2000 && f.ejercicio <= 2100 && Number.isInteger(f.mes) && f.mes >= 1 && f.mes <= 12)) {
     errores.push('Falta el mes de la nómina: añade una columna "Mes" o indícalo al importar.');
+  } else {
+    // B7-E3-05: el año de la nomina pasa por la regla comun (utils/anios), como
+    // en el alta a mano: una nomina de 2031 no se importa ni se contabiliza.
+    try {
+      validarEjercicio(f.ejercicio);
+    } catch (e) {
+      const limites = /entre \d{4} y \d{4}/.exec(e instanceof Error ? e.message : '')?.[0];
+      errores.push(`La nómina es de ${String(f.mes).padStart(2, '0')}/${f.ejercicio} y ese año no se puede importar${limites ? ` (tiene que estar ${limites})` : ''}.`);
+    }
   }
   for (const [k, v] of Object.entries(f) as Array<[string, unknown]>) {
     if (['fila', 'ejercicio', 'mes', 'porcentajeIrpf', 'costeTotal', 'ejercicioDevengo'].includes(k)) continue;
+    // B7-E3-06: lo que no cabe en la columna es un error de la fila, no un 500 al guardar.
+    if (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) > IMPORTE_MAXIMO) {
+      errores.push(`El importe de "${ETIQUETAS_IMPORTES[k] ?? k}" es demasiado grande (el máximo es ${TEXTO_IMPORTE_MAXIMO}).`);
+      continue;
+    }
     if (typeof v !== 'number' || (Number.isFinite(v) && v >= 0)) continue;
     if (k === 'liquido' && Number.isFinite(v)) {
       errores.push(`El líquido a percibir es negativo (${fmtEuros(v)}): suele ser un finiquito o una regularización que deja saldo a favor de la empresa. No se puede importar: regístrala a mano.`);
@@ -582,7 +600,17 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
       if (v === undefined) return 0;
       const n = parsearImporte(v, decimal);
       if (Number.isNaN(n)) {
-        errores.push(`"${texto(v).slice(0, 20)}" no es un importe (${ETIQUETAS_CAMPOS[c]}).`);
+        // B7-E3-01: con el otro separador decimal que el resto del fichero es un
+        // error de la fila, no un importe multiplicado por 100.
+        const fallo = falloDeImporte(v, decimal);
+        const mayuscula = (t: string) => `${t.charAt(0).toUpperCase()}${t.slice(1)}`;
+        errores.push(
+          fallo?.tipo === 'ambiguo'
+            ? `${mayuscula(fallo.texto)} (${ETIQUETAS_CAMPOS[c]}). Escribe todos los importes igual.`
+            : fallo?.tipo === 'grande'
+              ? `${mayuscula(fallo.texto)} (${ETIQUETAS_CAMPOS[c]}).`
+              : `"${texto(v).slice(0, 20)}" no es un importe (${ETIQUETAS_CAMPOS[c]}).`,
+        );
         return 0;
       }
       if (n < 0 && deduccion) {
@@ -642,10 +670,13 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
     const pctRaw = celda('porcentajeIrpf');
     let porcentajeIrpf: number | null = null;
     if (pctRaw !== undefined && texto(pctRaw) !== '') {
-      let p = parsearImporte(texto(pctRaw).replace('%', ''), decimal);
+      // B7-E3-R1: un numero de Excel no pasa por texto (0.15 o 15.5 se leian con el separador del fichero).
+      let p = typeof pctRaw === 'number' ? pctRaw : parsearImporte(texto(pctRaw).replace('%', ''), decimal);
       // Excel guarda "15 %" como 0,15 si la celda tiene formato de porcentaje.
       if (typeof pctRaw === 'number' && p > 0 && p < 1) p = Math.round(p * 10000) / 100;
       porcentajeIrpf = Number.isFinite(p) ? p : null;
+      // B8-IMP-12: «15.5» en un fichero de coma (o un texto cualquiera) se quedaba vacio sin decirlo.
+      if (porcentajeIrpf === null) filaAvisos.push(`No entiendo el % de IRPF «${texto(pctRaw).slice(0, 20)}»: no se guardará.`);
     }
 
     const coste = celda('costeTotal');
@@ -662,6 +693,7 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
     const nombre = texto(celda('nombre'));
     const apellidos = [texto(celda('apellidos')), texto(celda('apellido2'))].filter(Boolean).join(' ');
     const nafTexto = texto(celda('naf'));
+    filaAvisos.push(...avisosNombreCortado(nombre, apellidos));
 
     salida.push(
       validarFilaNomina({
@@ -705,10 +737,19 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
   };
 }
 
+/** B8-IMP-13: el nombre y los apellidos se guardan con 120 caracteres como mucho; si se cortan, se dice. */
+function avisosNombreCortado(nombre: string, apellidos: string): string[] {
+  return [
+    ...(nombre.length > 120 ? ['El nombre pasa de 120 caracteres: se ha cortado.'] : []),
+    ...(apellidos.length > 120 ? ['Los apellidos pasan de 120 caracteres: se han cortado.'] : []),
+  ];
+}
+
 /** Lee el Excel o CSV de nominas. */
 export function leerNominas(contenido: Buffer, nombreArchivo: string, opciones: OpcionesLecturaNominas = {}): LecturaNominas {
-  const { formato, filas } = leerFilasArchivo(contenido, nombreArchivo);
-  return leerNominasDeFilas(filas, opciones, formato);
+  const { formato, filas, avisos } = leerFilasArchivo(contenido, nombreArchivo);
+  const lectura = leerNominasDeFilas(filas, opciones, formato);
+  return avisos.length ? { ...lectura, avisos: [...avisos, ...lectura.avisos] } : lectura;
 }
 
 /** Comprueba que no haya dos filas para el mismo trabajador, mes y tipo. */
@@ -787,7 +828,7 @@ export function filasDesdeJson(valor: unknown): FilaNomina[] {
       costeTotal: null,
       cuadre: cuadreNomina(importes),
       errores,
-      avisos: [],
+      avisos: avisosNombreCortado(String(r.nombre ?? '').trim(), String(r.apellidos ?? '').trim()),
     });
   });
 }

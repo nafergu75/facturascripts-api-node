@@ -116,11 +116,12 @@ export const incomeReaderController = {
     );
 
     await registrarAuditoria({
-      userId: 'system-email-hook',
+      // La ruta exige sesión: firma quien hace la petición (el remitente es texto libre del cuerpo).
+      userId: req.user?.userId || 'unknown',
       companyId: req.companyId,
       action: 'PROCESAR_DOCUMENTOS_EMAIL',
       resourceType: 'INCOME_READER_DOCUMENT',
-      meta: { cantidad: documentos.length, remitente },
+      meta: { origen: 'email-hook', cantidad: documentos.length, remitente, documentIds: documentos.map((d) => d.id) },
     });
 
     sendOk(res, { documents: documentos, cantidad: documentos.length }, undefined, 201);
@@ -225,6 +226,16 @@ export const incomeReaderController = {
       readerEmail,
       isActive ?? true,
     );
+
+    // B9-5-15: de la direccion de correo, solo el nombre del campo.
+    await registrarAuditoria({
+      userId: req.user?.userId || 'unknown',
+      companyId: req.companyId,
+      action: 'UPDATE_LECTOR_CONFIG',
+      resourceType: 'READER_EMAIL_CONFIG',
+      resourceId: req.companyId!,
+      meta: { activo: config?.isActive ?? null, campos: isActive === undefined ? ['readerEmail'] : ['readerEmail', 'isActive'] },
+    });
 
     sendOk(res, { config }, undefined, 201);
   }),

@@ -5,7 +5,7 @@ import { booksController } from '../controllers/books.controller';
 import { legalizationPackagesController } from '../controllers/legalizationPackages.controller';
 import { annualAccountsController } from '../controllers/annualAccounts.controller';
 import { authorize } from '../middleware/authorize.middleware';
-import { conflict, notFound } from '../utils/http-errors';
+import { conflict, HttpError, notFound } from '../utils/http-errors';
 import { assertAccesoEmpresa } from '../services/registroMercantil.helpers';
 import { fiscalYearsService } from '../services/fiscalYears.service';
 import { booksService } from '../services/booksService';
@@ -27,7 +27,12 @@ const router = Router();
 function empresaDelRecurso(cargar: (id: string) => Promise<{ companyId: string } | null>): RequestParamHandler {
   return async (req, _res, next, id: string) => {
     try {
-      const recurso = await cargar(id);
+      // El cargador lanza su propio 404 («Cuentas anuales no encontradas.»): se responde con el
+      // mismo texto que para un id de otra empresa, o el texto diria cual de los dos es (B7-E2-F3).
+      const recurso = await cargar(id).catch((e: unknown) => {
+        if (e instanceof HttpError && e.statusCode === 404) return null;
+        throw e;
+      });
       if (!recurso) throw notFound('Recurso no encontrado.');
       // Un recurso de otra empresa responde como uno inexistente (AUTZB-10):
       // un 403 confirmaria que el id existe.
@@ -87,7 +92,8 @@ router.put('/fiscal-years/:fyId/memoria', authorize('contabilidad:write'), annua
 router.get('/annual-accounts/:id/download', authorize('contabilidad:read'), annualAccountsController.descargar);
 router.get('/annual-accounts/:id/xbrl', authorize('contabilidad:read'), annualAccountsController.descargarXbrl);
 router.post('/annual-accounts/:id/filing', authorize('contabilidad:write'), soloSociedadEspanola, annualAccountsController.filing);
-// Solo el administrador de la empresa: la marca como lista asumiendo la memoria (queda en la auditoria).
+// El administrador de la empresa o el administrador global (authorize deja pasar al global en
+// cualquier permiso): la marca como lista asumiendo la memoria (queda en la auditoria con su usuario).
 router.post('/annual-accounts/:id/forzar-lista', authorize('admin:empresa'), soloSociedadEspanola, annualAccountsController.forzarLista);
 router.post('/annual-accounts/:id/resolution', authorize('contabilidad:write'), soloSociedadEspanola, annualAccountsController.resolution);
 

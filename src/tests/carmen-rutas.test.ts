@@ -6,6 +6,8 @@
 const mockPrisma = {
   // authMiddleware relee de la BD el usuario, sus empresas y sus roles (modo-admin).
   user: { findUnique: jest.fn() },
+  // authMiddleware mira en cada peticion si la sesion del token esta cerrada.
+  revokedToken: { findUnique: jest.fn(async () => null) },
   // Perfil de la empresa (país y moneda de cuenta): sin configuración legal, española y en euros.
   legalConfig: { findUnique: jest.fn() },
   chatSession: { findFirst: jest.fn(), create: jest.fn(), updateMany: jest.fn(), findMany: jest.fn(), count: jest.fn(), deleteMany: jest.fn() },
@@ -41,7 +43,7 @@ import { huellaContrasena } from '../services/auth.service';
 
 const app = createApp();
 const token = (roles: Record<string, string[]>, userId = 'U1') =>
-  `Bearer ${jwt.sign({ sub: userId, pwd: huellaContrasena('sal:hash'), roles: Object.values(roles).flat(), companies: Object.keys(roles), rolesPorEmpresa: roles }, config.jwtSecret, { expiresIn: '1h' })}`;
+  `Bearer ${jwt.sign({ sub: userId, sid: 'test-sid', pwd: huellaContrasena('sal:hash'), roles: Object.values(roles).flat(), companies: Object.keys(roles), rolesPorEmpresa: roles }, config.jwtSecret, { expiresIn: '1h' })}`;
 // U1 es de ventas en E1 y administrador en E2.
 const U1 = token({ E1: ['ventas'], E2: ['admin'] });
 const ruta = (empresa = 'E1') => `/companies/${empresa}/chat-assistant`;

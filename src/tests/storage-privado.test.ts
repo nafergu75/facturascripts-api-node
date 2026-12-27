@@ -10,6 +10,8 @@ const get = jest.fn();
 jest.mock('@vercel/blob', () => ({ put, get }));
 
 process.env.BLOB_READ_WRITE_TOKEN = 'token-de-prueba';
+// Como en produccion: las claves van a la raiz del almacen, sin carpeta de entorno (B4).
+process.env.VERCEL_ENV = 'production';
 
 import { promises as fsp } from 'fs';
 import { getObject, putObject } from '../utils/storage';

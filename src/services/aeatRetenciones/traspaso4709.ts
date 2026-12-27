@@ -20,12 +20,12 @@ import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { crearAsientoConApuntes } from '../asientos.service';
-import { comprobarFechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { registrarAuditoria } from '../auditoria.service';
 import { declaracionRetenciones } from '../impuestosModulo.service';
 import { periodoFiscal } from '../nominas/fiscal';
 import { asegurarCuentas, prepararPlanEmpresa } from '../nominas/plan';
-import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, validarFecha } from '../nominas/tesoreria';
+import { bloquearFechasDeAnulacion, conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, validarFecha } from '../nominas/tesoreria';
 
 export type CodigoRetenciones = '111' | '115';
 
@@ -144,12 +144,16 @@ export async function traspasarExcesoA4709(
   const fecha = opciones.fecha ? validarFecha(opciones.fecha) : p.fechaFin;
   if (fecha < p.fechaInicio) throw badRequest(`La fecha del asiento no puede ser anterior al periodo (${p.fechaInicio.split('-').reverse().join('/')}).`, { campo: 'fecha' });
   await comprobarFechaAbierta(companyId, fecha, 'pasar la retención a la 4709');
+  await prepararBloqueoFecha(companyId, fecha);
   const cuenta4751 = await cuenta4751DeAbonos(companyId, p.fechaInicio, p.fechaFin);
   await prepararPlanEmpresa(companyId);
   const importe = centimos / 100;
 
   const asiento = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobó arriba, fuera de la transacción. Otra vez aquí, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'pasar la retención a la 4709');
       // Dos peticiones a la vez: se vuelve a mirar dentro de la transacción.
       const otro = await traspasoQueSolapa(tx, companyId, codigo, ejercicio, periodo);
       if (otro) throw conflict(otro.texto, { motivo: 'ya_traspasado' });
@@ -199,6 +203,7 @@ export async function anularTraspaso4709(
   const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [t.fecha], opciones.fecha ?? undefined);
   const r = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearFechasDeAnulacion(tx, companyId, abiertos, fechaAnulacion);
       const rev = await revertirAsiento(tx, companyId, t.asientoId, {
         abierto: abiertos.get(t.fecha) ?? true,
         fechaAnulacion,

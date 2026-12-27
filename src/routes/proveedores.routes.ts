@@ -13,11 +13,15 @@ import * as contactos from '../services/suppliers/supplierContact.service';
 import * as cuentas from '../services/suppliers/supplierBankAccount.service';
 import * as auditoria from '../services/suppliers/supplierAudit.service';
 import { exportSupplierData, getSafeFileName } from '../services/suppliers/supplierExport.service';
+import { cuentasParaLector, historialParaLector } from '../services/suppliers/ibanProveedor';
+import { autorizado } from '../services/rbac.service';
 import { validarCuerpo } from '../middleware/validation.middleware';
 import { contactoProveedorSchema, cuentaProveedorSchema, proveedorSchema } from '../schemas/entradas.schemas';
 
 const router = Router({ mergeParams: true });
 const empresa = (req: Request) => String(req.companyId ?? req.params.companyId);
+/** El IBAN entero de un proveedor, solo para quien paga y da de alta sus cuentas (bloque 7, A2). */
+const ibanCompleto = (req: Request) => !!req.user && autorizado(req.user, req.companyId, ['compras:write']);
 
 // Lecturas: Compras o Contabilidad (el admin, todo). Escrituras: compras:write.
 // Listado con busqueda en el servidor (q), activo y paginacion (page, limit).
@@ -100,7 +104,7 @@ router.delete('/:supplierId/contacts/:contactId', authorize('compras:write'), pr
 
 // Cuentas bancarias
 router.get('/:supplierId/bank-accounts', authorize('compras:read', 'contabilidad:read'), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
-  sendOk(res, await cuentas.listBankAccountsBySupplier(req.params.supplierId));
+  sendOk(res, cuentasParaLector(await cuentas.listBankAccountsBySupplier(req.params.supplierId), ibanCompleto(req)));
 }));
 router.post('/:supplierId/bank-accounts', authorize('compras:write'), validarCuerpo(cuentaProveedorSchema), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
   const cuenta = await cuentas.createBankAccount(req.params.supplierId, req.body ?? {});
@@ -131,7 +135,7 @@ router.get('/:supplierId/audit-trail', authorize('compras:read', 'contabilidad:r
     tipo === 'create' || tipo === 'update' || tipo === 'delete'
       ? await auditoria.listByAction(req.params.supplierId, tipo)
       : await auditoria.listBySupplier(req.params.supplierId);
-  sendOk(res, entradas);
+  sendOk(res, historialParaLector(entradas, ibanCompleto(req)));
 }));
 
 /** Lo aplicado por factura (pagos, devoluciones y compensaciones). Sin las tablas (tests con prisma simulado), nada. */
@@ -190,6 +194,7 @@ router.get('/:supplierId/export', authorize('compras:read', 'contabilidad:read')
     incluirFacturas: si(req.query.incluirFacturas),
     incluirContactos: si(req.query.incluirContactos),
     incluirCuentasBancarias: si(req.query.incluirCuentasBancarias),
+    ibanCompleto: ibanCompleto(req),
   });
   const p = res.locals.proveedor as ProveedorFicha;
   res.setHeader('Content-Type', formato === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8');

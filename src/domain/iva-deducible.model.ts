@@ -12,7 +12,9 @@
  * app no aplica.
  *
  * parteDeducibleCentimos es la UNICA regla de redondeo: la usan el 303, el 390
- * y el asiento, para que [29] y el saldo de la 472 cuadren al centimo.
+ * y el asiento, para que [29] y el saldo de la 472 cuadren al centimo. El
+ * reparto de base y cuota lo hace repartoDeduccionParcial, una sola funcion
+ * para el 303, el 390 y el libro de facturas recibidas.
  */
 
 export const PORCENTAJE_DEDUCIBLE_DEFECTO = 100;
@@ -27,6 +29,51 @@ export function parteDeducibleCentimos(centimos: number, porcentaje: number): nu
 /** Parte NO deducible de un importe en céntimos (lo que queda tras parteDeducibleCentimos). */
 export function parteNoDeducibleCentimos(centimos: number, porcentaje: number): number {
   return centimos - parteDeducibleCentimos(centimos, porcentaje);
+}
+
+export type ModoDeduccion = 'afectacion' | 'prorrata';
+
+/** Reparto de la base y la cuota de una linea entre lo deducible y lo no deducible, en centimos con signo. */
+export interface RepartoDeduccion {
+  /** Casillas de deduccion del 303 y del 390. */
+  baseDeducibleCentimos: number;
+  /** Casillas de deduccion y cuenta 472. */
+  cuotaDeducibleCentimos: number;
+  /** [232] del 390. */
+  baseNoDeducibleCentimos: number;
+  /** Mayor gasto en la cuenta de la linea. */
+  cuotaNoDeducibleCentimos: number;
+}
+
+/**
+ * LA funcion del reparto de la deduccion parcial (bloque 7, D5): la usan el 303
+ * (casillas y pantalla), el 390 (casillas de deduccion y [232]) y el libro de
+ * facturas recibidas. Criterio en docs/CRITERIO_BASE_PARCIAL.md, pendiente de
+ * confirmacion escrita de la asesoria.
+ *
+ * - 'afectacion' (limites de los arts. 95 y 96 LIVA: turismo, renting...): se
+ *   reparten la base y la cuota. Turismo de 30.000 + 6.300 al 50 %: deducibles
+ *   15.000 / 3.150; base no deducible 15.000 ([232]).
+ * - 'prorrata' (arts. 102-106 LIVA): base entera y solo se reduce la cuota. La
+ *   app NO aplica la prorrata: ningun calculo de produccion usa este modo; esta
+ *   para que la diferencia entre los dos criterios quede escrita y probada.
+ *
+ * Lo no deducible es siempre el complemento exacto: no se pierde ni un centimo.
+ */
+export function repartoDeduccionParcial(
+  baseCentimos: number,
+  cuotaCentimos: number,
+  porcentaje: number,
+  modo: ModoDeduccion = 'afectacion',
+): RepartoDeduccion {
+  const baseDeducibleCentimos = modo === 'prorrata' ? baseCentimos : parteDeducibleCentimos(baseCentimos, porcentaje);
+  const cuotaDeducibleCentimos = parteDeducibleCentimos(cuotaCentimos, porcentaje);
+  return {
+    baseDeducibleCentimos,
+    cuotaDeducibleCentimos,
+    baseNoDeducibleCentimos: baseCentimos - baseDeducibleCentimos,
+    cuotaNoDeducibleCentimos: cuotaCentimos - cuotaDeducibleCentimos,
+  };
 }
 
 /** % deducible de una línea fiscal: 0 si la factura entera es no deducible (marca antigua). */

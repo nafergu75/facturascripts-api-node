@@ -10,6 +10,7 @@ import type { AsientoSimple, SaldosEjercicio } from './contabilidadDatos.service
 import type { CuentasAnualesRM } from '../domain/cuentas-anuales.model';
 import { PGC_BASE } from '../domain/pgc-model';
 import { partidaBalance } from '../domain/modelos-cuentas-anuales';
+import { textoInscripcionRegistral } from './legalConfig.service';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -26,6 +27,28 @@ export interface DatosSociedad {
   datosRegistrales?: string | null;
   registroMercantilProvincia?: string | null;
   fechaConstitucion?: string | null;
+  // Inscripcion por campos (Datos de la sociedad): valen si falta el texto libre (B7-E2-F4).
+  registroTomo?: string | null;
+  registroFolio?: string | null;
+  registroHoja?: string | null;
+  registroInscripcion?: string | null;
+  tipoSociedad?: string | null;
+  pais?: string | null;
+}
+
+/**
+ * Datos registrales de la nota 1: el texto libre o, si falta, tomo, folio, hoja e inscripcion
+ * de los datos de la sociedad (antes se pedian otra vez y las cuentas quedaban en borrador
+ * con el dato ya puesto). Con alguno de los tres primeros sin rellenar, sigue pendiente.
+ */
+function datosRegistralesDe(s: DatosSociedad): string | null {
+  const libre = s.datosRegistrales?.trim();
+  if (libre) return libre;
+  if (![s.registroTomo, s.registroFolio, s.registroHoja].every((v) => String(v ?? '').trim())) return null;
+  // Sin la provincia, que la nota ya nombra: «Inscrita en el Registro Mercantil, Tomo…, Hoja….»
+  const texto = textoInscripcionRegistral({ ...s, registroMercantilProvincia: '', datosRegistrales: '' });
+  const inicio = 'Inscrita en el Registro Mercantil, ';
+  return texto?.startsWith(inicio) ? texto.slice(inicio.length).replace(/\.$/, '') : null;
 }
 
 /** Notas del ejercicio que el contable completa (FiscalYear.memoriaNotas). */
@@ -169,7 +192,7 @@ export function generarMemoria(e: EntradaMemoria): Memoria {
     }, se constituyó el ${s.fechaConstitucion ? fmtFecha(s.fechaConstitucion) : falta('fecha de constitución')} y tiene su domicilio social en ${domicilio}.`,
     `Su actividad principal es ${s.actividad || falta('actividad principal')}${s.cnae ? ` (CNAE ${s.cnae})` : ''}.`,
     `Figura inscrita en el Registro Mercantil de ${s.registroMercantilProvincia || falta('provincia del Registro Mercantil')}, ${
-      s.datosRegistrales || falta('datos registrales (tomo, folio, hoja)')
+      datosRegistralesDe(s) || falta('datos registrales (tomo, folio, hoja)')
     }.`,
     'La moneda funcional de la sociedad es el euro.',
   ]);

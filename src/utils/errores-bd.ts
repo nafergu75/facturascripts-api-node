@@ -13,6 +13,7 @@
  * operacion a la vez). Un error que se repetiria igual (un dato que choca con
  * otro, por ejemplo) pide avisar a soporte si vuelve a pasar.
  */
+import { esConflictoEscritura } from './reintento';
 import { Prisma } from '@prisma/client';
 import { logger } from '../config/logger';
 import { esErrorDeConexion } from '../config/reintentoConexion';
@@ -72,6 +73,9 @@ const CODIGOS_TIEMPO = new Set(['P1001', 'P1002', 'P1008', 'P1017', 'P2024', 'P2
 const CODIGO_OCUPADA = 'P2034';
 const TEXTO_TIEMPO = /timed out|timeout|expired transaction|transaction already closed|can't reach database server|server has closed the connection|connection (reset|refused|closed)/i;
 
+/** La espera de un bloqueo agotada (1205 de MySQL y TiDB): en el texto del error. */
+const TEXTO_ESPERA_BLOQUEO = /Lock wait timeout|\bcode\b[^\d\n]{0,12}1205\b|\(1205\)/i;
+
 const codigoDe = (e: unknown): string | null => {
   const c = (e as { code?: unknown } | null)?.code;
   return typeof c === 'string' ? c : null;
@@ -96,6 +100,21 @@ export function esFalloTecnicoBD(err: unknown): boolean {
 }
 
 /**
+ * Espera de bloqueo agotada (1205): otra transaccion tenia la fila y no la ha
+ * soltado a tiempo. Es «base de datos ocupada» (503, «vuelve a intentarlo»),
+ * pero no se repite sola como un conflicto de escritura: cada intento puede
+ * esperar hasta 50 s. Solo errores de Prisma: P2010 con meta.code 1205 o, sin
+ * codigo, por el texto.
+ */
+export function esEsperaDeBloqueo(e: unknown): boolean {
+  if (e instanceof Prisma.PrismaClientUnknownRequestError) return TEXTO_ESPERA_BLOQUEO.test(e.message);
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2010') return false;
+  const meta = e.meta as { code?: unknown; message?: unknown } | undefined;
+  if (meta?.code !== undefined && meta.code !== null) return String(meta.code) === '1205';
+  return TEXTO_ESPERA_BLOQUEO.test(`${e.message} ${typeof meta?.message === 'string' ? meta.message : ''}`);
+}
+
+/**
  * La causa, en castellano, de un fallo tecnico (null si no lo es). Tambien la
  * de un error que ya se ha traducido con errorFalloBD (lleva la causa en details).
  */
@@ -105,11 +124,16 @@ export function causaFalloBD(err: unknown): string | null {
     return d?.codigo === CODIGO_FALLO_BD && typeof d.causa === 'string' ? d.causa : null;
   }
   if (!esFalloTecnicoBD(err)) return null;
+  // Antes que el tiempo: «Lock wait timeout» tambien dice «timeout», pero es otra operacion a la vez.
+  if (esEsperaDeBloqueo(err)) return TEXTO_BD_OCUPADA;
   const codigo = codigoDe(err);
   if (err instanceof Prisma.PrismaClientInitializationError || (codigo !== null && CODIGOS_TIEMPO.has(codigo)) || TEXTO_TIEMPO.test(mensajeDe(err))) {
     return TEXTO_BD_LENTA;
   }
-  return codigo === CODIGO_OCUPADA ? TEXTO_BD_OCUPADA : TEXTO_BD_ERROR;
+  // Un interbloqueo en una consulta directa llega como P2010 con el 1213 de MySQL: es el mismo
+  // choque pasajero que P2034 (bloque 7, B2). Antes salia como error inesperado (500). Igual
+  // los choques propios de TiDB (9007, 8022, 8002, 8028), con o sin codigo de Prisma.
+  return codigo === CODIGO_OCUPADA || esConflictoEscritura(err) ? TEXTO_BD_OCUPADA : TEXTO_BD_ERROR;
 }
 
 /** Causas de un fallo que se arregla solo (tiempo, conexion, otra operacion a la vez): tiene sentido repetir. */

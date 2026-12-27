@@ -48,6 +48,13 @@ describe('que es un fallo tecnico de la base de datos', () => {
     expect(causaFalloBD(new Prisma.PrismaClientKnownRequestError('Transaction failed due to a write conflict or a deadlock', { code: 'P2034', clientVersion: version }))).toBe(TEXTO_BD_OCUPADA);
   });
 
+  it('un interbloqueo en una consulta directa (P2010 con el 1213 de MySQL) tambien: «estaba ocupada» (B2)', () => {
+    const directa = (code: unknown) => new Prisma.PrismaClientKnownRequestError('Raw query failed', { code: 'P2010', clientVersion: version, meta: { code, message: 'Deadlock found when trying to get lock' } });
+    expect(causaFalloBD(directa('1213'))).toBe(TEXTO_BD_OCUPADA);
+    expect(causaFalloBD(directa(1213))).toBe(TEXTO_BD_OCUPADA);
+    expect(causaFalloBD(directa('1064'))).toBe(TEXTO_BD_ERROR);
+  });
+
   it('cualquier otro error de Prisma: «ha dado un error inesperado»', () => {
     expect(causaFalloBD(new Prisma.PrismaClientUnknownRequestError('Error en el motor', { clientVersion: version }))).toBe(TEXTO_BD_ERROR);
     expect(causaFalloBD(new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: version }))).toBe(TEXTO_BD_ERROR);

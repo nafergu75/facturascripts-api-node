@@ -5,6 +5,15 @@ import { logger } from '../config/logger';
 import { contextoActual, ContextoPeticion, MAX_IP, MAX_USER_AGENT } from '../config/contextoPeticion';
 
 /**
+ * B9-5-13: el meta que se guarda. Manda `meta`; con «antes» y «despues» a la vez quedan los
+ * dos (antes se perdia el «antes»); con uno solo, ese valor tal cual, como siempre.
+ */
+function metaDe(log: Pick<AuditLog, 'meta' | 'before' | 'after'>): Prisma.InputJsonValue | undefined {
+  const meta = log.meta ?? (log.before != null && log.after != null ? { antes: log.before, despues: log.after } : (log.after ?? log.before));
+  return (meta ?? undefined) as Prisma.InputJsonValue | undefined;
+}
+
+/**
  * Auditoria PERSISTIDA en Prisma (tabla AuditLog), con la IP y el User-Agent de
  * la peticion en curso (config/contextoPeticion, SEG-14). La escritura NUNCA
  * debe romper la operacion auditada: si falla, logger.error y se continua.
@@ -26,7 +35,7 @@ export async function registrarAuditoria(log: Omit<AuditLog, 'id' | 'timestamp'>
         action: log.action,
         resourceType: log.resourceType,
         resourceId: log.resourceId ?? null,
-        meta: (log.meta ?? log.after ?? log.before ?? undefined) as Prisma.InputJsonValue | undefined,
+        meta: metaDe(log),
         ip: peticion.ip ?? null,
         userAgent: peticion.userAgent ?? null,
       },
@@ -55,7 +64,7 @@ export async function registrarAuditoriaEnTransaccion(tx: TransaccionBD, log: Om
       action: log.action,
       resourceType: log.resourceType,
       resourceId: log.resourceId ?? null,
-      meta: (log.meta ?? undefined) as Prisma.InputJsonValue | undefined,
+      meta: metaDe(log),
       ip: actual?.ip?.slice(0, MAX_IP) ?? null,
       userAgent: actual?.userAgent?.slice(0, MAX_USER_AGENT) ?? null,
     },

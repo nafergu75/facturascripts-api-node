@@ -375,6 +375,44 @@ function sinLogo<T extends { logo?: unknown; logoMime?: string | null }>(cfg: T)
   return { ...resto, tieneLogo: !!logo, completo: pendientes.length === 0, pendientes };
 }
 
+/**
+ * B9-5-06: lo que cambio en una actualizacion, para la auditoria. Va APARTE de la respuesta
+ * (no es un campo de la configuracion): el controlador lo pide con la configuracion devuelta.
+ */
+export interface CambiosLegalConfig {
+  cambios: Record<string, { antes: unknown; despues: unknown }>;
+  /** Telefono, correo, persona de contacto y direccion: solo el nombre del campo, nunca el valor. */
+  camposSinDetalle?: string[];
+}
+/** Los campos de la fila que se comparan: todos menos los bytes del logo. */
+const FILA_SIN_LOGO = Object.fromEntries(
+  Prisma.dmmf.datamodel.models
+    .find((m) => m.name === 'LegalConfig')!
+    .fields.filter((c) => c.kind === 'scalar' && c.name !== 'logo' && c.name !== 'logoMime')
+    .map((c) => [c.name, true]),
+) as Record<Exclude<keyof Prisma.LegalConfigSelect, 'logo' | 'logoMime'>, true>;
+const SIN_DETALLE = new Set(['telefono', 'email', 'personaContacto', 'domicilioSocial', 'codigoPostal']);
+const cambiosPorConfig = new WeakMap<object, CambiosLegalConfig>();
+export const cambiosDeLegalConfig = (cfg: object): CambiosLegalConfig | undefined => cambiosPorConfig.get(cfg);
+
+/** Compara lo guardado con lo que habia, solo en los campos que se han escrito. Nunca lanza. */
+function compararLegalConfig(antes: Record<string, unknown> | null, escrito: Record<string, unknown>, despues: Record<string, unknown>): CambiosLegalConfig | undefined {
+  try {
+    const cambios: CambiosLegalConfig['cambios'] = {};
+    const sinDetalle: string[] = [];
+    for (const campo of Object.keys(escrito).sort()) {
+      const a = antes?.[campo] ?? null;
+      const d = despues[campo] ?? null;
+      if (a === d) continue;
+      if (SIN_DETALLE.has(campo)) sinDetalle.push(campo);
+      else cambios[campo] = { antes: a, despues: d };
+    }
+    return sinDetalle.length ? { cambios, camposSinDetalle: sinDetalle } : { cambios };
+  } catch {
+    return undefined;
+  }
+}
+
 const LOGO_MAX = 1024 * 1024;
 
 /** Tipo real del fichero por su cabecera (no fiarse de la extension ni del navegador). */
@@ -435,10 +473,8 @@ export const legalConfigService = {
     /** Quien guarda, si es administrador de la empresa y si es admin global (lo decide el controlador, nunca el cuerpo). */
     quien: { userId?: string; esAdministrador?: boolean; esAdminGlobal?: boolean } = {},
   ) {
-    const actual = await prisma.legalConfig.findUnique({
-      where: { companyId },
-      select: { pais: true, tipoSociedad: true, nif: true, codigoPostal: true, provincia: true, monedaCuenta: true },
-    });
+    // Toda la fila menos el logo (B9-5-06: el «antes» de la auditoria sale de esta misma lectura).
+    const actual = await prisma.legalConfig.findUnique({ where: { companyId }, select: FILA_SIN_LOGO });
     // Sin fila todavia: los valores por defecto del esquema.
     const antes = {
       pais: actual?.pais ?? 'ES',
@@ -596,10 +632,12 @@ export const legalConfigService = {
       }
       return cfg;
     };
-    const conMoneda = async <T extends { logo?: unknown; logoMime?: string | null }>(cfg: T) => ({
-      ...sinLogo(cfg),
-      monedaCuentaEditable: !(await tieneDocumentos(companyId)),
-    });
+    const conMoneda = async <T extends { logo?: unknown; logoMime?: string | null }>(cfg: T) => {
+      const respuesta = { ...sinLogo(cfg), monedaCuentaEditable: !(await tieneDocumentos(companyId)) };
+      const cambios = compararLegalConfig(actual, limpio as Record<string, unknown>, cfg as Record<string, unknown>);
+      if (cambios) cambiosPorConfig.set(respuesta, cambios);
+      return respuesta;
+    };
     if (!cambiaNif || !limpio.nif) {
       // Sin NIF nuevo: una transaccion solo si tambien hay que pasar las cuentas bancarias
       // de moneda o dejar el rastro del cambio de forma juridica.
@@ -635,7 +673,9 @@ export const legalConfigService = {
     return cfg?.logo && cfg.logoMime ? { bytes: Buffer.from(cfg.logo), mime: cfg.logoMime } : null;
   },
 
-  async borrarLogo(companyId: string) {
-    await prisma.legalConfig.updateMany({ where: { companyId }, data: { logo: null, logoMime: null } });
+  /** Devuelve si habia logo que quitar (para no anotar en el rastro un borrado que no ocurrio). */
+  async borrarLogo(companyId: string): Promise<boolean> {
+    const r = await prisma.legalConfig.updateMany({ where: { companyId, logo: { not: null } }, data: { logo: null, logoMime: null } });
+    return r.count > 0;
   },
 };

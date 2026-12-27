@@ -292,6 +292,24 @@ describe('enviarPendientes (BD real, servidor local)', () => {
     expect(peticiones).toHaveLength(0);
   });
 
+  it('B8-TIDB-05: guardar la respuesta y poner el estado a las facturas se hace en READ COMMITTED', async () => {
+    // actualizarFacturas bloquea las facturas y despues lee sus altas con una lectura normal: en
+    // TiDB solo ve una subsanacion recien confirmada si la transaccion se abre en READ COMMITTED.
+    const E = await empresa();
+    const f1 = await emitir(E);
+    reiniciar();
+    const espia = jest.spyOn(prisma, '$transaction');
+    try {
+      expect(await enviar(E)).toMatchObject({ lotes: 1, registros: 1, aceptados: 1 });
+      const vistos = espia.mock.calls.filter((c) => typeof c[0] === 'function').map((c) => (c[1] as { isolationLevel?: string } | undefined)?.isolationLevel);
+      // Dos transacciones cortas: el resultado del lote y el estado de las facturas.
+      expect(vistos).toEqual(['ReadCommitted', 'ReadCommitted']);
+    } finally {
+      espia.mockRestore();
+    }
+    expect((await factura(f1.id)).verifactuEstado).toBe('ACEPTADO');
+  });
+
   it('control de flujo: el siguiente envio espera el TiempoEsperaEnvio, y la AEAT lo puede cambiar', async () => {
     const E = await empresa();
     await emitir(E);

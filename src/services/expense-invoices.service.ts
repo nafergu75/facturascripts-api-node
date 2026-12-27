@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, HttpError, notFound, unprocessable } from '../utils/http-errors';
 import { parsePageLimit } from '../utils/skipTake';
-import { aCentimos } from '../utils/money';
+import { aCentimos, importeTexto } from '../utils/money';
 import { hoyEspana, vencimientoPorDefecto } from '../utils/fechas';
 import { PGC_BASE } from '../domain/pgc-model';
 import { periodo303FueraDeLaApp } from '../utils/anios';
@@ -40,7 +40,7 @@ import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
 import { asegurarCuentasDelPgc } from './puestaEnMarcha/planCuentas';
 import { aplicadoPorFactura, tieneCobrosActivos } from './cobrosPagos.service';
 import { anularCompensacionesAuto, comprobarCompensaciones, compensacionesDe, crearCompensacionesAuto, type CompensacionResp } from './compensacionesGasto.service';
-import { comprobarFechaAbierta, ENLACE_ARRANQUE, exigirFechaContabilizable, periodoNoAbierto } from './periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, ENLACE_ARRANQUE, exigirFechaContabilizable, periodoNoAbierto, prepararBloqueoFecha } from './periodos.service';
 import { partidaDeFacturaProveedor } from './arranque/partidas.service';
 
 import { archivarGastoSinRomper } from './archivoFacturas.service';
@@ -430,6 +430,13 @@ function resolverFechasGasto(dto: { fechaEmision?: string; fechaVencimiento?: st
 // ---------------------------------------------------------------------------
 
 const OPCIONES_TX = { timeout: 60_000, maxWait: 15_000 };
+/**
+ * Alta, correccion y anulacion bloquean la factura (y las originales de un abono) con FOR UPDATE y
+ * despues calculan con lecturas normales: pagos, compensaciones, asiento vigente. En TiDB esas lecturas
+ * ven la foto del inicio de la transaccion salvo en READ COMMITTED (como AISLAMIENTO_CIERRE): la que
+ * espera el bloqueo tiene que ver lo que la otra acaba de confirmar (B8-TIDB-03).
+ */
+const AISLAMIENTO_GASTO = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 /** Linea guardada (los importes se leen como number: ver config/decimales.ts). */
 interface LineaGuardada {
@@ -731,13 +738,13 @@ async function comprobarCuentasNomina(companyId: string, v: FacturaGastoBody, cu
   throw badRequest(MENSAJE_CUENTAS_NOMINA, { campo: v.lineas[i]?.cuenta ? `lineas.${i}.cuenta` : 'cuentaGasto' });
 }
 
-/** 409 si ya hay otra factura vigente del mismo proveedor con ese numero. */
-async function comprobarDuplicado(companyId: string, supplierId: string, numeroActivo: string, excluirId?: string): Promise<void> {
+/** 409 si ya hay otra factura vigente del mismo proveedor con ese numero (dice si el importe, `totalNuevo`, es el mismo). */
+async function comprobarDuplicado(companyId: string, supplierId: string, numeroActivo: string, totalNuevo: number, excluirId?: string): Promise<void> {
   const otra = await prisma.expenseInvoice.findFirst({
     where: { companyId, supplierId, numeroProveedorActivo: numeroActivo, ...(excluirId ? { id: { not: excluirId } } : {}) },
     include: { supplier: { select: { nombreFiscal: true } } },
   });
-  if (otra) throw errorDuplicada(otra);
+  if (otra) throw errorDuplicada(otra, totalNuevo);
 }
 
 /**
@@ -825,21 +832,33 @@ async function ivaIntracomunitarioFuera(
   );
 }
 
-const errorDuplicada = (f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; supplier: { nombreFiscal: string } }) =>
-  conflict(`Esta factura ya está registrada: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor} (registro ${f.numeroCompleto}).`, {
+/**
+ * 409 de la factura repetida: dice el proveedor, el numero y el importe de la que ya esta grabada, y si
+ * el importe de la que se intenta guardar (`totalNuevo`, el total a pagar) es el mismo o no (B8-DUP-03).
+ */
+const errorDuplicada = (
+  f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; totalFactura: unknown; supplier: { nombreFiscal: string } },
+  totalNuevo: number,
+) => {
+  const grabada = Number(f.totalFactura);
+  const mismoImporte = aCentimos(totalNuevo) === aCentimos(grabada);
+  const comparacion = mismoImporte ? 'Mismo importe.' : `El importe es distinto: ${importeTexto(totalNuevo)} aquí, ${importeTexto(grabada)} en la grabada.`;
+  return conflict(`Esta factura ya está registrada: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor}, de ${importeTexto(grabada)} (registro ${f.numeroCompleto}). ${comparacion}`, {
     campo: 'numeroFacturaProveedor',
     facturaId: f.id,
+    coincide: { numero: true, proveedor: true, importe: mismoImporte },
   });
+};
 
 /** Busca la factura que choca por el indice unico del numero del proveedor (tras un P2002). */
-async function duplicadaTrasCarrera(companyId: string, supplierId: string | null, numeroActivo: string): Promise<HttpError> {
+async function duplicadaTrasCarrera(companyId: string, supplierId: string | null, numeroActivo: string, totalNuevo: number): Promise<HttpError> {
   const otra = supplierId
     ? await prisma.expenseInvoice.findFirst({
         where: { companyId, supplierId, numeroProveedorActivo: numeroActivo },
         include: { supplier: { select: { nombreFiscal: true } } },
       })
     : null;
-  return otra ? errorDuplicada(otra) : conflict('Esta factura ya está registrada.', { campo: 'numeroFacturaProveedor' });
+  return otra ? errorDuplicada(otra, totalNuevo) : conflict('Esta factura ya está registrada.', { campo: 'numeroFacturaProveedor' });
 }
 
 interface ProveedorPreparado {
@@ -1339,7 +1358,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
 
   const numeroActivo = normalizarNumeroProveedor(v.numeroFacturaProveedor);
   if (prov.existente) {
-    await comprobarDuplicado(companyId, prov.existente.id, numeroActivo);
+    await comprobarDuplicado(companyId, prov.existente.id, numeroActivo, totalFactura);
     await comprobarPartidaGestoria(companyId, prov.existente.id, v.numeroFacturaProveedor, v.fechaEmision);
   }
 
@@ -1376,10 +1395,15 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   const observaciones = [opciones.prefijoObservaciones, v.observaciones?.trim()].filter(Boolean).join(' ') || null;
   const estado = opciones.contabilizar === 'POSTED' ? 'ACCOUNTED' : 'DRAFT';
 
+  // B9-2-02-R3: la fila del mes, creada antes de la transaccion, que dentro se bloquea.
+  await prepararBloqueoFecha(companyId, fechaContable);
   let resultado: { id: string; asientoId: string; supplierId: string } | null = null;
   for (let intento = 1; !resultado; intento++) {
     try {
       resultado = await prisma.$transaction(async (tx) => {
+        // B9-2-02-R3: lo primero, la fecha otra vez con el ejercicio y el mes bloqueados. Si los cerraron o
+        // bloquearon despues de la comprobacion de arriba, ni la factura ni su asiento se graban.
+        await bloquearYComprobarFechaAbierta(tx, companyId, fechaContable);
         // Un abono bloquea sus originales antes de leer nada y vuelve a mirarlas (anulada, limite) con ellas bloqueadas.
         if (rect && prov.existente) {
           await bloquearFacturasGasto(tx, originalesDelPlan(rect));
@@ -1426,9 +1450,9 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
         // Un abono en firme resta de lo pendiente de su original (las del lector, al aprobar el asiento).
         if (rect && opciones.contabilizar === 'POSTED') await crearCompensacionesAuto(tx, companyId, f.id, { fuera: rect.compensarFuera, userId: opciones.userId });
         return { id: f.id, asientoId, supplierId: supplier.id };
-      }, OPCIONES_TX);
+      }, AISLAMIENTO_GASTO);
     } catch (e) {
-      if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo);
+      if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
       if (esDuplicado(e, 'nifCif')) {
         const ya = await prisma.supplier.findFirst({ where: { companyId, nifCif: prov.nuevo?.nifCif ?? '' }, select: { id: true, nombreFiscal: true } });
         throw conflict(`Ya existe un proveedor con ese NIF: ${ya?.nombreFiscal ?? ''}`.trim(), { campo: 'proveedor.nifCif', proveedorId: ya?.id });
@@ -1698,7 +1722,7 @@ export async function editarGasto(
   await comprobarCuentasNomina(companyId, v, lineas.map((l) => l.accountCode));
   const numeroActivo = normalizarNumeroProveedor(v.numeroFacturaProveedor);
   if (prov.existente) {
-    await comprobarDuplicado(companyId, prov.existente.id, numeroActivo, id);
+    await comprobarDuplicado(companyId, prov.existente.id, numeroActivo, totalFactura, id);
     await comprobarPartidaGestoria(companyId, prov.existente.id, v.numeroFacturaProveedor, v.fechaEmision, id);
   }
 
@@ -1743,9 +1767,17 @@ export async function editarGasto(
   const { fechaEmision, fechaVencimiento } = resolverFechasGasto({ fechaEmision: v.fechaEmision, fechaVencimiento: v.fechaVencimiento });
   const estado = actual.estado === 'PENDING' || actual.estado === 'OVERDUE' ? determinarEstado(fechaVencimiento) : actual.estado;
 
+  // B9-2-02-R3: los meses que arriba tenian que estar abiertos (el de la fecha nueva y, si la factura ya
+  // cuenta, el de la que tenia) se vuelven a mirar dentro, bloqueados. En orden de fecha, para que dos
+  // correcciones a la vez no se crucen.
+  const fechasQueBloquear = [...new Set([fechaNueva, ...(enModelos ? [fechaContableGasto(actual)] : [])])].sort();
+  for (const fecha of fechasQueBloquear) await prepararBloqueoFecha(companyId, fecha);
+
   let r: { asientoNuevo: string | null; supplierId: string };
   try {
     r = await conReintentoSubcuenta(() => prisma.$transaction(async (tx) => {
+      // Lo primero: si cerraron o bloquearon uno de esos meses despues de comprobarlos, no se toca nada.
+      for (const fecha of fechasQueBloquear) await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
       // Lo comprobado arriba se vuelve a mirar con la factura (y, en un abono, sus originales) bloqueada.
       if (rect) await bloquearFacturasGasto(tx, [id, ...originalesDelPlan(rect)]);
       await bloquearSinCambios(tx, companyId, id, actual, asiento, mensajeConPagos);
@@ -1816,9 +1848,9 @@ export async function editarGasto(
       );
       if (asiento.estado !== 'DRAFT') await tx.journalEntry.update({ where: { id: nuevo.asientoId }, data: { estado: asiento.estado } });
       return { asientoNuevo: nuevo.asientoId, supplierId: supplier.id };
-    }, OPCIONES_TX));
+    }, AISLAMIENTO_GASTO));
   } catch (e) {
-    if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo);
+    if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
     if (esDuplicado(e, 'nifCif')) throw conflict('Ya existe un proveedor con ese NIF.', { campo: 'proveedor.nifCif' });
     throw e;
   }
@@ -1896,7 +1928,26 @@ export async function anularGasto(
     if (m) throw conflict(`${m}: elige una fecha de anulación de un periodo abierto.`, { campo: 'fecha' });
   }
 
+  // B9-2-02-R3: el mes que va a cambiar (el del contraasiento o, si el asiento pasa a REVERSED, el de la
+  // factura) se vuelve a mirar dentro, bloqueado. Un borrador o una factura sin asiento no cambian ningun saldo.
+  const fechaQueBloquear = conContraasiento ? fechaAnulacion : asiento?.estado === 'POSTED' ? fechaContableGasto(f) : null;
+  // B9-2-02-R3-R1: un abono anulado con contraasiento toca ademas el mes de sus traspasos AUTO (su fecha
+  // contable): si sigue abierto pasan a REVERSED. Ese mes tambien se bloquea dentro, antes (va en orden de fecha).
+  const fechaTraspasos = f.esRectificativa && conContraasiento && fechaContableGasto(f).slice(0, 7) !== fechaAnulacion.slice(0, 7) ? fechaContableGasto(f) : null;
+  if (fechaTraspasos) await prepararBloqueoFecha(companyId, fechaTraspasos);
+  if (fechaQueBloquear) await prepararBloqueoFecha(companyId, fechaQueBloquear);
+
   const contraId = await prisma.$transaction(async (tx) => {
+    // El mes de los traspasos AUTO, quieto: quien quiera bloquearlo espera a que esto se confirme. Si ya no
+    // admite apuntes no se aborta: anularEnTx hace su contraasiento en la fecha de anulacion, que se bloquea ahora.
+    if (fechaTraspasos) {
+      await bloquearYComprobarFechaAbierta(tx, companyId, fechaTraspasos).catch((e: unknown) => {
+        if (!(e instanceof HttpError)) throw e;
+      });
+    }
+    // Lo primero: si cerraron o bloquearon ese mes despues de decidir arriba como se anula, no se toca nada
+    // (al repetir, la anulacion sale ya con contraasiento).
+    if (fechaQueBloquear) await bloquearYComprobarFechaAbierta(tx, companyId, fechaQueBloquear);
     // Lo comprobado arriba se vuelve a mirar con la factura bloqueada (tambien un abono o una aplicacion registrados entretanto).
     await bloquearSinCambios(tx, companyId, id, f, asiento, 'La factura tiene pagos registrados: anúlalos antes de anularla.');
     await comprobarSinRectificativas(companyId, id, 'anular', tx);
@@ -1980,7 +2031,7 @@ export async function anularGasto(
       },
     });
     return contra;
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_GASTO);
 
   await registrarAuditoria({
     userId: ctx.userId ?? 'SYSTEM',

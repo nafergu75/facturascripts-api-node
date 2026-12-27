@@ -17,20 +17,29 @@
  * Lo aplicado a cada factura (pagos mas compensaciones) lo suma
  * aplicadoPorFactura (cobrosPagos.service).
  */
+import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
-import { badRequest, conflict, notFound } from '../utils/http-errors';
+import { badRequest, conflict, HttpError, notFound } from '../utils/http-errors';
 import { aCentimos, importeTexto } from '../utils/money';
 import { hoyEspana } from '../utils/fechas';
 import { conReintento } from '../utils/reintento';
 import { fechaContableGasto } from '../domain/factura-gasto.model';
 import { esFechaReal } from '../schemas/factura-gasto.schemas';
-import { comprobarFechaAbierta, fechaAbierta } from './periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, fechaAbierta, prepararBloqueoFecha } from './periodos.service';
 import { aplicadoPorFactura, recalcularEstadoPagoGasto } from './cobrosPagos.service';
 import { cuentaProveedorDeFactura } from './rectificativasGasto.service';
 import { registrarAuditoria } from './auditoria.service';
 import { partidasDeCompensacion, pendientePorPartida, recalcularEstadoPartidas } from './arranque/partidas.service';
 
 type Db = TransaccionBD | typeof prisma;
+
+/**
+ * Aplicar un abono y anular la aplicacion bloquean las facturas con FOR UPDATE y despues calculan con
+ * lecturas normales (lo pendiente, lo ya aplicado). En TiDB esas lecturas ven la foto del inicio de la
+ * transaccion salvo en READ COMMITTED: la que espera el bloqueo tiene que ver lo que la otra acaba de
+ * confirmar (B8-TIDB-03, como AISLAMIENTO_GASTO en expense-invoices.service).
+ */
+const AISLAMIENTO_COMPENSACION = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 const ddmmaaaa = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}`;
 const numeroDe = (f: { numeroFacturaProveedor: string | null; numeroCompleto: string }) => f.numeroFacturaProveedor ?? f.numeroCompleto;
@@ -305,9 +314,15 @@ export async function aplicarAbono(
     if (aCentimos(Number(factura.totalFactura)) <= 0) throw badRequest(`${numeroDe(factura)} es otro abono: elige una factura.`, { campo: 'facturaId' });
   }
   await comprobarFechaAbierta(companyId, fecha, 'aplicar el abono');
+  // B9-2-02-R3: la fila del mes, creada antes de la transaccion, que dentro se bloquea.
+  await prepararBloqueoFecha(companyId, fecha);
 
   const id = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: lo primero (antes de bloquear las facturas), la fecha otra vez con el ejercicio y el mes
+      // bloqueados. Si los cerraron o bloquearon despues de la comprobacion de arriba, no se aplica nada; y
+      // quien quiera bloquear el mes espera a que esta aplicacion (y su asiento de traspaso) se confirme.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'aplicar el abono');
       await bloquear(tx, [abono.id, ...(factura ? [factura.id] : [])]);
       // Con las dos bloqueadas se vuelven a leer: otra peticion pudo anularlas o corregirlas despues de la primera lectura.
       const [abonoAhora, facturaAhora] = await Promise.all([
@@ -377,7 +392,7 @@ export async function aplicarAbono(
       if (factura) await recalcularEstadoPagoGasto(tx, companyId, factura.id);
       await recalcularEstadoPartidas(tx, companyId, await partidasTocadas(tx, companyId, c));
       return c.id;
-    }),
+    }, AISLAMIENTO_COMPENSACION),
   );
   await registrarAuditoria({
     userId: ctx.userId ?? 'SYSTEM',
@@ -397,11 +412,28 @@ export async function anularCompensacion(companyId: string, abonoId: string, com
   if (c.estado !== 'ACTIVO') throw conflict('Esa aplicación ya está anulada.');
   const fecha = typeof datos.fecha === 'string' && datos.fecha ? datos.fecha : hoyEspana();
   if (!esFechaReal(fecha)) throw badRequest('La fecha no es válida (AAAA-MM-DD).', { campo: 'fecha' });
+  // B9-2-02-R3: el mes del asiento de traspaso (si lo hay y sigue en pie), que dentro se bloquea.
+  const traspaso = c.journalEntryId ? await prisma.journalEntry.findFirst({ where: { id: c.journalEntryId, companyId }, select: { fecha: true, estado: true } }) : null;
+  const fechaTraspaso = traspaso && traspaso.estado !== 'REVERSED' ? traspaso.fecha.toISOString().slice(0, 10) : null;
+  if (fechaTraspaso) await prepararBloqueoFecha(companyId, fechaTraspaso);
   await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // Lo primero (antes de bloquear las facturas): el mes del traspaso, bloqueado. anularEnTx decide despues
+      // con ese mes ya quieto: abierto, el traspaso pasa a REVERSED y quien quiera bloquear el mes espera a que
+      // esto se confirme; si no admite apuntes, contraasiento en la fecha de anulacion, que se bloquea tambien.
+      if (fechaTraspaso) {
+        const abierto = await bloquearYComprobarFechaAbierta(tx, companyId, fechaTraspaso).then(
+          () => true,
+          (e: unknown) => {
+            if (e instanceof HttpError) return false;
+            throw e;
+          },
+        );
+        if (!abierto) await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'anular la aplicación del abono');
+      }
       await bloquear(tx, [c.abonoId, ...(c.facturaId ? [c.facturaId] : [])]);
       await anularEnTx(tx, companyId, c, fecha);
-    }),
+    }, AISLAMIENTO_COMPENSACION),
   );
   await registrarAuditoria({ userId: ctx.userId ?? 'SYSTEM', companyId, action: 'ANULAR_APLICACION_ABONO_GASTO', resourceType: 'CompensacionGasto', resourceId: c.id, meta: { abonoId } });
   return compensacionesDe(companyId, abonoId);

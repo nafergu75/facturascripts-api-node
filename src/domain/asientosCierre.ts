@@ -10,8 +10,14 @@
  *    con origen AJUSTE_MANUAL y conceptos «Regularizacion ejercicio X»,
  *    «Cierre ejercicio X» y «Apertura ejercicio X+1».
  *
- * En MySQL la comparacion de texto no distingue mayusculas ni tildes (cotejo
- * utf8mb4_unicode_ci), asi que «Regularización» y «regularizacion» coinciden.
+ * El filtro por concepto no da por hecho como compara la base. Con un cotejo
+ * que no distingue mayusculas ni tildes (utf8mb4_unicode_ci, el de MariaDB en
+ * local) «Regularización» y «regularizacion» coinciden solas; con uno binario
+ * (utf8mb4_bin, el que TiDB pone por defecto) solo coincide el texto exacto.
+ * Por eso cada concepto va en sus variantes: tal cual, en minusculas y en
+ * MAYUSCULAS, con y sin tilde. Con el primero sobran y no cambian nada; con el
+ * segundo cubren esas formas, no las mezclas raras («CIERRE Ejercicio»): un
+ * asiento antiguo asi habria que arreglarlo corrigiendo su origen.
  *
  * El diario de un año que llevo la gestoria (Traer la contabilidad de 2026) se
  * guarda con origen HISTORICO*: su regularizacion y su cierre cuentan por el
@@ -28,14 +34,22 @@ const NO_HISTORICO: Prisma.JournalEntryWhereInput = { NOT: { origen: { startsWit
 export const CONCEPTOS_CIERRE = ['Regularizacion ejercicio', 'Regularización ejercicio', 'Cierre ejercicio', 'Cierre contable'] as const;
 export const CONCEPTO_APERTURA = 'Apertura ejercicio';
 
+const sinTilde = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+/** Un concepto tal cual, en minusculas y en mayusculas, con y sin tilde (sin repetidos). */
+const variantes = (conceptos: readonly string[]): string[] => [
+  ...new Set(conceptos.flatMap((c) => [c, sinTilde(c)]).flatMap((x) => [x, x.toLowerCase(), x.toUpperCase()])),
+];
+const porConcepto = (conceptos: readonly string[]): Prisma.JournalEntryWhereInput[] =>
+  variantes(conceptos).map((c) => ({ descripcion: { startsWith: c }, ...NO_HISTORICO }));
+
 /** Filtro (sobre JournalEntry) de los asientos de regularizacion o cierre. */
 export const FILTRO_ASIENTOS_CIERRE: Prisma.JournalEntryWhereInput = {
-  OR: [{ origen: { in: [...ORIGENES_CIERRE] } }, ...CONCEPTOS_CIERRE.map((c) => ({ descripcion: { startsWith: c }, ...NO_HISTORICO }))],
+  OR: [{ origen: { in: [...ORIGENES_CIERRE] } }, ...porConcepto(CONCEPTOS_CIERRE)],
 };
 
 /** Filtro (sobre JournalEntry) de los asientos de apertura. */
 export const FILTRO_ASIENTOS_APERTURA: Prisma.JournalEntryWhereInput = {
-  OR: [{ origen: { in: [...ORIGENES_APERTURA] } }, { descripcion: { startsWith: CONCEPTO_APERTURA }, ...NO_HISTORICO }],
+  OR: [{ origen: { in: [...ORIGENES_APERTURA] } }, ...porConcepto([CONCEPTO_APERTURA])],
 };
 
 

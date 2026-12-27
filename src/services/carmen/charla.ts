@@ -3,6 +3,7 @@
  * hacer?» y peticiones de acción («créame una factura»), que Carmen no hace:
  * dice dónde se hacen. Y la guarda de datos propios del paso 6.
  */
+import { pantallaPermitida } from './pantallas';
 import { contieneFrase } from './normalizar';
 
 export type TipoCharla = 'saludo' | 'gracias' | 'ayuda';
@@ -38,9 +39,14 @@ const DESTINOS: DestinoAccion[] = [
 ];
 
 /** Si el mensaje pide a Carmen que HAGA algo, la pantalla donde se hace (o null si no es una petición de acción). */
-export function peticionDeAccion(texto: string): { destino: DestinoAccion | null } | null {
+export function peticionDeAccion(
+  texto: string,
+  puede: (permisos: string[]) => boolean = () => true,
+): { destino: (DestinoAccion & { permitido: boolean }) | null } | null {
   if (!VERBO_ACCION.test(texto)) return null;
-  return { destino: DESTINOS.find((d) => d.re.test(texto)) ?? null };
+  const d = DESTINOS.find((x) => x.re.test(texto));
+  // `permitido`: si quien pregunta puede abrir esa pantalla. Sin ello no se le enlaza (bloque 7, A1).
+  return { destino: d ? { ...d, permitido: pantallaPermitida(d.href, puede) } : null };
 }
 
 // ---------- Guarda de datos propios (paso 6) ----------

@@ -38,7 +38,7 @@ import {
 } from '../domain/nominas.model';
 import { crearAsientoConApuntes } from './asientos.service';
 import { comprobarFechaAbierta } from './cobrosPagos.service';
-import { estadoPeriodoEnFecha, fechaAbierta } from './periodos.service';
+import { bloquearYComprobarFechaAbierta, estadoPeriodoEnFecha, fechaAbierta, prepararBloqueoFecha } from './periodos.service';
 import { nombreCompleto } from './empleados.service';
 import {
   conceptoAsientoNomina,
@@ -844,7 +844,9 @@ export async function contabilizarNominas(companyId: string, ejercicio: number, 
       `${descuadradas.length} nómina(s) no cuadran (${descuadradas.map((n) => nombreCompleto(n.empleado)).slice(0, 3).join(', ')}): corrígelas antes de contabilizar.`,
     );
   }
-  for (const fecha of new Set(pendientes.map((n) => n.fechaDevengo))) await comprobarFechaAbierta(companyId, fecha);
+  const fechasDevengo = [...new Set(pendientes.map((n) => n.fechaDevengo))].sort();
+  for (const fecha of fechasDevengo) await comprobarFechaAbierta(companyId, fecha);
+  for (const fecha of fechasDevengo) await prepararBloqueoFecha(companyId, fecha);
   const avisos: string[] = [];
   // Seguros sociales del mes ya pagados: la SS de estas nominas queda en la 476
   // hasta que se pague con el RLC complementario (que la saldara, no ira a la 642).
@@ -863,6 +865,9 @@ export async function contabilizarNominas(companyId: string, ejercicio: number, 
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      for (const fecha of fechasDevengo) await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
       // Las nominas pasan a CONTABILIZADA primero: si otro proceso las coge a la vez, uno de los dos para aqui.
       const ids = pendientes.map((n) => n.id);
       const marcadas = await tx.nomina.updateMany({ where: { id: { in: ids }, estado: 'BORRADOR' }, data: { estado: 'CONTABILIZADA' } });
@@ -998,9 +1003,16 @@ export async function anularNominas(companyId: string, ejercicio: number, mes: n
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaAnulacion)) throw badRequest('La fecha de anulación no es válida (AAAA-MM-DD).');
     await comprobarFechaAbierta(companyId, fechaAnulacion);
   } else fechaAnulacion = '';
+  // B9-2-02-R3: las fechas en las que se va a tocar el diario (la de cada asiento que pasa a
+  // REVERSED y, si hay contraasientos, la de anulacion) se comprueban otra vez dentro de la
+  // transaccion, bloqueadas: si entretanto bloquearon el mes o cerraron el ejercicio, no se
+  // anula nada y al repetir ya sale por el otro camino.
+  const fechasQueSeTocan = [...new Set([...[...abiertoPorFecha].filter(([, abierto]) => abierto).map(([f]) => f), ...(fechaAnulacion ? [fechaAnulacion] : [])])].sort();
+  for (const fecha of fechasQueSeTocan) await prepararBloqueoFecha(companyId, fecha);
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      for (const fecha of fechasQueSeTocan) await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
       const asientosRevertidos: string[] = [];
       const contraasientos: ResultadoAnulacion['contraasientos'] = [];
       for (const n of contabilizadas) {

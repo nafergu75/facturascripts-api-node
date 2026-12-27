@@ -3,6 +3,7 @@
  * Exporta datos del proveedor + facturas asociadas en CSV o JSON.
  */
 
+import { cuentasParaLector } from './ibanProveedor';
 import { prisma } from '../../config/database';
 import { notFound } from '../../utils/http-errors';
 import { formatearHusoMadrid, hoyEspana } from '../../utils/fechas';
@@ -18,6 +19,8 @@ export interface ExportOptions {
   incluirFacturas?: boolean; // Incluir lista de facturas asociadas
   incluirContactos?: boolean; // Incluir contactos
   incluirCuentasBancarias?: boolean; // Incluir cuentas bancarias
+  /** IBAN entero (quien tiene compras:write). Sin el, las cuentas salen con el IBAN tapado. */
+  ibanCompleto?: boolean;
 }
 
 export interface SupplierExportData {
@@ -81,11 +84,14 @@ export async function exportSupplierData(
     sumaTotal: facturas.reduce((sum: number, f: any) => sum + (f.totalFactura || 0), 0),
   };
 
+  // La ficha va sin sus listas (antes el JSON repetia contactos y cuentas dentro de `supplier`,
+  // con el IBAN entero dos veces): cada lista sale una vez, en su apartado.
+  const { contacts: contactosFicha, bankAccounts: cuentasFicha, ...ficha } = supplier as typeof supplier & { contacts?: unknown[]; bankAccounts?: Array<{ iban?: string | null }> };
   const data: SupplierExportData = {
-    supplier,
+    supplier: ficha,
     ...(options.incluirFacturas !== false ? { facturas } : {}),
-    ...(options.incluirContactos ? { contactos: supplier.contacts } : {}),
-    ...(options.incluirCuentasBancarias ? { cuentasBancarias: supplier.bankAccounts } : {}),
+    ...(options.incluirContactos ? { contactos: contactosFicha } : {}),
+    ...(options.incluirCuentasBancarias ? { cuentasBancarias: cuentasParaLector(cuentasFicha ?? [], options.ibanCompleto === true) } : {}),
     totales,
   };
 

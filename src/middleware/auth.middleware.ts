@@ -24,6 +24,9 @@ function usuarioDelToken(header: string): AuthUser | Error {
   // Un refresh token solo sirve para /auth/refresh, nunca como token de acceso.
   if (payload.type === 'refresh') return unauthorized('Usa el token de acceso, no el de refresco.');
   if (!payload.sub && !payload.userId) return unauthorized('Payload de token invalido.');
+  // Sin identificador de sesion (tokens de antes del 20-12-2026) no se puede cerrar con el
+  // logout ni al cambiar la contrasena: no vale (bloque 7, B3). Se rechaza antes de mirar la base.
+  if (typeof payload.sid !== 'string' || !payload.sid) return unauthorized('La sesión es antigua. Inicia sesión de nuevo.');
 
   return {
     userId: String(payload.sub ?? payload.userId),
@@ -34,7 +37,7 @@ function usuarioDelToken(header: string): AuthUser | Error {
     esAdminGlobal: payload.esAdminGlobal === true,
     empresaSeleccionada: payload.empresaSeleccionada as string | undefined,
     huellaContrasena: typeof payload.pwd === 'string' ? payload.pwd : undefined,
-    sid: typeof payload.sid === 'string' ? payload.sid : undefined,
+    sid: payload.sid,
   };
 }
 

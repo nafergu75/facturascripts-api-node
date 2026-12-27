@@ -89,9 +89,8 @@ export function periodoPanel(q: { anio?: unknown; trimestre?: unknown; mes?: unk
 /** Lo que el panel incluye según quién mira. */
 export interface OpcionesPanel {
   /**
-   * El coste de las nóminas (dato de personal): solo con permiso de Nóminas o
-   * de Contabilidad (que ya lo ve en la 640 y la 642). Sin él, los gastos van
-   * sin las nóminas y `nominasIncluidas` lo dice.
+   * El coste de las nóminas (dato de personal): solo con permiso de Nóminas.
+   * Sin él, los gastos van sin las nóminas y `nominasIncluidas` lo dice.
    */
   incluirNominas: boolean;
   /**

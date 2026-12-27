@@ -89,6 +89,6 @@ describe('Conciliacion con cuenta 555 (Quipu)', () => {
     expect(lineas.find((l) => l.accountCode.startsWith('555'))!.debe).toBe(90);
     expect(lineas.find((l) => l.accountCode.startsWith('572'))!.haber).toBe(90);
     // segundo intento sobre el mismo movimiento -> rechazado
-    await expect(conciliarMovimientoConCuenta('co555', mov.id)).rejects.toThrow(/ya esta conciliado/);
+    await expect(conciliarMovimientoConCuenta('co555', mov.id)).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/ya está conciliado/) });
   });
 });

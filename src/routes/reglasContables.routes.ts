@@ -4,7 +4,8 @@ import { authorize } from '../middleware/authorize.middleware';
 
 const router = Router({ mergeParams: true });
 
-router.get('/', reglasContablesController.get);
+// El mapa de cuentas de la empresa (ventas, compras, IVA, tesoreria y nominas) es de Contabilidad.
+router.get('/', authorize('contabilidad:read'), reglasContablesController.get);
 // Digitos de las subcuentas de clientes y proveedores (7-10); 409 si ya hay alguna asignada.
 router.get('/longitud-subcuentas', authorize('contabilidad:read'), reglasContablesController.getLongitudSubcuentas);
 router.put('/longitud-subcuentas', authorize('contabilidad:write'), reglasContablesController.putLongitudSubcuentas);

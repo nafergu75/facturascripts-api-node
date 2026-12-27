@@ -17,10 +17,10 @@
  * mientras exista, el cierre de N no se puede deshacer.
  */
 import { prisma } from '../../config/database';
-import { badRequest, conflict } from '../../utils/http-errors';
+import { badRequest, conflict, HttpError } from '../../utils/http-errors';
 import { registrarAuditoria } from '../auditoria.service';
 import { opcionesCalendarioEmpresa } from '../impuestosModulo.service';
-import { comprobarFechaAbierta, estadoCierreAnio, fechaAbierta, llevanzaExterna } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, estadoCierreAnio, fechaAbierta, llevanzaExterna, prepararBloqueoFecha } from '../periodos.service';
 import { prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { conReintento, OPCIONES_TX, validarFecha } from '../nominas/tesoreria';
 import { asientoVinculado, cuentaDe, eur, grabarAsientoFiscal, limpiarLineas, saldoPrefijo, saldosA, saldosDePrefijo, TIPO_APLICACION_RESULTADO, type LineaLiq } from './comun';
@@ -195,10 +195,14 @@ export async function aplicarResultado(
     throw badRequest(`${ejercicio} cerró con pérdidas: van enteras a la 121 y no se reparten.`, { campo: 'destino' });
   }
   await comprobarFechaAbierta(companyId, fecha, 'apuntar la aplicación del resultado');
+  await prepararBloqueoFecha(companyId, fecha);
   await prepararPlanEmpresa(companyId);
   const lineas = lineasAplicacionResultado({ saldos129: c.saldos129, destino, cuentas: c.cuentas });
   const asiento = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'apuntar la aplicación del resultado');
       if (await asientoVinculado(tx, companyId, TIPO_APLICACION_RESULTADO, [clave(ejercicio)])) {
         throw conflict(`El resultado de ${ejercicio} ya está aplicado.`, { motivo: 'ya_aplicado' });
       }
@@ -227,11 +231,19 @@ export async function aplicarResultado(
 export async function anularAplicacionResultado(companyId: string, ejercicio: number, opciones: { userId?: string } = {}) {
   const a = await asientoVinculado(prisma, companyId, TIPO_APLICACION_RESULTADO, [clave(ejercicio)]);
   if (!a) throw conflict(`El resultado de ${ejercicio} no está aplicado.`, { motivo: 'sin_aplicar' });
-  if (!(await fechaAbierta(companyId, a.fecha))) {
-    throw conflict(`El mes del asiento (${a.fecha.slice(5, 7)}/${a.fecha.slice(0, 4)}) no está abierto: desbloquéalo para anularlo.`, { motivo: 'periodo_bloqueado' });
-  }
+  const mesNoAbierto = () =>
+    conflict(`El mes del asiento (${a.fecha.slice(5, 7)}/${a.fecha.slice(0, 4)}) no está abierto: desbloquéalo para anularlo.`, { motivo: 'periodo_bloqueado' });
+  if (!(await fechaAbierta(companyId, a.fecha))) throw mesNoAbierto();
+  await prepararBloqueoFecha(companyId, a.fecha);
   await prisma.$transaction(async (tx) => {
-    await tx.journalEntry.update({ where: { id: a.asientoId }, data: { estado: 'REVERSED' } });
+    // B9-2-02-R3: el mes se miro arriba, fuera de la transaccion. Otra vez aqui, con el ejercicio
+    // y el mes bloqueados: si los cerraron o bloquearon entretanto, no se anula (el mismo 409).
+    await bloquearYComprobarFechaAbierta(tx, companyId, a.fecha).catch((e) => {
+      throw e instanceof HttpError ? mesNoAbierto() : e;
+    });
+    // Condicionado: si otra anulación llegó antes (B9-2-11), esta no anula nada ni deja auditoría.
+    const { count } = await tx.journalEntry.updateMany({ where: { id: a.asientoId, companyId, estado: { not: 'REVERSED' } }, data: { estado: 'REVERSED' } });
+    if (count === 0) throw conflict(`El resultado de ${ejercicio} no está aplicado.`, { motivo: 'sin_aplicar' });
   });
   await registrarAuditoria({
     userId: opciones.userId ?? 'SYSTEM',

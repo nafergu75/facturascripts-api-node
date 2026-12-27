@@ -12,15 +12,16 @@
  *  - Los meses de un año que lleva la gestoria no se dotan en la app (su
  *    amortizacion ya esta en su contabilidad).
  */
+import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { registrarAuditoria } from '../auditoria.service';
-import { comprobarFechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { cuentasDeAmortizacion } from './analisis.service';
-import { cuotaDelMes, esPeriodo, mesesEntre, primerMes, valorNeto, type ActivoParaAmortizar } from './amortizacion';
+import { coeficienteDeVidaUtil, cuotaDelMes, esPeriodo, mesesEntre, primerMes, valorNeto, type ActivoParaAmortizar } from './amortizacion';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -60,8 +61,8 @@ async function dotacionesVigentes(db: TransaccionBD | typeof prisma, companyId: 
 }
 
 /** Años que lleva la gestoria (sus meses no se dotan en la app). */
-async function aniosExternos(companyId: string): Promise<Set<number>> {
-  const fys = await prisma.fiscalYear.findMany({ where: { companyId, llevanza: 'EXTERNA' }, select: { label: true } });
+async function aniosExternos(companyId: string, db: TransaccionBD | typeof prisma = prisma): Promise<Set<number>> {
+  const fys = await db.fiscalYear.findMany({ where: { companyId, llevanza: 'EXTERNA' }, select: { label: true } });
   return new Set(fys.map((f) => Number(f.label)));
 }
 
@@ -153,7 +154,10 @@ export interface DatosActivo {
 const digitos = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\D/g, '') : '');
 const importe = (v: unknown, campo: string, nombre: string): number => {
   if (v === undefined || v === null || v === '') return 0;
-  const n = typeof v === 'number' ? v : Number(String(v).replace(',', '.'));
+  // «10.000» y «1.210,50» llevan punto de miles: sin quitarlo, 10.000 se guardaba como 10,00 (B9-3-06).
+  // Un grupo de miles no empieza por cero: «0.500» son 0,50 con tres decimales (B9-3-06-R1).
+  const t = String(v).trim();
+  const n = typeof v === 'number' ? v : Number((/^[+-]?[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/.test(t) ? t.replace(/\./g, '') : t).replace(',', '.'));
   if (!Number.isFinite(n) || n < 0) throw badRequest(`${nombre}: escribe un importe positivo.`, { campo });
   return r2(n);
 };
@@ -192,7 +196,7 @@ export function validarActivo(raw: unknown, previo?: Partial<DatosActivo>): Dato
   if (vida !== undefined && vida !== null && vida !== '') {
     const anios = Number(vida);
     if (!Number.isFinite(anios) || anios <= 0) throw badRequest('Escribe la vida útil en años (por ejemplo, 10).', { campo: 'vidaUtil' });
-    coeficiente = Math.round((100 / anios) * 1000) / 1000;
+    coeficiente = coeficienteDeVidaUtil(anios);
   } else {
     coeficiente = Number(val('coeficiente') ?? NaN);
   }
@@ -344,7 +348,7 @@ interface MesPlan {
 async function planDeDotaciones(companyId: string, hasta: string, db: TransaccionBD | typeof prisma = prisma): Promise<MesPlan[]> {
   const activos = await db.activoFijo.findMany({ where: { companyId, OR: [{ activo: true }, { fechaBaja: { not: null } }] } });
   if (!activos.length) return [];
-  const externos = await aniosExternos(companyId);
+  const externos = await aniosExternos(companyId, db);
   const vigentes = await dotacionesVigentes(db, companyId, activos.map((a) => a.id));
   const dotado = new Map<string, Map<string, number>>();
   for (const d of vigentes) {
@@ -378,6 +382,14 @@ async function planDeDotaciones(companyId: string, hasta: string, db: Transaccio
 }
 
 /**
+ * El calculo de dotaciones bloquea los bienes de la empresa y despues relee lo ya
+ * dotado con lecturas normales. En TiDB esas lecturas verian la foto del inicio de la
+ * transaccion; con READ COMMITTED ven lo que la otra peticion acaba de confirmar
+ * (mismo patron que AISLAMIENTO_CIERRE).
+ */
+const AISLAMIENTO_DOTACIONES = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
+/**
  * «Calcular amortización hasta <mes>»: un asiento en borrador por cada mes que
  * falte (68x al debe, 28x al haber), con su DotacionAmortizacion por bien.
  */
@@ -386,13 +398,21 @@ export async function calcularDotaciones(companyId: string, hastaRaw: unknown, u
   if (!esPeriodo(hasta)) throw badRequest('Indica hasta qué mes calcular (AAAA-MM).', { campo: 'hasta' });
   const limite = `${Number(mesActual().slice(0, 4)) + 1}-12`;
   if (hasta > limite) throw badRequest(`Como mucho se calcula hasta diciembre de ${limite.slice(0, 4)}.`, { campo: 'hasta' });
-  const plan = await planDeDotaciones(companyId, hasta);
-  if (!plan.length) return { meses: [], texto: `No hay amortización pendiente hasta ${mesES(hasta)}.` };
+  const nadaPendiente = { meses: [], texto: `No hay amortización pendiente hasta ${mesES(hasta)}.` };
+  const previsto = await planDeDotaciones(companyId, hasta);
+  if (!previsto.length) return nadaPendiente;
   // Cada mes tiene que poder apuntarse (ni bloqueado, ni cerrado, ni de la gestoria).
-  for (const m of plan) await comprobarFechaAbierta(companyId, ultimoDiaDe(m.periodo), 'apuntar la amortización');
+  for (const m of previsto) await comprobarFechaAbierta(companyId, ultimoDiaDe(m.periodo), 'apuntar la amortización');
+  const comprobados = new Set(previsto.map((m) => m.periodo));
 
   await prepararPlanEmpresa(companyId);
   const hechos = await prisma.$transaction(async (tx) => {
+    // B9-2-03: dos peticiones seguidas calculaban el mismo plan y cada una creaba su
+    // asiento del mes (el de la primera quedaba huerfano). Con los bienes bloqueados, el
+    // plan se rehace aqui dentro: la que llega despues ve lo que la otra ya ha dotado.
+    await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE companyId = ${companyId} FOR UPDATE`;
+    const plan = (await planDeDotaciones(companyId, hasta, tx)).filter((m) => comprobados.has(m.periodo));
+    if (!plan.length) return [];
     // Bienes dados de alta antes de que el alta dejara sus cuentas en el plan.
     const delAsiento = plan.flatMap((m) => m.lineas.flatMap(({ activo }) => [activo.subcuentaDotacion, activo.subcuentaAmortAcum]));
     const { imposibles } = await asegurarCuentasDelPgc(tx, companyId, [...new Set(delAsiento)].filter(Boolean).map((codigo) => ({ codigo })));
@@ -421,7 +441,8 @@ export async function calcularDotaciones(companyId: string, hastaRaw: unknown, u
       out.push({ periodo: m.periodo, importe: m.importe, bienes: m.lineas.length, asiento });
     }
     return out;
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_DOTACIONES);
+  if (!hechos.length) return nadaPendiente;
   await registrarAuditoria({
     userId,
     companyId,
@@ -448,10 +469,16 @@ export async function anularDotacionMes(companyId: string, periodoRaw: unknown, 
   for (const a of asientos) {
     if (a.estado === 'POSTED') await comprobarFechaAbierta(companyId, a.fecha.toISOString().slice(0, 10), 'anular la amortización');
   }
-  await prisma.$transaction([
-    prisma.journalEntry.updateMany({ where: { companyId, id: { in: ids }, estado: { in: ['DRAFT', 'PENDING_REVIEW', 'POSTED'] } }, data: { estado: 'REVERSED' } }),
-    prisma.dotacionAmortizacion.updateMany({ where: { companyId, periodo, anulada: false }, data: { anulada: true } }),
-  ]);
+  // B9-2-02-R3: la fecha de los asientos ya aprobados se comprobo arriba, fuera de la
+  // transaccion. Otra vez dentro, con el ejercicio y el mes bloqueados: si los cerraron o
+  // bloquearon entretanto, no se anula nada.
+  const fechasEnFirme = [...new Set(asientos.filter((a) => a.estado === 'POSTED').map((a) => a.fecha.toISOString().slice(0, 10)))].sort();
+  for (const fecha of fechasEnFirme) await prepararBloqueoFecha(companyId, fecha);
+  await prisma.$transaction(async (tx) => {
+    for (const fecha of fechasEnFirme) await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'anular la amortización');
+    await tx.journalEntry.updateMany({ where: { companyId, id: { in: ids }, estado: { in: ['DRAFT', 'PENDING_REVIEW', 'POSTED'] } }, data: { estado: 'REVERSED' } });
+    await tx.dotacionAmortizacion.updateMany({ where: { companyId, periodo, anulada: false }, data: { anulada: true } });
+  }, OPCIONES_TX);
   await registrarAuditoria({ userId, companyId, action: 'DOTACION_AMORTIZACION_ANULADA', resourceType: 'ActivoFijo', meta: { periodo, asientos: asientos.map((a) => a.numeroAsiento) } });
   return { periodo, asientos: asientos.map((a) => a.numeroAsiento), texto: `Amortización de ${mesES(periodo)} anulada. Puedes volver a calcularla.` };
 }

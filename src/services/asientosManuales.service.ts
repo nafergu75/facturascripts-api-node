@@ -19,7 +19,7 @@ import {
   type LineaManual,
 } from '../domain/asiento-manual.model';
 import { TEXTO_SUSTITUIDO } from '../domain/asientosCierre';
-import { comprobarFechaAbierta } from './periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from './periodos.service';
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
 import { crearAsientoConApuntes } from './asientos.service';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, validarDatosAnulacion } from './nominas/tesoreria';
@@ -208,8 +208,15 @@ export async function anularAsientoManual(
     const fecha = typeof opciones.fecha === 'string' && opciones.fecha ? opciones.fecha : undefined;
     const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [f], fecha);
     const abierto = abiertos.get(f) ?? false;
+    // B9-2-02: la fecha en la que se va a tocar el diario (la del asiento si su mes sigue
+    // abierto; si no, la del contraasiento) se comprueba otra vez dentro, bloqueada. Si
+    // entretanto bloquearon el mes o cerraron el ejercicio, no se anula nada: al repetir ya
+    // sale por el contraasiento.
+    const fechaDelCambio = abierto ? f : fechaAnulacion;
+    await prepararBloqueoFecha(companyId, fechaDelCambio);
     resultado = await conReintento(() =>
       prisma.$transaction(async (tx) => {
+        await bloquearYComprobarFechaAbierta(tx, companyId, fechaDelCambio, 'anular el asiento');
         if (abierto) {
           const { count } = await tx.journalEntry.updateMany({
             where: { id: journalEntryId, companyId, estado: 'POSTED', invoiceType: TIPO_MANUAL },

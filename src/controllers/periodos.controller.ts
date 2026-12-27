@@ -1,8 +1,9 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
-import { badRequest } from '../utils/http-errors';
+import { badRequest, HttpError } from '../utils/http-errors';
 import { cambiarBloqueoMes, listarPeriodos, modelosPresentadosDelMes, type EstadoMesManual } from '../services/periodos.service';
-import { deshacerCierreEjercicio, ejecutarCierreEjercicio, previsualizarCierre } from '../services/cierreEjercicio.service';
+import { deshacerCierreEjercicio, ejecutarCierreEjercicio, ponerPortadaBorrador, previsualizarCierre } from '../services/cierreEjercicio.service';
+import { segundoPlano } from '../config/segundoPlano';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
 import { avisoAmortizacionPendiente } from '../services/arranque/inmovilizado.service';
@@ -18,6 +19,21 @@ const ESTADOS_MANUALES: EstadoMesManual[] = ['abierto', 'bloqueado'];
  * permiso de lectura creaba 12 filas por cada año que pidiera (y uno enorme daba 500).
  */
 const parseEjercicio = (raw: unknown): number => validarEjercicio(raw);
+
+/**
+ * Lo que se anota en la auditoría cuando el cierre no se hace. El mensaje de un
+ * HttpError (400/409) es para el usuario y se guarda tal cual; el de cualquier
+ * otro error (Prisma, conexión) lleva la invocación y rutas del código: de ese
+ * solo se guardan el tipo y el código (p. ej. P2034), nunca el texto.
+ */
+function motivoCierreNoHecho(err: unknown): Record<string, string> {
+  if (err instanceof HttpError) return { motivo: err.message };
+  const x = (err ?? {}) as { name?: unknown; code?: unknown };
+  const corto = (v: unknown): string | null => (typeof v === 'string' && /^[\w.-]{1,60}$/.test(v) ? v : null);
+  const tipo = corto(x.name);
+  const codigo = corto(x.code);
+  return { motivo: 'Fallo técnico al cerrar: no es un bloqueo del cierre.', ...(tipo ? { tipo } : {}), ...(codigo ? { codigo } : {}) };
+}
 
 export const periodosController = {
   /** Los 12 meses, cada uno con los 303/111 ya presentados que lo cubren (para avisar antes de desbloquear). */
@@ -75,7 +91,7 @@ export const periodosController = {
         action: 'CIERRE_EJERCICIO_BLOQUEADO',
         resourceType: 'EJERCICIO',
         resourceId: String(ejercicio),
-        meta: { motivo: err instanceof Error ? err.message : 'desconocido' },
+        meta: motivoCierreNoHecho(err),
       });
       throw err;
     }
@@ -96,6 +112,10 @@ export const periodosController = {
       meta: r,
     });
     sendOk(res, r);
+    // B8-CIE-04-R1: con la auditoría anotada y la respuesta dada. Rehacer los PDF de las cuentas
+    // que estaban «listas» (uno por versión) puede tardar o fallar: ni retrasa ni rompe el deshacer.
+    const retiradas = r.cuentasAnualesRetiradas;
+    if (retiradas.length) segundoPlano('rehacer el PDF de las cuentas anuales retiradas al deshacer el cierre', () => ponerPortadaBorrador(retiradas));
   }),
   vistaAplicacion: asyncHandler(async (req, res) => {
     sendOk(res, await previsualizarAplicacionResultado(req.companyId!, parseEjercicio(req.query.ejercicio)));

@@ -2,6 +2,7 @@ import { Prisma, type InvoiceSeries } from '@prisma/client';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { SerieDocumento, TipoDocumentoSerie, TIPOS_DOCUMENTO_SERIE, esTipoDocumentoSerie } from '../domain/series.model';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
+import { esClaveRepetida } from '../utils/reintento';
 import { esEmpresaEspanola } from './perfilEmpresa.service';
 import { leerAjustesFacturacion } from './ajustesFacturacion.service';
 import { esSerieHistorica, sembrarSeries, tieneFacturasDeLaApp, type CasillasSeries } from './seriesSemilla.service';
@@ -220,6 +221,12 @@ async function desmarcarOtrasPorDefecto(db: Tx | typeof prisma, companyId: strin
 }
 
 const esP2002 = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
+/**
+ * Aislamiento de la transaccion que bloquea las series del tipo y despues comprueba con
+ * lecturas normales «una sola predeterminada» y «alguna activa» (B8-TIDB-05): en TiDB esas
+ * lecturas ven la foto del inicio de la transaccion salvo en READ COMMITTED.
+ */
+const AISLAMIENTO_SERIES = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 export async function crearSerie(
   companyId: string,
@@ -347,11 +354,26 @@ export async function actualizarSerie(
       );
     }
 
+    // (e) B9-4-06: al activar una serie historica del lector (solo facturas de otro
+    // programa), la app sigue esa numeracion: el contador y la fecha se ponen en los
+    // de su factura de numero mas alto, para que la siguiente no pueda llevar una
+    // fecha anterior (asignarNumero solo controla el orden si hay ultimaFecha).
+    let trasHistorica: { ultimoNumero: number; ultimaFecha: string } | null = null;
+    if (!actual.activa && data.activa === true && !(await tieneFacturasDeLaApp(companyId, actual.codigo, tx))) {
+      const ultima = await tx.incomeInvoice.findFirst({
+        where: { companyId, serie: actual.codigo, numero: { not: null } },
+        orderBy: { numero: 'desc' },
+        select: { numero: true, fechaEmision: true },
+      });
+      if (ultima?.numero != null) trasHistorica = { ultimoNumero: Math.max(actual.ultimoNumero, ultima.numero), ultimaFecha: ultima.fechaEmision };
+    }
+
     if (data.porDefecto === true) await desmarcarOtrasPorDefecto(tx, companyId, actual.tipoDocumento, actual.id);
     return tx.invoiceSeries.update({
       where: { id: serieId },
       data: {
         ...(numeroInicial !== undefined ? { ultimoNumero: numeroInicial - 1, ultimaFecha: null } : {}),
+        ...(trasHistorica ?? {}),
         ...(data.descripcion !== undefined ? { descripcion: String(data.descripcion ?? '') } : {}),
         ...(data.activa !== undefined ? { activa: data.activa } : {}),
         ...(data.porDefecto !== undefined ? { porDefecto: data.porDefecto } : {}),
@@ -359,7 +381,7 @@ export async function actualizarSerie(
         ...(observacionesDefecto !== undefined ? { observacionesDefecto } : {}),
       },
     });
-  });
+  }, AISLAMIENTO_SERIES);
   return aDominio(serie, ctx);
 }
 
@@ -379,6 +401,22 @@ async function serieTicketsDesactivada(companyId: string): Promise<{ codigo: str
   const series = await prisma.invoiceSeries.findMany({ where: { companyId, tipoDocumento: 'RECTIFICATIVA_SIMPLIFICADA', activa: false }, orderBy: { codigo: 'asc' } });
   for (const s of series) if (!(await esSerieHistorica(companyId, s))) return { codigo: s.codigo };
   return null;
+}
+
+/**
+ * upsert de una serie que aguanta a dos peticiones a la vez: en MySQL el upsert de
+ * Prisma lee y después inserta, y la que pierde recibe P2002. Esa devuelve la serie
+ * que acaba de crear la otra.
+ */
+async function crearSerieSiFalta(args: Prisma.InvoiceSeriesUpsertArgs): Promise<InvoiceSeries> {
+  try {
+    return await prisma.invoiceSeries.upsert(args);
+  } catch (e) {
+    if (!esClaveRepetida(e)) throw e;
+    const ya = await prisma.invoiceSeries.findUnique({ where: args.where });
+    if (!ya) throw e;
+    return ya;
+  }
 }
 
 /**
@@ -415,8 +453,8 @@ export async function obtenerOCrearSerieTickets(companyId: string): Promise<Seri
     });
   }
   for (const codigo of CODIGOS_TICKETS) {
-    // upsert: dos R5 a la vez no chocan con el unico (empresa, codigo).
-    const s = await prisma.invoiceSeries.upsert({
+    // Dos R5 a la vez no chocan con el unico (empresa, codigo): crearSerieSiFalta.
+    const s = await crearSerieSiFalta({
       where: { companyId_codigo: { companyId, codigo } },
       create: { companyId, codigo, descripcion: 'Rectificativas de tickets', tipoDocumento: 'RECTIFICATIVA_SIMPLIFICADA', activa: true, porDefecto: true },
       update: {},
@@ -699,7 +737,7 @@ export async function obtenerOCrearSerieHistorica(
     throw choqueConSerieDeLaApp(existente.codigo, desactivable);
   }
 
-  const s = await prisma.invoiceSeries.upsert({
+  const s = await crearSerieSiFalta({
     where: { companyId_codigo: { companyId, codigo } },
     create: { companyId, codigo, descripcion: `Serie ${codigo} (facturas de otro programa)`, tipoDocumento, activa: false, porDefecto: false },
     update: {},

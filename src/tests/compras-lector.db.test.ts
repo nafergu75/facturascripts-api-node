@@ -141,12 +141,36 @@ describe('confirmar', () => {
   it('la misma factura otra vez: 409 y nada nuevo', async () => {
     mockExtraer.mockResolvedValueOnce(leido());
     const lectura = await request(app()).post('/gastos-extractor/extraer-ia').attach('archivo', Buffer.from('%PDF'), 'f.pdf');
-    expect(lectura.body.data.duplicada).toEqual({ facturaId, numeroCompleto: 'G-1' });
+    // B8-DUP-02: lo mismo que dice el lector nuevo (qué coincide y el aviso ya escrito); facturaId y numeroCompleto siguen.
+    expect(lectura.body.data.duplicada).toMatchObject({
+      facturaId,
+      numeroCompleto: 'G-1',
+      numeroFacturaProveedor: 'FV-2026-9',
+      proveedor: 'Imprenta Lector SL',
+      total: 242,
+      coincide: { numero: true, proveedor: true, importe: true },
+      mensaje: 'Esta factura ya está grabada (G-1): número de factura repetido (FV-2026-9), mismo proveedor (Imprenta Lector SL) y mismo importe (242,00 €).',
+    });
+    expect(lectura.body.data.posibleRepetida).toBeNull();
     const antes = await prisma.expenseInvoice.count({ where: { companyId: E } });
     const r = await request(app()).post('/gastos-extractor/confirmar').send(confirmar());
     expect(r.status).toBe(409);
     expect(r.body.details.facturaId).toBe(facturaId);
     expect(await prisma.expenseInvoice.count({ where: { companyId: E } })).toBe(antes);
+  });
+
+  it('B8-DUP-02: /extraer-ia también avisa de la posible repetida (mismo proveedor, fecha e importe, otro número)', async () => {
+    mockExtraer.mockResolvedValueOnce(leido({ numeroFactura: 'FV-2026-09-BIS' }));
+    const r = await request(app()).post('/gastos-extractor/extraer-ia').attach('archivo', Buffer.from('%PDF'), 'f.pdf');
+    expect(r.status).toBe(201);
+    expect(r.body.data.duplicada).toBeNull();
+    expect(r.body.data.posibleRepetida).toMatchObject({ facturaId, numeroCompleto: 'G-1', numeroFacturaProveedor: 'FV-2026-9', fecha: '2026-03-04', total: 242, otras: 0 });
+    expect(r.body.data.posibleRepetida.mensaje).toMatch(/^Puede que esta factura ya esté grabada \(G-1, nº FV-2026-9/);
+    // Con otra fecha o un céntimo de diferencia, nada.
+    mockExtraer.mockResolvedValueOnce(leido({ numeroFactura: 'FV-2026-09-BIS', fecha: '2026-03-05' }));
+    expect((await request(app()).post('/gastos-extractor/extraer-ia').attach('archivo', Buffer.from('%PDF'), 'f.pdf')).body.data).toMatchObject({ duplicada: null, posibleRepetida: null });
+    mockExtraer.mockResolvedValueOnce(leido({ numeroFactura: 'FV-2026-09-BIS', total: 242.01 }));
+    expect((await request(app()).post('/gastos-extractor/extraer-ia').attach('archivo', Buffer.from('%PDF'), 'f.pdf')).body.data).toMatchObject({ duplicada: null, posibleRepetida: null });
   });
 
   it('al aprobar el asiento en el Motor contable, la factura queda contabilizada y todo cuadra', async () => {
@@ -248,5 +272,40 @@ describe('cuenta habitual del proveedor', () => {
     expect((await request(app()).post('/gastos-extractor/extraer-ia').attach('archivo', Buffer.from('%PDF-1.4 prueba'), 'f.pdf')).body.data.cuentaHabitual).toMatchObject({ codigo: '629' });
     mockExtraer.mockResolvedValueOnce(leido({ nifProveedor: `B4848484${controlCif('4848484').cifra}` }));
     expect((await request(app()).post('/gastos-extractor/extraer-ia').attach('archivo', Buffer.from('%PDF-1.4 prueba'), 'f.pdf')).body.data.cuentaHabitual).toBeNull();
+  });
+});
+
+describe('B8-DUP-02: con retención, /extraer-ia compara el total a pagar', () => {
+  it('la grabada de 100 + 21 − 15 = 106,00 € se reconoce por 106, no por 121', async () => {
+    const prof = await prisma.supplier.create({ data: { companyId: E, nombreFiscal: 'Asesor Retenido SL', nifCif: `B5757575${controlCif('5757575').cifra}` } });
+    const f = await prisma.expenseInvoice.create({
+      data: {
+        companyId: E,
+        supplierId: prof.id,
+        serie: 'R',
+        numero: 1,
+        numeroCompleto: 'R-1',
+        fechaEmision: '2026-05-05',
+        fechaVencimiento: '2026-05-05',
+        estado: 'PENDING',
+        baseTotal: 100,
+        ivaTotal: 21,
+        retencionTotal: 15,
+        totalFactura: 106,
+        numeroFacturaProveedor: 'RET-1',
+        numeroProveedorActivo: 'RET-1',
+      },
+    });
+    const conRetencion = { nifProveedor: prof.nifCif, proveedor: 'Asesor Retenido SL', fecha: '2026-05-05', base: 100, iva: 21, tipoRetencion: 15, retencion: 15, total: 106 };
+
+    mockExtraer.mockResolvedValueOnce(leido({ ...conRetencion, numeroFactura: 'RET-OTRO' }));
+    const posible = await request(app()).post('/gastos-extractor/extraer-ia').attach('archivo', Buffer.from('%PDF'), 'f.pdf');
+    expect(posible.body.data.duplicada).toBeNull();
+    expect(posible.body.data.posibleRepetida).toMatchObject({ facturaId: f.id, numeroCompleto: 'R-1', total: 106 });
+
+    mockExtraer.mockResolvedValueOnce(leido({ ...conRetencion, numeroFactura: 'RET-1' }));
+    const repetida = await request(app()).post('/gastos-extractor/extraer-ia').attach('archivo', Buffer.from('%PDF'), 'f.pdf');
+    expect(repetida.body.data.duplicada).toMatchObject({ facturaId: f.id, total: 106, coincide: { numero: true, proveedor: true, importe: true } });
+    expect(repetida.body.data.posibleRepetida).toBeNull();
   });
 });
