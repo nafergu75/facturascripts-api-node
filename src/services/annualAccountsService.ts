@@ -1,7 +1,7 @@
 import { prisma } from '../config/database';
 import { Prisma } from '@prisma/client';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { generarPdfA } from '../utils/pdf-a';
+import { generarPdfA, type FilaPdf } from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
 import { guardarArtefacto } from './registroMercantil.helpers';
 import { estadoEfectivoEjercicio, fiscalYearsService } from './fiscalYears.service';
@@ -71,6 +71,31 @@ async function anteriorAlCierreVigente(c: { createdAt: Date }, fy: EjercicioFech
 }
 const cierreDeshecho = (dataJson: unknown): boolean => !!(dataJson as { cierreDeshecho?: unknown } | null)?.cierreDeshecho;
 const VERSION_DE_OTRO_CIERRE = 'Esta versión se generó antes del cierre actual del ejercicio (el cierre se deshizo después): genera una versión nueva de las cuentas.';
+
+/** Portada del PDF de una versión que no se puede presentar: el aviso y sus motivos. Sin bloqueos no hay portada. */
+export function filasPortadaBorrador(bloqueos: string[]): FilaPdf[] {
+  return bloqueos.length ? [{ texto: 'BORRADOR: NO PRESENTAR' }, ...bloqueos.map((b) => ({ texto: `- ${b}` })), { texto: '' }] : [];
+}
+
+/**
+ * Rehace el PDF de una versión con lo guardado al generarla (cifras y memoria de esa versión) y lo
+ * guarda con su mismo nombre. Con `bloqueosPortada` empieza por «BORRADOR: NO PRESENTAR» (versión
+ * retirada al deshacer el cierre, B8-CIE-04); sin ellos sale limpio (al marcarla como lista).
+ * Devuelve null si la versión no guarda lo necesario (las de antes de guardar estados y memoria).
+ */
+export async function rehacerPdfCuentas(
+  c: { companyId: string; fiscalYearId: string; version: number; modelo: string; dataJson: unknown },
+  bloqueosPortada: string[],
+): Promise<{ filePath: string; hash: string } | null> {
+  const d = (c.dataJson ?? {}) as { estados?: Parameters<typeof filasCuentasAnuales>[0]; memoria?: Parameters<typeof filasMemoria>[0]; ejercicio?: number };
+  if (!d.estados || !d.memoria || !d.ejercicio) return null;
+  const pdf = await generarPdfA(`Cuentas anuales ${d.ejercicio} - ${d.estados.sociedad?.denominacion || 'Empresa'}`, [
+    ...filasPortadaBorrador(bloqueosPortada),
+    ...filasCuentasAnuales(d.estados, c.modelo as ModeloCuentas),
+    ...filasMemoria(d.memoria, d.ejercicio),
+  ]);
+  return { filePath: await guardarArtefacto(c.companyId, c.fiscalYearId, `cuentas-anuales-${d.ejercicio}-v${c.version}.pdf`, pdf), hash: sha256(pdf) };
+}
 
 export const annualAccountsService = {
   /**
@@ -148,9 +173,7 @@ export const annualAccountsService = {
       xbrlNoGenerado,
     };
 
-    const borrador = v.bloqueos.length
-      ? [{ texto: 'BORRADOR: NO PRESENTAR' }, ...v.bloqueos.map((b) => ({ texto: `- ${b}` })), { texto: '' }]
-      : [];
+    const borrador = filasPortadaBorrador(v.bloqueos);
     const pdf = await generarPdfA(`Cuentas anuales ${ejercicio} - ${estados.sociedad.denominacion || 'Empresa'}`, [
       ...borrador,
       ...filasCuentasAnuales(estados, modelo),
@@ -307,15 +330,7 @@ export const annualAccountsService = {
     const forzadaLista = { userId, fecha: new Date().toISOString(), bloqueos };
     // El PDF del borrador empieza por «BORRADOR: NO PRESENTAR»: se rehace sin esa
     // portada con lo guardado al generar (cifras y memoria de esa version).
-    const d = datos as { estados?: Parameters<typeof filasCuentasAnuales>[0]; memoria?: Parameters<typeof filasMemoria>[0]; ejercicio?: number };
-    let fichero: { filePath: string; hash: string } | null = null;
-    if (d.estados && d.memoria && d.ejercicio) {
-      const pdf = await generarPdfA(`Cuentas anuales ${d.ejercicio} - ${d.estados.sociedad?.denominacion || 'Empresa'}`, [
-        ...filasCuentasAnuales(d.estados, c.modelo as ModeloCuentas),
-        ...filasMemoria(d.memoria, d.ejercicio),
-      ]);
-      fichero = { filePath: await guardarArtefacto(c.companyId, c.fiscalYearId, `cuentas-anuales-${d.ejercicio}-v${c.version}.pdf`, pdf), hash: sha256(pdf) };
-    }
+    const fichero = await rehacerPdfCuentas(c, []);
     // Solo si sigue en borrador (dos clics a la vez no hacen nada raro).
     const r = await prisma.annualAccounts.updateMany({
       where: { id, status: 'DRAFT' },

@@ -29,6 +29,8 @@ import { opcionesCalendarioEmpresa } from './impuestosModulo.service';
 import { periodos303SinLiquidar } from './liquidaciones/liquidacionIva';
 import { hayAsientoImpuestoSociedades } from './liquidaciones/impuestoSociedades';
 import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.service';
+import { rehacerPdfCuentas } from './annualAccountsService';
+import { logger } from '../config/logger';
 
 /**
  * Avisos del cierre por asientos fiscales que faltan (MC-01). No bloquean: el
@@ -583,6 +585,30 @@ async function retirarCuentasAnuales(tx: Tx, fiscalYearId: string): Promise<Cuen
 }
 
 /**
+ * B8-CIE-04: el PDF de una versión que estaba «lista» (sobre todo forzada, cuyo PDF se rehízo
+ * sin portada) seguía descargándose como documento limpio con cifras que ya no valen. Se rehace
+ * con la portada «BORRADOR: NO PRESENTAR» y sus bloqueos, y se guardan su ruta y su huella.
+ * Va fuera de la transacción (escribe en el almacén) y no revierte el deshacer si falla.
+ */
+async function ponerPortadaBorrador(retiradas: CuentasAnualesRetiradas[]): Promise<void> {
+  for (const r of retiradas.filter((x) => x.estadoAnterior === 'READY')) {
+    try {
+      const c = await prisma.annualAccounts.findUnique({ where: { id: r.id } });
+      if (!c || c.status !== 'DRAFT') continue;
+      const bloqueos = (c.dataJson as { bloqueos?: unknown } | null)?.bloqueos;
+      const fichero = await rehacerPdfCuentas(c, Array.isArray(bloqueos) ? bloqueos.filter((b): b is string => typeof b === 'string') : [BLOQUEO_CIERRE_DESHECHO]);
+      if (!fichero) {
+        logger.warn('cuentas anuales retiradas sin datos para rehacer su PDF con la portada de borrador', { annualAccountsId: r.id });
+        continue;
+      }
+      await prisma.annualAccounts.updateMany({ where: { id: r.id, status: 'DRAFT' }, data: fichero });
+    } catch (e) {
+      logger.warn('no se pudo rehacer el PDF de unas cuentas anuales retiradas al deshacer el cierre', { annualAccountsId: r.id, error: e instanceof Error ? e.name : 'desconocido' });
+    }
+  }
+}
+
+/**
  * Deshace el cierre: anula regularizacion, cierre y la apertura del siguiente,
  * y reabre el ejercicio. Solo si el siguiente no tiene mas asientos que la apertura.
  * Devuelve tambien las cuentas anuales que dejan de valer (va a la auditoria).
@@ -594,7 +620,7 @@ export async function deshacerCierreEjercicio(
   const vista = await previsualizarCierre(companyId, ejercicio);
   if (!vista.puedeDeshacer) throw badRequest(vista.motivoNoDeshacer ?? 'No se puede deshacer el cierre.');
 
-  return prisma.$transaction(async (tx) => {
+  const hecho = await prisma.$transaction(async (tx) => {
     // B8-CIE-14: como el cierre (B7-E1-01), se bloquea la fila del ejercicio y, con ella bloqueada,
     // se releen los asientos de cierre (READ COMMITTED: el que espera ve lo que el otro confirmó).
     // Dos deshacer a la vez, o un deshacer cruzado con un cierre, ya no pasan los dos.
@@ -629,4 +655,6 @@ export async function deshacerCierreEjercicio(
     }
     return { anulados, cuentasAnualesRetiradas };
   }, AISLAMIENTO_CIERRE);
+  await ponerPortadaBorrador(hecho.cuentasAnualesRetiradas);
+  return hecho;
 }
