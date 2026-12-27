@@ -107,7 +107,8 @@ Procedimiento:
 
 1. Genera la clave nueva (`openssl rand -hex 32`) y guárdala donde guardes los
    secretos. No la pegues en tickets, chats ni commits.
-2. Haz una copia de la base (al menos de `Company` y `VerifactuCertificado`).
+2. Haz una copia de la base (al menos de `Company`, `VerifactuCertificado` y
+   `Empleado`: son las tres tablas que el script vuelve a cifrar).
 3. Simula. No escribe nada y dice cuántos registros cambiaría:
 
    ```bash
@@ -161,7 +162,12 @@ NAF y discapacidad (SEG-06, 21-12-2026):
   las columnas nuevas, (3) copia de la tabla `Empleado`, (4)
   `DATABASE_URL=... ENCRYPTION_KEY=<la de la app> npx ts-node scripts/migrar-cifrado-empleados.ts --simular`,
   (5) lo mismo sin `--simular`, (6) otra vez con `--simular`: debe decir 0.
-  La `ENCRYPTION_KEY` tiene que ser la misma que usa la app.
+  La `ENCRYPTION_KEY` tiene que ser la misma que usa la app. Lo primero que
+  escribe el script es el nombre y el host de la base: compruébalo en el paso
+  (4). Si ya hay datos cifrados de trabajadores y la clave no abre ninguno, se
+  niega a empezar (salida 2) sin tocar nada; si todavía no hay ninguno, no
+  puede comprobarla. Y si una fila tiene el dato en claro y además un cifrado
+  que no se puede leer, la deja como está y la saca como `ERROR` (salida 1).
 - Las columnas en claro no se borran (cambios de esquema solo aditivos). Cuando
   la migración diga 0 en producción se podrá decidir quitarlas.
 
