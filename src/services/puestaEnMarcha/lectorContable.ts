@@ -422,13 +422,24 @@ function errorImportesAmbiguos(ambiguas: FilaDescartada[]): string[] {
   ];
 }
 
+/** El motivo «Fecha ilegible: «12/20/2026»» lleva una fecha nn/nn/aaaa con el mes delante (segundo numero de 13 a 31). */
+function pareceMesDia(motivo: string): boolean {
+  const m = /«(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})»/.exec(motivo);
+  if (!m) return false;
+  const mes = Number(m[1]);
+  const dia = Number(m[2]);
+  return mes >= 1 && mes <= 12 && dia > 12 && dia <= 31;
+}
+
 /** Error del fichero por los apuntes cuya fecha no se entiende (B7-E3-02). */
 function errorFechasIlegibles(sinFecha: FilaDescartada[]): string[] {
   if (sinFecha.length === 0) return [];
   return [
     `${sinFecha.length === 1 ? 'Hay 1 apunte' : `Hay ${sinFecha.length} apuntes`} con una fecha que no se entiende ` +
       `(${sinFecha.length === 1 ? '' : 'el primero, '}fila ${sinFecha[0].fila}: ${sinFecha[0].motivo.replace('Fecha ilegible: ', '')}). ` +
-      'Escribe las fechas como día/mes/año (20/12/2026) y vuelve a subir el fichero: sin ellos faltarían asientos.',
+      'Escribe las fechas como día/mes/año (20/12/2026) y vuelve a subir el fichero: sin ellos faltarían asientos.' +
+      // B8-IMP-16: «12/20/2026» no vale como día/mes pero sí como mes/día: se dice, al final del texto.
+      (sinFecha.some((d) => pareceMesDia(d.motivo)) ? ' El fichero parece venir en mes/día: cámbialo a día/mes.' : ''),
   ];
 }
 
