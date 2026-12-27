@@ -227,6 +227,16 @@ export const incomeReaderController = {
       isActive ?? true,
     );
 
+    // B9-5-15: de la direccion de correo, solo el nombre del campo.
+    await registrarAuditoria({
+      userId: req.user?.userId || 'unknown',
+      companyId: req.companyId,
+      action: 'UPDATE_LECTOR_CONFIG',
+      resourceType: 'READER_EMAIL_CONFIG',
+      resourceId: req.companyId!,
+      meta: { activo: config?.isActive ?? null, campos: isActive === undefined ? ['readerEmail'] : ['readerEmail', 'isActive'] },
+    });
+
     sendOk(res, { config }, undefined, 201);
   }),
 };
