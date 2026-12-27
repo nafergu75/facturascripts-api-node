@@ -96,4 +96,13 @@ describe('importes en texto: el otro separador solo vale como separador de miles
     expect(lectura.filas[1].brutoDinerario).toBe(0);
     expect(lectura.filas[1].errores.join(' ')).toMatch(/Importe ambiguo: «1200\.00» lleva el punto como separador decimal y el resto del fichero usa la coma \(Bruto/);
   });
+  it('B7-E3-06: por encima del tope (99.999.999.999,99) no es un importe: «demasiado grande», en numero o en texto', () => {
+    expect(parsearImporte(99999999999.99)).toBe(99999999999.99);
+    expect(parsearImporte('99.999.999.999,99')).toBe(99999999999.99);
+    expect(parsearImporte(-99999999999.99)).toBe(-99999999999.99);
+    for (const celda of [1e15, 100000000000, -100000000000, '100.000.000.000,00', '1000000000000000']) {
+      expect(parsearImporte(celda)).toBeNaN();
+      expect(falloDeImporte(celda, ',')).toMatchObject({ tipo: 'grande', texto: expect.stringContaining('es demasiado grande (el máximo es 99.999.999.999,99 €)') });
+    }
+  });
 });

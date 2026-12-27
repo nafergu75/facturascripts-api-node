@@ -19,11 +19,13 @@ import { leerFilasArchivo } from '../extractoBancario.service';
 import {
   detectarSeparadorDecimal,
   falloDeImporte,
+  IMPORTE_MAXIMO,
   letraColumna,
   normalizarTitulo,
   parsearFecha,
   parsearImporte,
   texto,
+  TEXTO_IMPORTE_MAXIMO,
   type SeparadorDecimal,
 } from '../puestaEnMarcha/lectorContable';
 import { badRequest } from '../../utils/http-errors';
@@ -467,6 +469,11 @@ export function validarFilaNomina(f: FilaNomina): FilaNomina {
   }
   for (const [k, v] of Object.entries(f) as Array<[string, unknown]>) {
     if (['fila', 'ejercicio', 'mes', 'porcentajeIrpf', 'costeTotal', 'ejercicioDevengo'].includes(k)) continue;
+    // B7-E3-06: lo que no cabe en la columna es un error de la fila, no un 500 al guardar.
+    if (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) > IMPORTE_MAXIMO) {
+      errores.push(`El importe de "${ETIQUETAS_IMPORTES[k] ?? k}" es demasiado grande (el máximo es ${TEXTO_IMPORTE_MAXIMO}).`);
+      continue;
+    }
     if (typeof v !== 'number' || (Number.isFinite(v) && v >= 0)) continue;
     if (k === 'liquido' && Number.isFinite(v)) {
       errores.push(`El líquido a percibir es negativo (${fmtEuros(v)}): suele ser un finiquito o una regularización que deja saldo a favor de la empresa. No se puede importar: regístrala a mano.`);
@@ -596,10 +603,13 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
         // B7-E3-01: con el otro separador decimal que el resto del fichero es un
         // error de la fila, no un importe multiplicado por 100.
         const fallo = falloDeImporte(v, decimal);
+        const mayuscula = (t: string) => `${t.charAt(0).toUpperCase()}${t.slice(1)}`;
         errores.push(
           fallo?.tipo === 'ambiguo'
-            ? `${fallo.texto.charAt(0).toUpperCase()}${fallo.texto.slice(1)} (${ETIQUETAS_CAMPOS[c]}). Escribe todos los importes igual.`
-            : `"${texto(v).slice(0, 20)}" no es un importe (${ETIQUETAS_CAMPOS[c]}).`,
+            ? `${mayuscula(fallo.texto)} (${ETIQUETAS_CAMPOS[c]}). Escribe todos los importes igual.`
+            : fallo?.tipo === 'grande'
+              ? `${mayuscula(fallo.texto)} (${ETIQUETAS_CAMPOS[c]}).`
+              : `"${texto(v).slice(0, 20)}" no es un importe (${ETIQUETAS_CAMPOS[c]}).`,
         );
         return 0;
       }

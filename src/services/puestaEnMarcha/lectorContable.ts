@@ -97,6 +97,21 @@ export function detectarSeparadorDecimal(valores: unknown[]): SeparadorDecimal {
  * Vacio -> 0. Si no es un importe -> NaN.
  */
 export function parsearImporte(v: unknown, decimal: SeparadorDecimal = ','): number {
+  const n = leerNumero(v, decimal);
+  return Math.abs(n) > IMPORTE_MAXIMO ? NaN : n;
+}
+
+/**
+ * B7-E3-06: el mayor importe que se lee de un fichero. Las columnas de importe
+ * son DECIMAL(14,2): algo mayor daba un 500 de la base de datos al confirmar.
+ * Se deja una cifra de margen; por encima no es un importe (NaN) y quien lee
+ * lo da como error en la vista previa.
+ */
+export const IMPORTE_MAXIMO = 99_999_999_999.99;
+export const TEXTO_IMPORTE_MAXIMO = '99.999.999.999,99 €';
+
+/** parsearImporte sin el tope. */
+function leerNumero(v: unknown, decimal: SeparadorDecimal): number {
   if (typeof v === 'number') return Number.isFinite(v) ? round2(v) : NaN;
   let s = texto(v);
   if (!s) return 0;
@@ -142,12 +157,16 @@ const NOMBRE_SEPARADOR: Record<SeparadorDecimal, string> = { ',': 'la coma', '.'
 /**
  * Por que una celda no vale como importe con el separador decimal del fichero
  * (null si vale). 'ambiguo': se entiende con el otro separador, o sea que el
- * fichero mezcla importes con coma decimal y con punto decimal; quien lee lo
- * da como error, nunca lo convierte. 'ilegible': no es un importe.
+ * fichero mezcla importes con coma decimal y con punto decimal. 'grande': pasa
+ * del tope (B7-E3-06). Quien lee da los dos como error, nunca los convierte ni
+ * los salta. 'ilegible': no es un importe.
  */
-export function falloDeImporte(v: unknown, decimal: SeparadorDecimal): { tipo: 'ambiguo' | 'ilegible'; texto: string } | null {
+export function falloDeImporte(v: unknown, decimal: SeparadorDecimal): { tipo: 'ambiguo' | 'grande' | 'ilegible'; texto: string } | null {
   if (!Number.isNaN(parsearImporte(v, decimal))) return null;
   const celda = texto(v).slice(0, 20);
+  if (!Number.isNaN(leerNumero(v, decimal))) {
+    return { tipo: 'grande', texto: `el importe «${celda}» es demasiado grande (el máximo es ${TEXTO_IMPORTE_MAXIMO})` };
+  }
   const otro: SeparadorDecimal = decimal === ',' ? '.' : ',';
   if (!Number.isNaN(parsearImporte(v, otro))) {
     return {
@@ -404,6 +423,15 @@ function errorFechasIlegibles(sinFecha: FilaDescartada[]): string[] {
   ];
 }
 
+/** Error del fichero por las filas con un importe que pasa del tope (B7-E3-06). */
+function errorImportesGrandes(grandes: FilaDescartada[]): string[] {
+  if (grandes.length === 0) return [];
+  return [
+    `${grandes.length === 1 ? 'Hay 1 fila' : `Hay ${grandes.length} filas`} con un importe que no se puede guardar ` +
+      `(${grandes.length === 1 ? '' : 'la primera, '}fila ${grandes[0].fila}: ${grandes[0].motivo}). Corrige el fichero y vuelve a subirlo.`,
+  ];
+}
+
 export interface LecturaBalance {
   formato: string;
   filaCabecera: number; // 1-based; 0 si no hay titulos
@@ -504,6 +532,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
   const decimal = opciones.separadorDecimal ?? detectarSeparadorDecimal(datos.flatMap((f) => colsImporte.map((c) => f?.[c])));
 
   const ambiguas: FilaDescartada[] = [];
+  const grandes: FilaDescartada[] = [];
   const porCodigo = new Map<string, CuentaSaldo>();
   let duplicadas = 0;
   let saldoUnico = false;
@@ -541,8 +570,8 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
     }
     if (Number.isNaN(saldo)) {
       const fallo = falloDeImporteEnFila(f, colsImporte, decimal);
-      if (fallo?.tipo === 'ambiguo') {
-        ambiguas.push({ fila: nFila, motivo: fallo.texto });
+      if (fallo?.tipo === 'ambiguo' || fallo?.tipo === 'grande') {
+        (fallo.tipo === 'ambiguo' ? ambiguas : grandes).push({ fila: nFila, motivo: fallo.texto });
         descartadas.push({ fila: nFila, motivo: `Cuenta ${codigo}: ${fallo.texto}` });
       } else descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${codigo}` });
       return;
@@ -617,7 +646,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
     agregadasOmitidas: agregadas,
     filasDescartadas: descartadas.slice(0, 50),
     avisos,
-    errores: errorImportesAmbiguos(ambiguas),
+    errores: [...errorImportesAmbiguos(ambiguas), ...errorImportesGrandes(grandes)],
   };
 }
 
@@ -674,6 +703,7 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
   const mayorPorCuenta = mapeo.cuenta === undefined;
 
   const ambiguas: FilaDescartada[] = [];
+  const grandes: FilaDescartada[] = [];
   const sinFecha: FilaDescartada[] = [];
   const apuntes: ApunteLeido[] = [];
   let cuentaActual: { codigo: string; nombre: string } | null = null;
@@ -763,8 +793,8 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     }
     if (Number.isNaN(debe) || Number.isNaN(haber)) {
       const fallo = falloDeImporteEnFila(f, colsImporte, decimal);
-      if (fallo?.tipo === 'ambiguo') {
-        ambiguas.push({ fila: nFila, motivo: fallo.texto });
+      if (fallo?.tipo === 'ambiguo' || fallo?.tipo === 'grande') {
+        (fallo.tipo === 'ambiguo' ? ambiguas : grandes).push({ fila: nFila, motivo: fallo.texto });
         descartadas.push({ fila: nFila, motivo: `Cuenta ${cuenta}: ${fallo.texto}` });
       } else descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${cuenta}` });
       return;
@@ -810,7 +840,7 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     apuntes,
     filasDescartadas: [...sinFecha, ...descartadas].sort((a, b) => a.fila - b.fila).slice(0, 50),
     avisos,
-    errores: [...errorFechasIlegibles(sinFecha), ...errorImportesAmbiguos(ambiguas)],
+    errores: [...errorFechasIlegibles(sinFecha), ...errorImportesAmbiguos(ambiguas), ...errorImportesGrandes(grandes)],
   };
 }
 

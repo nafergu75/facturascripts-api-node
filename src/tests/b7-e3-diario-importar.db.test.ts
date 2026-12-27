@@ -352,15 +352,27 @@ describeBd('importar la contabilidad de la gestoria: diario y apertura (bloque 7
     expect(await foto()).toEqual(antes);
   });
 
-  // FALLO REAL: un importe que no cabe en la columna (1e15) pasa la vista previa con
-  // «puedeConfirmar» y al confirmar responde 500 «La base de datos ha dado un error
-  // inesperado…». No se graba nada, pero deberia ser un error del fichero (400).
-  it.failing('un importe que no cabe (1e15) es un error del fichero (400), no un 500 de la base de datos', async () => {
+  // B7-E3-06 (arreglado): un importe que no cabe en la columna (1e15) pasaba la vista previa
+  // con «puedeConfirmar» y al confirmar respondia 500 «La base de datos ha dado un error
+  // inesperado…». Ahora hay un tope en la lectura: es un error del fichero en la vista (400
+  // al confirmar) y dice la fila.
+  it('un importe que no cabe (1e15) es un error del fichero (400), no un 500 de la base de datos', async () => {
     await vaciar();
-    const fichero = { buffer: hoja([[1, '05/12/2026', '628', 'Suministros', 'Gigante', 1e15, ''], [1, '05/12/2026', '57200001', 'Banco', 'Gigante', '', 1e15]]) };
+    const antes = await foto();
+    const fichero = { buffer: hoja([...DIARIO(), [4, '21/12/2026', '628', 'Suministros', 'Gigante', 1e15, ''], [4, '21/12/2026', '57200001', 'Banco', 'Gigante', '', 1e15]]) };
     const vista = await pedir('diario/vista-previa', fichero);
     const res = await pedir('diario', fichero);
     expect({ vistaPuede: vista.body?.data?.puedeConfirmar, estado: res.status }).toEqual({ vistaPuede: false, estado: 400 });
+    expect(vista.body.data.errores.join(' ')).toMatch(/Hay 2 filas con un importe que no se puede guardar \(la primera, fila 11: el importe «1000000000000000» es demasiado grande \(el máximo es 99\.999\.999\.999,99 €\)\)/);
+    expect(vista.body.data.lectura.filasDescartadas.map((d: { fila: number }) => d.fila)).toEqual([11, 12]);
+    expect(await foto()).toEqual(antes);
+  });
+
+  it('el mayor importe que se admite (99.999.999.999,99) se guarda al centimo', async () => {
+    await vaciar();
+    const res = await pedir('diario', { buffer: hoja([[1, '05/12/2026', '628', 'Suministros', 'Tope', 99999999999.99, ''], [1, '05/12/2026', '57200001', 'Banco', 'Tope', '', 99999999999.99]]) });
+    expect(res.status).toBe(201);
+    expect(await foto()).toMatchObject({ publicados: 1, lineas: 2, debe: 99999999999.99, haber: 99999999999.99 });
   });
 
   // B7-E3-04 (arreglado): un CSV guardado desde Excel en Windows (Windows-1252) se leia como

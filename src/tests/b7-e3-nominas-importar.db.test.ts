@@ -276,14 +276,26 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
     expect(await foto()).toEqual(antes);
   });
 
-  // FALLO REAL: un importe que no cabe en la columna (1e15) pasa la vista previa con
-  // «puedeConfirmar» y al importar responde 500 «La base de datos ha dado un error
-  // inesperado…». No se graba nada, pero deberia ser un error de la fila (400).
-  it.failing('un importe que no cabe (1e15) es un error de la fila (400), no un 500 de la base de datos', async () => {
+  // B7-E3-06 (arreglado): un importe que no cabe en la columna (1e15) pasaba la vista previa
+  // con «puedeConfirmar» y al importar respondia 500 «La base de datos ha dado un error
+  // inesperado…». Ahora hay un tope en la lectura y es un error de la fila (400).
+  it('un importe que no cabe (1e15) es un error de la fila (400), no un 500 de la base de datos', async () => {
+    const antes = await foto();
     const datos = filas('05/2026').map((f, i) => (i === 0 ? f.map((c, j) => (j === 5 || j === 8 ? 1e15 : j === 6 || j === 7 ? 0 : c)) : f));
     const vista = await pedir('importar/vista-previa', { buffer: hoja(datos) });
     const res = await pedir('importar', { buffer: hoja(datos) });
     expect({ vistaPuede: vista.body?.data?.puedeConfirmar, estado: res.status }).toEqual({ vistaPuede: false, estado: 400 });
+    expect(vista.body.data.filas[0].errores.join(' ')).toMatch(/El importe «1000000000000000» es demasiado grande \(el máximo es 99\.999\.999\.999,99 €\) \(Bruto/);
+    expect(await foto()).toEqual(antes);
+  });
+
+  it('lo mismo con las filas ya revisadas en pantalla (JSON): 400 con el motivo, no 500', async () => {
+    const antes = await foto();
+    const fila = { nif: NIFS[0], nombre: 'Lucía', apellidos: 'Núñez Ibáñez', ejercicio: 2026, mes: 5, tipo: 'ORDINARIA', brutoDinerario: 1e15, ssTrabajador: 0, irpf: 0, liquido: 1e15, ssEmpresa: 0 };
+    const res = await request(app).post(`/companies/${E}/nominas/importar`).set('Authorization', `Bearer ${token.contable}`).send({ filas: [fila] });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toMatch(/es demasiado grande \(el máximo es 99\.999\.999\.999,99 €\)/);
+    expect(await foto()).toEqual(antes);
   });
 
   // B7-E3-04 (arreglado): un CSV guardado desde Excel en Windows (Windows-1252) se leia como

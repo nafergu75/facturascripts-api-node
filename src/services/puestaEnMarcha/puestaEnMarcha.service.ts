@@ -16,7 +16,9 @@ import type { SaldosEjercicio } from '../contabilidadDatos.service';
 import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo, type Tx } from './asientosEnBloque';
 import {
   agruparAsientos,
+  IMPORTE_MAXIMO,
   normalizarCuenta,
+  TEXTO_IMPORTE_MAXIMO,
   totalesSaldos,
   type Agrupacion,
   type CuentaSaldo,
@@ -124,6 +126,8 @@ export function cuentasDesdeJson(valor: unknown): CuentaSaldo[] {
     const codigo = normalizarCuenta(item?.codigo);
     const saldo = Number(item?.saldo);
     if (!codigo || !Number.isFinite(saldo)) throw badRequest(`Cuenta o saldo no válido: ${JSON.stringify(item).slice(0, 80)}`);
+    // B7-E3-06: un saldo que no cabe en la columna es un 400, no un 500 al guardar.
+    if (Math.abs(saldo) > IMPORTE_MAXIMO) throw badRequest(`El saldo de la cuenta ${codigo} es demasiado grande (el máximo es ${TEXTO_IMPORTE_MAXIMO}).`);
     const previa = out.get(codigo);
     if (previa) previa.saldo = round2(previa.saldo + saldo);
     else out.set(codigo, { codigo, nombre: String(item.nombre ?? '').slice(0, 150), saldo: round2(saldo) });
