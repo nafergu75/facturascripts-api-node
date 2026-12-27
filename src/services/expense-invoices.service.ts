@@ -1928,7 +1928,15 @@ export async function anularGasto(
     if (m) throw conflict(`${m}: elige una fecha de anulación de un periodo abierto.`, { campo: 'fecha' });
   }
 
+  // B9-2-02-R3: el mes que va a cambiar (el del contraasiento o, si el asiento pasa a REVERSED, el de la
+  // factura) se vuelve a mirar dentro, bloqueado. Un borrador o una factura sin asiento no cambian ningun saldo.
+  const fechaQueBloquear = conContraasiento ? fechaAnulacion : asiento?.estado === 'POSTED' ? fechaContableGasto(f) : null;
+  if (fechaQueBloquear) await prepararBloqueoFecha(companyId, fechaQueBloquear);
+
   const contraId = await prisma.$transaction(async (tx) => {
+    // Lo primero: si cerraron o bloquearon ese mes despues de decidir arriba como se anula, no se toca nada
+    // (al repetir, la anulacion sale ya con contraasiento).
+    if (fechaQueBloquear) await bloquearYComprobarFechaAbierta(tx, companyId, fechaQueBloquear);
     // Lo comprobado arriba se vuelve a mirar con la factura bloqueada (tambien un abono o una aplicacion registrados entretanto).
     await bloquearSinCambios(tx, companyId, id, f, asiento, 'La factura tiene pagos registrados: anúlalos antes de anularla.');
     await comprobarSinRectificativas(companyId, id, 'anular', tx);
