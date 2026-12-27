@@ -105,13 +105,14 @@ export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoSalida {
 /**
  * B9-5-14: lo que cambio en una edicion, para la auditoria. Va APARTE de la respuesta: el
  * controlador lo pide con la ficha devuelta. Del numero de afiliacion, la discapacidad (dato
- * de salud), los datos familiares y las observaciones (texto libre) solo queda el nombre del campo.
+ * de salud), los datos familiares, las observaciones (texto libre) y el % de IRPF (de su valor se
+ * deduce la situacion personal) solo queda el nombre del campo.
  */
 export interface CambiosEmpleado {
   cambios: Record<string, { antes: unknown; despues: unknown }>;
   camposSinDetalle?: string[];
 }
-const SIN_DETALLE = new Set(['naf', 'discapacidad', 'situacionFamiliar', 'nifConyuge', 'anioNacimiento', 'observaciones']);
+const SIN_DETALLE = new Set(['naf', 'discapacidad', 'situacionFamiliar', 'nifConyuge', 'anioNacimiento', 'observaciones', 'porcentajeIrpfActual']);
 const cambiosPorFicha = new WeakMap<object, CambiosEmpleado>();
 export const cambiosDeEmpleado = (ficha: object): CambiosEmpleado | undefined => cambiosPorFicha.get(ficha);
 

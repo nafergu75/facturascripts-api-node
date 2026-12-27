@@ -66,9 +66,9 @@ describeBd('B9-5-14: alta, edición y borrado de un trabajador dicen a quién y 
       cambios: {
         nif: { antes: nif(71000001), despues: nif(71000002) },
         clave190: { antes: 'A', despues: 'B' },
-        porcentajeIrpfActual: { antes: 12, despues: 15 },
       },
-      camposSinDetalle: ['discapacidad', 'naf', 'nifConyuge', 'observaciones', 'situacionFamiliar'],
+      // El % de IRPF, solo por nombre: de su valor se podria deducir la situacion personal (decision del propietario).
+      camposSinDetalle: ['discapacidad', 'naf', 'nifConyuge', 'observaciones', 'porcentajeIrpfActual', 'situacionFamiliar'],
     });
     const texto = JSON.stringify(filasCambio[0].meta);
     for (const dato of [NAF, OTRO_NAF, nif(71000003), 'Texto libre']) expect(texto).not.toContain(dato);
