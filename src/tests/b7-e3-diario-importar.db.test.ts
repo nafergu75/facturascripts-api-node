@@ -394,11 +394,11 @@ describeBd('importar la contabilidad de la gestoria: diario y apertura (bloque 7
   });
 
   // B7-E3-05 (arreglado): el ejercicio se deducia de las fechas del fichero sin pasar por la
-  // regla comun de años (de 1990 al año siguiente). Un diario con fechas «05/12/85» o de 2031
-  // se daba por bueno, creaba el ejercicio 1985 o 2031 y dejaba asientos contabilizados en el.
+  // regla comun de años (de 1990 al año siguiente). Un diario con fechas «05/12/85» o de 2099
+  // se daba por bueno, creaba el ejercicio 1985 o 2099 y dejaba asientos contabilizados en el.
   it.each([
     ['1985 (año de dos cifras: «05/12/85»)', 1985, (f: Celda[]) => con(f, { 1: String(f[1]).replace('2026', '85') })],
-    ['2031', 2031, (f: Celda[]) => con(f, { 1: String(f[1]).replace('2026', '2031') })],
+    ['2099', 2099, (f: Celda[]) => con(f, { 1: String(f[1]).replace('2026', '2099') })],
   ] as Array<[string, number, (f: Celda[]) => Celda[]]>)('un diario con fechas de %s no se importa ni abre ese ejercicio', async (_nombre, anio, cambio) => {
     await vaciar();
     const antes = await foto();
@@ -410,11 +410,11 @@ describeBd('importar la contabilidad de la gestoria: diario y apertura (bloque 7
     expect(await foto()).toEqual(antes);
   });
 
-  it('un balance de apertura del ejercicio 2031 (indicado, o por su fecha) no se importa ni abre ese ejercicio', async () => {
+  it('un balance de apertura del ejercicio 2099 (indicado, o por su fecha) no se importa ni abre ese ejercicio', async () => {
     await vaciar();
     const antes = await foto();
     const buffer = xlsx([['Balance'], ['Cuenta', 'Descripción', 'Saldo deudor', 'Saldo acreedor'], ['100', 'Capital social', 0, 3000], ['57200001', 'Banco', 3000, 0]]);
-    for (const campos of [{ ejercicio: '2031' }, { fecha: '2031-01-01' }] as Array<Record<string, string>>) {
+    for (const campos of [{ ejercicio: '2099' }, { fecha: '2099-01-01' }] as Array<Record<string, string>>) {
       const vista = await pedir('apertura/vista-previa', { buffer, nombre: 'balance.xlsx', campos });
       const res = await pedir('apertura', { buffer, nombre: 'balance.xlsx', campos });
       expect({ campos, vista: vista.status, estado: res.status }).toEqual({ campos, vista: 400, estado: 400 });

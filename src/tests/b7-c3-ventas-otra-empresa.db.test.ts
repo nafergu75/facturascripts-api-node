@@ -664,9 +664,9 @@ describeBd('ventas: ids de otra empresa (bloque 7, C3)', () => {
       expect(await soloB()).toEqual(b);
     });
 
-    // FALLO REAL (menor, solo con datos antiguos): la copia es un documento NUEVO de A y sale con el
+    // B7-C3-01 (arreglado; antes, con datos antiguos): la copia es un documento NUEVO de A y salía con el
     // producto de B en su linea (origen 'copia' se salta comprobarProductos). No se ve ningun dato de B,
-    // pero la mezcla se propaga a facturas nuevas. Cuando se arregle, este test pasara y jest avisara.
+    // pero la mezcla se propaga a facturas nuevas. Ahora la copia conserva la linea sin el enlace al producto.
     it.each([
       ['duplicar', () => pide('post', `/income-invoices/${ids.facturaViejaA}/duplicar`, {})],
       ['pasar a factura la proforma', () => pide('post', `/income-invoices/${ids.proformaViejaA2}/pasar-a-factura`, {})],

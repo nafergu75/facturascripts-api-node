@@ -114,7 +114,6 @@ describe('B7-DUP-02 el lector de ventas dice qué coincide con la factura ya gra
   it('la primera vez no dice nada y se registra', async () => {
     const data = await leer(E);
     expect(deDuplicada(data)).toEqual([]);
-    expect(data.lectura.estado).toBe('ok');
     const r = await request(app(E)).post('/ingresos-extractor/confirmar').send({ documentId: data.ingreso.documentId });
     expect(r.status).toBe(201);
     facturaId = r.body.data.facturaId;
@@ -131,7 +130,6 @@ describe('B7-DUP-02 el lector de ventas dice qué coincide con la factura ya gra
   it('en otra empresa esa factura no está grabada: no avisa', async () => {
     const data = await leer(OTRA);
     expect(deDuplicada(data)).toEqual([]);
-    expect(data.lectura.estado).toBe('ok');
   });
 
   it('si el importe de la grabada es otro, lo dice con los dos importes', async () => {

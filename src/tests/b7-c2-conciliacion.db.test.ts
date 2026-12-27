@@ -373,7 +373,7 @@ describeBd('conciliación bancaria por la ruta de la pantalla (bloque 7, C2)', (
       expect(await prisma.auditLog.count({ where: { companyId: E, action: 'CONCILIAR_CON_ASIENTO', resourceId: m } })).toBe(1);
     });
 
-    // FALLO REAL: conciliacionAsiento.service.ts:314-320. La que pierde la carrera relee el movimiento
+    // B7-C2-03 (arreglado). Antes, conciliacionAsiento.service.ts:314-320: la que pierde la carrera relee el movimiento
     // ya conciliado y, en vez de 409 «ya está conciliado», recibe 400 ASIENTO_NO_CASA («ese asiento no
     // corresponde a este movimiento»), que es falso: sí corresponde, es que ya lo enlazó la otra.
     it('B7-C2-03: de dos llamadas a la vez, la que pierde recibe 409 «ya está conciliado», no «ese asiento no corresponde»', async () => {
@@ -580,7 +580,7 @@ describeBd('conciliación bancaria por la ruta de la pantalla (bloque 7, C2)', (
       expect((await asientosDe(m))[0]).toMatchObject({ estado: 'POSTED', invoiceType: 'CONCILIACION_CUENTA' });
     });
 
-    // FALLO REAL: conciliacionConfirmar.service.ts:136-140. No se compara la cuenta elegida con la
+    // B7-C2-01 (arreglado). Antes, conciliacionConfirmar.service.ts:136-140: no se comparaba la cuenta elegida con la
     // subcuenta del propio banco: sale un asiento de la 572 contra sí misma (no mueve nada) y el
     // movimiento queda «conciliado» sin contrapartida.
     it('B7-C2-01: la MISMA 572 del banco como contrapartida se rechaza y el movimiento sigue pendiente', async () => {
@@ -592,7 +592,7 @@ describeBd('conciliación bancaria por la ruta de la pantalla (bloque 7, C2)', (
       expect(await numAsientos()).toBe(antes);
     });
 
-    // FALLO REAL: conciliacionConfirmar.service.ts:118-178 no llama a registrarAuditoria y
+    // B7-C2-02 (arreglado). Antes, conciliacionConfirmar.service.ts:118-178 no llamaba a registrarAuditoria y
     // treasury.service.ts:333 ni le pasa el usuario. Enlazar con un asiento sí deja rastro (test siguiente).
     it('B7-C2-02: conciliar contra una cuenta deja rastro en la auditoría (quién y qué movimiento)', async () => {
       const m = await movimiento('2026-09-17', -18.15, 'COMISION');

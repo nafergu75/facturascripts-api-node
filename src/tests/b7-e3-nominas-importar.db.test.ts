@@ -237,12 +237,12 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
     expect(await foto()).toEqual(antes);
   });
 
-  it('el alta a mano no admite una nomina de 2031 (la referencia para el fallo de mas abajo)', async () => {
+  it('el alta a mano no admite una nomina de 2099 (la referencia para el fallo de mas abajo)', async () => {
     const empleado = await prisma.empleado.findFirstOrThrow({ where: { companyId: E } });
     const res = await request(app)
       .post(`/companies/${E}/nominas`)
       .set('Authorization', `Bearer ${token.contable}`)
-      .send({ empleadoId: empleado.id, ejercicio: 2031, mes: 1, brutoDinerario: 1000, ssTrabajador: 60, irpf: 100, liquido: 840, ssEmpresa: 300 });
+      .send({ empleadoId: empleado.id, ejercicio: 2099, mes: 1, brutoDinerario: 1000, ssTrabajador: 60, irpf: 100, liquido: 840, ssEmpresa: 300 });
     expect(res.status).toBe(400);
   });
 
@@ -331,14 +331,14 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
   });
 
   // B7-E3-05 (arreglado): el fichero podia traer nominas de un año que el resto de la
-  // aplicacion no admite (2031; el alta a mano lo rechaza, ver arriba). Con «contabilizar»
-  // creaba el ejercicio y un asiento contabilizado con fecha 31/12/2031, sin aviso.
-  it('una nomina de 2031 en el fichero se rechaza igual que en el alta a mano', async () => {
+  // aplicacion no admite (2099; el alta a mano lo rechaza, ver arriba). Con «contabilizar»
+  // creaba el ejercicio y un asiento contabilizado con fecha 31/12/2099, sin aviso.
+  it('una nomina de 2099 en el fichero se rechaza igual que en el alta a mano', async () => {
     const antes = await foto();
-    const fichero = () => ({ buffer: hoja([filas('12/2031')[0]]), campos: { contabilizar: 'true' } });
+    const fichero = () => ({ buffer: hoja([filas('12/2099')[0]]), campos: { contabilizar: 'true' } });
     const vista = await pedir('importar/vista-previa', fichero());
     expect(vista.body.data.puedeConfirmar).toBe(false);
-    expect(vista.body.data.filas[0].errores.join(' ')).toMatch(/La nómina es de 12\/2031 y ese año no se puede importar \(tiene que estar entre 1990 y \d{4}\)/);
+    expect(vista.body.data.filas[0].errores.join(' ')).toMatch(/La nómina es de 12\/2099 y ese año no se puede importar \(tiene que estar entre 1990 y \d{4}\)/);
     const res = await pedir('importar', fichero());
     expect(res.status).toBe(400);
     expect(await foto()).toEqual(antes);
