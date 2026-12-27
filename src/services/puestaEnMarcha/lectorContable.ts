@@ -426,24 +426,37 @@ function errorImportesAmbiguos(ambiguas: FilaDescartada[]): string[] {
   ];
 }
 
-/** El motivo «Fecha ilegible: «12/20/2026»» lleva una fecha nn/nn/aaaa con el mes delante (segundo numero de 13 a 31). */
+/**
+ * El motivo «Fecha ilegible: «12/20/2026»» lleva una fecha nn/nn/aaaa con el mes delante
+ * (segundo numero de 13 a 31) y esa fecha existe leida como mes/dia: «02/30/2026» no
+ * existe de ninguna de las dos formas (B8-IMP-16-R1).
+ */
 function pareceMesDia(motivo: string): boolean {
   const m = /«(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})»/.exec(motivo);
   if (!m) return false;
   const mes = Number(m[1]);
   const dia = Number(m[2]);
-  return mes >= 1 && mes <= 12 && dia > 12 && dia <= 31;
+  if (!(mes >= 1 && mes <= 12 && dia > 12 && dia <= 31)) return false;
+  let anio = Number(m[3]);
+  if (anio < 100) anio += anio < 70 ? 2000 : 1900;
+  const f = new Date(Date.UTC(anio, mes - 1, dia));
+  return f.getUTCFullYear() === anio && f.getUTCMonth() === mes - 1 && f.getUTCDate() === dia;
 }
 
-/** Error del fichero por los apuntes cuya fecha no se entiende (B7-E3-02). */
-function errorFechasIlegibles(sinFecha: FilaDescartada[]): string[] {
+/**
+ * Error del fichero por los apuntes cuya fecha no se entiende (B7-E3-02).
+ * `hayDiaMayorQue12`: algun apunte leido bien tiene el dia mayor que 12, asi que el fichero
+ * viene en dia/mes y la fecha ilegible es un error suelto, no el formato del fichero.
+ */
+function errorFechasIlegibles(sinFecha: FilaDescartada[], hayDiaMayorQue12: boolean): string[] {
   if (sinFecha.length === 0) return [];
   return [
     `${sinFecha.length === 1 ? 'Hay 1 apunte' : `Hay ${sinFecha.length} apuntes`} con una fecha que no se entiende ` +
       `(${sinFecha.length === 1 ? '' : 'el primero, '}fila ${sinFecha[0].fila}: ${sinFecha[0].motivo.replace('Fecha ilegible: ', '')}). ` +
       'Escribe las fechas como día/mes/año (20/12/2026) y vuelve a subir el fichero: sin ellos faltarían asientos.' +
       // B8-IMP-16: «12/20/2026» no vale como día/mes pero sí como mes/día: se dice, al final del texto.
-      (sinFecha.some((d) => pareceMesDia(d.motivo)) ? ' El fichero parece venir en mes/día: cámbialo a día/mes.' : ''),
+      // B8-IMP-16-R1: solo si ningun apunte leido desmiente que el fichero venga en mes/día.
+      (!hayDiaMayorQue12 && sinFecha.some((d) => pareceMesDia(d.motivo)) ? ' El fichero parece venir en mes/día: cámbialo a día/mes.' : ''),
   ];
 }
 
@@ -922,7 +935,12 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     apuntes,
     filasDescartadas: [...sinFecha, ...descartadas].sort((a, b) => a.fila - b.fila).slice(0, 50),
     avisos,
-    errores: [...errorFechasIlegibles(sinFecha), ...errorImportesAmbiguos(ambiguas), ...errorImportesGrandes(grandes), ...errorImportesIlegibles(ilegibles)],
+    errores: [
+      ...errorFechasIlegibles(sinFecha, apuntes.some((a) => Number(a.fecha.slice(8, 10)) > 12)),
+      ...errorImportesAmbiguos(ambiguas),
+      ...errorImportesGrandes(grandes),
+      ...errorImportesIlegibles(ilegibles),
+    ],
   };
 }
 
