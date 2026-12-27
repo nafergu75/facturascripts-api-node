@@ -25,7 +25,7 @@ import { hoyEspana } from '../utils/fechas';
 import { conReintento } from '../utils/reintento';
 import { fechaContableGasto } from '../domain/factura-gasto.model';
 import { esFechaReal } from '../schemas/factura-gasto.schemas';
-import { comprobarFechaAbierta, fechaAbierta } from './periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, fechaAbierta, prepararBloqueoFecha } from './periodos.service';
 import { aplicadoPorFactura, recalcularEstadoPagoGasto } from './cobrosPagos.service';
 import { cuentaProveedorDeFactura } from './rectificativasGasto.service';
 import { registrarAuditoria } from './auditoria.service';
@@ -314,9 +314,15 @@ export async function aplicarAbono(
     if (aCentimos(Number(factura.totalFactura)) <= 0) throw badRequest(`${numeroDe(factura)} es otro abono: elige una factura.`, { campo: 'facturaId' });
   }
   await comprobarFechaAbierta(companyId, fecha, 'aplicar el abono');
+  // B9-2-02-R3: la fila del mes, creada antes de la transaccion, que dentro se bloquea.
+  await prepararBloqueoFecha(companyId, fecha);
 
   const id = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: lo primero (antes de bloquear las facturas), la fecha otra vez con el ejercicio y el mes
+      // bloqueados. Si los cerraron o bloquearon despues de la comprobacion de arriba, no se aplica nada; y
+      // quien quiera bloquear el mes espera a que esta aplicacion (y su asiento de traspaso) se confirme.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'aplicar el abono');
       await bloquear(tx, [abono.id, ...(factura ? [factura.id] : [])]);
       // Con las dos bloqueadas se vuelven a leer: otra peticion pudo anularlas o corregirlas despues de la primera lectura.
       const [abonoAhora, facturaAhora] = await Promise.all([
