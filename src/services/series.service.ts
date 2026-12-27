@@ -220,6 +220,12 @@ async function desmarcarOtrasPorDefecto(db: Tx | typeof prisma, companyId: strin
 }
 
 const esP2002 = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
+/**
+ * Aislamiento de la transaccion que bloquea las series del tipo y despues comprueba con
+ * lecturas normales «una sola predeterminada» y «alguna activa» (B8-TIDB-05): en TiDB esas
+ * lecturas ven la foto del inicio de la transaccion salvo en READ COMMITTED.
+ */
+const AISLAMIENTO_SERIES = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 export async function crearSerie(
   companyId: string,
@@ -359,7 +365,7 @@ export async function actualizarSerie(
         ...(observacionesDefecto !== undefined ? { observacionesDefecto } : {}),
       },
     });
-  });
+  }, AISLAMIENTO_SERIES);
   return aDominio(serie, ctx);
 }
 

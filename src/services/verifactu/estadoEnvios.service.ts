@@ -8,7 +8,7 @@
  * y empresa, como mucho: se cuenta en la base (la ultima ENVIO_REINTENTADO de
  * la bitacora, con la fila de VerifactuConfig bloqueada), no en memoria.
  */
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { config } from '../../config/env';
 import { logger } from '../../config/logger';
@@ -22,6 +22,12 @@ import type { MotivoOmitida } from './envio.service';
 export const ESPERA_ENTRE_REINTENTOS_MS = 60_000;
 /** Tipo de la bitacora (y de la cuenta del minuto). */
 export const BITACORA_REINTENTO = 'ENVIO_REINTENTADO';
+/**
+ * Aislamiento de «Reintentar» (B8-TIDB-05): bloquea la configuracion de la empresa y despues
+ * lee el ultimo reintento con una lectura normal, que en TiDB solo ve lo que el otro clic
+ * acaba de confirmar si la transaccion va en READ COMMITTED.
+ */
+const AISLAMIENTO_REINTENTO = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 const { PENDIENTE, ENVIANDO, ERROR_TEMPORAL, BLOQUEADO, RECHAZADO, ACEPTADO_CON_ERRORES } = ESTADO_ENVIO;
 /** Sin respuesta y sin parar: lo que cuenta como pendiente. */
@@ -168,7 +174,7 @@ export async function reintentarEnvios(companyId: string, userId: string, ahora:
       data: { userId, companyId, action: 'VERIFACTU_REINTENTAR', resourceType: 'VERIFACTU_ENVIO', resourceId: companyId, meta: meta as Prisma.InputJsonValue },
     });
     return count;
-  });
+  }, AISLAMIENTO_REINTENTO);
   if (reactivados !== null) logger.info(`[verifactu] reintentar: empresa ${companyId}, ${reactivados} registros vuelven a la cola`);
   return { reactivados: reactivados ?? 0 };
 }
