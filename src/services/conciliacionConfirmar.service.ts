@@ -4,7 +4,7 @@ import { crearAsientoConApuntes } from './asientos.service';
 import { EstadoCobro, EstadoCobroFactura } from '../domain/cobros.model';
 import { TEXTO_SUSTITUIDO } from '../domain/asientosCierre';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { comprobarFechaAbierta } from './periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from './periodos.service';
 import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.service';
 import { prisma } from '../config/database';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, type Reversion } from './nominas/tesoreria';
@@ -171,8 +171,12 @@ export async function conciliarMovimientoConCuenta(
           { subcuenta: subBanco, debe: 0, haber: importe, concepto: desc },
         ];
 
+  await prepararBloqueoFecha(companyId, mov.fecha);
   const asiento = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, mov.fecha, 'conciliar el movimiento');
       const reclamado = await tx.bankMovement.updateMany({
         where: { id: movimientoId, companyId, conciliado: false },
         data: { conciliado: true, referencia: `subcuenta:${codigo}` },
