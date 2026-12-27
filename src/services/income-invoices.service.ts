@@ -2762,7 +2762,20 @@ export const incomeInvoicesService = {
     const actual = await cargar(companyId, id);
     exigirEditable(actual, 'borrar');
     await prisma.$transaction(async (tx) => {
-      await tx.incomeInvoice.delete({ where: { id } });
+      // Solo si sigue como se leyo (B9-4-01): si mientras tanto se ha emitido el borrador o
+      // se ha pasado la proforma a factura, no se borra una factura emitida ni una proforma aceptada.
+      const borrada = await tx.incomeInvoice.deleteMany({
+        where: {
+          id,
+          companyId,
+          estadoDocumento: actual.estadoDocumento,
+          updatedAt: actual.updatedAt,
+          ...(actual.estadoDocumento === ESTADO_PROFORMA ? { estado: 'PENDIENTE' } : {}),
+        },
+      });
+      if (borrada.count !== 1) {
+        throw conflict('El documento ha cambiado (o se ha emitido) mientras se borraba: vuelve a abrirlo.', { codigo: 'DOCUMENTO_CAMBIADO' });
+      }
       if (actual.estadoDocumento === ESTADO_PROFORMA && actual.numero) {
         await tx.invoiceSeries.updateMany({
           where: { companyId, codigo: actual.serie, ultimoNumero: actual.numero },
