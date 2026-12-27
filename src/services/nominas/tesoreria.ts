@@ -31,7 +31,7 @@ import type { CuentasNominas } from '../../domain/nominas.model';
 import { crearAsientoConApuntes } from '../asientos.service';
 import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
 import { comprobarFechaAbierta } from '../cobrosPagos.service';
-import { fechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { calcularModelo111, esEmpresaEspanolaFiscal, MENSAJE_SIN_MODELOS } from '../impuestosCalculo.service';
 import { obtenerReglas } from '../reglasContables.service';
 import { nombreCompleto } from '../empleados.service';
@@ -162,10 +162,31 @@ export async function periodoAbiertoEn(companyId: string, fecha: string): Promis
 export async function fechaAnulacionPara(companyId: string, fechasAsientos: string[], fecha?: string): Promise<{ abiertos: Map<string, boolean>; fechaAnulacion: string }> {
   const abiertos = new Map<string, boolean>();
   for (const f of new Set(fechasAsientos)) abiertos.set(f, await periodoAbiertoEn(companyId, f));
-  if (![...abiertos.values()].some((v) => !v)) return { abiertos, fechaAnulacion: '' };
-  const fechaAnulacion = validarFecha(fecha);
-  await comprobarFechaAbierta(companyId, fechaAnulacion);
+  let fechaAnulacion = '';
+  if ([...abiertos.values()].some((v) => !v)) {
+    fechaAnulacion = validarFecha(fecha);
+    await comprobarFechaAbierta(companyId, fechaAnulacion);
+  }
+  // Deja creada la fila del mes de cada fecha que bloquearFechasDeAnulacion va a bloquear.
+  for (const f of fechasQueTocaLaAnulacion(abiertos, fechaAnulacion)) await prepararBloqueoFecha(companyId, f);
   return { abiertos, fechaAnulacion };
+}
+
+/** Fechas en las que una anulacion toca el diario: la de cada asiento que pasa a REVERSED y la de los contraasientos. */
+function fechasQueTocaLaAnulacion(abiertos: Map<string, boolean>, fechaAnulacion: string): string[] {
+  const fechas = [...abiertos].filter(([, abierto]) => abierto).map(([f]) => f);
+  if (fechaAnulacion) fechas.push(fechaAnulacion);
+  return [...new Set(fechas)].sort();
+}
+
+/**
+ * B9-2-02-R3: lo que decidio fechaAnulacionPara (fuera de la transaccion) se comprueba otra
+ * vez DENTRO, con el ejercicio y el mes de cada fecha bloqueados. Si entretanto bloquearon el
+ * mes o cerraron el ejercicio, no se anula nada (400) y al repetir ya sale por el otro camino
+ * (contraasiento). Va lo primero de la transaccion, antes de bloquear nada mas.
+ */
+export async function bloquearFechasDeAnulacion(tx: TransaccionBD, companyId: string, abiertos: Map<string, boolean>, fechaAnulacion: string): Promise<void> {
+  for (const f of fechasQueTocaLaAnulacion(abiertos, fechaAnulacion)) await bloquearYComprobarFechaAbierta(tx, companyId, f);
 }
 
 export interface Reversion {
@@ -380,6 +401,7 @@ export async function pagarNominas(companyId: string, ejercicio: number, mes: nu
   const t = await resolverMedioPago(companyId, opciones, cuentas);
   comprobarImporteMovimiento(t, total, `el líquido de las nóminas${embargos ? ' más los embargos' : ''}`);
   await comprobarFechaAbierta(companyId, t.fecha);
+  await prepararBloqueoFecha(companyId, t.fecha);
   const avisos: string[] = [];
   if (t.fecha < `${ejercicio}-${mm(mes)}-01`) avisos.push('La fecha de pago es anterior al mes de la nómina (¿un anticipo?).');
 
@@ -442,6 +464,9 @@ export async function pagarNominas(companyId: string, ejercicio: number, mes: nu
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, t.fecha);
       const idsPago = aPagar.map((n) => n.id);
       // Primero el estado: si otro proceso paga lo mismo a la vez, uno de los dos para aqui.
       const marcadas = await tx.nomina.updateMany({
@@ -556,6 +581,7 @@ export async function anularPagoNominas(
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearFechasDeAnulacion(tx, companyId, abiertos, fechaAnulacion);
       const asientosRevertidos: string[] = [];
       const contraasientos: Array<{ id: string; numero: string }> = [];
       let movimientos = 0;

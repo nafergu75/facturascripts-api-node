@@ -5,6 +5,9 @@ import { jest } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import { prisma } from '../config/database';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
+import { crearEmpleado } from '../services/empleados.service';
+import { contabilizarNominas, crearNomina } from '../services/nominas.service';
+import { letraNif } from '../utils/nif';
 import * as reintento from '../utils/reintento';
 import { borrarEmpresas } from './b7-c1-limpieza';
 
@@ -88,4 +91,18 @@ export async function asientoInicial(E: string): Promise<void> {
       },
     },
   });
+}
+
+/**
+ * Empresa con un asiento inicial y la nómina de marzo del año pasado de un trabajador (NIF
+ * inventado): 800 de bruto, 16 de IRPF, 733,20 de líquido y 240 de SS de la empresa. Con
+ * `contabilizada`, ya en firme.
+ */
+export async function empresaConNomina(prefijo: string, contabilizada = false): Promise<string> {
+  const E = await empresaNueva(prefijo);
+  await asientoInicial(E);
+  const d = await crearEmpleado(E, { nif: `20000004${letraNif(20000004)}`, nombre: 'Persona', apellidos: 'De Mentira', fechaAlta: `${Y}-01-15` });
+  await crearNomina(E, { empleadoId: d.id, ejercicio: Y, mes: 3, brutoDinerario: 800, ssTrabajador: 50.8, irpf: 16, liquido: 733.2, ssEmpresa: 240 });
+  if (contabilizada) await contabilizarNominas(E, Y, 3);
+  return E;
 }
