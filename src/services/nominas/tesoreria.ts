@@ -751,6 +751,7 @@ export async function pagarModelo111(
   const t = await resolverMedioPago(companyId, opciones, cuentas);
   comprobarImporteMovimiento(t, total, `el ${imp.fuente === 'calculado' ? 'resultado' : 'importe presentado'} del 111`);
   await comprobarFechaAbierta(companyId, t.fecha);
+  await prepararBloqueoFecha(companyId, t.fecha);
   await prepararPlanEmpresa(companyId);
 
   // Una linea por cuenta (la del resumen antiguo puede ser la misma que la de profesionales).
@@ -774,6 +775,9 @@ export async function pagarModelo111(
 
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, t.fecha);
       const otro = await tx.journalEntry.findFirst({
         where: { companyId, invoiceType: TIPO_PAGO_111, invoiceId: `${ejercicio}-${periodo.periodo}`, estado: { not: 'REVERSED' } },
         select: { numeroAsiento: true },
@@ -831,6 +835,7 @@ export async function anularPagoModelo111(
   const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [fechaAsiento], opciones.fecha);
   return conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearFechasDeAnulacion(tx, companyId, abiertos, fechaAnulacion);
       const r = await revertirAsiento(tx, companyId, pago.id, {
         abierto: abiertos.get(fechaAsiento) ?? true,
         fechaAnulacion,
