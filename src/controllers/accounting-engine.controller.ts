@@ -664,7 +664,11 @@ export class AccountingEngineController {
         }
       } else {
         await comprobarFechaAbierta(companyId, fechaAsiento, 'aprobar el asiento');
+        await prepararBloqueoFecha(companyId, fechaAsiento);
       }
+      // El borrador de una factura de gasto tiene sus propias reglas de periodo (arriba), que en
+      // algun caso dejan aprobar con el mes bloqueado: ese no pasa por la comprobacion de dentro.
+      const fechaSeCompruebaDentro = !(gasto && asiento.invoiceId);
 
       // Validar debe = haber
       const totalDebe = asiento.lineas.reduce((s, l) => s + (l.debe || 0), 0);
@@ -733,6 +737,9 @@ export class AccountingEngineController {
         // la original quedaba pagada dos veces.
         // En READ COMMITTED (B8-TIDB-03): en TiDB, si no, lo que se lee despues del bloqueo es la foto del
         // inicio de la transaccion y la que espera no ve el pago que la otra acaba de confirmar.
+        // B9-2-02: y antes que eso, la fecha otra vez, con el ejercicio y el mes bloqueados: si los
+        // cerraron o bloquearon despues de la comprobacion de arriba, el borrador no pasa a definitivo.
+        if (fechaSeCompruebaDentro) await bloquearYComprobarFechaAbierta(tx, companyId, fechaAsiento, 'aprobar el asiento');
         if (asiento.origen === 'FACTURA_GASTO' && asiento.invoiceId) await bloquearFacturasGasto(tx, [asiento.invoiceId, ...originalesAbono]);
         // Solo si sigue sin aprobar: dos aprobaciones a la vez no pasan las dos.
         const aprobado = await tx.journalEntry.updateMany({
