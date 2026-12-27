@@ -21,7 +21,7 @@ import { aCentimos } from '../../utils/money';
 import { registrarAuditoria } from '../auditoria.service';
 import { borrador200, type Opciones200 } from '../borradoresAeat.service';
 import { opcionesCalendarioEmpresa } from '../impuestosModulo.service';
-import { comprobarFechaAbierta, estadoCierreAnio, fechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, estadoCierreAnio, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { conReintento, OPCIONES_TX } from '../nominas/tesoreria';
 import { asientoVinculado, cuentaDe, eur, grabarAsientoFiscal, limpiarLineas, mismasLineas, saldosA, saldosDePrefijo, TIPO_IMPUESTO_SOCIEDADES, type LineaLiq } from './comun';
@@ -127,9 +127,13 @@ export async function contabilizarImpuestoSociedades(
     );
   }
   await comprobarFechaAbierta(companyId, c.fecha, 'apuntar el Impuesto sobre Sociedades');
+  await prepararBloqueoFecha(companyId, c.fecha);
   await prepararPlanEmpresa(companyId);
   const asiento = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, c.fecha, 'apuntar el Impuesto sobre Sociedades');
       const otro = await asientoVinculado(tx, companyId, TIPO_IMPUESTO_SOCIEDADES, [clave(ejercicio)]);
       if (otro) throw conflict(`El Impuesto sobre Sociedades de ${ejercicio} ya está apuntado (asiento ${otro.numero}).`, { motivo: 'ya_contabilizado', asientoId: otro.asientoId });
       return grabarAsientoFiscal(tx, companyId, {
