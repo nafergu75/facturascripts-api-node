@@ -27,6 +27,8 @@ jest.mock('../services/cuentasAnuales.service', () => ({
   ...jest.requireActual('../services/cuentasAnuales.service'),
   generarCuentasAnualesDetalle: jest.fn(),
 }));
+// B8-CIE-18: los avisos de impuesto e IVA leen de la base (tienen su prueba en b8-cie-18-*.db.test.ts).
+jest.mock('../services/liquidaciones/avisosCierre', () => ({ avisosLiquidaciones: jest.fn(async () => []) }));
 jest.mock('../utils/pdf-a', () => ({ generarPdfA: jest.fn(async () => Buffer.from('%PDF')) }));
 jest.mock('../services/registroMercantil.helpers', () => ({ guardarArtefacto: jest.fn(async () => 'c1/fy1/x.pdf') }));
 
