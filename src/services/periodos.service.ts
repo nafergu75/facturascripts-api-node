@@ -238,20 +238,9 @@ export async function comprobarFechaAbierta(companyId: string, fecha: string, ac
       enlace: p.enlace,
     });
   }
-  const estado = await estadoPeriodoEnFecha(companyId, fecha, db);
-  const mes = `${fecha.slice(5, 7)}/${fecha.slice(0, 4)}`;
-  if (estado === 'cerrado' || estado === 'bloqueado') {
-    if (accion) {
-      throw badRequest(
-        `No se puede ${accion} con fecha ${ddmmaaaa(fecha)}: el mes ${mes} está ${estado}. ` +
-          (estado === 'bloqueado'
-            ? 'Usa otra fecha o desbloquea ese mes en Configuración > Ejercicios y periodos.'
-            : 'Usa otra fecha: ese mes ya se cerró.'),
-        { ...campoFecha(accion), motivo: `periodo_${estado}` },
-      );
-    }
-    throw badRequest(`El periodo de ${mes} está ${estado}: no se pueden añadir asientos con esa fecha.`);
-  }
+  // El ejercicio antes que el mes (B7-E1-O1): el cierre bloquea sus meses, y con el ejercicio
+  // cerrado esos meses no se desbloquean. Decir «desbloquea ese mes» mandaba a una pantalla que
+  // responde 409; lo que hay que hacer es deshacer el cierre.
   const ejercicio = Number(fecha.slice(0, 4));
   const estadoEj = await estadoCierreAnio(companyId, ejercicio, db);
   if (estadoEj !== 'ABIERTO') {
@@ -267,6 +256,20 @@ export async function comprobarFechaAbierta(companyId: string, fecha: string, ac
       });
     }
     throw badRequest(`El ejercicio ${ejercicio} está cerrado: no se pueden añadir asientos con esa fecha.`);
+  }
+  const estado = await estadoPeriodoEnFecha(companyId, fecha, db);
+  const mes = `${fecha.slice(5, 7)}/${fecha.slice(0, 4)}`;
+  if (estado === 'cerrado' || estado === 'bloqueado') {
+    if (accion) {
+      throw badRequest(
+        `No se puede ${accion} con fecha ${ddmmaaaa(fecha)}: el mes ${mes} está ${estado}. ` +
+          (estado === 'bloqueado'
+            ? 'Usa otra fecha o desbloquea ese mes en Configuración > Ejercicios y periodos.'
+            : 'Usa otra fecha: ese mes ya se cerró.'),
+        { ...campoFecha(accion), motivo: `periodo_${estado}` },
+      );
+    }
+    throw badRequest(`El periodo de ${mes} está ${estado}: no se pueden añadir asientos con esa fecha.`);
   }
 }
 

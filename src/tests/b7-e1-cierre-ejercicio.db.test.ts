@@ -181,6 +181,13 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     const cuerpo = (fecha: string) => ({ fecha, descripcion: 'Apunte tras el cierre', lineas: [{ cuenta: '600', debe: 50, haber: 0 }, { cuenta: '572', debe: 0, haber: 50 }] });
     const en26 = await c.contable.post(`${R}/accounting/journal-entries`, cuerpo('2026-12-30'));
     expect(en26.status).toBe(400);
+    // B7-E1-O1: el mensaje no manda a «desbloquea ese mes» (con el ejercicio cerrado eso da 409, abajo):
+    // dice que el ejercicio esta cerrado y que hay que deshacer el cierre.
+    const texto = JSON.stringify(en26.body);
+    expect(texto).toContain('con fecha 30/12/2026: el ejercicio 2026 está cerrado.');
+    expect(texto).toContain('deshaz antes el cierre en Contabilidad > Cierre y traspaso de saldos.');
+    expect(texto).not.toMatch(/desbloquea ese mes/);
+    expect(texto).toContain('"motivo":"ejercicio_cerrado"');
     const desbloqueo = await c.contable.put(`${R}/periodos/12/estado?ejercicio=2026`, { estado: 'abierto', confirmar: true });
     expect(desbloqueo.status).toBe(409);
     expect(desbloqueo.body.details).toMatchObject({ motivo: 'ejercicio_cerrado' });
