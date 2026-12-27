@@ -22,6 +22,8 @@
  *   - Con --simular no escribe nada: solo cuenta.
  *   - Lo primero que escribe (B7-E5-H4) es el nombre de la base y su host, para
  *     ver contra que base va antes de tocar nada. Sin usuario ni contraseña.
+ *   - Cada 500 filas escribe «… N de M» (B8-IMP-10): si el proceso se corta,
+ *     queda en pantalla hasta donde llego.
  *   - Nunca imprime valores, ni cifrados ni en claro: solo recuentos e ids.
  *   - No lee config (como la rotacion de clave): la clave llega como parametro
  *     (ENCRYPTION_KEY del entorno en el script).
@@ -62,12 +64,14 @@ function seAbre(clave: Buffer, cifrado: string, ctx: string, vale: (plano: strin
 const esGrado = (plano: string) => ['0', '1', '2', '3'].includes(plano);
 /** Empleado.nafEnc y discapacidadEnc son VARCHAR(255) (prisma/schema.prisma). */
 const LARGO_COLUMNA_ENC = 255;
+/** B8-IMP-10: cada cuantas filas se avisa del avance. */
+const CADA_CUANTAS = 500;
 
 export async function migrarCifradoEmpleados(
   prisma: PrismaClient,
-  opciones: { simular: boolean; clave: Buffer; companyIds?: string[] },
+  opciones: { simular: boolean; clave: Buffer; companyIds?: string[]; alAvanzar?: (hechas: number, total: number) => void },
 ): Promise<ResultadoMigracionEmpleados> {
-  const { simular, clave, companyIds } = opciones;
+  const { simular, clave, companyIds, alAvanzar } = opciones;
   const r: ResultadoMigracionEmpleados = { simulado: simular, revisados: 0, registrosCambiados: 0, nafCifrados: 0, discapacidadesCifradas: 0, errores: [], porEmpresa: {} };
   const filas = await prisma.empleado.findMany({
     where: {
@@ -78,6 +82,8 @@ export async function migrarCifradoEmpleados(
     orderBy: { id: 'asc' },
   });
   for (const e of filas) {
+    // B8-IMP-10: aviso cada CADA_CUANTAS filas ya tratadas (solo recuentos), para que un proceso cortado deje rastro.
+    if (alAvanzar && r.revisados > 0 && r.revisados % CADA_CUANTAS === 0) alAvanzar(r.revisados, filas.length);
     r.revisados += 1;
     // B8-IMP-07: lo mismo, por empresa.
     const emp = (r.porEmpresa[e.companyId] ??= { revisados: 0, registrosCambiados: 0, nafCifrados: 0, discapacidadesCifradas: 0, errores: 0 });
@@ -252,7 +258,12 @@ export async function main(
       );
       return 2;
     }
-    const r = await migrarCifradoEmpleados(prisma, { simular: argv.includes('--simular'), clave, companyIds: opciones.companyIds });
+    const r = await migrarCifradoEmpleados(prisma, {
+      simular: argv.includes('--simular'),
+      clave,
+      companyIds: opciones.companyIds,
+      alAvanzar: (hechas, total) => escribir(`  … ${hechas} de ${total}\n`),
+    });
     escribir(resumenMigracionEmpleados(r));
     return r.errores.length > 0 ? 1 : 0;
   } finally {

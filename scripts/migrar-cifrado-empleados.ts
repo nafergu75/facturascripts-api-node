@@ -11,7 +11,9 @@
  *   DATABASE_URL=... ENCRYPTION_KEY=<la de la app> \
  *     npx ts-node scripts/migrar-cifrado-empleados.ts             (cifra)
  *
- * Idempotente: una segunda pasada no cambia nada. No imprime valores. Lo primero
+ * Idempotente: una segunda pasada no cambia nada. No imprime valores. Cada 500
+ * filas escribe por donde va («… N de M») y al final un resumen, en total y por
+ * empresa. Lo primero
  * que escribe es el nombre y el host de la base (sin usuario ni contraseña):
  * compruebalo con --simular antes de la pasada real. La
  * ENCRYPTION_KEY tiene que ser la MISMA que usa la app: con otra, la app no
