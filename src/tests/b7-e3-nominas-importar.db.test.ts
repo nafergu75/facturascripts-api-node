@@ -7,8 +7,8 @@
  * del fichero), el mismo fichero dos veces, contabilizar, permisos, vista previa que no
  * escribe y los rechazos que no dejan nada a medias.
  *
- * Los `it.failing` son FALLOS REALES encontrados en la tanda E: describen lo correcto y
- * hoy fallan. Cuando se arregle uno, jest avisa y se le quita el `.failing`.
+ * Los tests marcados B7-E3-NN son los fallos reales de la tanda E, ya arreglados: cada uno
+ * cuenta lo que pasaba y fija lo correcto.
  */
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { randomBytes } from 'crypto';
@@ -315,13 +315,19 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
     expect(`${guardado?.nombre} ${guardado?.apellidos}`).toBe('Begoña Ordóñez Peña');
   });
 
-  // FALLO REAL: la ruta de nominas admite 10 MB, pero el 413 dice «el máximo son 4 MB por
-  // fichero» (el texto es comun a todas las subidas). Un fichero de 6 MB si entra.
-  it.failing('el aviso de fichero demasiado grande dice el limite de esta ruta (10 MB)', async () => {
-    const res = await pedir('importar', { buffer: Buffer.alloc(11 * 1024 * 1024, 65) });
-    expect(res.status).toBe(413);
-    expect(res.body.message).toContain('10 MB');
-    expect(res.body.message).not.toContain('4 MB');
+  // B7-E3-07 (arreglado): la ruta de nominas admite 10 MB, pero el 413 decia «el máximo son
+  // 4 MB por fichero» (el texto comun a las demas subidas). Ahora dice el limite de esta ruta,
+  // en la vista previa y al importar, y un fichero de 6 MB sigue entrando.
+  it('el aviso de fichero demasiado grande dice el limite de esta ruta (10 MB)', async () => {
+    for (const ruta of ['importar/vista-previa', 'importar'] as const) {
+      const res = await pedir(ruta, { buffer: Buffer.alloc(11 * 1024 * 1024, 65) });
+      expect(res.status).toBe(413);
+      expect(res.body.message).toBe('El fichero pesa demasiado: el máximo son 10 MB por fichero. Divídelo (por ejemplo, un fichero por mes) y súbelo por partes.');
+      expect(res.body.message).not.toContain('4 MB');
+    }
+    // 6 MB pasan el limite de la subida: lo que falla despues es el contenido, no el peso.
+    const seis = await pedir('importar/vista-previa', { buffer: Buffer.alloc(6 * 1024 * 1024, 65), nombre: 'nominas.csv' });
+    expect(seis.status).not.toBe(413);
   });
 
   // B7-E3-05 (arreglado): el fichero podia traer nominas de un año que el resto de la
