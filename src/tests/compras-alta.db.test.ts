@@ -226,8 +226,8 @@ describe('duplicados', () => {
     const antes = await contar(E);
     const r = await request(app(E)).post('/expense-invoices').send(profesional(sup, { numeroFacturaProveedor: ' f2026/0012 ' }));
     expect(r.status).toBe(409);
-    expect(r.body.message).toBe('Esta factura ya está registrada: Asesoría Pérez SL, nº F2026/0012, de 1.060,00 € (registro G-1).');
-    expect(r.body.details).toEqual({ campo: 'numeroFacturaProveedor', facturaId: primera.body.data.id });
+    expect(r.body.message).toBe('Esta factura ya está registrada: Asesoría Pérez SL, nº F2026/0012, de 1.060,00 € (registro G-1). Mismo importe.');
+    expect(r.body.details).toEqual({ campo: 'numeroFacturaProveedor', facturaId: primera.body.data.id, coincide: { numero: true, proveedor: true, importe: true } });
     expect(await contar(E)).toEqual(antes);
     const otra = await request(app(E)).post('/expense-invoices').send(profesional(otro));
     expect(otra.status).toBe(201);

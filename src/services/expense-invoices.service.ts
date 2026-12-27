@@ -731,13 +731,13 @@ async function comprobarCuentasNomina(companyId: string, v: FacturaGastoBody, cu
   throw badRequest(MENSAJE_CUENTAS_NOMINA, { campo: v.lineas[i]?.cuenta ? `lineas.${i}.cuenta` : 'cuentaGasto' });
 }
 
-/** 409 si ya hay otra factura vigente del mismo proveedor con ese numero. */
-async function comprobarDuplicado(companyId: string, supplierId: string, numeroActivo: string, excluirId?: string): Promise<void> {
+/** 409 si ya hay otra factura vigente del mismo proveedor con ese numero (dice si el importe, `totalNuevo`, es el mismo). */
+async function comprobarDuplicado(companyId: string, supplierId: string, numeroActivo: string, totalNuevo: number, excluirId?: string): Promise<void> {
   const otra = await prisma.expenseInvoice.findFirst({
     where: { companyId, supplierId, numeroProveedorActivo: numeroActivo, ...(excluirId ? { id: { not: excluirId } } : {}) },
     include: { supplier: { select: { nombreFiscal: true } } },
   });
-  if (otra) throw errorDuplicada(otra);
+  if (otra) throw errorDuplicada(otra, totalNuevo);
 }
 
 /**
@@ -825,22 +825,33 @@ async function ivaIntracomunitarioFuera(
   );
 }
 
-/** 409 de la factura repetida: dice el proveedor, el numero y el importe de la que ya esta grabada. */
-const errorDuplicada = (f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; totalFactura: unknown; supplier: { nombreFiscal: string } }) =>
-  conflict(`Esta factura ya está registrada: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor}, de ${importeTexto(Number(f.totalFactura))} (registro ${f.numeroCompleto}).`, {
+/**
+ * 409 de la factura repetida: dice el proveedor, el numero y el importe de la que ya esta grabada, y si
+ * el importe de la que se intenta guardar (`totalNuevo`, el total a pagar) es el mismo o no (B8-DUP-03).
+ */
+const errorDuplicada = (
+  f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; totalFactura: unknown; supplier: { nombreFiscal: string } },
+  totalNuevo: number,
+) => {
+  const grabada = Number(f.totalFactura);
+  const mismoImporte = aCentimos(totalNuevo) === aCentimos(grabada);
+  const comparacion = mismoImporte ? 'Mismo importe.' : `El importe es distinto: ${importeTexto(totalNuevo)} aquí, ${importeTexto(grabada)} en la grabada.`;
+  return conflict(`Esta factura ya está registrada: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor}, de ${importeTexto(grabada)} (registro ${f.numeroCompleto}). ${comparacion}`, {
     campo: 'numeroFacturaProveedor',
     facturaId: f.id,
+    coincide: { numero: true, proveedor: true, importe: mismoImporte },
   });
+};
 
 /** Busca la factura que choca por el indice unico del numero del proveedor (tras un P2002). */
-async function duplicadaTrasCarrera(companyId: string, supplierId: string | null, numeroActivo: string): Promise<HttpError> {
+async function duplicadaTrasCarrera(companyId: string, supplierId: string | null, numeroActivo: string, totalNuevo: number): Promise<HttpError> {
   const otra = supplierId
     ? await prisma.expenseInvoice.findFirst({
         where: { companyId, supplierId, numeroProveedorActivo: numeroActivo },
         include: { supplier: { select: { nombreFiscal: true } } },
       })
     : null;
-  return otra ? errorDuplicada(otra) : conflict('Esta factura ya está registrada.', { campo: 'numeroFacturaProveedor' });
+  return otra ? errorDuplicada(otra, totalNuevo) : conflict('Esta factura ya está registrada.', { campo: 'numeroFacturaProveedor' });
 }
 
 interface ProveedorPreparado {
@@ -1340,7 +1351,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
 
   const numeroActivo = normalizarNumeroProveedor(v.numeroFacturaProveedor);
   if (prov.existente) {
-    await comprobarDuplicado(companyId, prov.existente.id, numeroActivo);
+    await comprobarDuplicado(companyId, prov.existente.id, numeroActivo, totalFactura);
     await comprobarPartidaGestoria(companyId, prov.existente.id, v.numeroFacturaProveedor, v.fechaEmision);
   }
 
@@ -1429,7 +1440,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
         return { id: f.id, asientoId, supplierId: supplier.id };
       }, OPCIONES_TX);
     } catch (e) {
-      if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo);
+      if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
       if (esDuplicado(e, 'nifCif')) {
         const ya = await prisma.supplier.findFirst({ where: { companyId, nifCif: prov.nuevo?.nifCif ?? '' }, select: { id: true, nombreFiscal: true } });
         throw conflict(`Ya existe un proveedor con ese NIF: ${ya?.nombreFiscal ?? ''}`.trim(), { campo: 'proveedor.nifCif', proveedorId: ya?.id });
@@ -1699,7 +1710,7 @@ export async function editarGasto(
   await comprobarCuentasNomina(companyId, v, lineas.map((l) => l.accountCode));
   const numeroActivo = normalizarNumeroProveedor(v.numeroFacturaProveedor);
   if (prov.existente) {
-    await comprobarDuplicado(companyId, prov.existente.id, numeroActivo, id);
+    await comprobarDuplicado(companyId, prov.existente.id, numeroActivo, totalFactura, id);
     await comprobarPartidaGestoria(companyId, prov.existente.id, v.numeroFacturaProveedor, v.fechaEmision, id);
   }
 
@@ -1819,7 +1830,7 @@ export async function editarGasto(
       return { asientoNuevo: nuevo.asientoId, supplierId: supplier.id };
     }, OPCIONES_TX));
   } catch (e) {
-    if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo);
+    if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
     if (esDuplicado(e, 'nifCif')) throw conflict('Ya existe un proveedor con ese NIF.', { campo: 'proveedor.nifCif' });
     throw e;
   }

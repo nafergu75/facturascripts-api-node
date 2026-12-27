@@ -190,7 +190,7 @@ describe('B7-DUP-01 mismo proveedor y mismo número: bloquea y dice qué coincid
     // Y al guardar: 409, con el importe de la grabada.
     const r = await request(app(E)).post('/gastos-extractor/confirmar').send(cuerpo(data.lecturaId, sup, { revisado: true }));
     expect(r.status).toBe(409);
-    expect(r.body.message).toBe(`Esta factura ya está registrada: ${PROVEEDOR}, nº f2026/0012, de 242,00 € (registro ${f.numeroCompleto}).`);
+    expect(r.body.message).toBe(`Esta factura ya está registrada: ${PROVEEDOR}, nº f2026/0012, de 242,00 € (registro ${f.numeroCompleto}). Mismo importe.`);
     expect(r.body.details).toMatchObject({ campo: 'numeroFacturaProveedor', facturaId: f.id });
     expect(await prisma.expenseInvoice.count({ where: { companyId: E } })).toBe(1);
   });
@@ -207,7 +207,7 @@ describe('B7-DUP-01 mismo proveedor y mismo número: bloquea y dice qué coincid
 
     const r = await request(app(E)).post('/gastos-extractor/confirmar').send(cuerpo(data.lecturaId, sup, { revisado: true }));
     expect(r.status).toBe(409);
-    expect(r.body.message).toBe(`Esta factura ya está registrada: ${PROVEEDOR}, nº F2026/0012, de 1.331,00 € (registro ${f.numeroCompleto}).`);
+    expect(r.body.message).toBe(`Esta factura ya está registrada: ${PROVEEDOR}, nº F2026/0012, de 1.331,00 € (registro ${f.numeroCompleto}). El importe es distinto: 242,00 € aquí, 1.331,00 € en la grabada.`);
   });
 });
 
