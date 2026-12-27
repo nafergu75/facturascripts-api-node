@@ -5,7 +5,7 @@ import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { partidaDeFactura } from './arranque/partidas.service';
 import { aCentimos } from '../utils/money';
 import { fechaTexto, hoyEspana } from '../utils/fechas';
-import { comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta } from './periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from './periodos.service';
 import {
   calcularCobroDivisa,
   comprobarTipoManual,
@@ -804,6 +804,7 @@ async function registrarCobroEnBD(
   const solicitado = hay(datos.importeDoc) ? Number(datos.importeDoc) : hay(datos.importe) ? Number(datos.importe) : undefined;
 
   await comprobarFechaAbierta(companyId, fecha);
+  await prepararBloqueoFecha(companyId, fecha);
   const tesoreria = await resolverTesoreria(companyId, datos, tipo, t);
   const nota = datos.nota?.trim() ? datos.nota.trim().slice(0, 1000) : null;
   const numero = f.numeroCompleto ?? f.id;
@@ -819,6 +820,9 @@ async function registrarCobroEnBD(
 
   const id = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
       await bloquearFactura(tx, tipo, invoiceId);
       const actual = await cargarFactura(tx, companyId, tipo, invoiceId);
       const propio = await sumaActivos(tx, companyId, tipo, invoiceId);
@@ -1007,6 +1011,7 @@ async function anularCobroEnBD(
   const periodoAbierto = await fechaAbierta(companyId, pago.fecha);
   const fechaAnulacion = periodoAbierto ? pago.fecha : validarFecha(opciones.fecha);
   if (!periodoAbierto) await comprobarFechaAbierta(companyId, fechaAnulacion);
+  await prepararBloqueoFecha(companyId, fechaAnulacion);
 
   const original = pago.journalEntryId
     ? await prisma.journalEntry.findFirst({ where: { id: pago.journalEntryId, companyId }, include: { lineas: true } })
@@ -1014,6 +1019,11 @@ async function anularCobroEnBD(
 
   await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02: arriba se decidio, fuera de la transaccion, si el mes del cobro seguia abierto
+      // (REVERSED) o no (contraasiento con otra fecha). La fecha en la que se va a tocar el
+      // diario se comprueba otra vez aqui, bloqueada: si entretanto bloquearon el mes o
+      // cerraron el ejercicio, no se anula nada y al repetir ya sale por el otro camino.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fechaAnulacion);
       await bloquearFactura(tx, tipo, invoiceId);
       const r = await tx.invoicePayment.updateMany({
         where: { id: pago.id, estado: 'ACTIVO' },
