@@ -333,6 +333,11 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     const url = 'mysql://usuario_secreto:contrasena%40secreta@bd.ejemplo.invalid:3307/mi_base?sslcert=ruta-secreta';
     expect(descripcionBaseDeDatos(url)).toBe('Base de datos: «mi_base» en bd.ejemplo.invalid:3307.');
     expect(descripcionBaseDeDatos('mysql://root@127.0.0.1/conta')).toBe('Base de datos: «conta» en 127.0.0.1.');
+    // B7-E5-R1: con una «/» sin codificar en la contraseña, parte de ella cae en la ruta: no se imprime nada de la direccion.
+    for (const rara of ['mysql://usuario:abc/def@bd.ejemplo.invalid:3307/mi_base', 'mysql://usuario:abc%2Fdef@bd.ejemplo.invalid/otra@cosa']) {
+      const d = descripcionBaseDeDatos(rara);
+      expect(d).not.toMatch(/abc|def|usuario/);
+    }
     for (const mala of [undefined, '', 'esto no es una url', 'mysql://usuario_secreto:clave@/']) {
       const d = descripcionBaseDeDatos(mala);
       expect(d).toBe('Base de datos: no se ha podido leer de DATABASE_URL (falta o no es una direccion valida).');

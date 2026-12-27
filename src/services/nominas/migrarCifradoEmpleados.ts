@@ -166,7 +166,8 @@ export function descripcionBaseDeDatos(url: string | undefined): string {
   try {
     const u = new URL(url ?? '');
     const nombre = decodeURIComponent(u.pathname.replace(/^\//, ''));
-    if (u.hostname && nombre) return `Base de datos: «${nombre}» en ${u.host}.`;
+    // B7-E5-R1: una contraseña con «/» sin codificar deja parte de ella en la ruta: no se imprime.
+    if (u.hostname && nombre && !/[@/:?#\s]/.test(nombre) && !u.password.includes('/')) return `Base de datos: «${nombre}» en ${u.host}.`;
   } catch {
     // Sin el detalle: el error de URL repite la direccion entera.
   }
