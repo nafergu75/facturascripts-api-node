@@ -155,8 +155,9 @@ const digitos = (v: unknown) => (typeof v === 'string' || typeof v === 'number' 
 const importe = (v: unknown, campo: string, nombre: string): number => {
   if (v === undefined || v === null || v === '') return 0;
   // «10.000» y «1.210,50» llevan punto de miles: sin quitarlo, 10.000 se guardaba como 10,00 (B9-3-06).
+  // Un grupo de miles no empieza por cero: «0.500» son 0,50 con tres decimales (B9-3-06-R1).
   const t = String(v).trim();
-  const n = typeof v === 'number' ? v : Number((/^[+-]?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t) ? t.replace(/\./g, '') : t).replace(',', '.'));
+  const n = typeof v === 'number' ? v : Number((/^[+-]?[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/.test(t) ? t.replace(/\./g, '') : t).replace(',', '.'));
   if (!Number.isFinite(n) || n < 0) throw badRequest(`${nombre}: escribe un importe positivo.`, { campo });
   return r2(n);
 };

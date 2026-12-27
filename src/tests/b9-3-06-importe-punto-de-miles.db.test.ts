@@ -68,4 +68,21 @@ describeBd('B9-3-06: importes en texto con punto de miles', () => {
     expect(Number(r.body.data.coste)).toBe(10000);
     expect(Number(r.body.data.valorResidual)).toBe(1000);
   });
+
+  // B9-3-06-R1: un grupo de miles nunca empieza por cero. «0.500» son cincuenta céntimos
+  // escritos con tres decimales, no quinientos euros.
+  it('cobro con importe «0.500»: son 0,50 €, no 500', async () => {
+    const f = await factura();
+    const r = await cobrar(f.id, '0.500');
+    expect(r.status).toBe(201);
+    expect(await cobrado(f.id)).toEqual([0.5]);
+  });
+
+  it('inmovilizado con valor residual «0.500»: 0,50 €, no 500; «1.000» sigue siendo mil', async () => {
+    const hoy = new Date().toISOString().slice(0, 10);
+    const r = await e.pide('post', '/inmovilizado', { descripcion: 'Fresadora de prueba', subcuentaBien: '2130000000', fechaAlta: hoy, coste: '10.000', valorResidual: '0.500', coeficiente: 10 });
+    expect(r.status).toBe(201);
+    expect(Number(r.body.data.coste)).toBe(10000);
+    expect(Number(r.body.data.valorResidual)).toBe(0.5);
+  });
 });

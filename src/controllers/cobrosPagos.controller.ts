@@ -9,8 +9,11 @@ import {
   type TipoDocumento,
 } from '../services/cobrosPagos.service';
 
-/** Texto con coma decimal o con punto de miles (grupos de tres cifras): no es un número de JSON. */
-const ES_IMPORTE_A_LA_ESPANOLA = /,|^\s*[+-]?\d{1,3}(\.\d{3})+\s*$/;
+/**
+ * Texto con coma decimal o con punto de miles (grupos de tres cifras): no es un número de JSON.
+ * Un grupo de miles no empieza por cero: «0.500» son 0,50 con tres decimales, no 500 (B9-3-06-R1).
+ */
+const ES_IMPORTE_A_LA_ESPANOLA = /,|^\s*[+-]?[1-9]\d{0,2}(\.\d{3})+\s*$/;
 
 /**
  * Cobros de facturas de venta (/income-invoices/:id/cobros) y pagos de facturas
