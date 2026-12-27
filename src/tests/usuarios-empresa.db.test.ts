@@ -653,6 +653,24 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       expect(global.status).toBe(200);
       expect(typeof global.body.data.contrasenaProvisional).toBe('string');
     });
+
+    // B7-D1-R1: dar acceso a otra empresa puede restablecer la contraseña; a una cuenta desactivada, solo el global.
+    it('el administrador de dos empresas no da acceso (ni contraseña nueva) a una cuenta desactivada; el global sí', async () => {
+      const adminAyC = await usuario('admin-a-y-c-0', [[A, 'admin'], [C, 'admin']]);
+      const parado = await usuario('desactivado-alta', [[A, 'ventas']]);
+      await prisma.user.update({ where: { id: parado.id }, data: { isActive: false } });
+      const antes = await prisma.user.findUniqueOrThrow({ where: { id: parado.id }, select: { passwordHash: true } });
+
+      const res = await como(await tokenDe(adminAyC.id)).post(`/companies/${C}/usuarios`, { email: parado.email, rol: 'ventas' });
+      expect(res.status).toBe(403);
+      expect(res.body.message).toContain('desactivado');
+      expect(res.body.data?.contrasenaProvisional).toBeUndefined();
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: parado.id }, select: { passwordHash: true } })).toEqual(antes);
+      expect(await prisma.membership.count({ where: { userId: parado.id, companyId: C } })).toBe(0);
+
+      const global = await como(tokenG).post(`/companies/${C}/usuarios`, { email: parado.email, rol: 'ventas' });
+      expect(global.status).toBeLessThan(300);
+    });
   });
   // AUT-02 / AUTZB-01 (bloque 7, D1). Nadie comprueba de quién es un correo: quien da de alta
   // una cuenta conoce su contraseña (o se la pone). Si después esa cuenta recibe acceso a OTRA
@@ -792,7 +810,7 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       await noEntra(sinRastro.email, CONTRASENA);
     });
 
-    it('carrera: la «nueva contraseña provisional» de adminA no pisa la cuenta si entretanto ya entra en otra empresa', async () => {
+    it('carrera (mecanismo de admin.service, llamado directo): la «nueva contraseña provisional» de adminA no pisa la cuenta si entretanto ya entra en otra empresa', async () => {
       const v = await cuentaTomada('toma-carrera', false);
       // adminA ya pasó su comprobación (la cuenta solo entraba en A) y entonces llega el acceso a B.
       await prisma.membership.create({ data: { userId: v.id, companyId: B, role: 'contable' } });
@@ -804,7 +822,7 @@ describeBd('Configuración > Usuarios, por empresa (BD real)', () => {
       expect(await prisma.user.findUniqueOrThrow({ where: { id: v.id }, select: { passwordHash: true } })).toEqual(antes);
     });
 
-    it('carrera: el alta desde la empresa vuelve a mirar, ya con la cuenta bloqueada, en qué empresas entra', async () => {
+    it('carrera (mecanismo de admin.service, llamado directo): el alta vuelve a mirar, ya con la cuenta bloqueada, en qué empresas entra', async () => {
       const v = await cuentaTomada('toma-carrera-alta', false);
       await prisma.membership.create({ data: { userId: v.id, companyId: B, role: 'contable' } });
       const antes = await prisma.user.findUniqueOrThrow({ where: { id: v.id }, select: { passwordHash: true } });
