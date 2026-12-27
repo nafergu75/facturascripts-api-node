@@ -124,6 +124,27 @@ describeBd('B9-5-10: importar movimientos del banco deja rastro en la auditoría
     expect(fila.meta).toMatchObject({ via: 'archivo', archivo: 'extracto-marzo.csv', formato: 'csv', importados: 1, repetidos: 1 });
   }, 60_000);
 
+  // B9-5-10-R1: los extractos que se bajan del banco suelen llevar la cuenta en el nombre.
+  it.each([
+    ['pegado a un guion bajo', 'ES9121000418450200051332_movimientos.csv'],
+    ['en minúsculas y con guiones', 'extracto-es91-2100-0418-4502-0005-1332-abril.csv'],
+  ])('el nombre del fichero se guarda con el IBAN tapado (%s)', async (_caso, nombre) => {
+    const antes = (await rastro()).length;
+    const csv = Buffer.from(`Fecha;Concepto;Importe\n06/04/2026;COBRO ${antes};${50 + antes},00\n`);
+    const r = await ruta(`/treasury/bank-accounts/${cuentaId}/statements/archivo`).attach('archivo', csv, nombre);
+    expect(r.status).toBe(201);
+
+    const filas = await rastro();
+    expect(filas).toHaveLength(antes + 1);
+    const meta = filas[filas.length - 1].meta as { archivo?: string };
+    const sinSeparar = JSON.stringify(meta).replace(/[\s-]/g, '').toUpperCase();
+    expect(sinSeparar).not.toContain('ES9121000418450200051332');
+    expect(sinSeparar).not.toContain('21000418450200051332');
+    // Sigue sabiendose que fichero era: queda el resto del nombre y las cuatro ultimas cifras.
+    expect(meta.archivo).toMatch(/1332/);
+    expect(meta.archivo).toMatch(/\.csv$/);
+  }, 60_000);
+
   it('una importación que no se hace (cuenta de otra empresa o que no existe) no deja fila', async () => {
     const antes = (await rastro()).length;
     const r = await ruta('/bancos/cuentas/no-existe/importar-csv').send({ csv: 'fecha;importe;concepto\n2026-03-06;1,00;NADA' });

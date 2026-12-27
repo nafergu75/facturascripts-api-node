@@ -5,7 +5,7 @@ import { importarExtractoArchivo } from '../services/bancos.service';
 import { badRequest } from '../utils/http-errors';
 import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { autorizado } from '../services/rbac.service';
-import { enmascararIban } from '../utils/iban';
+import { enmascararIban, enmascararIbanEnNombre } from '../utils/iban';
 import { registrarAuditoria } from '../services/auditoria.service';
 
 /**
@@ -98,7 +98,7 @@ export const treasuryController = {
       const importados = 'importados' in r ? r.importados : undefined;
       await auditarImportacionExtracto(req, req.params.accountId, {
         via: 'archivo',
-        archivo: String(archivo.originalname ?? '').slice(0, 200),
+        archivo: enmascararIbanEnNombre(archivo.originalname).slice(0, 200),
         formato,
         total,
         importados,
