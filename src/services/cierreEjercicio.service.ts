@@ -564,8 +564,10 @@ async function retirarCuentasAnuales(tx: Tx, fiscalYearId: string): Promise<Cuen
  * sin portada) seguía descargándose como documento limpio con cifras que ya no valen. Se rehace
  * con la portada «BORRADOR: NO PRESENTAR» y sus bloqueos, y se guardan su ruta y su huella.
  * Va fuera de la transacción (escribe en el almacén) y no revierte el deshacer si falla.
+ * B8-CIE-04-R1: tampoco va dentro del deshacer. Lo lanza el controlador después de anotar la
+ * auditoría, en segundo plano: un PDF/A y una subida por versión no retrasan la respuesta.
  */
-async function ponerPortadaBorrador(retiradas: CuentasAnualesRetiradas[]): Promise<void> {
+export async function ponerPortadaBorrador(retiradas: CuentasAnualesRetiradas[]): Promise<void> {
   for (const r of retiradas.filter((x) => x.estadoAnterior === 'READY')) {
     try {
       const c = await prisma.annualAccounts.findUnique({ where: { id: r.id } });
@@ -586,7 +588,8 @@ async function ponerPortadaBorrador(retiradas: CuentasAnualesRetiradas[]): Promi
 /**
  * Deshace el cierre: anula regularizacion, cierre y la apertura del siguiente,
  * y reabre el ejercicio. Solo si el siguiente no tiene mas asientos que la apertura.
- * Devuelve tambien las cuentas anuales que dejan de valer (va a la auditoria).
+ * Devuelve tambien las cuentas anuales que dejan de valer (va a la auditoria); el PDF de las
+ * que estaban «listas» lo rehace despues ponerPortadaBorrador (lo llama quien deshace).
  */
 export async function deshacerCierreEjercicio(
   companyId: string,
@@ -595,7 +598,7 @@ export async function deshacerCierreEjercicio(
   const vista = await previsualizarCierre(companyId, ejercicio);
   if (!vista.puedeDeshacer) throw badRequest(vista.motivoNoDeshacer ?? 'No se puede deshacer el cierre.');
 
-  const hecho = await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     // B8-CIE-14: como el cierre (B7-E1-01), se bloquea la fila del ejercicio y, con ella bloqueada,
     // se releen los asientos de cierre (READ COMMITTED: el que espera ve lo que el otro confirmó).
     // Dos deshacer a la vez, o un deshacer cruzado con un cierre, ya no pasan los dos.
@@ -630,6 +633,4 @@ export async function deshacerCierreEjercicio(
     }
     return { anulados, cuentasAnualesRetiradas };
   }, AISLAMIENTO_CIERRE);
-  await ponerPortadaBorrador(hecho.cuentasAnualesRetiradas);
-  return hecho;
 }

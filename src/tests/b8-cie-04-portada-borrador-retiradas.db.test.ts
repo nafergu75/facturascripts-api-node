@@ -3,15 +3,16 @@
  * PDF seguia siendo el mismo: el de una version forzada se habia rehecho SIN la portada
  * «BORRADOR: NO PRESENTAR» y se seguia descargando como documento limpio con cifras viejas.
  *
- * Ahora el deshacer rehace ese PDF con la portada y sus bloqueos (el de «se deshizo el cierre»
- * incluido), lo guarda con el mismo nombre y actualiza la huella. Las que ya eran borrador y las
+ * Ahora, tras deshacer, ponerPortadaBorrador rehace ese PDF con la portada y sus bloqueos (el de
+ * «se deshizo el cierre» incluido), lo guarda con el mismo nombre y actualiza la huella. Desde
+ * B8-CIE-04-R1 lo lanza el controlador después de la auditoría, no el propio deshacer. Las que ya eran borrador y las
  * presentadas no se tocan. Necesita MySQL; escribe en storage/ y lo borra al acabar.
  */
 import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { rm } from 'fs/promises';
 import { prisma } from '../config/database';
 import { annualAccountsService, filasPortadaBorrador } from '../services/annualAccountsService';
-import { BLOQUEO_CIERRE_DESHECHO, deshacerCierreEjercicio, ejecutarCierreEjercicio } from '../services/cierreEjercicio.service';
+import { BLOQUEO_CIERRE_DESHECHO, deshacerCierreEjercicio, ejecutarCierreEjercicio, ponerPortadaBorrador } from '../services/cierreEjercicio.service';
 import { leerArtefacto } from '../services/registroMercantil.helpers';
 import * as pdfA from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
@@ -76,6 +77,7 @@ describe('B8-CIE-04: portada de borrador en el PDF de las cuentas retiradas', ()
     try {
       const r = await deshacerCierreEjercicio(E, 2024);
       expect(r.cuentasAnualesRetiradas).toEqual([{ id: generada.accountId, version: 1, estadoAnterior: 'READY', forzada: true }]);
+      await ponerPortadaBorrador(r.cuentasAnualesRetiradas);
       expect(espia).toHaveBeenCalledTimes(1);
       filas = espia.mock.calls[0][1];
     } finally {
@@ -105,10 +107,35 @@ describe('B8-CIE-04: portada de borrador en el PDF de las cuentas retiradas', ()
     try {
       const r = await deshacerCierreEjercicio(E, 2024);
       expect(r.anulados).toBe(3);
+      await expect(ponerPortadaBorrador(r.cuentasAnualesRetiradas)).resolves.toBeUndefined();
+      expect(espia).toHaveBeenCalledTimes(1);
     } finally {
       espia.mockRestore();
     }
     expect((await prisma.fiscalYear.findUniqueOrThrow({ where: { id: fyId } })).estado).toBe('OPEN');
     expect(await prisma.annualAccounts.findUniqueOrThrow({ where: { id: generada.accountId } })).toMatchObject({ status: 'DRAFT', hash: antes.hash });
+  });
+
+  // B8-CIE-04-R1: el PDF se rehacia dentro del deshacer, antes de anotar la auditoria y de
+  // responder. Con el PDF o el almacen lentos, el cierre quedaba deshecho sin registro y la
+  // pantalla recibia un error. El deshacer ya no rehace nada: devuelve lo retirado y sigue.
+  it('deshacer no espera a rehacer los PDF: vuelve aunque generar el PDF no acabe nunca', async () => {
+    await ejecutarCierreEjercicio(E, 2024);
+    const generada = await annualAccountsService.generar(fyId, 'PYME');
+    await annualAccountsService.forzarLista(generada.accountId, 'usuario-prueba');
+    const espia = jest.spyOn(pdfA, 'generarPdfA').mockImplementation(() => new Promise<Buffer>(() => undefined));
+    let reloj: NodeJS.Timeout | undefined;
+    try {
+      const r = await Promise.race([
+        deshacerCierreEjercicio(E, 2024),
+        new Promise<'colgado'>((resolve) => { reloj = setTimeout(() => resolve('colgado'), 12_000); }),
+      ]);
+      expect(r).not.toBe('colgado');
+      expect(r).toMatchObject({ anulados: 3, cuentasAnualesRetiradas: [expect.objectContaining({ id: generada.accountId, estadoAnterior: 'READY' })] });
+      expect(espia).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(reloj);
+      espia.mockRestore();
+    }
   });
 });

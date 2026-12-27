@@ -2,7 +2,8 @@ import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { badRequest, HttpError } from '../utils/http-errors';
 import { cambiarBloqueoMes, listarPeriodos, modelosPresentadosDelMes, type EstadoMesManual } from '../services/periodos.service';
-import { deshacerCierreEjercicio, ejecutarCierreEjercicio, previsualizarCierre } from '../services/cierreEjercicio.service';
+import { deshacerCierreEjercicio, ejecutarCierreEjercicio, ponerPortadaBorrador, previsualizarCierre } from '../services/cierreEjercicio.service';
+import { segundoPlano } from '../config/segundoPlano';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
 import { avisoAmortizacionPendiente } from '../services/arranque/inmovilizado.service';
@@ -111,6 +112,10 @@ export const periodosController = {
       meta: r,
     });
     sendOk(res, r);
+    // B8-CIE-04-R1: con la auditoría anotada y la respuesta dada. Rehacer los PDF de las cuentas
+    // que estaban «listas» (uno por versión) puede tardar o fallar: ni retrasa ni rompe el deshacer.
+    const retiradas = r.cuentasAnualesRetiradas;
+    if (retiradas.length) segundoPlano('rehacer el PDF de las cuentas anuales retiradas al deshacer el cierre', () => ponerPortadaBorrador(retiradas));
   }),
   vistaAplicacion: asyncHandler(async (req, res) => {
     sendOk(res, await previsualizarAplicacionResultado(req.companyId!, parseEjercicio(req.query.ejercicio)));
