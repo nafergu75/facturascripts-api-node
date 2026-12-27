@@ -69,3 +69,23 @@ export const error = (p: Promise<unknown>) =>
   );
 /** Asientos de la empresa en esos estados (y, si se indica, de ese origen). */
 export const asientos = (E: string, estados: string[], origen?: string) => prisma.journalEntry.count({ where: { companyId: E, estado: { in: estados }, ...(origen ? { origen } : {}) } });
+
+/** Un asiento en firme del 1 de enero (1.000 en el banco contra capital): el año ya tiene algo que cerrar. */
+export async function asientoInicial(E: string): Promise<void> {
+  await prisma.journalEntry.create({
+    data: {
+      companyId: E,
+      fecha: new Date(Date.UTC(Y, 0, 1)),
+      numeroAsiento: 'INI-00001',
+      descripcion: 'Aportación inicial de mentira',
+      origen: 'MANUAL',
+      estado: 'POSTED',
+      lineas: {
+        create: [
+          { companyId: E, accountCode: '572', accountName: 'Bancos', debe: 1000, haber: 0 },
+          { companyId: E, accountCode: '100', accountName: 'Capital social', debe: 0, haber: 1000 },
+        ],
+      },
+    },
+  });
+}
