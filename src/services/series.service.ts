@@ -354,11 +354,26 @@ export async function actualizarSerie(
       );
     }
 
+    // (e) B9-4-06: al activar una serie historica del lector (solo facturas de otro
+    // programa), la app sigue esa numeracion: el contador y la fecha se ponen en los
+    // de su factura de numero mas alto, para que la siguiente no pueda llevar una
+    // fecha anterior (asignarNumero solo controla el orden si hay ultimaFecha).
+    let trasHistorica: { ultimoNumero: number; ultimaFecha: string } | null = null;
+    if (!actual.activa && data.activa === true && !(await tieneFacturasDeLaApp(companyId, actual.codigo, tx))) {
+      const ultima = await tx.incomeInvoice.findFirst({
+        where: { companyId, serie: actual.codigo, numero: { not: null } },
+        orderBy: { numero: 'desc' },
+        select: { numero: true, fechaEmision: true },
+      });
+      if (ultima?.numero != null) trasHistorica = { ultimoNumero: Math.max(actual.ultimoNumero, ultima.numero), ultimaFecha: ultima.fechaEmision };
+    }
+
     if (data.porDefecto === true) await desmarcarOtrasPorDefecto(tx, companyId, actual.tipoDocumento, actual.id);
     return tx.invoiceSeries.update({
       where: { id: serieId },
       data: {
         ...(numeroInicial !== undefined ? { ultimoNumero: numeroInicial - 1, ultimaFecha: null } : {}),
+        ...(trasHistorica ?? {}),
         ...(data.descripcion !== undefined ? { descripcion: String(data.descripcion ?? '') } : {}),
         ...(data.activa !== undefined ? { activa: data.activa } : {}),
         ...(data.porDefecto !== undefined ? { porDefecto: data.porDefecto } : {}),

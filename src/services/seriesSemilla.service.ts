@@ -40,7 +40,7 @@
  * usan la B y series.service.
  */
 import { Prisma, type InvoiceSeries } from '@prisma/client';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { logger } from '../config/logger';
 import type { TipoDocumentoSerie } from '../domain/series.model';
 import { normalizarPlantillaId } from '../domain/plantillasFactura';
@@ -209,8 +209,8 @@ async function incorporarSeriePC(companyId: string): Promise<void> {
 const esInterbloqueo = (e: unknown) => esConflictoEscritura(e);
 
 /** ¿Hay en la serie alguna factura que no llegara del lector (la emitio la app)? */
-export async function tieneFacturasDeLaApp(companyId: string, serie: string): Promise<boolean> {
-  const n = await prisma.incomeInvoice.count({
+export async function tieneFacturasDeLaApp(companyId: string, serie: string, bd: Pick<Tx, 'incomeInvoice'> = prisma): Promise<boolean> {
+  const n = await bd.incomeInvoice.count({
     where: {
       companyId,
       serie,
