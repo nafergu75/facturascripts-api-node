@@ -12,6 +12,7 @@
  *  - Los meses de un año que lleva la gestoria no se dotan en la app (su
  *    amortizacion ya esta en su contabilidad).
  */
+import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
@@ -60,8 +61,8 @@ async function dotacionesVigentes(db: TransaccionBD | typeof prisma, companyId: 
 }
 
 /** Años que lleva la gestoria (sus meses no se dotan en la app). */
-async function aniosExternos(companyId: string): Promise<Set<number>> {
-  const fys = await prisma.fiscalYear.findMany({ where: { companyId, llevanza: 'EXTERNA' }, select: { label: true } });
+async function aniosExternos(companyId: string, db: TransaccionBD | typeof prisma = prisma): Promise<Set<number>> {
+  const fys = await db.fiscalYear.findMany({ where: { companyId, llevanza: 'EXTERNA' }, select: { label: true } });
   return new Set(fys.map((f) => Number(f.label)));
 }
 
@@ -344,7 +345,7 @@ interface MesPlan {
 async function planDeDotaciones(companyId: string, hasta: string, db: TransaccionBD | typeof prisma = prisma): Promise<MesPlan[]> {
   const activos = await db.activoFijo.findMany({ where: { companyId, OR: [{ activo: true }, { fechaBaja: { not: null } }] } });
   if (!activos.length) return [];
-  const externos = await aniosExternos(companyId);
+  const externos = await aniosExternos(companyId, db);
   const vigentes = await dotacionesVigentes(db, companyId, activos.map((a) => a.id));
   const dotado = new Map<string, Map<string, number>>();
   for (const d of vigentes) {
@@ -378,6 +379,14 @@ async function planDeDotaciones(companyId: string, hasta: string, db: Transaccio
 }
 
 /**
+ * El calculo de dotaciones bloquea los bienes de la empresa y despues relee lo ya
+ * dotado con lecturas normales. En TiDB esas lecturas verian la foto del inicio de la
+ * transaccion; con READ COMMITTED ven lo que la otra peticion acaba de confirmar
+ * (mismo patron que AISLAMIENTO_CIERRE).
+ */
+const AISLAMIENTO_DOTACIONES = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
+/**
  * «Calcular amortización hasta <mes>»: un asiento en borrador por cada mes que
  * falte (68x al debe, 28x al haber), con su DotacionAmortizacion por bien.
  */
@@ -386,13 +395,21 @@ export async function calcularDotaciones(companyId: string, hastaRaw: unknown, u
   if (!esPeriodo(hasta)) throw badRequest('Indica hasta qué mes calcular (AAAA-MM).', { campo: 'hasta' });
   const limite = `${Number(mesActual().slice(0, 4)) + 1}-12`;
   if (hasta > limite) throw badRequest(`Como mucho se calcula hasta diciembre de ${limite.slice(0, 4)}.`, { campo: 'hasta' });
-  const plan = await planDeDotaciones(companyId, hasta);
-  if (!plan.length) return { meses: [], texto: `No hay amortización pendiente hasta ${mesES(hasta)}.` };
+  const nadaPendiente = { meses: [], texto: `No hay amortización pendiente hasta ${mesES(hasta)}.` };
+  const previsto = await planDeDotaciones(companyId, hasta);
+  if (!previsto.length) return nadaPendiente;
   // Cada mes tiene que poder apuntarse (ni bloqueado, ni cerrado, ni de la gestoria).
-  for (const m of plan) await comprobarFechaAbierta(companyId, ultimoDiaDe(m.periodo), 'apuntar la amortización');
+  for (const m of previsto) await comprobarFechaAbierta(companyId, ultimoDiaDe(m.periodo), 'apuntar la amortización');
+  const comprobados = new Set(previsto.map((m) => m.periodo));
 
   await prepararPlanEmpresa(companyId);
   const hechos = await prisma.$transaction(async (tx) => {
+    // B9-2-03: dos peticiones seguidas calculaban el mismo plan y cada una creaba su
+    // asiento del mes (el de la primera quedaba huerfano). Con los bienes bloqueados, el
+    // plan se rehace aqui dentro: la que llega despues ve lo que la otra ya ha dotado.
+    await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE companyId = ${companyId} FOR UPDATE`;
+    const plan = (await planDeDotaciones(companyId, hasta, tx)).filter((m) => comprobados.has(m.periodo));
+    if (!plan.length) return [];
     // Bienes dados de alta antes de que el alta dejara sus cuentas en el plan.
     const delAsiento = plan.flatMap((m) => m.lineas.flatMap(({ activo }) => [activo.subcuentaDotacion, activo.subcuentaAmortAcum]));
     const { imposibles } = await asegurarCuentasDelPgc(tx, companyId, [...new Set(delAsiento)].filter(Boolean).map((codigo) => ({ codigo })));
@@ -421,7 +438,8 @@ export async function calcularDotaciones(companyId: string, hastaRaw: unknown, u
       out.push({ periodo: m.periodo, importe: m.importe, bienes: m.lineas.length, asiento });
     }
     return out;
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_DOTACIONES);
+  if (!hechos.length) return nadaPendiente;
   await registrarAuditoria({
     userId,
     companyId,
