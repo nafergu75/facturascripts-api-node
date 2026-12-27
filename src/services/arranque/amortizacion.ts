@@ -50,6 +50,14 @@ const min = (a: string, b: string) => (a < b ? a : b);
 /** Periodo AAAA-MM valido. */
 export const esPeriodo = (p: unknown): p is string => typeof p === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(p);
 
+/**
+ * Coeficiente anual (%) de una vida útil en años. Solo se guardan tres decimales, y se
+ * redondea hacia arriba para que la vida útil cubra el coste entero y el tope de lo
+ * pendiente recorte la última cuota: hacia abajo (3 años = 33,333 %) quedaban céntimos
+ * que se dotaban fuera de la vida útil (B9-3-05).
+ */
+export const coeficienteDeVidaUtil = (anios: number) => Math.ceil(100000 / anios) / 1000;
+
 /** Cuota anual del bien. */
 export const cuotaAnual = (a: ActivoParaAmortizar) => r2(((a.coste - a.valorResidual) * a.coeficiente) / 100);
 

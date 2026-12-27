@@ -21,7 +21,7 @@ import { comprobarFechaAbierta } from '../periodos.service';
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { cuentasDeAmortizacion } from './analisis.service';
-import { cuotaDelMes, esPeriodo, mesesEntre, primerMes, valorNeto, type ActivoParaAmortizar } from './amortizacion';
+import { coeficienteDeVidaUtil, cuotaDelMes, esPeriodo, mesesEntre, primerMes, valorNeto, type ActivoParaAmortizar } from './amortizacion';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -195,10 +195,7 @@ export function validarActivo(raw: unknown, previo?: Partial<DatosActivo>): Dato
   if (vida !== undefined && vida !== null && vida !== '') {
     const anios = Number(vida);
     if (!Number.isFinite(anios) || anios <= 0) throw badRequest('Escribe la vida útil en años (por ejemplo, 10).', { campo: 'vidaUtil' });
-    // El coeficiente solo guarda tres decimales. Se redondea hacia arriba para que la vida útil
-    // cubra el coste entero y el tope de lo pendiente recorte la última cuota: hacia abajo
-    // (3 años = 33,333 %) quedaban céntimos que se dotaban fuera de la vida útil (B9-3-05).
-    coeficiente = Math.ceil(100000 / anios) / 1000;
+    coeficiente = coeficienteDeVidaUtil(anios);
   } else {
     coeficiente = Number(val('coeficiente') ?? NaN);
   }

@@ -34,6 +34,7 @@ import {
   type SeparadorDecimal,
 } from '../puestaEnMarcha/lectorContable';
 import { leerPlanDeFilas } from '../puestaEnMarcha/planAnterior';
+import { coeficienteDeVidaUtil } from './amortizacion';
 import type { CabeceraDetectada, Campo } from './campos';
 import type { TipoHoja } from './clasificador';
 import { expandirCodigoConPunto, quitarCabecerasRepetidas } from './lectorLibros';
@@ -596,7 +597,7 @@ function extraerInmovilizado(filas: unknown[][], m: Partial<Record<Campo, number
       if (Number.isFinite(n) && n > 0) coeficiente = n < 1 ? round2(n * 100) : n;
     } else if (m.vidaUtil !== undefined) {
       const anios = parsearImporte(f[m.vidaUtil], '.');
-      if (Number.isFinite(anios) && anios > 0) coeficiente = Math.round((100 / anios) * 1000) / 1000;
+      if (Number.isFinite(anios) && anios > 0) coeficiente = coeficienteDeVidaUtil(anios);
     }
     const acum = num(f, m.amortAcumulada);
     const residual = num(f, m.valorResidual);
