@@ -315,7 +315,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
           ? ` Con ellos el resultado sería ${((aCentimos(calculo.resultado) + aCentimos(borradores.efectoResultado)) / 100).toFixed(2)} € en lugar de ${calculo.resultado.toFixed(2)} €.`
           : '';
       motivos.push(
-        `Hay ${n} asiento(s) en borrador con fecha de ${ejercicio} (${lista}): no entran en el cierre y después ya no se podrán aprobar.${efecto} Apruébalos en el Motor contable antes de cerrar; si alguno no debe contar, anula la factura o la amortización de la que sale.`,
+        `Hay ${n} asiento(s) en borrador con fecha de ${ejercicio} (${lista}): no entran en el cierre y después ya no se podrán aprobar.${efecto} Apruébalos en el Motor contable antes de cerrar; si alguno no debe contar, anúlalo: el asiento manual, desde el propio asiento; el que sale de una factura o de una amortización, anulando esa factura o amortización.`,
       );
     }
     // Ventas emitidas sin asiento (CAL-02): cuentan en el IVA, no en el diario, y después del cierre ya no se pueden contabilizar.
