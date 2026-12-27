@@ -693,6 +693,7 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
     const nombre = texto(celda('nombre'));
     const apellidos = [texto(celda('apellidos')), texto(celda('apellido2'))].filter(Boolean).join(' ');
     const nafTexto = texto(celda('naf'));
+    filaAvisos.push(...avisosNombreCortado(nombre, apellidos));
 
     salida.push(
       validarFilaNomina({
@@ -736,10 +737,19 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
   };
 }
 
+/** B8-IMP-13: el nombre y los apellidos se guardan con 120 caracteres como mucho; si se cortan, se dice. */
+function avisosNombreCortado(nombre: string, apellidos: string): string[] {
+  return [
+    ...(nombre.length > 120 ? ['El nombre pasa de 120 caracteres: se ha cortado.'] : []),
+    ...(apellidos.length > 120 ? ['Los apellidos pasan de 120 caracteres: se han cortado.'] : []),
+  ];
+}
+
 /** Lee el Excel o CSV de nominas. */
 export function leerNominas(contenido: Buffer, nombreArchivo: string, opciones: OpcionesLecturaNominas = {}): LecturaNominas {
-  const { formato, filas } = leerFilasArchivo(contenido, nombreArchivo);
-  return leerNominasDeFilas(filas, opciones, formato);
+  const { formato, filas, avisos } = leerFilasArchivo(contenido, nombreArchivo);
+  const lectura = leerNominasDeFilas(filas, opciones, formato);
+  return avisos.length ? { ...lectura, avisos: [...avisos, ...lectura.avisos] } : lectura;
 }
 
 /** Comprueba que no haya dos filas para el mismo trabajador, mes y tipo. */
@@ -818,7 +828,7 @@ export function filasDesdeJson(valor: unknown): FilaNomina[] {
       costeTotal: null,
       cuadre: cuadreNomina(importes),
       errores,
-      avisos: [],
+      avisos: avisosNombreCortado(String(r.nombre ?? '').trim(), String(r.apellidos ?? '').trim()),
     });
   });
 }

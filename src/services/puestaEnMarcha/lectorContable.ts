@@ -1023,11 +1023,13 @@ export function agruparAsientos(apuntes: ApunteLeido[], agrupacion: Agrupacion =
 // ---------------------------------------------------------------------------
 
 export function leerBalance(contenido: Buffer, nombreArchivo: string, opciones: OpcionesLectura<CampoBalance> = {}): LecturaBalance {
-  const { formato, filas } = leerFilasArchivo(contenido, nombreArchivo);
-  return leerBalanceDeFilas(filas, opciones, formato);
+  const { formato, filas, avisos } = leerFilasArchivo(contenido, nombreArchivo);
+  const lectura = leerBalanceDeFilas(filas, opciones, formato);
+  return avisos.length ? { ...lectura, avisos: [...avisos, ...lectura.avisos] } : lectura;
 }
 
 export function leerDiario(contenido: Buffer, nombreArchivo: string, opciones: OpcionesLectura<CampoDiario> = {}): LecturaDiario {
-  const { formato, filas } = leerFilasArchivo(contenido, nombreArchivo);
-  return leerDiarioDeFilas(filas, opciones, formato);
+  const { formato, filas, avisos } = leerFilasArchivo(contenido, nombreArchivo);
+  const lectura = leerDiarioDeFilas(filas, opciones, formato);
+  return avisos.length ? { ...lectura, avisos: [...avisos, ...lectura.avisos] } : lectura;
 }

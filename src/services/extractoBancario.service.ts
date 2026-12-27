@@ -139,12 +139,13 @@ function tipoDeFichero(contenido: Buffer, nombre: string): ExtractoLeido['format
 
 /**
  * Filas de un Excel (.xlsx/.xls, primera hoja) o CSV como matriz de celdas.
- * Lo usan tambien otras importaciones (productos).
+ * Lo usan tambien otras importaciones (productos). B8-IMP-13: en «avisos» va
+ * que el libro tiene mas hojas con datos y solo se ha leido la primera.
  */
-export function leerFilasArchivo(contenido: Buffer, nombreArchivo = ''): { formato: ExtractoLeido['formato']; filas: unknown[][] } {
+export function leerFilasArchivo(contenido: Buffer, nombreArchivo = ''): { formato: ExtractoLeido['formato']; filas: unknown[][]; avisos: string[] } {
   if (!contenido?.length) throw badRequest('El fichero está vacío.');
   const formato = tipoDeFichero(contenido, nombreArchivo);
-  return { formato, filas: celdas(contenido, formato) };
+  return { formato, ...celdasYAvisos(contenido, formato) };
 }
 
 /**
@@ -165,11 +166,38 @@ export const MENSAJE_EXCEL_DANADO = 'El fichero está dañado o no es un Excel v
 
 /** Filas del fichero como matriz de celdas. */
 function celdas(contenido: Buffer, formato: ExtractoLeido['formato']): unknown[][] {
+  return celdasYAvisos(contenido, formato).filas;
+}
+
+/** La hoja tiene alguna celda con algo escrito. */
+function hojaConDatos(hoja: XLSX.WorkSheet | undefined): boolean {
+  if (!hoja) return false;
+  // Libro leido en modo «dense»: las celdas van en !data, sin convertir la hoja entera.
+  const densa = (hoja as { '!data'?: Array<Array<{ v?: unknown } | undefined> | undefined> })['!data'];
+  if (Array.isArray(densa)) return densa.some((f) => f?.some((c) => c?.v !== undefined && String(c.v).trim() !== '') ?? false);
+  try {
+    return XLSX.utils.sheet_to_json<unknown[]>(hoja, { header: 1, raw: true, defval: '', blankrows: false }).some((f) => f.some((c) => String(c ?? '').trim() !== ''));
+  } catch {
+    return false;
+  }
+}
+
+/** Las filas y, si es un Excel con mas hojas con datos que la primera, el aviso (B8-IMP-13). */
+function celdasYAvisos(contenido: Buffer, formato: ExtractoLeido['formato']): { filas: unknown[][]; avisos: string[] } {
+  if (formato === 'csv') return { filas: celdasDe(contenido, formato).filas, avisos: [] };
+  const { filas, libro } = celdasDe(contenido, formato);
+  const deMas = (libro?.SheetNames ?? []).slice(1).filter((n) => hojaConDatos(libro!.Sheets[n]));
+  if (!deMas.length) return { filas, avisos: [] };
+  const nombres = deMas.slice(0, 5).map((n) => n.slice(0, 31)).join(', ') + (deMas.length > 5 ? '...' : '');
+  return { filas, avisos: [`El libro tiene más hojas con datos (${nombres}): solo se ha leído la primera (${libro!.SheetNames[0]}).`] };
+}
+
+function celdasDe(contenido: Buffer, formato: ExtractoLeido['formato']): { filas: unknown[][]; libro?: XLSX.WorkBook } {
   if (formato === 'csv') {
     const texto = textoDeCsv(contenido).replace(/^﻿/, '');
     const primera = texto.split(/\r?\n/).find((l) => l.trim()) ?? '';
     const sep = primera.includes(';') ? ';' : primera.includes('\t') ? '\t' : ',';
-    return texto.split(/\r?\n/).map((l) => partirCsv(l, sep));
+    return { filas: texto.split(/\r?\n/).map((l) => partirCsv(l, sep)) };
   }
   // B7-E3-03: un Excel cortado o dañado hace saltar la lectura del libro. Es un
   // fichero que no vale (400 con que hacer), no un fallo del servidor (500).
@@ -182,7 +210,7 @@ function celdas(contenido: Buffer, formato: ExtractoLeido['formato']): unknown[]
   const hoja = libro.Sheets[libro.SheetNames[0]];
   if (!hoja) throw badRequest('El Excel no tiene ninguna hoja.');
   try {
-    return XLSX.utils.sheet_to_json<unknown[]>(hoja, { header: 1, raw: true, defval: '', blankrows: true });
+    return { filas: XLSX.utils.sheet_to_json<unknown[]>(hoja, { header: 1, raw: true, defval: '', blankrows: true }), libro };
   } catch {
     throw badRequest(MENSAJE_EXCEL_DANADO);
   }
@@ -212,9 +240,9 @@ function partirCsv(linea: string, sep: string): string[] {
 export function leerExtracto(contenido: Buffer, nombreArchivo = ''): ExtractoLeido {
   if (!contenido?.length) throw badRequest('El fichero está vacío.');
   const formato = tipoDeFichero(contenido, nombreArchivo);
-  const filas = celdas(contenido, formato);
+  const { filas, avisos: avisosLibro } = celdasYAvisos(contenido, formato);
   const { indice, columnas, titulos } = buscarCabecera(filas);
-  const avisos: string[] = [];
+  const avisos: string[] = [...avisosLibro];
   const errores: string[] = [];
   const movimientos: FilaExtracto[] = [];
   const colFecha = columnas.fecha ?? columnas.fechaValor!;
