@@ -40,7 +40,7 @@ import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
 import { asegurarCuentasDelPgc } from './puestaEnMarcha/planCuentas';
 import { aplicadoPorFactura, tieneCobrosActivos } from './cobrosPagos.service';
 import { anularCompensacionesAuto, comprobarCompensaciones, compensacionesDe, crearCompensacionesAuto, type CompensacionResp } from './compensacionesGasto.service';
-import { comprobarFechaAbierta, ENLACE_ARRANQUE, exigirFechaContabilizable, periodoNoAbierto } from './periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, ENLACE_ARRANQUE, exigirFechaContabilizable, periodoNoAbierto, prepararBloqueoFecha } from './periodos.service';
 import { partidaDeFacturaProveedor } from './arranque/partidas.service';
 
 import { archivarGastoSinRomper } from './archivoFacturas.service';
@@ -1395,10 +1395,15 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   const observaciones = [opciones.prefijoObservaciones, v.observaciones?.trim()].filter(Boolean).join(' ') || null;
   const estado = opciones.contabilizar === 'POSTED' ? 'ACCOUNTED' : 'DRAFT';
 
+  // B9-2-02-R3: la fila del mes, creada antes de la transaccion, que dentro se bloquea.
+  await prepararBloqueoFecha(companyId, fechaContable);
   let resultado: { id: string; asientoId: string; supplierId: string } | null = null;
   for (let intento = 1; !resultado; intento++) {
     try {
       resultado = await prisma.$transaction(async (tx) => {
+        // B9-2-02-R3: lo primero, la fecha otra vez con el ejercicio y el mes bloqueados. Si los cerraron o
+        // bloquearon despues de la comprobacion de arriba, ni la factura ni su asiento se graban.
+        await bloquearYComprobarFechaAbierta(tx, companyId, fechaContable);
         // Un abono bloquea sus originales antes de leer nada y vuelve a mirarlas (anulada, limite) con ellas bloqueadas.
         if (rect && prov.existente) {
           await bloquearFacturasGasto(tx, originalesDelPlan(rect));
