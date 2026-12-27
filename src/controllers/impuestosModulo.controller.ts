@@ -29,6 +29,19 @@ import { fichaModelo } from '../services/impuestosTextos';
 import { generarPdfSimple } from '../utils/pdf-simple';
 import { auditarDescarga, registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
+import { enmascararIbanEnTexto } from '../utils/iban';
+
+/** B9-5-08: valor de una casilla para la auditoria (un IBAN escrito en una casilla va tapado). */
+const valorDeRastro = (v: unknown): unknown => (typeof v === 'string' ? enmascararIbanEnTexto(v) : v ?? null);
+
+/** B9-5-08: casillas de `claves` que no valen lo mismo antes que despues, con los dos valores. */
+function casillasCambiadas(claves: string[], antes: Record<string, unknown>, despues: Record<string, unknown>): Record<string, { antes: unknown; despues: unknown }> {
+  const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
+  for (const k of claves) {
+    if ((antes[k] ?? null) !== (despues[k] ?? null)) cambios[k] = { antes: valorDeRastro(antes[k]), despues: valorDeRastro(despues[k]) };
+  }
+  return cambios;
+}
 
 /** Ejercicio de la consulta: de 1990 al año que viene (hora de España). */
 const parseEjercicio = (raw: unknown): number => validarEjercicio(raw);
@@ -54,7 +67,28 @@ export const impuestosModuloController = {
 
   /** "Recalcular importes": autorrellena desde contabilidad y GUARDA (pisa lo manual). */
   recalcular: asyncHandler(async (req, res) => {
-    sendOk(res, await autorrellenarModelo(req.companyId!, req.params.modeloId));
+    // B9-5-08: lo editado a mano se pierde al recalcular; queda dicho quien lo hizo y que casillas cambiaron.
+    const antes = await obtenerDetalleModelo(req.companyId!, req.params.modeloId);
+    const r = await autorrellenarModelo(req.companyId!, req.params.modeloId);
+    if (antes.origen === 'manual-mixto') {
+      const a = antes.casillas as Record<string, unknown>;
+      const d = r.casillas as Record<string, unknown>;
+      await registrarAuditoria({
+        userId: req.user!.userId,
+        companyId: req.companyId,
+        action: 'MODELO_RECALCULAR',
+        resourceType: 'MODELO_IMPUESTO',
+        resourceId: r.resumen.id,
+        meta: {
+          codigo: r.resumen.codigo,
+          ejercicio: r.resumen.ejercicio,
+          periodo: r.resumen.periodo,
+          origenAntes: antes.origen,
+          casillas: casillasCambiadas([...new Set([...Object.keys(a), ...Object.keys(d)])], a, d),
+        },
+      });
+    }
+    sendOk(res, r);
   }),
 
   /** "Guardar": conserva ediciones manuales (no recalcula totales dependientes). */
@@ -63,14 +97,50 @@ export const impuestosModuloController = {
     if (!casillas || typeof casillas !== 'object' || Array.isArray(casillas)) {
       throw badRequest('Envia { casillas: { "01": 123.45, ... } } con los cambios manuales.');
     }
-    sendOk(res, await guardarModeloManual(req.companyId!, req.params.modeloId, casillas));
+    const antes = await obtenerDetalleModelo(req.companyId!, req.params.modeloId);
+    const r = await guardarModeloManual(req.companyId!, req.params.modeloId, casillas);
+    await registrarAuditoria({
+      userId: req.user!.userId,
+      companyId: req.companyId,
+      action: 'MODELO_EDITAR_CASILLAS',
+      resourceType: 'MODELO_IMPUESTO',
+      resourceId: r.resumen.id,
+      meta: {
+        codigo: r.resumen.codigo,
+        ejercicio: r.resumen.ejercicio,
+        periodo: r.resumen.periodo,
+        origen: r.origen,
+        casillas: casillasCambiadas(Object.keys(casillas), antes.casillas as Record<string, unknown>, r.casillas as Record<string, unknown>),
+      },
+    });
+    sendOk(res, r);
   }),
 
   omitir: asyncHandler(async (req, res) => {
-    sendOk(res, await omitirModelo(req.companyId!, req.params.modeloId));
+    const antes = await filaPorId(req.companyId!, req.params.modeloId);
+    const r = await omitirModelo(req.companyId!, req.params.modeloId);
+    await registrarAuditoria({
+      userId: req.user!.userId,
+      companyId: req.companyId,
+      action: 'MODELO_OMITIR',
+      resourceType: 'MODELO_IMPUESTO',
+      resourceId: r.id,
+      meta: { codigo: r.codigo, ejercicio: r.ejercicio, periodo: r.periodo, estadoAntes: antes.estado },
+    });
+    sendOk(res, r);
   }),
   recuperar: asyncHandler(async (req, res) => {
-    sendOk(res, await recuperarModeloOmitido(req.companyId!, req.params.modeloId));
+    const antes = await filaPorId(req.companyId!, req.params.modeloId);
+    const r = await recuperarModeloOmitido(req.companyId!, req.params.modeloId);
+    await registrarAuditoria({
+      userId: req.user!.userId,
+      companyId: req.companyId,
+      action: 'MODELO_RECUPERAR',
+      resourceType: 'MODELO_IMPUESTO',
+      resourceId: r.id,
+      meta: { codigo: r.codigo, ejercicio: r.ejercicio, periodo: r.periodo, estadoAntes: antes.estado },
+    });
+    sendOk(res, r);
   }),
   /**
    * Marcar como presentado: los modelos con historial (303, 111, 115, 202, 390,
