@@ -299,17 +299,28 @@ describeBd('importar la contabilidad de la gestoria: diario y apertura (bloque 7
 
   // ---------------------------------------------------------------- FALLOS REALES
 
-  // FALLO REAL: las filas cuya fecha no se entiende («12/20/2026», «20 de diciembre de 2026»,
-  // «31/02/2026») se saltan sin apuntarlas en ningun sitio. Si son todas las de un asiento,
-  // el asiento entero desaparece: la vista previa dice «puedeConfirmar», no trae errores,
-  // ni avisos, ni filas descartadas, y se importan 2 asientos de los 3 del fichero.
-  it.failing('un asiento con la fecha ilegible no desaparece en silencio: o no se deja confirmar, o se avisa de las filas que se saltan', async () => {
+  // B7-E3-02 (arreglado): las filas cuya fecha no se entiende («12/20/2026», «20 de diciembre
+  // de 2026», «31/02/2026») se saltaban sin apuntarlas en ningun sitio y, si eran todas las
+  // de un asiento, el asiento desaparecia. Ahora salen en «filas descartadas» con su motivo,
+  // la vista previa no deja confirmar y la importacion se rechaza entera.
+  it.each(['12/20/2026', '31/02/2026', '20 de diciembre de 2026'])('un asiento con la fecha ilegible (%s) no desaparece en silencio: la vista no deja confirmar y no se importa nada', async (fecha) => {
     await vaciar();
-    const fichero = { buffer: hoja(DIARIO().map((f) => (f[0] === 3 ? con(f, { 1: '12/20/2026' }) : f))) };
+    const antes = await foto();
+    const fichero = { buffer: hoja(DIARIO().map((f) => (f[0] === 3 ? con(f, { 1: fecha }) : f))) };
     const vista = await pedir('diario/vista-previa', fichero);
     const d = vista.body.data;
-    const loDice = d.puedeConfirmar === false || d.lectura.filasDescartadas.length > 0 || d.avisos.some((a: string) => /fecha/i.test(a));
-    expect({ asientos: d.resumen.asientos, loDice }).toEqual({ asientos: 2, loDice: true });
+    expect(d.puedeConfirmar).toBe(false);
+    expect(d.errores.join(' ')).toMatch(/Hay 2 apuntes con una fecha que no se entiende/);
+    expect(d.errores.join(' ')).toContain(`fila 9: «${fecha}»`);
+    expect(d.lectura.filasDescartadas).toEqual([
+      { fila: 9, motivo: `Fecha ilegible: «${fecha}»` },
+      { fila: 10, motivo: `Fecha ilegible: «${fecha}»` },
+    ]);
+
+    const res = await pedir('diario', fichero);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/fecha que no se entiende/);
+    expect(await foto()).toEqual(antes);
   });
 
   // FALLO REAL: con los asientos 1 y 3 en «605,00» y el 2 en «1210.00», el separador se

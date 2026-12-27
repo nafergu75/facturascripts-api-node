@@ -394,6 +394,16 @@ function errorImportesAmbiguos(ambiguas: FilaDescartada[]): string[] {
   ];
 }
 
+/** Error del fichero por los apuntes cuya fecha no se entiende (B7-E3-02). */
+function errorFechasIlegibles(sinFecha: FilaDescartada[]): string[] {
+  if (sinFecha.length === 0) return [];
+  return [
+    `${sinFecha.length === 1 ? 'Hay 1 apunte' : `Hay ${sinFecha.length} apuntes`} con una fecha que no se entiende ` +
+      `(${sinFecha.length === 1 ? '' : 'el primero, '}fila ${sinFecha[0].fila}: ${sinFecha[0].motivo.replace('Fecha ilegible: ', '')}). ` +
+      'Escribe las fechas como día/mes/año (20/12/2026) y vuelve a subir el fichero: sin ellos faltarían asientos.',
+  ];
+}
+
 export interface LecturaBalance {
   formato: string;
   filaCabecera: number; // 1-based; 0 si no hay titulos
@@ -664,8 +674,30 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
   const mayorPorCuenta = mapeo.cuenta === undefined;
 
   const ambiguas: FilaDescartada[] = [];
+  const sinFecha: FilaDescartada[] = [];
   const apuntes: ApunteLeido[] = [];
   let cuentaActual: { codigo: string; nombre: string } | null = null;
+
+  const ES_TOTAL = /^(saldo anterior|saldo inicial|suma y sigue|sumas? y saldos?|sumas?|total|totales|saldo)\b/;
+  /**
+   * La fila es un apunte (trae cuenta e importe) y su celda de fecha tiene algo
+   * que no se entiende como fecha. No lo son los titulos ni los totales. En un
+   * listado de mayor (sin columna de cuenta) solo cuenta lo que parece un
+   * intento de fecha, porque ahi la primera columna lleva tambien otros textos.
+   */
+  const esApunteConFechaIlegible = (f: unknown[]): boolean => {
+    const celdaFecha = texto(f[mapeo.fecha!]);
+    if (!celdaFecha || ES_TOTAL.test(normalizarTitulo(celdaFecha))) return false;
+    if (mapeo.concepto !== undefined && ES_TOTAL.test(normalizarTitulo(f[mapeo.concepto]))) return false;
+    if (mapeo.cuenta !== undefined) {
+      if (!normalizarCuenta(f[mapeo.cuenta]) && !cuentaYNombre(f[mapeo.cuenta])) return false;
+    } else {
+      if (!cuentaActual) return false;
+      const pareceFecha = /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/.test(celdaFecha) || /^\d{1,2} (de )?[a-z]{3,} (de )?\d{2,4}$/.test(normalizarTitulo(celdaFecha));
+      if (!pareceFecha) return false;
+    }
+    return colsImporte.some((c) => parsearImporte(f[c], decimal) !== 0);
+  };
   let asientoAnterior = '';
   let fechaAnterior = '';
 
@@ -684,6 +716,12 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
             break;
           }
         }
+      }
+      // B7-E3-02: un apunte (cuenta e importe) con una fecha escrita que no se
+      // entiende ("12/20/2026", "31/02/2026", "20 de diciembre de 2026") no se
+      // salta en silencio: se apunta y el fichero no se puede importar.
+      if (esApunteConFechaIlegible(f)) {
+        sinFecha.push({ fila: nFila, motivo: `Fecha ilegible: «${texto(f[mapeo.fecha!]).slice(0, 30)}»` });
       }
       return; // titulos, "Saldo anterior", "Suma y sigue", totales...
     }
@@ -770,9 +808,9 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     separadorDecimal: decimal,
     mayorPorCuenta,
     apuntes,
-    filasDescartadas: descartadas.slice(0, 50),
+    filasDescartadas: [...sinFecha, ...descartadas].sort((a, b) => a.fila - b.fila).slice(0, 50),
     avisos,
-    errores: errorImportesAmbiguos(ambiguas),
+    errores: [...errorFechasIlegibles(sinFecha), ...errorImportesAmbiguos(ambiguas)],
   };
 }
 
