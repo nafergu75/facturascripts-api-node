@@ -107,4 +107,35 @@ describe('B9-2-06: contabilizar un gasto desde el motor mientras se anula', () =
     expect(r.status).toBeGreaterThanOrEqual(400);
     expect(r.status).toBeLessThan(500);
   });
+  // B9-2-06-R1: la misma ventana con una corrección de la factura en vez de la anulación.
+  it('si la corrigen entre la lectura y la transacción, no se contabiliza con los importes viejos', async () => {
+    const f = await anterior();
+    const real = gastos.cuentaAcreedorDePagos;
+    let colada = false;
+    jest.spyOn(gastos, 'cuentaAcreedorDePagos').mockImplementation(async (...args: Parameters<typeof real>) => {
+      if (!colada) {
+        colada = true;
+        await gastos.editarGasto(E, f.id, {
+          provider: { id: proveedorId },
+          serie: 'G',
+          fechaEmision: '2026-03-10',
+          fechaVencimiento: '2099-12-31',
+          numeroFacturaProveedor: 'LUZ-2026-03',
+          tipoGasto: 'SUMINISTROS',
+          lineas: [{ descripcion: 'Luz', cantidad: 1, precioUnitario: 2000, tipoIva: 21 }],
+        });
+      }
+      return real(...args);
+    });
+
+    const r = await contabilizar(f.id);
+
+    expect(colada).toBe(true);
+    expect(Number((await prisma.expenseInvoice.findUniqueOrThrow({ where: { id: f.id } })).totalFactura)).toBe(2420);
+    // O no hay asiento (409, se vuelve a cargar) o el que hay es por los importes nuevos: nunca por 1.210.
+    const asientos = await prisma.journalEntry.findMany({ where: { companyId: E, invoiceId: f.id, estado: 'POSTED' }, include: { lineas: true } });
+    const totales = asientos.map((a) => Math.round(a.lineas.reduce((s, l) => s + Number(l.debe), 0) * 100));
+    expect(totales.filter((x) => x !== 242000)).toEqual([]);
+    expect(r.status).toBe(asientos.length ? 200 : 409);
+  });
 });

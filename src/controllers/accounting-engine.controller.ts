@@ -519,11 +519,12 @@ export class AccountingEngineController {
           // con un asiento definitivo (misma guarda que aprobarAsiento).
           await bloquearFacturasGasto(tx, [invoiceId]);
           const marcada = await tx.expenseInvoice.updateMany({
-            where: { id: invoiceId, companyId, estado: { notIn: ['ACCOUNTED', 'ANULADA', 'DRAFT'] } },
+            // updatedAt: tampoco si la han corregido entretanto (el asiento saldria con los importes leidos antes).
+            where: { id: invoiceId, companyId, updatedAt: factura.updatedAt, estado: { notIn: ['ACCOUNTED', 'ANULADA', 'DRAFT'] } },
             data: { estado: 'ACCOUNTED' },
           });
           if (marcada.count !== 1) {
-            throw conflict('La factura ha cambiado mientras se contabilizaba (la han anulado o ya está contabilizada). Vuelve a cargarla.');
+            throw conflict('La factura ha cambiado mientras se contabilizaba (la han modificado, la han anulado o ya está contabilizada). Vuelve a cargarla.');
           }
           const datos = await datosContablesGastoConSubcuenta(tx, companyId, factura, factura.supplier, { estadoAsiento: 'POSTED', cuentaAcreedor }, { subcuenta, nombresCuentas });
           const asiento = await accountingEngineService.contabilizarFacturaGasto(
