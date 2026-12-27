@@ -604,7 +604,7 @@ export async function ponerPortadaBorrador(retiradas: CuentasAnualesRetiradas[])
 export async function deshacerCierreEjercicio(
   companyId: string,
   ejercicio: number,
-): Promise<{ anulados: number; cuentasAnualesRetiradas: CuentasAnualesRetiradas[] }> {
+): Promise<{ anulados: number; mesesBloqueados: number; cuentasAnualesRetiradas: CuentasAnualesRetiradas[] }> {
   const vista = await previsualizarCierre(companyId, ejercicio);
   if (!vista.puedeDeshacer) throw badRequest(vista.motivoNoDeshacer ?? 'No se puede deshacer el cierre.');
 
@@ -641,6 +641,9 @@ export async function deshacerCierreEjercicio(
       await tx.legalBook.updateMany({ where: { fiscalYearId: fy.id, status: { in: ['GENERATED', 'PACKAGE_READY'] } }, data: { status: 'OBSOLETO' } });
       cuentasAnualesRetiradas = await retirarCuentasAnuales(tx, fy.id);
     }
-    return { anulados, cuentasAnualesRetiradas };
+    // B8-CIE-05-R1: deshacer no desbloquea los meses. Se dice cuántos quedan bloqueados para que
+    // la pantalla solo mande a desbloquearlos si los hay (un cierre importado no los bloqueó).
+    const mesesBloqueados = await tx.periodo.count({ where: { companyId, ejercicio, estado: 'bloqueado' } });
+    return { anulados, mesesBloqueados, cuentasAnualesRetiradas };
   }, AISLAMIENTO_CIERRE);
 }

@@ -220,7 +220,8 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     await prisma.legalBook.updateMany({ where: { companyId: E, fiscalYearId: fyId, type: 'DIARIO' }, data: { status: 'GENERATED', filePath: 'storage/x/libro-DIARIO.pdf', hash: 'h' } });
     const r = await deshacer();
     expect(r.status).toBe(200);
-    expect(r.body.data).toEqual({ anulados: 3, cuentasAnualesRetiradas: [] });
+    // B8-CIE-05-R1: los meses los bloqueó este cierre y deshacerlo no los desbloquea.
+    expect(r.body.data).toEqual({ anulados: 3, mesesBloqueados: 12, cuentasAnualesRetiradas: [] });
     expect(await delCierre('POSTED')).toHaveLength(0);
     expect((await delCierre('REVERSED')).map((a) => a.origen)).toEqual(['APERTURA', 'CIERRE', 'REGULARIZACION']);
     expect(euros(await saldosPorCuenta(E, en2026))).toEqual(PARTIDA);
