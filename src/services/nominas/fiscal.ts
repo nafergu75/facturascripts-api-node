@@ -22,8 +22,8 @@ import type { PeriodoFiscal } from '../../domain/impuestos.model';
 import { badRequest } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { normalizarNif } from '../../utils/nif';
-import { totales190 } from './modelo190';
-import { descifrarEmpleado } from './cifradoEmpleado';
+import { FALTA_DISCAPACIDAD_ILEGIBLE_190, totales190 } from './modelo190';
+import { leerDiscapacidad } from './cifradoEmpleado';
 import {
   aparicionesRetencionEntre,
   desgloseRetencionGasto,
@@ -661,6 +661,8 @@ interface EmpleadoFiscal {
   situacionFamiliar: number | null;
   nifConyuge: string | null;
   discapacidad: number | null;
+  /** B8-IMP-03: la discapacidad esta cifrada y no se abre (discapacidad va a null). */
+  discapacidadIlegible?: boolean;
   movilidadGeografica: boolean | null;
   tipoContrato: string;
   clave190: string;
@@ -711,6 +713,8 @@ export function perceptoresDeNominas(ejercicio: number, nominas: Array<NominaFis
       const faltan = [...faltaProvincia];
       if (!e.anioNacimiento) faltan.push('año de nacimiento');
       if (e.situacionFamiliar === 2 && !e.nifConyuge) faltan.push('NIF del cónyuge (situación familiar 2)');
+      // B8-IMP-03: sin poder leerla no se declara 0 por defecto; el fichero se niega (erroresFichero190).
+      if (e.discapacidadIlegible) faltan.push(FALTA_DISCAPACIDAD_ILEGIBLE_190);
       const clave = e.clave190 || 'A';
       out.push({
         ...base,
@@ -725,7 +729,7 @@ export function perceptoresDeNominas(ejercicio: number, nominas: Array<NominaFis
         anioNacimiento: e.anioNacimiento,
         situacionFamiliar: e.situacionFamiliar ?? 3,
         nifConyuge: e.situacionFamiliar === 2 ? e.nifConyuge : null,
-        discapacidad: e.discapacidad ?? 0,
+        discapacidad: e.discapacidadIlegible ? null : (e.discapacidad ?? 0),
         contrato: clave === 'A' ? contrato190(e.tipoContrato) : null,
         movilidadGeografica: e.movilidadGeografica === true,
         faltan,
@@ -892,7 +896,35 @@ export async function calcularModelo190(companyId: string, ejercicio: number): P
   const ids = [...new Set(nominas.map((n) => n.empleadoId))];
   const fichas = ids.length && tablaLista('empleado') ? await prisma.empleado.findMany({ where: { companyId, id: { in: ids } } }) : [];
   // SEG-06: la discapacidad va cifrada en reposo (o en claro si es anterior).
-  const empleados = new Map<string, EmpleadoFiscal>(fichas.map((e) => [e.id, descifrarEmpleado(e) as unknown as EmpleadoFiscal]));
+  // B8-IMP-03: el 190 no usa el NAF (no se descifra), y una discapacidad que no
+  // se abre no tumba el modelo: el perceptor sale marcado. Nada del valor cifrado
+  // ni del error de descifrado sale de aqui.
+  const empleados = new Map<string, EmpleadoFiscal>();
+  for (const e of fichas) {
+    let discapacidad: number | null = null;
+    let discapacidadIlegible = false;
+    try {
+      discapacidad = leerDiscapacidad(e);
+    } catch {
+      discapacidadIlegible = true;
+    }
+    empleados.set(e.id, {
+      id: e.id,
+      nif: e.nif,
+      nombre: e.nombre,
+      apellidos: e.apellidos,
+      provincia: e.provincia,
+      anioNacimiento: e.anioNacimiento,
+      situacionFamiliar: e.situacionFamiliar,
+      nifConyuge: e.nifConyuge,
+      discapacidad,
+      discapacidadIlegible,
+      movilidadGeografica: e.movilidadGeografica,
+      tipoContrato: e.tipoContrato,
+      clave190: e.clave190,
+      subclave190: e.subclave190,
+    });
+  }
   const borradores = nominas.filter((n) => n.estado === 'BORRADOR').length;
   if (borradores) avisos.push(`${borradores} nómina(s) pagadas en ${ejercicio} siguen en borrador: entran en el 190, pero contabilízalas antes de presentarlo.`);
   const atrasosSinAnio = nominas.filter((n) => n.tipo === 'ATRASOS' && n.ejercicioDevengo === null).length;
@@ -931,14 +963,22 @@ export async function calcularModelo190(companyId: string, ejercicio: number): P
       avisos.push(`Hay meses de ${ejercicio} registrados solo con el resumen antiguo de nóminas (totales sin trabajadores): no entran en el 190. Importa esas nóminas por trabajador.`);
     }
   }
-  // Los importes en negativo ya tienen su aviso: aqui solo los datos que se completan en una ficha.
-  const sinDatos = perceptores.filter((p) => p.faltan.some((x) => x !== FALTA_NEGATIVO_190));
+  // B8-IMP-03: sin nombres (este aviso tambien sale en el modulo Impuestos).
+  const ilegibles = new Set(perceptores.filter((p) => p.faltan.includes(FALTA_DISCAPACIDAD_ILEGIBLE_190)).map((p) => p.empleadoId)).size;
+  if (ilegibles) {
+    avisos.push(
+      `La discapacidad de ${ilegibles} trabajador(es) está guardada protegida y no se puede leer ahora: el fichero del 190 no se puede generar hasta que se resuelva. Avisa a quien administra la aplicación.`,
+    );
+  }
+  // Los importes en negativo y el dato protegido ilegible ya tienen su aviso: aqui solo los datos que se completan en una ficha.
+  const deFicha = (x: string) => x !== FALTA_NEGATIVO_190 && x !== FALTA_DISCAPACIDAD_ILEGIBLE_190;
+  const sinDatos = perceptores.filter((p) => p.faltan.some(deFicha));
   if (sinDatos.length) {
     // Sin nombres: este aviso tambien sale en el modulo Impuestos (impuestos:read).
     const deTrabajadores = sinDatos.some((p) => p.origen === 'nomina');
     const deProveedores = sinDatos.some((p) => p.origen === 'profesional');
     const donde = [deTrabajadores ? 'la ficha de cada trabajador en Nóminas > Empleados' : '', deProveedores ? 'el código postal del proveedor' : ''].filter(Boolean).join(' y ');
-    const faltan = [...new Set(sinDatos.flatMap((p) => p.faltan.filter((x) => x !== FALTA_NEGATIVO_190)))];
+    const faltan = [...new Set(sinDatos.flatMap((p) => p.faltan.filter(deFicha)))];
     avisos.push(`A ${sinDatos.length} registro(s) les faltan datos para el fichero (${faltan.join(', ')}): complétalos en ${donde}.`);
   }
 
