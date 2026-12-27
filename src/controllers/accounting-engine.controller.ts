@@ -507,6 +507,17 @@ export class AccountingEngineController {
       const result = await conReintentoSubcuenta(async () => {
         const subcuenta = cuentaAcreedor ? null : await prepararSubcuentaProveedor(companyId, factura.supplier, factura.tipoGasto);
         return prisma.$transaction(async (tx) => {
+          // B9-2-06: la factura se leyo arriba, fuera de la transaccion. Bloqueada y marcada solo si
+          // sigue sin contabilizar ni anular: si la anularon mientras tanto, no vuelve a ACCOUNTED
+          // con un asiento definitivo (misma guarda que aprobarAsiento).
+          await bloquearFacturasGasto(tx, [invoiceId]);
+          const marcada = await tx.expenseInvoice.updateMany({
+            where: { id: invoiceId, companyId, estado: { notIn: ['ACCOUNTED', 'ANULADA', 'DRAFT'] } },
+            data: { estado: 'ACCOUNTED' },
+          });
+          if (marcada.count !== 1) {
+            throw conflict('La factura ha cambiado mientras se contabilizaba (la han anulado o ya está contabilizada). Vuelve a cargarla.');
+          }
           const datos = await datosContablesGastoConSubcuenta(tx, companyId, factura, factura.supplier, { estadoAsiento: 'POSTED', cuentaAcreedor }, { subcuenta, nombresCuentas });
           const asiento = await accountingEngineService.contabilizarFacturaGasto(
             companyId,
@@ -515,11 +526,6 @@ export class AccountingEngineController {
             { ...datos, sinLibroIva, fechaComprobada: true },
             tx,
           );
-
-          await tx.expenseInvoice.update({
-            where: { id: invoiceId },
-            data: { estado: 'ACCOUNTED' },
-          });
 
           return asiento;
         });
