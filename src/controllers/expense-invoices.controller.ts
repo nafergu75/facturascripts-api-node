@@ -3,6 +3,7 @@ import { sendOk } from '../utils/response';
 import { expenseInvoicesService, type FiltrosGastos } from '../services/expense-invoices.service';
 import { buscarOriginales, datosParaRectificar } from '../services/rectificativasGasto.service';
 import { anularCompensacion, aplicarAbono, compensacionesDe } from '../services/compensacionesGasto.service';
+import { gastoPosibleRepetida, repeticionGasto } from '../services/lectura/contexto';
 
 const texto = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
@@ -63,6 +64,31 @@ export const expenseInvoicesController = {
    */
   originales: asyncHandler(async (req, res) => {
     sendOk(res, await buscarOriginales(req.companyId!, { supplierId: texto(req.query.supplierId), numero: texto(req.query.numero), nif: texto(req.query.nif) }));
+  }),
+
+  /**
+   * GET /companies/:companyId/expense-invoices/posible-repetida?supplierId=&fecha=&total=&numero=&excluirId=
+   * Para el alta y la correccion a mano: la factura ya grabada del proveedor con ese
+   * numero (duplicada) o, si no la hay, la del mismo total y fecha (posibleRepetida).
+   * `total` es el total a pagar (lo que se guarda en totalFactura) y `excluirId` la
+   * factura que se esta corrigiendo. Solo avisa: sin proveedor, fecha o total, nada.
+   */
+  posibleRepetida: asyncHandler(async (req, res) => {
+    const supplierId = texto(req.query.supplierId);
+    const fecha = texto(req.query.fecha);
+    const totalTexto = texto(req.query.total);
+    const total = totalTexto === null ? NaN : Number(totalTexto);
+    const excluirFacturaId = texto(req.query.excluirId);
+    if (!supplierId || !fecha || !/^\d{4}-\d{2}-\d{2}$/.test(fecha) || !Number.isFinite(total)) {
+      return sendOk(res, { duplicada: null, posibleRepetida: null });
+    }
+    const datos = { numero: texto(req.query.numero), fecha, total, excluirFacturaId };
+    const r = await repeticionGasto(req.companyId!, supplierId, datos);
+    // Al corregir, la factura con ese mismo numero es ella misma: no es una duplicada, y se mira si se parece a otra.
+    if (r.duplicada && r.duplicada.facturaId === excluirFacturaId) {
+      return sendOk(res, { duplicada: null, posibleRepetida: await gastoPosibleRepetida(req.companyId!, supplierId, datos) });
+    }
+    sendOk(res, r);
   }),
 
   /**

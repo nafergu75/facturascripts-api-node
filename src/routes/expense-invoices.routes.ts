@@ -21,6 +21,10 @@ router.post('/', authorize('compras:write'), exigirPlanAnterior, expenseInvoices
 // (antes de /:id, para que «originales» no se tome por un id)
 router.get('/originales', authorize('compras:read', 'contabilidad:read'), expenseInvoicesController.originales);
 
+// GET /companies/:companyId/expense-invoices/posible-repetida - Aviso del alta manual: ¿se parece a una ya grabada?
+// (antes de /:id, para que «posible-repetida» no se tome por un id). Solo lee y solo avisa.
+router.get('/posible-repetida', authorize('compras:read', 'compras:write'), expenseInvoicesController.posibleRepetida);
+
 // GET /companies/:companyId/expense-invoices/:id - Ficha de la factura
 router.get('/:id', authorize('compras:read', 'contabilidad:read'), expenseInvoicesController.getById);
 
