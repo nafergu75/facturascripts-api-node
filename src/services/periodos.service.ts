@@ -285,36 +285,27 @@ function anioYMes(fecha: string): { ejercicio: number; mes: number } | null {
   return m && mes >= 1 && mes <= 12 ? { ejercicio: Number(m[1]), mes } : null;
 }
 
-/** Crea, si faltan, la fila del ejercicio y la del mes de esa fecha (abiertos, como los crean el cierre y listarPeriodos). */
-async function crearFilasDeFecha(db: Db, companyId: string, ejercicio: number, mes: number, falta: { ejercicio: boolean; mes: boolean }): Promise<void> {
-  const label = String(ejercicio);
-  if (falta.ejercicio) {
-    await db.fiscalYear.createMany({
-      data: [{ companyId, label, fechaInicio: `${label}-01-01`, fechaFin: `${label}-12-31`, estado: 'OPEN' }],
-      skipDuplicates: true,
-    });
-  }
-  if (falta.mes) {
-    await db.periodo.createMany({ data: [{ companyId, ejercicio, mes, estado: 'abierto', fechaApertura: new Date().toISOString() }], skipDuplicates: true });
-  }
+/** Crea, si falta, la fila del mes (abierta, como la crean el cierre y listarPeriodos). */
+async function crearFilaDelMes(db: Db, companyId: string, ejercicio: number, mes: number): Promise<void> {
+  await db.periodo.createMany({ data: [{ companyId, ejercicio, mes, estado: 'abierto', fechaApertura: new Date().toISOString() }], skipDuplicates: true });
 }
 
 /**
- * Antes de abrir la transaccion que graba un asiento en firme: deja creadas la fila del
- * ejercicio y la del mes de su fecha, que son las que bloquearYComprobarFechaAbierta bloquea
- * dentro. Sin fila no hay nada que bloquear, y crearlas dentro serian mas viajes a la base con
- * la transaccion abierta. Va despues de comprobarFechaAbierta: en una fecha que no admite
- * apuntes no se crea nada.
+ * Antes de abrir la transaccion que graba un asiento en firme: deja creada la fila del mes de
+ * su fecha, que es la que bloquearYComprobarFechaAbierta bloquea dentro. Sin fila no hay nada
+ * que bloquear, y crearla dentro serian mas viajes a la base con la transaccion abierta. Va
+ * despues de comprobarFechaAbierta: en una fecha que no admite apuntes no se crea nada.
+ *
+ * La fila del EJERCICIO no se crea aqui (B9-2-02-R1): un ejercicio que nadie abrio adelanta
+ * el «inicio en la app» deducido al 1 de enero (utils/anios primerDiaConDatos), sale en los
+ * desplegables de año y puede pisar a otro de distinto nombre que ya cubre ese año. Un mes sin
+ * fila ya cuenta como abierto, asi que crearla no cambia nada.
  */
 export async function prepararBloqueoFecha(companyId: string, fecha: string): Promise<void> {
   const f = anioYMes(fecha);
   if (!f) return;
-  const [fy, periodo] = await Promise.all([
-    prisma.fiscalYear.findFirst({ where: { companyId, label: String(f.ejercicio) }, select: { id: true } }),
-    prisma.periodo.findUnique({ where: { companyId_ejercicio_mes: { companyId, ejercicio: f.ejercicio, mes: f.mes } }, select: { id: true } }),
-  ]);
-  if (fy && periodo) return;
-  await crearFilasDeFecha(prisma, companyId, f.ejercicio, f.mes, { ejercicio: !fy, mes: !periodo });
+  const periodo = await prisma.periodo.findUnique({ where: { companyId_ejercicio_mes: { companyId, ejercicio: f.ejercicio, mes: f.mes } }, select: { id: true } });
+  if (!periodo) await crearFilaDelMes(prisma, companyId, f.ejercicio, f.mes);
 }
 
 /**
@@ -323,15 +314,18 @@ export async function prepararBloqueoFecha(companyId: string, fecha: string): Pr
  * (comprobarFechaAbierta) no basta: entre ella y el INSERT pueden cerrar el ejercicio o
  * bloquear el mes, y el asiento quedaria confirmado en un periodo que ya no admite apuntes.
  *
- *  - Bloquea la fila del ejercicio (la misma que bloquean el cierre y «Deshacer cierre»): o
- *    este asiento se confirma antes de que el cierre lea el diario, o espera al cierre y lo ve.
+ *  - Bloquea la fila del ejercicio SI EXISTE (la misma que bloquean el cierre y «Deshacer
+ *    cierre»): o este asiento se confirma antes de que el cierre lea el diario, o espera al
+ *    cierre y lo ve. Si no existe no se crea (B9-2-02-R1, ver prepararBloqueoFecha): cerrar o
+ *    pasar el año a la gestoria exige que esa fila exista, y el cierre bloquea antes los meses.
  *  - Bloquea la fila del mes: bloquearlo a mano es un UPDATE de esa fila, que o ya esta
- *    confirmado (y se ve aqui) o espera a que esta transaccion termine.
+ *    confirmado (y se ve aqui) o espera a que esta transaccion termine. El cierre del ejercicio
+ *    bloquea cada mes abierto antes de abrir su transaccion, asi que tambien espera aqui.
  *  - Se decide con lo que devuelven esas dos lecturas con bloqueo: son las unicas que ven lo
  *    ultimo confirmado. Tras esperar un bloqueo, las lecturas normales de la transaccion pueden
  *    seguir viendo la foto de su inicio (TiDB la toma en el BEGIN).
  *
- * Son dos sentencias si todo sigue abierto (las filas las deja creadas prepararBloqueoFecha).
+ * Son dos sentencias si todo sigue abierto (la fila del mes la deja creada prepararBloqueoFecha).
  * Va lo primero de la transaccion, antes de bloquear facturas o cuentas: el mismo orden en
  * todos los caminos, para que los bloqueos no se crucen.
  */
@@ -344,15 +338,12 @@ export async function bloquearYComprobarFechaAbierta(tx: TransaccionBD, companyI
     tx.$queryRaw<Array<{ estado: string; llevanza: string }>>`SELECT estado, llevanza FROM FiscalYear WHERE companyId = ${companyId} AND label = ${label} FOR UPDATE`;
   const leerMes = () =>
     tx.$queryRaw<Array<{ estado: string }>>`SELECT estado FROM Periodo WHERE companyId = ${companyId} AND ejercicio = ${ejercicio} AND mes = ${mes} FOR UPDATE`;
-  let fy = await leerEjercicio();
-  if (!fy.length) {
-    // No paso por prepararBloqueoFecha (o borraron la fila): se crea aqui y se bloquea.
-    await crearFilasDeFecha(tx, companyId, ejercicio, mes, { ejercicio: true, mes: false });
-    fy = await leerEjercicio();
-  }
+  // Sin fila de ejercicio no hay nada que bloquear, y no se crea (B9-2-02-R1).
+  const fy = await leerEjercicio();
   let periodo = await leerMes();
   if (!periodo.length) {
-    await crearFilasDeFecha(tx, companyId, ejercicio, mes, { ejercicio: false, mes: true });
+    // No paso por prepararBloqueoFecha (o borraron la fila): se crea aqui y se bloquea.
+    await crearFilaDelMes(tx, companyId, ejercicio, mes);
     periodo = await leerMes();
   }
   const estadoMes = periodo[0]?.estado ?? 'abierto';
