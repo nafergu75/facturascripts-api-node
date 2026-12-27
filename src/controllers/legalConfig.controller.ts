@@ -1,6 +1,6 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendMessage, sendOk } from '../utils/response';
-import { legalConfigService } from '../services/legalConfig.service';
+import { cambiosDeLegalConfig, legalConfigService } from '../services/legalConfig.service';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { autorizado } from '../services/rbac.service';
 
@@ -24,6 +24,8 @@ export const legalConfigController = {
       action: 'UPDATE_LEGAL_CONFIG',
       resourceType: 'LEGAL_CONFIG',
       resourceId: cfg.id,
+      // B9-5-06: que campos cambiaron, con su antes y su despues (no viaja en la respuesta).
+      meta: cambiosDeLegalConfig(cfg) as Record<string, unknown> | undefined,
     });
     sendOk(res, cfg);
   }),
@@ -56,6 +58,13 @@ export const legalConfigController = {
   /** DELETE /logo — quita el logo. */
   borrarLogo: asyncHandler(async (req, res) => {
     await legalConfigService.borrarLogo(req.companyId!);
+    await registrarAuditoria({
+      userId: req.user!.userId,
+      companyId: req.companyId,
+      action: 'DELETE_COMPANY_LOGO',
+      resourceType: 'LEGAL_CONFIG',
+      resourceId: req.companyId!,
+    });
     sendMessage(res, 'Logo eliminado.');
   }),
 };
