@@ -88,16 +88,17 @@ describeBd('B9-2-05: una rectificativa de venta con base 0 y cuota distinta de 0
     expect([mueve('430'), mueve('70'), mueve('477')]).toEqual([-12100, 10000, 2100]);
   });
 
-  // B9-2-05-R1: sin importes y sin diferencia con la original no hay nada que apuntar.
-  it('la rectificativa por diferencias que no mueve ningún importe (-100 y +100 al 21 %) sigue sin asiento', async () => {
+  // Sin importes y sin diferencia con la original el asiento sale a cero, como en la sustitución
+  // sin diferencia (ventas-sin-asiento, C3): la factura no se queda en la lista que bloquea el cierre.
+  it('la rectificativa por diferencias que no mueve ningún importe (-100 y +100 al 21 %) deja un asiento a cero', async () => {
     const a = await incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, lineas: [linea(100)] });
     const r = await rectificar(a.id, [linea(100, 21, -1), linea(100, 21)]);
     expect(r.status).toBe(201);
     const f = r.body.data.invoice;
-    expect(f).toMatchObject({ estadoDocumento: 'FINAL', baseTotal: 0, ivaTotal: 0, totalFactura: 0 });
-    expect(await asientosDe(f.id)).toHaveLength(0);
-    expect(f.contabilizada).toBe(false);
-    expect(typeof f.motivoSinAsiento).toBe('string');
+    expect(f).toMatchObject({ estadoDocumento: 'FINAL', baseTotal: 0, ivaTotal: 0, totalFactura: 0, contabilizada: true });
+    const asientos = await asientosDe(f.id);
+    expect(asientos).toHaveLength(1);
+    expect(asientos[0].lineas.every((l) => centimos(l.debe) === 0 && centimos(l.haber) === 0)).toBe(true);
   });
 
   it('una factura normal sin importes (0 €) sigue sin asiento, con su motivo', async () => {

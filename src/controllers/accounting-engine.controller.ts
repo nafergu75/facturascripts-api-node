@@ -348,13 +348,6 @@ export class AccountingEngineController {
       const ingresoPorCuenta = dif
         ? await ingresosDeDiferencia(prisma, companyId, dif.porCuenta)
         : await ingresosPorCuenta(prisma, companyId, factura.lineas, ieepnrCuenta);
-      // Rectificativa que no mueve nada (ni importes ni reparto entre cuentas): el asiento
-      // seria un unico apunte a cero en la 430. No hay asiento que hacer (B9-2-05-R1).
-      const importes = dif ? [dif.base, dif.cuota, dif.retencion, dif.total] : [factura.baseTotal, factura.ivaTotal, factura.retencionTotal, factura.totalFactura];
-      const sinReparto = !(ingresoPorCuenta ?? []).some((g) => aCentimos(Number(g.base)) !== 0);
-      if (factura.esRectificativa && sinReparto && importes.every((x) => aCentimos(Number(x ?? 0)) === 0)) {
-        throw badRequest('Rectificativa sin importes: no hay asiento que hacer.');
-      }
       const result = await conReintentoSubcuenta(async () => {
         const preparada = await prepararSubcuentaCliente(companyId, factura.customer);
         return prisma.$transaction(async (tx) => {
