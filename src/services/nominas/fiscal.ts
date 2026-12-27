@@ -22,7 +22,7 @@ import type { PeriodoFiscal } from '../../domain/impuestos.model';
 import { badRequest } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { normalizarNif } from '../../utils/nif';
-import { FALTA_DISCAPACIDAD_ILEGIBLE_190, totales190 } from './modelo190';
+import { conDatosPersonales, FALTA_DISCAPACIDAD_ILEGIBLE_190, totales190 } from './modelo190';
 import { leerDiscapacidad } from './cifradoEmpleado';
 import {
   aparicionesRetencionEntre,
@@ -714,8 +714,9 @@ export function perceptoresDeNominas(ejercicio: number, nominas: Array<NominaFis
       if (!e.anioNacimiento) faltan.push('año de nacimiento');
       if (e.situacionFamiliar === 2 && !e.nifConyuge) faltan.push('NIF del cónyuge (situación familiar 2)');
       // B8-IMP-03: sin poder leerla no se declara 0 por defecto; el fichero se niega (erroresFichero190).
-      if (e.discapacidadIlegible) faltan.push(FALTA_DISCAPACIDAD_ILEGIBLE_190);
       const clave = e.clave190 || 'A';
+      // R1: la marca solo si el registro lleva datos personales (el aviso del modelo cuenta los marcados).
+      if (e.discapacidadIlegible && conDatosPersonales({ clave, subclave: clave === 'A' ? null : e.subclave190 })) faltan.push(FALTA_DISCAPACIDAD_ILEGIBLE_190);
       out.push({
         ...base,
         clave,

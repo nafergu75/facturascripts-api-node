@@ -107,7 +107,7 @@ export const SUBCLAVES_190: Readonly<Record<string, readonly string[]>> = {
 const CLAVES_SIN_SUBCLAVE = ['A', 'D', 'J'];
 
 /** Claves con datos personales del perceptor (año de nacimiento, situacion familiar, discapacidad). */
-const conDatosPersonales = (p: Perceptor190) => p.clave === 'A' || p.clave === 'C' || (p.clave === 'B' && ['01', '03', '04', '99'].includes(p.subclave ?? ''));
+export const conDatosPersonales = (p: Pick<Perceptor190, 'clave' | 'subclave'>) => p.clave === 'A' || p.clave === 'C' || (p.clave === 'B' && ['01', '03', '04', '99'].includes(p.subclave ?? ''));
 
 /** Gastos deducibles (184-196): A, B (01, 03, 04, 99), C y E (01, 02); opcional en L (05, 10, 27). */
 const admiteGastos = (p: Perceptor190) =>
@@ -242,7 +242,8 @@ export function erroresFichero190(declarante: Declarante190, perceptores: Percep
     }
     if (conDatosPersonales(p) && !p.anioNacimiento) errores.push(`${p.nombre}: falta el año de nacimiento.`);
     // B8-IMP-03: no se declara «sin discapacidad» por no poder leer el dato.
-    if (p.faltan.includes(FALTA_DISCAPACIDAD_ILEGIBLE_190)) {
+    // R1: solo en los registros que llevan la discapacidad; en los demás ese campo va a 0 y no hay nada que negar.
+    if (conDatosPersonales(p) && p.faltan.includes(FALTA_DISCAPACIDAD_ILEGIBLE_190)) {
       errores.push(`${p.nombre}: la discapacidad está guardada protegida y no se puede leer ahora. Avisa a quien administra la aplicación; el fichero no se genera hasta que se pueda leer.`);
     }
     if (conDatosPersonales(p) && p.situacionFamiliar === 2) {

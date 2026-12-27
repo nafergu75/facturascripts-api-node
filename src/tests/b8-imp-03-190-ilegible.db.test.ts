@@ -153,6 +153,30 @@ describeBd('B8-IMP-03: el 190 con un dato cifrado de un trabajador que no se abr
     expect(regs).toHaveLength(3);
     expect(f.text).not.toContain(NAF_BASURA);
   });
+
+  it('R1: la clave no lleva datos personales (E/01) y la discapacidad no se abre: sin marca, sin aviso y el fichero se genera', async () => {
+    // Deja el NAF de Blas como estaba y pone a Ana de administradora (E/01) con la discapacidad ilegible.
+    await prisma.empleado.update({ where: { id: blas }, data: { nafEnc: null } });
+    await prisma.empleado.update({ where: { id: ana }, data: { clave190: 'E', subclave190: '01', discapacidadEnc: DISCAPACIDAD_AJENA } });
+
+    const r = await request(a).get('/nominas/190/2025/perceptores');
+    expect(r.status).toBe(200);
+    const ps = r.body.data.perceptores as Perceptor190[];
+    const pAna = ps.find((p) => p.nif === NIF_ANA)!;
+    expect(pAna).toMatchObject({ clave: 'E', subclave: '01', faltan: [] });
+    expect((r.body.data.avisos as string[]).join('\n')).not.toMatch(/no se puede leer/);
+
+    const f = await request(a).get('/nominas/190/2025/fichero');
+    expect(f.status).toBe(200);
+    expect(String(f.text).replace(/\r\n$/, '').split('\r\n')).toHaveLength(3);
+    expect(f.text).not.toContain(DISCAPACIDAD_AJENA);
+
+    // Con una clave que sí lleva datos personales (B/01) vuelve a negarse.
+    await prisma.empleado.update({ where: { id: ana }, data: { clave190: 'B', subclave190: '01' } });
+    const f2 = await request(a).get('/nominas/190/2025/fichero');
+    expect(f2.status).toBe(400);
+    expect(JSON.stringify(f2.body)).toMatch(/la discapacidad está guardada protegida y no se puede leer/);
+  });
 });
 
 describe('B8-IMP-03 (sin base): la marca en perceptoresDeNominas y en erroresFichero190', () => {
@@ -196,5 +220,31 @@ describe('B8-IMP-03 (sin base): la marca en perceptoresDeNominas y en erroresFic
     expect(ps).toHaveLength(1);
     expect(ps[0]).toMatchObject({ discapacidad: 0, faltan: [] });
     expect(erroresFichero190(declarante, ps)).toEqual([]);
+  });
+
+  it.each([
+    ['E', '01'],
+    ['B', '02'],
+    ['G', '01'],
+  ])('R1: discapacidad ilegible con clave %s/%s (el registro no lleva datos personales): sin marca y el fichero no se niega', (clave190, subclave190) => {
+    const ps = perceptoresDeNominas(2025, [nomina('e1')], new Map([['e1', ficha('e1', { clave190, subclave190, discapacidadIlegible: true })]]));
+    expect(ps).toHaveLength(1);
+    expect(ps[0]).toMatchObject({ clave: clave190, subclave: subclave190, faltan: [] });
+    expect(erroresFichero190(declarante, ps)).toEqual([]);
+    // Aunque la marca llegara puesta, erroresFichero190 no niega el fichero por un dato que no va en ese registro.
+    expect(erroresFichero190(declarante, [{ ...ps[0], faltan: [FALTA_DISCAPACIDAD_ILEGIBLE_190] }])).toEqual([]);
+  });
+
+  it.each([
+    ['C', null],
+    ['B', '01'],
+    ['B', '03'],
+    ['B', '04'],
+    ['B', '99'],
+  ])('R1: discapacidad ilegible con clave %s/%s (sí lleva datos personales): sigue con la marca y niega el fichero', (clave190, subclave190) => {
+    const ps = perceptoresDeNominas(2025, [nomina('e1')], new Map([['e1', ficha('e1', { clave190, subclave190, discapacidadIlegible: true })]]));
+    expect(ps).toHaveLength(1);
+    expect(ps[0].faltan).toEqual([FALTA_DISCAPACIDAD_ILEGIBLE_190]);
+    expect(erroresFichero190(declarante, ps)).toEqual(expect.arrayContaining([expect.stringMatching(/^Marca Eva: la discapacidad está guardada protegida y no se puede leer/)]));
   });
 });
