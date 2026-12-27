@@ -17,7 +17,7 @@ import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { registrarAuditoria } from '../auditoria.service';
-import { comprobarFechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { cuentasDeAmortizacion } from './analisis.service';
@@ -469,10 +469,16 @@ export async function anularDotacionMes(companyId: string, periodoRaw: unknown, 
   for (const a of asientos) {
     if (a.estado === 'POSTED') await comprobarFechaAbierta(companyId, a.fecha.toISOString().slice(0, 10), 'anular la amortización');
   }
-  await prisma.$transaction([
-    prisma.journalEntry.updateMany({ where: { companyId, id: { in: ids }, estado: { in: ['DRAFT', 'PENDING_REVIEW', 'POSTED'] } }, data: { estado: 'REVERSED' } }),
-    prisma.dotacionAmortizacion.updateMany({ where: { companyId, periodo, anulada: false }, data: { anulada: true } }),
-  ]);
+  // B9-2-02-R3: la fecha de los asientos ya aprobados se comprobo arriba, fuera de la
+  // transaccion. Otra vez dentro, con el ejercicio y el mes bloqueados: si los cerraron o
+  // bloquearon entretanto, no se anula nada.
+  const fechasEnFirme = [...new Set(asientos.filter((a) => a.estado === 'POSTED').map((a) => a.fecha.toISOString().slice(0, 10)))].sort();
+  for (const fecha of fechasEnFirme) await prepararBloqueoFecha(companyId, fecha);
+  await prisma.$transaction(async (tx) => {
+    for (const fecha of fechasEnFirme) await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'anular la amortización');
+    await tx.journalEntry.updateMany({ where: { companyId, id: { in: ids }, estado: { in: ['DRAFT', 'PENDING_REVIEW', 'POSTED'] } }, data: { estado: 'REVERSED' } });
+    await tx.dotacionAmortizacion.updateMany({ where: { companyId, periodo, anulada: false }, data: { anulada: true } });
+  }, OPCIONES_TX);
   await registrarAuditoria({ userId, companyId, action: 'DOTACION_AMORTIZACION_ANULADA', resourceType: 'ActivoFijo', meta: { periodo, asientos: asientos.map((a) => a.numeroAsiento) } });
   return { periodo, asientos: asientos.map((a) => a.numeroAsiento), texto: `Amortización de ${mesES(periodo)} anulada. Puedes volver a calcularla.` };
 }
