@@ -36,7 +36,7 @@ describeBd('B9-2-05: una rectificativa de venta con base 0 y cuota distinta de 0
   }, 120_000);
 
   it('control: una rectificativa con base (-10 al 21 %) sale con su asiento', async () => {
-    const a = await incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, fechaEmision: '2026-10-01', lineas: [linea(100)] });
+    const a = await incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, lineas: [linea(100)] });
     const r = await rectificar(a.id, [linea(10, 21, -1)]);
     expect(r.status).toBe(201);
     expect(r.body.data.invoice).toMatchObject({ estadoDocumento: 'FINAL', contabilizada: true });
@@ -44,7 +44,7 @@ describeBd('B9-2-05: una rectificativa de venta con base 0 y cuota distinta de 0
   });
 
   it('la que solo cambia el tipo de IVA (base 0, cuota -11) también: asiento cuadrado por 11 €', async () => {
-    const a = await incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, fechaEmision: '2026-10-01', lineas: [linea(100)] });
+    const a = await incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, lineas: [linea(100)] });
     // -100 al 21 % y +100 al 10 %: base 0, cuota -11, total -11.
     const r = await rectificar(a.id, [linea(100, 21, -1), linea(100, 10)]);
     expect(r.status).toBe(201);
@@ -69,7 +69,7 @@ describeBd('B9-2-05: una rectificativa de venta con base 0 y cuota distinta de 0
   // El mismo rechazo dejaba sin asiento la sustitución que deja la venta a cero: la factura
   // sale con base 0 y cuota 0, pero su asiento es la diferencia con la original (-121).
   it('la sustitución que deja la venta a cero también: su asiento deshace el de la original', async () => {
-    const a = await incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, fechaEmision: '2026-10-01', lineas: [linea(100)] });
+    const a = await incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, lineas: [linea(100)] });
     const r = await e.pide('post', '/income-invoices', {
       customer: {},
       lineas: [linea(0)],
@@ -88,8 +88,20 @@ describeBd('B9-2-05: una rectificativa de venta con base 0 y cuota distinta de 0
     expect([mueve('430'), mueve('70'), mueve('477')]).toEqual([-12100, 10000, 2100]);
   });
 
+  // B9-2-05-R1: sin importes y sin diferencia con la original no hay nada que apuntar.
+  it('la rectificativa por diferencias que no mueve ningún importe (-100 y +100 al 21 %) sigue sin asiento', async () => {
+    const a = await incomeInvoicesService.crearIngreso({ companyId: e.id, customer: { id: e.clienteId }, lineas: [linea(100)] });
+    const r = await rectificar(a.id, [linea(100, 21, -1), linea(100, 21)]);
+    expect(r.status).toBe(201);
+    const f = r.body.data.invoice;
+    expect(f).toMatchObject({ estadoDocumento: 'FINAL', baseTotal: 0, ivaTotal: 0, totalFactura: 0 });
+    expect(await asientosDe(f.id)).toHaveLength(0);
+    expect(f.contabilizada).toBe(false);
+    expect(typeof f.motivoSinAsiento).toBe('string');
+  });
+
   it('una factura normal sin importes (0 €) sigue sin asiento, con su motivo', async () => {
-    const r = await e.pide('post', '/income-invoices', { customer: { id: e.clienteId }, fechaEmision: '2026-10-02', lineas: [linea(0)] });
+    const r = await e.pide('post', '/income-invoices', { customer: { id: e.clienteId }, lineas: [linea(0)] });
     expect(r.status).toBe(201);
     expect(r.body.data.invoice).toMatchObject({ contabilizada: false, motivoSinAsiento: 'Factura con base 0. No se puede contabilizar.' });
     expect(await asientosDe(r.body.data.invoice.id)).toHaveLength(0);

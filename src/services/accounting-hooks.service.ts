@@ -59,7 +59,7 @@ export class AccountingHooksService {
     // Con base 0 pero con cuota o retencion tambien (B9-2-05): la rectificativa que solo
     // cambia el tipo de IVA mueve la 477 contra la 430. Y una rectificativa aunque no tenga
     // importes: la sustitucion que deja la venta a cero apunta la diferencia con la original
-    // (si no hay nada que apuntar, lo dice el motor). Sin importes no hay asiento que hacer.
+    // (si tampoco hay diferencia, lo rechaza contabilizarFacturaIngreso del controlador).
     if (!factura.baseTotal && !factura.ivaTotal && !factura.retencionTotal && !factura.esRectificativa) {
       throw badRequest('Factura con base 0. No se puede contabilizar.');
     }
