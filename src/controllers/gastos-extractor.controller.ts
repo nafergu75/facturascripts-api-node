@@ -87,8 +87,9 @@ export const gastosExtractorController = {
     }
     // Lo mismo que dice el lector nuevo (B8-DUP-02): la duplicada con lo que coincide o, si no la hay, la
     // posible repetida. `total` ya es el total a pagar (base + IVA - retencion), el que se guarda en totalFactura.
+    // GastoExtraido.total no admite null: sin total leido vale 0, y eso aqui es «no leido», no un importe distinto.
     const { duplicada, posibleRepetida } = proveedorExistente
-      ? await repeticionGasto(companyId, proveedorExistente.id, { numero: resultado.numeroFactura, fecha: resultado.fecha, total: resultado.total })
+      ? await repeticionGasto(companyId, proveedorExistente.id, { numero: resultado.numeroFactura, fecha: resultado.fecha, total: resultado.total === 0 ? null : resultado.total })
       : { duplicada: null, posibleRepetida: null };
     const cuentaHabitual = proveedorExistente ? await cuentaHabitualDeProveedor(companyId, proveedorExistente.id) : null;
     const data: GastoExtraidoEmpresa = { ...resultado, proveedorExistente, duplicada, posibleRepetida, cuentaHabitual };
