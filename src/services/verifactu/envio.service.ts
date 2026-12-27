@@ -452,11 +452,18 @@ async function actualizarFacturas(tx: TransaccionBD, companyId: string, altas: A
   }
 }
 
+/**
+ * B8-TIDB-05: actualizarFacturas bloquea las facturas y despues lee sus altas con una lectura
+ * normal; en TiDB solo ve una subsanacion recien confirmada si la transaccion se abre en
+ * READ COMMITTED. A guardarResultado no le cambia nada: lee con su propio FOR UPDATE.
+ */
+const AISLAMIENTO_ENVIO = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
 /** Una transaccion corta, repetida si hay un interbloqueo. */
 async function enTransaccion<T>(fn: (tx: TransaccionBD) => Promise<T>): Promise<T> {
   for (let intento = 1; ; intento++) {
     try {
-      return await prisma.$transaction(fn);
+      return await prisma.$transaction(fn, AISLAMIENTO_ENVIO);
     } catch (e) {
       if (!esInterbloqueo(e) || intento >= INTENTOS_TRANSACCION) throw e;
       await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60)));
