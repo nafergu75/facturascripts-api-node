@@ -5,7 +5,7 @@ import { EstadoCobro, EstadoCobroFactura } from '../domain/cobros.model';
 import { TEXTO_SUSTITUIDO } from '../domain/asientosCierre';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { comprobarFechaAbierta } from './periodos.service';
-import { exigirSubcuentaDeBanco } from './subcuentaBanco.service';
+import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.service';
 import { prisma } from '../config/database';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, type Reversion } from './nominas/tesoreria';
 import { asegurarCuentas } from './nominas/plan';
@@ -169,7 +169,8 @@ export async function conciliarMovimientoConCuenta(
       });
       if (reclamado.count !== 1) throw conflict('El movimiento se ha conciliado mientras tanto: vuelve a cargarlo.');
       // La subcuenta del banco, en el plan (el asiento solo admite cuentas del plan).
-      await asegurarCuentas(tx, companyId, [{ codigo: subBanco, nombre: cuenta.bancoNombre || cuenta.iban }]);
+      // B8-ABD-06: sin nombre de banco, «Banco …1234» y no el IBAN completo.
+      await asegurarCuentas(tx, companyId, [{ codigo: subBanco, nombre: cuenta.bancoNombre || nombreSubcuentaBanco(null, cuenta.iban) }]);
       const creado = await crearAsientoConApuntes(companyId, {
         tx,
         fecha: mov.fecha,
