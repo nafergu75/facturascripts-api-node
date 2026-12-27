@@ -3087,6 +3087,16 @@ export const incomeInvoicesService = {
     const factura = await transaccion(async (tx) => {
       if (rect) await exigirRectificablesEnTx(tx, companyId, rect, id);
       const numero = await asignarNumero(tx, companyId, actual.serie, fechaEmision);
+      // B9-4-05-R1: la serie pudo desactivarse entre la comprobacion de arriba y este
+      // punto. asignarNumero ya tiene bloqueada su fila, asi que aqui la lectura es firme;
+      // el rollback devuelve el numero.
+      const serieAhora = await tx.invoiceSeries.findUnique({
+        where: { companyId_codigo: { companyId, codigo: actual.serie } },
+        select: { activa: true },
+      });
+      if (serieAhora && !serieAhora.activa) {
+        throw badRequest(`La serie ${actual.serie} está desactivada: cambia la serie del borrador antes de emitirlo.`, { campo: 'serie' });
+      }
       // Emisor y cliente tal como salen en la factura (el PDF y el registro los toman de aqui).
       const instantanea = await instantaneaDeEmision(tx, companyId, actual.customerId);
       // Solo se finaliza si sigue en borrador y sin cambios desde que se leyo (otra
