@@ -25,7 +25,27 @@ import { ESTADOS_NOMINA } from '../domain/nominas.model';
 import { borrarSubida, limpiarSubidasCaducadas, reensamblarSubida, recibirTrozo } from '../services/puestaEnMarcha/subidasTrozos';
 import type { NominaDTO } from '../domain/nominas.model';
 
-/** Campos de una nomina cuyo cambio queda en la auditoria (importes y lo que decide el 111 y el 190). */
+/**
+ * Campos de una nomina cuyo cambio queda en la auditoria (importes y lo que decide el 111 y el 190).
+ *
+ * Se guardan CON SU VALOR (alta) y con antes y despues (edicion), a proposito: la finalidad es fiscal,
+ * poder reconstruir lo que entro en el modelo 111 y en el 190 de cada periodo. Quitar solo el
+ * porcentaje no protegeria nada (con el bruto y la retencion se calcula) y quitar los importes
+ * dejaria sin rastro los cambios que mueven esos modelos. Decision del propietario (27-12-2026).
+ *
+ * No confundir con la ficha del trabajador (empleados.service.ts, SIN_DETALLE): alli el % de IRPF,
+ * la situacion familiar y la discapacidad quedan solo por nombre de campo, porque un cambio en
+ * ellos revela algo de la persona.
+ *
+ * Proteccion: estas filas no salen por la API (la consulta del administrador, GET /auditoria, exige
+ * admin:empresa y devuelve las filas SIN el meta) y no hay exportacion del meta. Si algun dia se
+ * anade una, tiene que seguir restringida por rol.
+ *
+ * Plazo de conservacion (criterio del propietario, pendiente de validar con la asesoria): cuatro
+ * anos desde el fin del plazo de declaracion de cada ejercicio (el de prescripcion tributaria);
+ * despues, borrado o anonimizacion del meta. Hoy NO hay ninguna tarea que lo haga: es un pendiente,
+ * y cuando se haga sera un script que el propietario lanza en produccion, no algo automatico.
+ */
 const CAMPOS_AUDITADOS = [
   'ejercicio',
   'mes',
