@@ -102,6 +102,39 @@ export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoSalida {
   };
 }
 
+/**
+ * B9-5-14: lo que cambio en una edicion, para la auditoria. Va APARTE de la respuesta: el
+ * controlador lo pide con la ficha devuelta. Del numero de afiliacion, la discapacidad (dato
+ * de salud), los datos familiares y las observaciones (texto libre) solo queda el nombre del campo.
+ */
+export interface CambiosEmpleado {
+  cambios: Record<string, { antes: unknown; despues: unknown }>;
+  camposSinDetalle?: string[];
+}
+const SIN_DETALLE = new Set(['naf', 'discapacidad', 'situacionFamiliar', 'nifConyuge', 'anioNacimiento', 'observaciones']);
+const cambiosPorFicha = new WeakMap<object, CambiosEmpleado>();
+export const cambiosDeEmpleado = (ficha: object): CambiosEmpleado | undefined => cambiosPorFicha.get(ficha);
+
+/** Compara la ficha de antes con la guardada, solo en los campos escritos. Nunca lanza. */
+function anotarCambios(antes: FilaEmpleado, escritos: string[], despues: EmpleadoSalida): void {
+  try {
+    const a = aEmpleadoDTO(antes) as unknown as Record<string, unknown>;
+    const d = despues as unknown as Record<string, unknown>;
+    const cambios: CambiosEmpleado['cambios'] = {};
+    const sinDetalle: string[] = [];
+    for (const campo of [...escritos].sort()) {
+      const va = a[campo] ?? null;
+      const vd = d[campo] ?? null;
+      if (va === vd) continue;
+      if (SIN_DETALLE.has(campo)) sinDetalle.push(campo);
+      else cambios[campo] = { antes: va, despues: vd };
+    }
+    cambiosPorFicha.set(despues, sinDetalle.length ? { cambios, camposSinDetalle: sinDetalle } : { cambios });
+  } catch {
+    // El rastro no rompe la edicion.
+  }
+}
+
 const esDuplicado = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
 
 async function cargar(companyId: string, id: string): Promise<FilaEmpleado> {
@@ -207,7 +240,9 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
   try {
     // La subcuenta 465 no lleva el nombre (ver etiquetaTrabajador): no hay que renombrarla.
     const e = await prisma.empleado.update({ where: { id: actual.id }, data });
-    return aEmpleadoDTO(e);
+    const ficha = aEmpleadoDTO(e);
+    anotarCambios(actual, Object.keys(d).filter((k) => (d as Record<string, unknown>)[k] !== undefined), ficha);
+    return ficha;
   } catch (e) {
     if (esDuplicado(e)) throw conflict(`Ya hay un trabajador con el NIF ${d.nif}.`);
     throw e;
@@ -228,9 +263,11 @@ export async function darDeBajaEmpleado(companyId: string, id: string, body: unk
 }
 
 /** Borra un trabajador sin nominas (si tiene, hay que darlo de baja). */
-export async function borrarEmpleado(companyId: string, id: string): Promise<void> {
+export async function borrarEmpleado(companyId: string, id: string): Promise<{ nif: string; nombre: string }> {
   const actual = await cargar(companyId, id);
   const nominas = await prisma.nomina.count({ where: { companyId, empleadoId: id } });
   if (nominas > 0) throw conflict(`El trabajador tiene ${nominas} nómina(s): no se puede borrar. Dale de baja.`);
   await prisma.empleado.delete({ where: { id: actual.id } });
+  // B9-5-14: a quien correspondia, para la auditoria (tras el borrado ya no se puede leer).
+  return { nif: actual.nif, nombre: nombreCompleto(actual) };
 }
