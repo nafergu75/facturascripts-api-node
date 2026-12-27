@@ -6,8 +6,8 @@
  * que no se pueda apuntar despues, inventario y balance, deshacer, dos cierres a la vez
  * y volver a cerrar con la apertura del año siguiente.
  *
- * Los `it.failing` son FALLOS REALES encontrados en la tanda E: describen lo correcto,
- * hoy fallan y avisaran (pasando a rojo) el dia que se arreglen.
+ * Los dos fallos reales de la tanda E (B7-E1-01 y B7-E1-02) estan arreglados: sus tests
+ * eran `it.failing` y ahora son tests normales.
  */
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { randomBytes } from 'crypto';
@@ -213,7 +213,7 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     await prisma.legalBook.updateMany({ where: { companyId: E, fiscalYearId: fyId, type: 'DIARIO' }, data: { status: 'GENERATED', filePath: 'storage/x/libro-DIARIO.pdf', hash: 'h' } });
     const r = await deshacer();
     expect(r.status).toBe(200);
-    expect(r.body.data).toEqual({ anulados: 3 });
+    expect(r.body.data).toEqual({ anulados: 3, cuentasAnualesRetiradas: [] });
     expect(await delCierre('POSTED')).toHaveLength(0);
     expect((await delCierre('REVERSED')).map((a) => a.origen)).toEqual(['APERTURA', 'CIERRE', 'REGULARIZACION']);
     expect(euros(await saldosPorCuenta(E, en2026))).toEqual(PARTIDA);
@@ -264,12 +264,11 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     expect(motivos.join(' ')).not.toMatch(/prisma|invocation|\.ts|src/i);
   });
 
-  // FALLO REAL (B7-E1-02): las cuentas anuales «Listas para presentar» sobreviven a deshacer el
-  // cierre. Los libros generados pasan a OBSOLETO (ARI-V1), pero AnnualAccounts no se toca: tras
-  // deshacer, corregir la contabilidad y volver a cerrar, la version vieja sigue READY y como
-  // ultima, y se puede anotar como presentada con cifras que ya no son las de la contabilidad.
-  // Lo correcto: que no se pueda presentar sin generar una version nueva (409).
-  it.failing('FALLO REAL: unas cuentas anuales generadas antes de deshacer el cierre no se pueden presentar tras volver a cerrar', async () => {
+  // B7-E1-02: las cuentas anuales «Listas para presentar» sobrevivian a deshacer el cierre y, tras
+  // corregir la contabilidad y volver a cerrar, se anotaban como presentadas con cifras viejas.
+  // Ahora deshacer el cierre las devuelve a borrador (como los libros, que pasan a OBSOLETO), sin
+  // la marca de forzada y con un bloqueo que no se fuerza; y la presentacion las rechaza (409).
+  it('unas cuentas anuales generadas antes de deshacer el cierre no se pueden presentar ni forzar tras volver a cerrar', async () => {
     const generadas = await c.contable.post(`/fiscal-years/${fyId}/annual-accounts/generate`, { modelo: 'PYME' });
     expect(generadas.status).toBe(201);
     const id = generadas.body.data.accountId as string;
@@ -277,9 +276,23 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     const antes = await prisma.annualAccounts.findUniqueOrThrow({ where: { id } });
     expect(antes.status).toBe('READY');
     expect((antes.dataJson as { estados: { pyg: { resultadoEjercicio: number } } }).estados.pyg.resultadoEjercicio).toBe(600);
+    // Una ya presentada (de otra version) no se toca al deshacer.
+    const presentada = await prisma.annualAccounts.create({ data: { companyId: E, fiscalYearId: fyId, filePath: 'x.pdf', hash: 'h', status: 'FILED', version: 0, isLatestVersion: false, dataJson: { bloqueos: [] } } });
 
-    // Se deshace el cierre, entra un gasto de 100 que faltaba y se vuelve a cerrar: el resultado ya es 500.
-    expect((await deshacer()).status).toBe(200);
+    // Se deshace el cierre: la version lista vuelve a borrador y queda dicho en la respuesta y en la auditoria.
+    const d = await deshacer();
+    expect(d.status).toBe(200);
+    expect(d.body.data.cuentasAnualesRetiradas).toEqual([{ id, version: 1, estadoAnterior: 'READY', forzada: true }]);
+    expect((await auditoria('DESHACER_CIERRE_EJERCICIO')).at(-1)).toMatchObject({ userId: usuarios[0], meta: { cuentasAnualesRetiradas: [{ id, estadoAnterior: 'READY', forzada: true }] } });
+    const retirada = await prisma.annualAccounts.findUniqueOrThrow({ where: { id } });
+    const datos = retirada.dataJson as { forzadaLista?: unknown; bloqueosNoForzables: string[]; cierreDeshecho: { estadoAnterior: string; forzadaLista: { userId: string } } };
+    expect(retirada.status).toBe('DRAFT');
+    expect(datos.forzadaLista).toBeUndefined();
+    expect(datos.bloqueosNoForzables.join(' ')).toMatch(/Se deshizo el cierre del ejercicio/);
+    expect(datos.cierreDeshecho).toMatchObject({ estadoAnterior: 'READY', forzadaLista: { userId: usuarios[0] } });
+    expect((await prisma.annualAccounts.findUniqueOrThrow({ where: { id: presentada.id } })).status).toBe('FILED');
+
+    // Entra un gasto de 100 que faltaba y se vuelve a cerrar: el resultado ya es 500.
     await prisma.periodo.updateMany({ where: { companyId: E, ejercicio: 2026 }, data: { estado: 'abierto' } });
     await asiento('2026-11-20', 'POSTED', 'FACTURA_GASTO', [['600', 100, 0], ['400', 0, 100]]);
     const cierre = await cerrar();
@@ -287,6 +300,22 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
 
     const presentar = await c.contable.post(`/annual-accounts/${id}/filing`, {});
     expect(presentar.status).toBe(409);
-    expect((await prisma.annualAccounts.findUniqueOrThrow({ where: { id } })).status).not.toBe('FILED');
+    expect(presentar.body.message).toMatch(/genera una versión nueva/);
+    const forzar = await c.admin.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true });
+    expect(forzar.status).toBe(409);
+    expect((await prisma.annualAccounts.findUniqueOrThrow({ where: { id } })).status).toBe('DRAFT');
+
+    // Red: una version que siguiera READY de antes de este arreglo (generada antes del cierre vigente) tampoco se presenta.
+    await prisma.annualAccounts.update({ where: { id }, data: { status: 'READY', dataJson: { bloqueos: [] } } });
+    const vieja = await c.contable.post(`/annual-accounts/${id}/filing`, {});
+    expect([vieja.status, vieja.body.message]).toEqual([409, expect.stringMatching(/antes del cierre actual/)]);
+    expect((await prisma.annualAccounts.findUniqueOrThrow({ where: { id } })).status).toBe('READY');
+
+    // Una version nueva, generada tras el cierre vigente, si se puede marcar como lista, con las cifras de ahora.
+    // (Que ademas se presenta lo comprueba b7-e2-cuentas-anuales, con un ejercicio ya terminado.)
+    const nueva = await c.contable.post(`/fiscal-years/${fyId}/annual-accounts/generate`, { modelo: 'PYME' });
+    const lista = await c.admin.post(`/annual-accounts/${nueva.body.data.accountId}/forzar-lista`, { confirmo: true });
+    expect([lista.status, lista.body.data.status]).toEqual([200, 'READY']);
+    expect((lista.body.data.dataJson as { estados: { pyg: { resultadoEjercicio: number } } }).estados.pyg.resultadoEjercicio).toBe(500);
   });
 });

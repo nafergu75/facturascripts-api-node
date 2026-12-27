@@ -57,6 +57,20 @@ export async function estadoEjercicioCuentas(fy: EjercicioFechas) {
   return estadoEfectivoEjercicio(fy.estado, asientosCierre > 0);
 }
 
+/**
+ * B7-E1-02: la version se genero antes del cierre vigente (se deshizo el cierre y se volvio a
+ * cerrar despues de generarla): sus cifras pueden no ser ya las del libro. Lo es si hay asientos
+ * de cierre contabilizados del ejercicio grabados despues que ella.
+ */
+async function anteriorAlCierreVigente(c: { createdAt: Date }, fy: EjercicioFechas): Promise<boolean> {
+  const posteriores = await prisma.journalEntry.count({
+    where: { companyId: fy.companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: await rangoFechasEjercicio(fy), createdAt: { gt: c.createdAt } },
+  });
+  return posteriores > 0;
+}
+const cierreDeshecho = (dataJson: unknown): boolean => !!(dataJson as { cierreDeshecho?: unknown } | null)?.cierreDeshecho;
+const VERSION_DE_OTRO_CIERRE = 'Esta versión se generó antes del cierre actual del ejercicio (el cierre se deshizo después): genera una versión nueva de las cuentas.';
+
 export const annualAccountsService = {
   /**
    * Genera las cuentas anuales (balance, PyG, ECPN, EFE, aplicacion del
@@ -231,6 +245,10 @@ export const annualAccountsService = {
   /** Registra la presentación en el Registro (status READY -> FILED). */
   async registrarPresentacion(id: string, datos: { filedAt?: string; registryEntryNumber?: string; csv?: string }) {
     const c = await this.obtener(id);
+    // Retirada al deshacer el cierre (B7-E1-02): se dice antes que «esta en borrador».
+    if (cierreDeshecho(c.dataJson) && c.status === 'DRAFT') {
+      throw conflict('Esta versión dejó de valer al deshacerse el cierre del ejercicio: con el ejercicio cerrado, genera una versión nueva de las cuentas.');
+    }
     if (!puedeTransicionarCuentas(c.status as EstadoCuentas, 'FILED')) {
       throw badRequest(`No se puede presentar desde el estado ${c.status} (debe estar READY o tras DEFECTOS).`);
     }
@@ -243,6 +261,7 @@ export const annualAccountsService = {
     if ((await estadoEjercicioCuentas(fy)) === 'ABIERTO') {
       throw conflict('El ejercicio no está cerrado: ciérralo antes de anotar la presentación de las cuentas.');
     }
+    if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
     return prisma.annualAccounts.update({
       where: { id },
       data: {

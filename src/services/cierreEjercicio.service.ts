@@ -19,7 +19,7 @@ import { legalConfigService } from './legalConfig.service';
 import { calcularPlazos, TipoLibro } from '../domain/registroMercantil.model';
 import { badRequest, conflict } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
-import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo } from './puestaEnMarcha/asientosEnBloque';
+import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo, type Tx } from './puestaEnMarcha/asientosEnBloque';
 import { analizarCuentas } from './puestaEnMarcha/planCuentas';
 import { asegurarEjercicio, cuentaResultado } from './puestaEnMarcha/puestaEnMarcha.service';
 import { FILTRO_ASIENTOS_APERTURA, FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
@@ -526,11 +526,66 @@ async function crearLibrosPendientes(companyId: string, fiscalYearId: string): P
   }
 }
 
+/** Bloqueo (no forzable) de unas cuentas anuales generadas antes de deshacer el cierre. */
+export const BLOQUEO_CIERRE_DESHECHO =
+  'Se deshizo el cierre del ejercicio después de generar esta versión: sus cifras pueden no ser ya las de la contabilidad. Cierra el ejercicio y genera una versión nueva.';
+
+export interface CuentasAnualesRetiradas {
+  id: string;
+  version: number;
+  estadoAnterior: string;
+  forzada: boolean;
+}
+
+/**
+ * B7-E1-02: las cuentas anuales en borrador o «listas» reflejan el cierre que se deshace, como
+ * los libros generados. No hay estado OBSOLETO en AnnualAccounts: vuelven a DRAFT, pierden la
+ * marca de forzada y ganan un bloqueo que no se puede forzar, para que no se presenten con
+ * cifras viejas tras volver a cerrar. Lo que eran queda en dataJson.cierreDeshecho y en la
+ * auditoria del deshacer. Las presentadas (FILED y posteriores) no se tocan.
+ */
+async function retirarCuentasAnuales(tx: Tx, fiscalYearId: string): Promise<CuentasAnualesRetiradas[]> {
+  const vivas = await tx.annualAccounts.findMany({
+    where: { fiscalYearId, status: { in: ['DRAFT', 'READY'] } },
+    select: { id: true, version: true, status: true, dataJson: true },
+    orderBy: { version: 'asc' },
+  });
+  const fecha = new Date().toISOString();
+  const lista = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const retiradas: CuentasAnualesRetiradas[] = [];
+  for (const c of vivas) {
+    const datos = (c.dataJson && typeof c.dataJson === 'object' && !Array.isArray(c.dataJson) ? c.dataJson : {}) as Record<string, unknown>;
+    if (datos.cierreDeshecho) continue; // ya se retiro al deshacer un cierre anterior
+    const { forzadaLista, ...resto } = datos;
+    const bloqueos = lista(datos.bloqueos);
+    // Versiones de antes de guardar bloqueosNoForzables: todo lo que no sea la memoria.
+    const noForzables = Array.isArray(datos.bloqueosNoForzables) ? lista(datos.bloqueosNoForzables) : bloqueos.filter((b) => !b.startsWith('La memoria tiene'));
+    await tx.annualAccounts.update({
+      where: { id: c.id },
+      data: {
+        status: 'DRAFT',
+        dataJson: {
+          ...resto,
+          bloqueos: [...bloqueos, BLOQUEO_CIERRE_DESHECHO],
+          bloqueosNoForzables: [...noForzables, BLOQUEO_CIERRE_DESHECHO],
+          cierreDeshecho: { fecha, estadoAnterior: c.status, ...(forzadaLista ? { forzadaLista } : {}) },
+        } as Prisma.InputJsonValue,
+      },
+    });
+    retiradas.push({ id: c.id, version: c.version, estadoAnterior: c.status, forzada: !!forzadaLista });
+  }
+  return retiradas;
+}
+
 /**
  * Deshace el cierre: anula regularizacion, cierre y la apertura del siguiente,
  * y reabre el ejercicio. Solo si el siguiente no tiene mas asientos que la apertura.
+ * Devuelve tambien las cuentas anuales que dejan de valer (va a la auditoria).
  */
-export async function deshacerCierreEjercicio(companyId: string, ejercicio: number): Promise<{ anulados: number }> {
+export async function deshacerCierreEjercicio(
+  companyId: string,
+  ejercicio: number,
+): Promise<{ anulados: number; cuentasAnualesRetiradas: CuentasAnualesRetiradas[] }> {
   const vista = await previsualizarCierre(companyId, ejercicio);
   if (!vista.puedeDeshacer) throw badRequest(vista.motivoNoDeshacer ?? 'No se puede deshacer el cierre.');
 
@@ -549,6 +604,7 @@ export async function deshacerCierreEjercicio(companyId: string, ejercicio: numb
     });
     const anulados = await anularAsientos(tx, companyId, [...delCierre, ...aperturas].map((a) => a.id));
 
+    let cuentasAnualesRetiradas: CuentasAnualesRetiradas[] = [];
     const fy = await tx.fiscalYear.findFirst({ where: { companyId, label: String(ejercicio) } });
     if (fy) {
       await tx.fiscalYear.update({
@@ -559,7 +615,8 @@ export async function deshacerCierreEjercicio(companyId: string, ejercicio: numb
       // Los libros ya generados reflejan el cierre deshecho: quedan OBSOLETO y no se
       // empaquetan hasta regenerarlos (ARI-V1). Los presentados o legalizados no se tocan.
       await tx.legalBook.updateMany({ where: { fiscalYearId: fy.id, status: { in: ['GENERATED', 'PACKAGE_READY'] } }, data: { status: 'OBSOLETO' } });
+      cuentasAnualesRetiradas = await retirarCuentasAnuales(tx, fy.id);
     }
-    return { anulados };
+    return { anulados, cuentasAnualesRetiradas };
   }, OPCIONES_TX);
 }
