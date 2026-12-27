@@ -9,6 +9,13 @@
  *
  * En MariaDB se fija lo que se puede: el aislamiento con el que se abre la transaccion y que de
  * dos llamadas a la vez entra una sola. En TiDB no se puede probar aqui. Necesita MySQL.
+ *
+ * B8-CIE-14-R1: el 400 de dentro de la transaccion y el de la vista previa llevan el mismo texto.
+ * Si la segunda llamada hacia su vista previa con la primera ya confirmada, la prueba pasaba sin
+ * tocar el bloqueo. Ahora ninguna abre su transaccion hasta que las dos han pasado la vista
+ * previa (se espia prisma.$transaction): la que pierde solo puede recibir el 400 de dentro, con
+ * la fila bloqueada y los asientos releidos. No retiene ninguna conexion mientras espera, asi que
+ * vale tambien con connection_limit=1 (alli la segunda espera la conexion en vez del bloqueo).
  */
 import { describe, it, expect, beforeAll, jest } from '@jest/globals';
 import { prisma } from '../config/database';
@@ -60,7 +67,30 @@ describe('B8-CIE-14: deshacer el cierre bloquea la fila del ejercicio', () => {
   });
 
   it('dos deshacer a la vez: entra uno solo; el otro recibe 400 «no está cerrado» y nada se retira dos veces', async () => {
-    const r = await Promise.allSettled([deshacerCierreEjercicio(b.companyId, 2024), deshacerCierreEjercicio(b.companyId, 2024)]);
+    // Las dos llegan a abrir su transaccion (vista previa pasada, nada confirmado) antes de que entre ninguna.
+    const abrir = prisma.$transaction.bind(prisma) as (...args: unknown[]) => Promise<unknown>;
+    let llegadas = 0;
+    let llegadasAlEntrar = 0;
+    let soltar: () => void = () => undefined;
+    const lasDos = new Promise<void>((resolve) => (soltar = resolve));
+    const reloj = setTimeout(soltar, 15_000); // si una no llega, la prueba falla abajo en vez de colgarse
+    const espia = jest.spyOn(prisma, '$transaction').mockImplementation((async (...args: unknown[]) => {
+      if (typeof args[0] === 'function') {
+        llegadas += 1;
+        if (llegadas === 2) soltar();
+        await lasDos;
+        llegadasAlEntrar = llegadas;
+      }
+      return abrir(...args);
+    }) as never);
+    let r: PromiseSettledResult<Awaited<ReturnType<typeof deshacerCierreEjercicio>>>[];
+    try {
+      r = await Promise.allSettled([deshacerCierreEjercicio(b.companyId, 2024), deshacerCierreEjercicio(b.companyId, 2024)]);
+    } finally {
+      clearTimeout(reloj);
+      espia.mockRestore();
+    }
+    expect(llegadasAlEntrar).toBe(2);
     const bien = r.filter((x): x is PromiseFulfilledResult<Awaited<ReturnType<typeof deshacerCierreEjercicio>>> => x.status === 'fulfilled');
     const mal = r.filter((x): x is PromiseRejectedResult => x.status === 'rejected');
     expect(bien).toHaveLength(1);
