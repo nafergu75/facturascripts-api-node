@@ -150,7 +150,9 @@ export async function claveAbreLoCifrado(
 /** Texto del resumen: recuentos e ids, nunca valores. */
 export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): string {
   const l: string[] = [];
-  l.push(r.simulado ? 'SIMULACION (no se ha escrito nada).' : 'MIGRACION aplicada.');
+  // B8-IMP-10: con errores no se dice «aplicada» (alguna fila se ha quedado como estaba).
+  const aplicada = r.errores.length > 0 ? 'MIGRACION con errores: revisa las lineas ERROR y vuelve a lanzarla.' : 'MIGRACION aplicada.';
+  l.push(r.simulado ? 'SIMULACION (no se ha escrito nada).' : aplicada);
   l.push(`  Trabajadores con datos en claro: ${r.revisados}.`);
   l.push(`  Trabajadores ${r.simulado ? 'que cambiarian' : 'cambiados'}: ${r.registrosCambiados} (NAF cifrados ${r.nafCifrados}; discapacidades cifradas ${r.discapacidadesCifradas}).`);
   for (const e of r.errores) l.push(`  ERROR Empleado ${e.id}: ${e.motivo}.`);
