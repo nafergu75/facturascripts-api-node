@@ -14,6 +14,7 @@ import type { IncomeInvoiceResp } from '../services/income-invoices.service';
 import { resumenCobrosClientes } from '../services/cobrosClientes.service';
 import { ventasEmitidasSinAsiento } from '../services/ventasSinAsiento.service';
 import { ejercicioOActual } from '../utils/anios';
+import { enmascararIban } from '../utils/iban';
 import { detalleFalloBD, motivoSinAsiento } from '../utils/errores-bd';
 import { dispararEnvioTrasEmitir } from '../services/verifactu/disparoEnvio';
 
@@ -269,7 +270,10 @@ export const incomeInvoicesController = {
    */
   obtenerPorId: asyncHandler(async (req, res) => {
     const factura = await incomeInvoicesService.obtenerPorId(req.companyId!, req.params.id);
-    sendOk(res, { invoice: factura });
+    // IBAN-11: el IBAN impreso sale tapado. Ninguna pantalla lo necesita entero (el cobro elige por
+    // cuentaBancariaCobroId) y el PDF lo lee de la base de datos. Vacio o null se quedan como estan.
+    const invoice = factura.ibanCobro ? { ...factura, ibanCobro: enmascararIban(factura.ibanCobro) } : factura;
+    sendOk(res, { invoice });
   }),
 
   /**
