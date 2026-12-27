@@ -26,9 +26,12 @@ export async function avisosLiquidaciones(
 ): Promise<string[]> {
   const avisos: string[] = [];
   const { autonomo } = await opcionesCalendarioEmpresa(companyId);
-  const balance = saldosDelEjercicio(todos, ejercicio).balance;
+  const { balance, pyg } = saldosDelEjercicio(todos, ejercicio);
   const conSaldo = (p: string) => [...balance].some(([c, v]) => c.startsWith(p) && aCentimos(v) !== 0);
-  if (!autonomo && aCentimos(resultado) > 0 && !(await hayAsientoImpuestoSociedades(companyId, ejercicio))) {
+  // B8-CIE-18-R1: en las cuentas el texto afirma que el resultado va antes de impuestos. Con
+  // movimiento en la 630 (asiento manual o diario importado) eso es falso: no se avisa.
+  const impuestoEnLa630 = para === 'cuentas' && [...pyg].some(([c, v]) => c.startsWith('630') && aCentimos(v) !== 0);
+  if (!autonomo && aCentimos(resultado) > 0 && !impuestoEnLa630 && !(await hayAsientoImpuestoSociedades(companyId, ejercicio))) {
     avisos.push(
       para === 'cuentas'
         ? `No está apuntado el Impuesto sobre Sociedades de ${ejercicio}: estas cuentas llevan el resultado antes de impuestos. Se apunta en Fiscal > Modelo 200 (con el ejercicio cerrado, deshaciendo antes el cierre).`

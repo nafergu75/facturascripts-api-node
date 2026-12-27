@@ -77,4 +77,18 @@ describe('B8-CIE-18: avisos fiscales al generar las cuentas anuales', () => {
     const r = await annualAccountsService.generar(fyId, 'PYME');
     expect(r.avisos.join(' | ')).not.toMatch(/Impuesto sobre Sociedades|IVA sin liquidar|472 o la 477/);
   });
+
+  // B8-CIE-18-R1: el aviso solo reconocia el asiento hecho desde Fiscal > Modelo 200. Con el
+  // impuesto apuntado a mano (o venido con el diario de la gestoria) decia «estas cuentas llevan
+  // el resultado antes de impuestos», que era falso: el resultado ya llevaba el gasto de la 630.
+  it('con el Impuesto sobre Sociedades apuntado a mano en la 630 no dice que falte', async () => {
+    const { fyId } = await empresaCerrada('manual', [
+      ['2024-01-02', [['572', 10000, 0], ['100', 0, 10000]]],
+      ['2024-03-10', [['572', 1000, 0], ['700', 0, 1000]]],
+      ['2024-04-15', [['600', 400, 0], ['572', 0, 400]]],
+      ['2024-12-31', [['6300', 150, 0], ['4752', 0, 150]]],
+    ]);
+    const r = await annualAccountsService.generar(fyId, 'PYME');
+    expect(r.avisos.join(' | ')).not.toMatch(/Impuesto sobre Sociedades/);
+  });
 });
