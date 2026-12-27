@@ -10,7 +10,8 @@ import { filasCuentasAnuales, filasMemoria } from './cuentasAnualesPdf';
 import { generarMemoria, limpiarNotasMemoria, NotasMemoria } from './memoria.service';
 import { generarXbrl } from './xbrl.service';
 import { EstadoCuentas, ModeloCuentas, puedeTransicionarCuentas, RESOLUCIONES_CUENTAS } from '../domain/registroMercantil.model';
-import { anioEspana } from '../utils/fechas';
+import { anioEspana, hoyEspana } from '../utils/fechas';
+import { comprobarFechaPresentacion } from '../domain/presentacionRegistro';
 import { validarCuentasAnuales } from '../domain/validacionCuentasAnuales';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 
@@ -262,6 +263,9 @@ export const annualAccountsService = {
       throw conflict('El ejercicio no está cerrado: ciérralo antes de anotar la presentación de las cuentas.');
     }
     if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
+    // B7-E2-F2: sin fecha se anota la de hoy, y esa tambien tiene que ser valida (un ejercicio
+    // cerrado antes de su ultimo dia quedaba presentado con fecha anterior a su fin).
+    if (!datos.filedAt) comprobarFechaPresentacion(hoyEspana(), fy);
     return prisma.annualAccounts.update({
       where: { id },
       data: {

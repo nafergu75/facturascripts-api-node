@@ -460,7 +460,7 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect((await datosDe(r.body.data.accountId)).estados.pyg.resultadoEjercicio).toBe(700);
     });
 
-    // FALLO REAL (gravedad baja): la regla «la presentación no puede ser anterior al cierre del ejercicio»
+    // B7-E2-F2, arreglado. Era: la regla «la presentación no puede ser anterior al cierre del ejercicio»
     // (presentacionRegistro.ts, comprobarFechaPresentacion) solo se mira si llega filedAt. Sin fecha, el
     // servicio pone la de hoy sin comprobarla: con un ejercicio cerrado antes de su último día, queda
     // presentada con una fecha anterior al fin del ejercicio.
@@ -478,8 +478,17 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect(conFecha.body.message).toMatch(/no puede ser anterior al cierre del ejercicio/);
       guardado.sinFecha = await como('adminB').post(`/annual-accounts/${c.id}/filing`, {});
     });
-    it.failing('FALLO REAL: sin fecha tampoco se anota una presentación anterior al fin del ejercicio', () => {
+    it('sin fecha tampoco se anota una presentación anterior al fin del ejercicio', async () => {
       expect(guardado.sinFecha.status).toBe(400);
+      expect(guardado.sinFecha.body.message).toMatch(/no puede ser anterior al cierre del ejercicio/);
+      expect(await prisma.annualAccounts.count({ where: { fiscalYearId: fyFuturo, status: 'FILED' } })).toBe(0);
+    });
+    it('sin fecha, con el ejercicio ya terminado, se anota la de hoy', async () => {
+      const r = await generar('contable', fyA);
+      expect(r.body.data.status).toBe('READY');
+      const p = await como('contable').post(`/annual-accounts/${r.body.data.accountId}/filing`, {});
+      expect([p.status, p.body.data?.status]).toEqual([200, 'FILED']);
+      expect(String(p.body.data.filedAt).slice(0, 10)).toBe(new Date().toISOString().slice(0, 10));
     });
   });
 });
