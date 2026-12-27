@@ -1767,9 +1767,17 @@ export async function editarGasto(
   const { fechaEmision, fechaVencimiento } = resolverFechasGasto({ fechaEmision: v.fechaEmision, fechaVencimiento: v.fechaVencimiento });
   const estado = actual.estado === 'PENDING' || actual.estado === 'OVERDUE' ? determinarEstado(fechaVencimiento) : actual.estado;
 
+  // B9-2-02-R3: los meses que arriba tenian que estar abiertos (el de la fecha nueva y, si la factura ya
+  // cuenta, el de la que tenia) se vuelven a mirar dentro, bloqueados. En orden de fecha, para que dos
+  // correcciones a la vez no se crucen.
+  const fechasQueBloquear = [...new Set([fechaNueva, ...(enModelos ? [fechaContableGasto(actual)] : [])])].sort();
+  for (const fecha of fechasQueBloquear) await prepararBloqueoFecha(companyId, fecha);
+
   let r: { asientoNuevo: string | null; supplierId: string };
   try {
     r = await conReintentoSubcuenta(() => prisma.$transaction(async (tx) => {
+      // Lo primero: si cerraron o bloquearon uno de esos meses despues de comprobarlos, no se toca nada.
+      for (const fecha of fechasQueBloquear) await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
       // Lo comprobado arriba se vuelve a mirar con la factura (y, en un abono, sus originales) bloqueada.
       if (rect) await bloquearFacturasGasto(tx, [id, ...originalesDelPlan(rect)]);
       await bloquearSinCambios(tx, companyId, id, actual, asiento, mensajeConPagos);
