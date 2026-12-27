@@ -483,6 +483,9 @@ export function totalesSaldos(cuentas: CuentaSaldo[]): { deudor: number; acreedo
   return { deudor, acreedor, diferencia: round2(deudor - acreedor) };
 }
 
+/** «de el diario» -> «del diario» (B7-E3-12). */
+const de = (queEs: string): string => (queEs.startsWith('el ') ? `del ${queEs.slice(3)}` : `de ${queEs}`);
+
 function resolverCabecera<C extends string>(
   filas: unknown[][],
   opciones: OpcionesLectura<C>,
@@ -501,7 +504,7 @@ function resolverCabecera<C extends string>(
       fila = buscarCabecera(filas, patrones, (m) => Object.keys(m).length >= 2)?.fila ?? -1;
     }
     if (!util(manual)) {
-      throw badRequest(`Faltan columnas en el mapeo de ${queEs}: indica al menos ${queEs === 'el diario' ? 'la fecha' : 'la cuenta'} y los importes (Debe y Haber, o el saldo o importe).`, {
+      throw badRequest(`Faltan columnas en el mapeo ${de(queEs)}: indica al menos ${queEs === 'el diario' ? 'la fecha' : 'la cuenta'} y los importes (Debe y Haber, o el saldo o importe).`, {
         columnas: describirColumnas(filas, fila),
         mapeo: manual,
         necesitaMapeo: true,
@@ -512,7 +515,7 @@ function resolverCabecera<C extends string>(
   const cab = buscarCabecera(filas, patrones, util, ajuste);
   if (!cab) {
     throw badRequest(
-      `No encuentro la fila de títulos de ${queEs} (por ejemplo "Cuenta", "Debe", "Haber", "Saldo"). Indica a mano qué columna es cada dato.`,
+      `No encuentro la fila de títulos ${de(queEs)} (por ejemplo "Cuenta", "Debe", "Haber", "Saldo"). Indica a mano qué columna es cada dato.`,
       { columnas: describirColumnas(filas, -1), necesitaMapeo: true },
     );
   }

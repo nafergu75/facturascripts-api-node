@@ -8,8 +8,8 @@
  * del fichero), el mismo fichero dos veces, reemplazar y anular, permisos, vista previa que
  * no escribe y los rechazos que no dejan nada a medias.
  *
- * Los `it.failing` son FALLOS REALES encontrados en la tanda E: describen lo correcto y
- * hoy fallan. Cuando se arregle uno, jest avisa y se le quita el `.failing`.
+ * Los tests marcados B7-E3-NN son los fallos reales de la tanda E, ya arreglados: cada uno
+ * cuenta lo que pasaba y fija lo correcto.
  */
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { randomBytes } from 'crypto';
@@ -206,7 +206,7 @@ describeBd('importar la contabilidad de la gestoria: diario y apertura (bloque 7
     ['un asiento de otro ejercicio', () => ({ buffer: hoja([[0, '30/12/2025', '628', 'Suministros', 'Del año pasado', 10, ''], [0, '30/12/2025', '57200001', 'Banco', 'Del año pasado', '', 10], ...DIARIO()]) }), 400, /2 apunte\(s\) no son del ejercicio 2026/],
     ['el ejercicio indicado no es el del fichero', () => ({ buffer: hoja(DIARIO()), campos: { ejercicio: '2025' } }), 400, /8 apunte\(s\) no son del ejercicio 2025/],
     ['falta el haber de un asiento (celda vacia, como una formula sin valor)', () => ({ buffer: hoja(DIARIO().map((f, i) => (i === 2 ? con(f, { 6: '' }) : f))) }), 400, /1 asiento\(s\) no cuadran/],
-    ['faltan las cabeceras', () => ({ buffer: xlsx(DIARIO()) }), 400, /No encuentro la fila de títulos/],
+    ['faltan las cabeceras', () => ({ buffer: xlsx(DIARIO()) }), 400, /No encuentro la fila de títulos del diario \(/],
     ['falta la columna «Haber»', () => ({ buffer: xlsx([CAB.slice(0, 6), ...DIARIO().map((f) => f.slice(0, 6))]) }), 400, /No encuentro la fila de títulos/],
     ['la hoja vacia', () => ({ buffer: xlsx([]) }), 400, /No encuentro la fila de títulos/],
     ['todas las fechas en texto', () => ({ buffer: hoja(DIARIO().map((f) => con(f, { 1: '5 de diciembre de 2026' }))) }), 400, /No he encontrado ningún apunte \(fecha, cuenta e importe\) en el fichero/],
