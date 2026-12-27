@@ -23,7 +23,7 @@ import { badRequest, conflict } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { registrarAuditoria } from '../auditoria.service';
 import { calcularBorrador303, periodo303De, periodoFiscalDe } from '../impuestosModulo.service';
-import { comprobarFechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, validarFecha } from '../nominas/tesoreria';
 import {
@@ -224,10 +224,14 @@ export async function liquidarIva(
     }
   }
   await comprobarFechaAbierta(companyId, fecha, 'apuntar la liquidación del IVA');
+  await prepararBloqueoFecha(companyId, fecha);
   await prepararPlanEmpresa(companyId);
 
   const asiento = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+      // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'apuntar la liquidación del IVA');
       // Dos peticiones a la vez: se vuelve a mirar dentro de la transacción.
       const otro = await asientoVinculado(tx, companyId, TIPO_LIQUIDACION_IVA, periodosSolapados(c.periodo).map((x) => clave(ejercicio, x)));
       if (otro) throw conflict(`El IVA ${delPeriodo(ejercicio, c.periodo)} ya está liquidado (asiento ${otro.numero}).`, { motivo: 'ya_liquidado', asientoId: otro.asientoId });
@@ -266,10 +270,17 @@ export async function anularLiquidacionIva(companyId: string, ejercicio: number,
   const a = await asientoVinculado(prisma, companyId, TIPO_LIQUIDACION_IVA, [clave(ejercicio, periodo)]);
   if (!a) throw conflict(`El IVA ${delPeriodo(ejercicio, periodo)} no está liquidado.`, { motivo: 'sin_liquidacion' });
   const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [a.fecha], opciones.fecha ?? undefined);
+  const abierto = abiertos.get(a.fecha) ?? true;
+  // B9-2-02: la fecha en la que se va a tocar el diario (la del asiento si su mes sigue abierto;
+  // si no, la del contraasiento) se comprueba otra vez dentro, bloqueada. Si entretanto
+  // bloquearon el mes o cerraron el ejercicio, no se anula nada: al repetir sale el contraasiento.
+  const fechaDelCambio = abierto ? a.fecha : fechaAnulacion;
+  await prepararBloqueoFecha(companyId, fechaDelCambio);
   const r = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearYComprobarFechaAbierta(tx, companyId, fechaDelCambio, 'anular la liquidación del IVA');
       const rev = await revertirAsiento(tx, companyId, a.asientoId, {
-        abierto: abiertos.get(a.fecha) ?? true,
+        abierto,
         fechaAnulacion,
         origen: 'AJUSTE_MANUAL',
         invoiceType: TIPO_LIQUIDACION_IVA_ANULADA,
