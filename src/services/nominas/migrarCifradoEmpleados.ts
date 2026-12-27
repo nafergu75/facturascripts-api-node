@@ -15,6 +15,9 @@
  *     ninguno se abre con la clave recibida, la clave no es la de la aplicacion:
  *     el script se niega (salida 2) sin tocar nada, tambien con --simular. Si
  *     no hay ningun valor cifrado, no hay con que comprobarla y sigue.
+ *   - Un dato en claro que no se puede cifrar (B8-IMP-09: discapacidad fuera
+ *     de 0..3) se deja como esta y sale como error, pero el otro dato de la
+ *     fila se cifra igual.
  *   - Cada fila se escribe sola y solo si no ha cambiado mientras tanto.
  *   - Con --simular no escribe nada: solo cuenta.
  *   - Lo primero que escribe (B7-E5-H4) es el nombre de la base y su host, para
@@ -82,12 +85,15 @@ export async function migrarCifradoEmpleados(
     }
     if (e.discapacidad !== null) {
       if (![0, 1, 2, 3].includes(e.discapacidad)) {
+        // B8-IMP-09: el error es solo de la discapacidad; el NAF de la fila se cifra igual.
         r.errores.push({ id: e.id, motivo: 'discapacidad fuera de 0..3: se deja como esta' });
-        continue;
+      } else {
+        data.discapacidad = null;
+        if (!e.discapacidadEnc) data.discapacidadEnc = cifrarV1Con(clave, String(e.discapacidad), contexto(e.companyId, 'discapacidad'));
       }
-      data.discapacidad = null;
-      if (!e.discapacidadEnc) data.discapacidadEnc = cifrarV1Con(clave, String(e.discapacidad), contexto(e.companyId, 'discapacidad'));
     }
+    // Nada que escribir en esta fila (su error ya esta apuntado).
+    if (Object.keys(data).length === 0) continue;
     if (!simular) {
       try {
         const n = await prisma.empleado.updateMany({ where: { id: e.id, naf: e.naf, discapacidad: e.discapacidad, nafEnc: e.nafEnc, discapacidadEnc: e.discapacidadEnc }, data });
