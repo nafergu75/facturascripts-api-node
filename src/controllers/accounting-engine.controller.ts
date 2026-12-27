@@ -630,6 +630,21 @@ export class AccountingEngineController {
               },
             })
           : null;
+      // El 409 del borrador de una factura de gasto cuyo periodo no admite apuntes. campo y facturaId: la
+      // pantalla abre la factura con «¿La recibiste más tarde?» desplegado. Si el mes solo esta bloqueado
+      // (no presentado), la factura puede ser de ese mes: se dice como desbloquearlo.
+      const errorPeriodoGasto = async (motivo: string, db: ClienteBD | TransaccionBD = prisma) => {
+        const periodo = await periodoNoAbierto(companyId, fechaAsiento, db);
+        const siTeLlego = !periodo
+          ? ''
+          : periodo.motivo === 'periodo_bloqueado'
+            ? ' Si te llegó en ese mes, desbloquéalo antes en Configuración > Ejercicios y periodos.'
+            : ' Si te llegó en ese periodo, consúltalo con tu asesor: está cerrado.';
+        return conflict(
+          `${motivo}. Si la factura te llegó más tarde, ábrela y pon la fecha de recepción en «¿La recibiste más tarde?». Después aprueba el asiento.${siTeLlego}`,
+          { campo: 'fechaRegistro', facturaId: asiento.invoiceId },
+        );
+      };
       // Abono que reduce el IVA de un 303 ya presentado, confirmado ahora (seccion 11): se guarda la marca al aprobar.
       let confirmado303: BloqueoPeriodo | null = null;
       if (gasto && asiento.invoiceId) {
@@ -648,27 +663,16 @@ export class AccountingEngineController {
           confirmado303 = b;
         }
         const motivo = b && !abonoQueReduce ? b.motivo : null;
-        if (motivo) {
-          // campo y facturaId: la pantalla abre la factura con «¿La recibiste más tarde?» desplegado.
-          // Si el mes solo esta bloqueado (no presentado), la factura puede ser de ese mes: se dice como desbloquearlo.
-          const periodo = await periodoNoAbierto(companyId, fechaAsiento);
-          const siTeLlego = !periodo
-            ? ''
-            : periodo.motivo === 'periodo_bloqueado'
-              ? ' Si te llegó en ese mes, desbloquéalo antes en Configuración > Ejercicios y periodos.'
-              : ' Si te llegó en ese periodo, consúltalo con tu asesor: está cerrado.';
-          throw conflict(
-            `${motivo}. Si la factura te llegó más tarde, ábrela y pon la fecha de recepción en «¿La recibiste más tarde?». Después aprueba el asiento.${siTeLlego}`,
-            { campo: 'fechaRegistro', facturaId: asiento.invoiceId },
-          );
-        }
+        if (motivo) throw await errorPeriodoGasto(motivo);
       } else {
         await comprobarFechaAbierta(companyId, fechaAsiento, 'aprobar el asiento');
-        await prepararBloqueoFecha(companyId, fechaAsiento);
       }
-      // El borrador de una factura de gasto tiene sus propias reglas de periodo (arriba), que en
-      // algun caso dejan aprobar con el mes bloqueado: ese no pasa por la comprobacion de dentro.
-      const fechaSeCompruebaDentro = !(gasto && asiento.invoiceId);
+      await prepararBloqueoFecha(companyId, fechaAsiento);
+      // El borrador de una factura de gasto tiene sus propias reglas de periodo (arriba): lo presentado
+      // se mira solo fuera, pero el mes y el ejercicio abiertos los exigen siempre (bloqueoPeriodoGasto
+      // empieza por comprobarFechaAbierta), asi que dentro se vuelven a mirar como en los demas
+      // borradores (B9-2-02-R3), con su mismo 409.
+      const esBorradorDeGasto = !!(gasto && asiento.invoiceId);
 
       // Validar debe = haber
       const totalDebe = asiento.lineas.reduce((s, l) => s + (l.debe || 0), 0);
@@ -739,7 +743,14 @@ export class AccountingEngineController {
         // inicio de la transaccion y la que espera no ve el pago que la otra acaba de confirmar.
         // B9-2-02: y antes que eso, la fecha otra vez, con el ejercicio y el mes bloqueados: si los
         // cerraron o bloquearon despues de la comprobacion de arriba, el borrador no pasa a definitivo.
-        if (fechaSeCompruebaDentro) await bloquearYComprobarFechaAbierta(tx, companyId, fechaAsiento, 'aprobar el asiento');
+        if (!esBorradorDeGasto) await bloquearYComprobarFechaAbierta(tx, companyId, fechaAsiento, 'aprobar el asiento');
+        else {
+          await bloquearYComprobarFechaAbierta(tx, companyId, fechaAsiento).catch(async (e: unknown) => {
+            // Mes bloqueado o ejercicio cerrado (400): el motivo, como lo da bloqueoPeriodoGasto. El año de la gestoria (409) sigue igual.
+            if (!(e instanceof Error) || (e as { statusCode?: number }).statusCode !== 400) throw e;
+            throw await errorPeriodoGasto(e.message.replace(/: no se pueden añadir asientos con esa fecha\.?$/, '').replace(/\.$/, ''), tx);
+          });
+        }
         if (asiento.origen === 'FACTURA_GASTO' && asiento.invoiceId) await bloquearFacturasGasto(tx, [asiento.invoiceId, ...originalesAbono]);
         // Solo si sigue sin aprobar: dos aprobaciones a la vez no pasan las dos.
         const aprobado = await tx.journalEntry.updateMany({
