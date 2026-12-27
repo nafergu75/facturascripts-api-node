@@ -1,4 +1,5 @@
 import { asyncHandler } from '../utils/async-handler';
+import { registrarAuditoria } from '../services/auditoria.service';
 import { sendOk, sendMessage } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { MIME_XLS, MIME_XLSX, tipoPermitido } from '../utils/archivo-subido';
@@ -175,6 +176,7 @@ export const documentoArchivoController = {
     }
 
     const documento = await actualizarEstadoDocumento(companyId, id, estado, observaciones);
+    await registrarAuditoria({ userId: req.user!.userId, companyId, action: 'CAMBIAR_ESTADO_DOCUMENTO_ARCHIVO', resourceType: 'DOCUMENTO_ARCHIVO', resourceId: id, meta: { estado } });
     sendOk(res, documento);
   }),
 
@@ -185,6 +187,7 @@ export const documentoArchivoController = {
   eliminar: asyncHandler(async (req, res) => {
     const { companyId, id } = req.params;
     await eliminarDocumento(companyId, id);
+    await registrarAuditoria({ userId: req.user!.userId, companyId, action: 'ANULAR_DOCUMENTO_ARCHIVO', resourceType: 'DOCUMENTO_ARCHIVO', resourceId: id });
     sendMessage(res, 'Documento anulado correctamente');
   }),
 
