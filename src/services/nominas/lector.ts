@@ -670,7 +670,8 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
     const pctRaw = celda('porcentajeIrpf');
     let porcentajeIrpf: number | null = null;
     if (pctRaw !== undefined && texto(pctRaw) !== '') {
-      let p = parsearImporte(texto(pctRaw).replace('%', ''), decimal);
+      // B7-E3-R1: un numero de Excel no pasa por texto (0.15 o 15.5 se leian con el separador del fichero).
+      let p = typeof pctRaw === 'number' ? pctRaw : parsearImporte(texto(pctRaw).replace('%', ''), decimal);
       // Excel guarda "15 %" como 0,15 si la celda tiene formato de porcentaje.
       if (typeof pctRaw === 'number' && p > 0 && p < 1) p = Math.round(p * 10000) / 100;
       porcentajeIrpf = Number.isFinite(p) ? p : null;
