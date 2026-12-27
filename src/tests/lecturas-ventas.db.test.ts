@@ -155,7 +155,7 @@ describe('lecturas del lector de ventas', () => {
     // La misma factura otra vez: la lectura nueva ya la marca como duplicada (error).
     const otra = await leer('resultado-simple');
     expect(otra.lectura.estado).toBe('error');
-    expect(otra.ingreso.errores).toContain('Ya registraste esta factura (F2026/0012).');
+    expect(otra.ingreso.errores).toContain('Esta factura ya está grabada (F2026/0012): número de factura repetido.');
   });
 
   it('«Cambiar cuenta»: el confirmar lleva la cuenta de cada linea y solo toma eso del cuerpo', async () => {

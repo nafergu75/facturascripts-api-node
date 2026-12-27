@@ -43,6 +43,35 @@ import {
   type TipoTercero,
 } from './origen-tercero';
 
+/**
+ * La factura ya grabada con el mismo numero que la leida y lo que se sabe de
+ * la comparacion, para decir que coincide. Solo numeroCompleto es obligatorio.
+ */
+export interface DuplicadoFactura {
+  /** Numero de registro de la grabada (G-12) o, en ventas, su numero. */
+  numeroCompleto: string;
+  facturaId?: string;
+  /** El numero de factura que se repite, tal como consta en la grabada. */
+  numero?: string | null;
+  /** El proveedor (gastos) o el cliente (ventas) de la grabada. coincide: null si no se pudo comparar; aqui: el nombre leido. */
+  tercero?: { tipo: 'proveedor' | 'cliente'; nombre: string; coincide: boolean | null; aqui?: string | null };
+  /** Total de la grabada y el leido (null si no se leyo). */
+  importe?: { grabada: number; aqui: number | null };
+}
+
+/** Factura de gasto ya grabada del mismo proveedor, con el mismo importe y la misma fecha, y otro numero. */
+export interface PosibleRepetida {
+  facturaId: string;
+  numeroCompleto: string;
+  numeroFacturaProveedor: string | null;
+  /** AAAA-MM-DD. */
+  fecha: string;
+  total: number;
+  /** Cuantas mas hay, ademas de esta (la mas reciente). */
+  otras: number;
+  proveedor: string;
+}
+
 export interface ContextoValidacion {
   lector: Lector;
   /** NIF de la empresa (LegalConfig.nif), o null si no lo tiene. */
@@ -57,7 +86,12 @@ export interface ContextoValidacion {
   /** AAAA-MM-DD, hora de Madrid. */
   hoy: string;
   periodoAbierto: (fecha: string) => Promise<boolean>;
-  duplicado: { factura: { numeroCompleto: string } | null; archivo: { fecha: string } | null };
+  /**
+   * factura: la ya grabada con ese numero (bloquea). posible: en gastos, la ya
+   * grabada del mismo proveedor con el mismo importe y la misma fecha y otro
+   * numero (solo avisa).
+   */
+  duplicado: { factura: DuplicadoFactura | null; archivo: { fecha: string } | null; posible?: PosibleRepetida | null };
   /**
    * De donde ha dicho la persona que es el tercero (el cliente en ventas, el
    * proveedor en gastos) antes de subir la factura. Manda sobre lo que se
@@ -622,9 +656,42 @@ async function v13Periodo(l: LecturaNormalizada, ctx: ContextoValidacion): Promi
 // Duplicados, obligatorios y demas
 // ---------------------------------------------------------------------------
 
+/** "a", "a y b", "a, b y c". */
+const enumerar = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`);
+
+/**
+ * Aviso de factura repetida: dice que coincide con la grabada (numero,
+ * proveedor o cliente, importe) y, si algo no coincide, tambien lo dice.
+ * "Esta factura ya está grabada (G-1): número de factura repetido (F2026/0012),
+ * mismo proveedor (Nombre SL) y mismo importe (1.210,00 €)."
+ */
+export function mensajeDuplicada(d: DuplicadoFactura): string {
+  const iguales = [d.numero ? `número de factura repetido (${d.numero})` : 'número de factura repetido'];
+  const distintos: string[] = [];
+  const t = d.tercero;
+  if (t?.coincide === true) iguales.push(`mismo ${t.tipo} (${t.nombre})`);
+  else if (t?.coincide === false) distintos.push(`el ${t.tipo} es distinto (${t.aqui ? `${t.aqui} aquí, ` : ''}${t.nombre} en la grabada)`);
+  const i = d.importe;
+  if (i && i.aqui !== null) {
+    if (aCentimos(i.aqui) === aCentimos(i.grabada)) iguales.push(`mismo importe (${eur(i.grabada)})`);
+    else distintos.push(`el importe es distinto (${eur(i.aqui)} aquí, ${eur(i.grabada)} en la grabada)`);
+  }
+  // En ventas el numero de registro es el propio numero de la factura: no se repite.
+  const registro = d.numero && d.numero === d.numeroCompleto ? '' : ` (${d.numeroCompleto})`;
+  return `Esta factura ya está grabada${registro}: ${enumerar(iguales)}${distintos.length ? `; ${enumerar(distintos)}` : ''}.`;
+}
+
+/** Aviso de la posible repetida (no bloquea): la grabada, que coincide y que hay que comprobar. */
+export function mensajePosibleRepetida(p: PosibleRepetida): string {
+  const numero = p.numeroFacturaProveedor ? `, nº ${p.numeroFacturaProveedor}` : '';
+  const otras = p.otras > 0 ? ` Hay ${p.otras} más con el mismo proveedor, importe y fecha.` : '';
+  return `Puede que esta factura ya esté grabada (${p.numeroCompleto}${numero}, de ${ddmmaaaa(p.fecha)}): mismo proveedor (${p.proveedor}) y mismo importe (${eur(p.total)}). Comprueba el número antes de guardar.${otras}`;
+}
+
 function v14v15Duplicados(ctx: ContextoValidacion): ResultadoValidacion[] {
   const r: ResultadoValidacion[] = [];
-  if (ctx.duplicado.factura) r.push(v('DUPLICADA', 'error', ['numero'], `Ya registraste esta factura (${ctx.duplicado.factura.numeroCompleto}).`));
+  if (ctx.duplicado.factura) r.push(v('DUPLICADA', 'error', ['numero'], mensajeDuplicada(ctx.duplicado.factura)));
+  else if (ctx.duplicado.posible) r.push(v('POSIBLE_REPETIDA', 'revisar', [], mensajePosibleRepetida(ctx.duplicado.posible)));
   if (ctx.duplicado.archivo) r.push(v('ARCHIVO_REPETIDO', 'revisar', [], `Este mismo archivo ya se registró el ${ddmmaaaa(ctx.duplicado.archivo.fecha)}.`));
   return r;
 }

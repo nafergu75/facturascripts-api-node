@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, HttpError, notFound, unprocessable } from '../utils/http-errors';
 import { parsePageLimit } from '../utils/skipTake';
-import { aCentimos } from '../utils/money';
+import { aCentimos, importeTexto } from '../utils/money';
 import { hoyEspana, vencimientoPorDefecto } from '../utils/fechas';
 import { PGC_BASE } from '../domain/pgc-model';
 import { periodo303FueraDeLaApp } from '../utils/anios';
@@ -825,8 +825,9 @@ async function ivaIntracomunitarioFuera(
   );
 }
 
-const errorDuplicada = (f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; supplier: { nombreFiscal: string } }) =>
-  conflict(`Esta factura ya está registrada: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor} (registro ${f.numeroCompleto}).`, {
+/** 409 de la factura repetida: dice el proveedor, el numero y el importe de la que ya esta grabada. */
+const errorDuplicada = (f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; totalFactura: unknown; supplier: { nombreFiscal: string } }) =>
+  conflict(`Esta factura ya está registrada: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor}, de ${importeTexto(Number(f.totalFactura))} (registro ${f.numeroCompleto}).`, {
     campo: 'numeroFacturaProveedor',
     facturaId: f.id,
   });

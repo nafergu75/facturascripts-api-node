@@ -365,9 +365,57 @@ describe('V10-V13 fechas', () => {
 describe('V14-V22', () => {
   it('V14 duplicada y V15 archivo repetido', async () => {
     const r = await validarLectura(deFixture('resultado-simple'), ctx({ duplicado: { factura: { numeroCompleto: 'G-7' }, archivo: { fecha: '2026-05-02' } } }));
-    expect(de(r.validaciones, 'DUPLICADA')[0]).toMatchObject({ nivel: 'error', mensaje: 'Ya registraste esta factura (G-7).' });
+    expect(de(r.validaciones, 'DUPLICADA')[0]).toMatchObject({ nivel: 'error', mensaje: 'Esta factura ya está grabada (G-7): número de factura repetido.' });
     expect(de(r.validaciones, 'ARCHIVO_REPETIDO')[0]).toMatchObject({ nivel: 'revisar', campos: [], mensaje: 'Este mismo archivo ya se registró el 02/05/2026.' });
     expect(r.estado).toBe('error');
+  });
+
+  it('V14 duplicada: dice qué coincide con la grabada (número, proveedor o cliente, importe) y qué no (B7-DUP)', async () => {
+    const mensaje = async (factura: ContextoValidacion['duplicado']['factura']) =>
+      de((await validarLectura(deFixture('resultado-simple'), ctx({ duplicado: { factura, archivo: null } }))).validaciones, 'DUPLICADA')[0].mensaje;
+    const gasto = { numeroCompleto: 'G-7', numero: 'F2026/0012', tercero: { tipo: 'proveedor' as const, nombre: 'Nombre SL', coincide: true } };
+    expect(await mensaje({ ...gasto, importe: { grabada: 1210, aqui: 1210 } })).toBe(
+      'Esta factura ya está grabada (G-7): número de factura repetido (F2026/0012), mismo proveedor (Nombre SL) y mismo importe (1.210,00 €).',
+    );
+    expect(await mensaje({ ...gasto, importe: { grabada: 1331, aqui: 1210 } })).toBe(
+      'Esta factura ya está grabada (G-7): número de factura repetido (F2026/0012) y mismo proveedor (Nombre SL); el importe es distinto (1.210,00 € aquí, 1.331,00 € en la grabada).',
+    );
+    // Sin total leído no se dice nada del importe.
+    expect(await mensaje({ ...gasto, importe: { grabada: 1331, aqui: null } })).toBe('Esta factura ya está grabada (G-7): número de factura repetido (F2026/0012) y mismo proveedor (Nombre SL).');
+    // Ventas: el registro es el propio número; el cliente puede no coincidir o no haberse podido comparar.
+    const venta = { numeroCompleto: 'F2026/0012', numero: 'F2026/0012', importe: { grabada: 242, aqui: 242 } };
+    expect(await mensaje({ ...venta, tercero: { tipo: 'cliente', nombre: 'Cliente SL', coincide: true } })).toBe(
+      'Esta factura ya está grabada: número de factura repetido (F2026/0012), mismo cliente (Cliente SL) y mismo importe (242,00 €).',
+    );
+    expect(await mensaje({ ...venta, tercero: { tipo: 'cliente', nombre: 'Cliente SL', coincide: false, aqui: 'Otro SA' } })).toBe(
+      'Esta factura ya está grabada: número de factura repetido (F2026/0012) y mismo importe (242,00 €); el cliente es distinto (Otro SA aquí, Cliente SL en la grabada).',
+    );
+    expect(await mensaje({ ...venta, tercero: { tipo: 'cliente', nombre: 'Cliente SL', coincide: null } })).toBe(
+      'Esta factura ya está grabada: número de factura repetido (F2026/0012) y mismo importe (242,00 €).',
+    );
+  });
+
+  it('POSIBLE_REPETIDA: «revisar», sin campo, y solo si no hay duplicada (B7-DUP)', async () => {
+    const posible = { facturaId: 'f1', numeroCompleto: 'G-3', numeroFacturaProveedor: 'A-77', fecha: '2026-03-04', total: 1210, otras: 0, proveedor: 'Nombre SL' };
+    const r = await validarLectura(deFixture('resultado-simple'), ctx({ duplicado: { factura: null, archivo: null, posible } }));
+    expect(de(r.validaciones, 'POSIBLE_REPETIDA')).toEqual([
+      {
+        codigo: 'POSIBLE_REPETIDA',
+        nivel: 'revisar',
+        campos: [],
+        mensaje: 'Puede que esta factura ya esté grabada (G-3, nº A-77, de 04/03/2026): mismo proveedor (Nombre SL) y mismo importe (1.210,00 €). Comprueba el número antes de guardar.',
+      },
+    ]);
+    expect(r.estado).toBe('revisar');
+    // Sin número en la grabada y con más de una.
+    const varias = await validarLectura(deFixture('resultado-simple'), ctx({ duplicado: { factura: null, archivo: null, posible: { ...posible, numeroFacturaProveedor: null, otras: 2 } } }));
+    expect(de(varias.validaciones, 'POSIBLE_REPETIDA')[0].mensaje).toBe(
+      'Puede que esta factura ya esté grabada (G-3, de 04/03/2026): mismo proveedor (Nombre SL) y mismo importe (1.210,00 €). Comprueba el número antes de guardar. Hay 2 más con el mismo proveedor, importe y fecha.',
+    );
+    // Con duplicada, manda ella.
+    const dup = await validarLectura(deFixture('resultado-simple'), ctx({ duplicado: { factura: { numeroCompleto: 'G-7' }, archivo: null, posible } }));
+    expect(de(dup.validaciones, 'POSIBLE_REPETIDA')).toEqual([]);
+    expect(de(dup.validaciones, 'DUPLICADA')).toHaveLength(1);
   });
 
   it('V16 obligatorios', async () => {
