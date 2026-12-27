@@ -1,6 +1,7 @@
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { randomUUID } from 'crypto';
 import { prisma } from '../config/database';
+import { esClaveRepetida } from '../utils/reintento';
 import { PGC_BASE, PgcNode } from '../domain/pgc-model';
 import { fichaDeSubcuenta } from './terceros/subcuentas';
 import { esSubcuentaDeTercero } from './terceros/numeracion';
@@ -84,7 +85,17 @@ export async function asegurarPlanContableEmpresa(
       parentId: n.parentCode ? idPorCodigo.get(n.parentCode) ?? null : null,
     });
   }
-  if (nuevas.length) await prisma.chartOfAccounts.createMany({ data: nuevas });
+  let creadas = nuevas.length;
+  if (nuevas.length) {
+    try {
+      await prisma.chartOfAccounts.createMany({ data: nuevas });
+    } catch (e) {
+      // Otra petición de la misma empresa lo ha sembrado a la vez: el alta es una sola
+      // sentencia, así que de esta llamada no ha entrado ninguna fila y el plan ya está.
+      if (!esClaveRepetida(e)) throw e;
+      creadas = 0;
+    }
+  }
 
   const nombreOficial = new Map(nodos.map((n) => [n.code, n.name]));
   const aRenombrar = existentes.filter((c) => c.esBasePGC && c.nombre !== nombreOficial.get(c.codigo));
@@ -92,7 +103,7 @@ export async function asegurarPlanContableEmpresa(
     await prisma.chartOfAccounts.update({ where: { id: c.id }, data: { nombre: nombreOficial.get(c.codigo)! } });
   }
 
-  return { creadas: nuevas.length, renombradas: aRenombrar.length };
+  return { creadas, renombradas: aRenombrar.length };
 }
 
 /** Alias historico (tests y llamadas antiguas). Ya no falla si el plan existe. */
