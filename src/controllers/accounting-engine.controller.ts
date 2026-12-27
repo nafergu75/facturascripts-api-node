@@ -10,7 +10,7 @@
  */
 
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import type { PaginationParams } from '../utils/pagination';
 import { diaCompleto, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
@@ -715,6 +715,8 @@ export class AccountingEngineController {
         // (en orden de id, como el alta y los pagos). Si no, la compensacion se
         // calculaba con una foto de antes de un pago confirmado mientras tanto y
         // la original quedaba pagada dos veces.
+        // En READ COMMITTED (B8-TIDB-03): en TiDB, si no, lo que se lee despues del bloqueo es la foto del
+        // inicio de la transaccion y la que espera no ve el pago que la otra acaba de confirmar.
         if (asiento.origen === 'FACTURA_GASTO' && asiento.invoiceId) await bloquearFacturasGasto(tx, [asiento.invoiceId, ...originalesAbono]);
         // Solo si sigue sin aprobar: dos aprobaciones a la vez no pasan las dos.
         const aprobado = await tx.journalEntry.updateMany({
@@ -733,7 +735,7 @@ export class AccountingEngineController {
           // Un abono del lector resta de lo pendiente de su original al aprobarlo.
           if (asiento.invoiceId) await crearCompensacionesAuto(tx, companyId, asiento.invoiceId, { userId });
         }
-      });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
       if (confirmado303 && gasto && asiento.invoiceId) await marcarRectificar303(companyId, asiento.invoiceId, confirmado303, Number(gasto.ivaTotal), userId);
 

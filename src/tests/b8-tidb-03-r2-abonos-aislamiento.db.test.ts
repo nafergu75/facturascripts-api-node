@@ -93,3 +93,16 @@ describe('B8-TIDB-03-R2: aplicar un abono y anular la aplicación, en READ COMMI
     expect(await prisma.compensacionGasto.count({ where: { companyId: E, abonoId: abono.factura.id, estado: 'ACTIVO' } })).toBe(0);
   });
 });
+describe('B8-TIDB-03-R2: aprobar el borrador de una factura de gasto, en READ COMMITTED', () => {
+  it('aprobar el borrador de un abono del lector (que bloquea su original y la compensa) abre su transacción con READ COMMITTED', async () => {
+    const o = await registrarGasto(E, factura('F-3', 100), { contabilizar: 'POSTED' });
+    const borrador = await registrarGasto(E, abonoDe('R-3', -40, [{ id: o.factura.id }]), { contabilizar: 'DRAFT' });
+
+    const vistos = await aislamientosDe(() => motor.aprobarAsiento(E, borrador.asientoId as string, 'u-tidb'));
+
+    expect(vistos).toContain('ReadCommitted');
+    expect(vistos.every((a) => a === 'ReadCommitted')).toBe(true);
+    expect((await prisma.expenseInvoice.findUniqueOrThrow({ where: { id: borrador.factura.id } })).estado).toBe('ACCOUNTED');
+    expect(await expenseInvoicesService.obtenerPorId(E, o.factura.id)).toMatchObject({ estadoPago: 'PARCIAL' });
+  });
+});
