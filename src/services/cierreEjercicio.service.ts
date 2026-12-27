@@ -9,6 +9,7 @@
  * que deshacer el cierre, y solo se puede mientras el ejercicio siguiente no
  * tenga mas asientos que la apertura.
  */
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
 import { obtenerAsientosHastaFinDe, saldosDelEjercicio, AsientoSimple } from './contabilidadDatos.service';
 import { listarPeriodos, cambiarEstadoPeriodo, ENLACE_ARRANQUE, llevanzaExterna } from './periodos.service';
@@ -389,6 +390,16 @@ export interface ResultadoCierre {
   numeros: Record<string, string>;
 }
 
+const mensajeYaCerrado = (ejercicio: number, numeros: string[]) =>
+  `El ejercicio ${ejercicio} ya está cerrado (${numeros.join(', ')}). Si tienes que rehacerlo, usa "Deshacer cierre".`;
+
+/**
+ * READ COMMITTED: tras esperar el bloqueo de la fila del ejercicio, la transaccion lee lo que
+ * la otra acaba de confirmar (con el nivel por defecto leeria la foto de su inicio, tambien en
+ * TiDB). Mismo motivo que AISLAMIENTO_RECTIFICATIVAS y AISLAMIENTO_CUENTA.
+ */
+const AISLAMIENTO_CIERRE = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
 /**
  * Ejecuta el cierre. Los meses que sigan abiertos se bloquean (antes se exigia
  * hacerlo a mano mes a mes). Rechaza un segundo cierre del mismo ejercicio.
@@ -400,12 +411,12 @@ export async function ejecutarCierreEjercicio(
 ): Promise<ResultadoCierre> {
   const yaCerrado = await asientosDeCierre(companyId, ejercicio);
   if (yaCerrado.length) {
-    throw conflict(
-      `El ejercicio ${ejercicio} ya está cerrado (${yaCerrado.map((a) => a.numeroAsiento).join(', ')}). Si tienes que rehacerlo, usa "Deshacer cierre".`,
-    );
+    throw conflict(mensajeYaCerrado(ejercicio, yaCerrado.map((a) => a.numeroAsiento)));
   }
   const vista = await previsualizarCierre(companyId, ejercicio, opciones);
   if (!vista.puedeCerrar) {
+    // Otra peticion lo cerro entre la comprobacion de arriba y la vista (B7-E1-01).
+    if (vista.cierreExistente.length) throw conflict(mensajeYaCerrado(ejercicio, vista.cierreExistente.map((a) => a.numero)));
     if (!vista.bancos.cuadra) throw conflict(vista.motivosBloqueo.join(' '), { bancos: vista.bancos });
     throw badRequest(vista.motivosBloqueo.join(' '));
   }
@@ -417,12 +428,17 @@ export async function ejecutarCierreEjercicio(
   const fin = `${ejercicio}-12-31`;
   const plazos = calcularPlazos(fin);
   const resultado = await prisma.$transaction(async (tx) => {
-    // Otra peticion pudo cerrar mientras tanto.
-    const otra = await tx.journalEntry.findFirst({
+    // Dos cierres a la vez (B7-E1-01): se bloquea la fila del ejercicio y, con ella
+    // bloqueada, se vuelve a mirar si ya hay asientos de cierre. Va con READ COMMITTED
+    // (AISLAMIENTO_CIERRE): el que espera tiene que ver lo que el otro acaba de confirmar.
+    const fy = await asegurarEjercicio(tx, companyId, ejercicio);
+    await tx.$queryRaw`SELECT id FROM FiscalYear WHERE id = ${fy.id} FOR UPDATE`;
+    const otra = await tx.journalEntry.findMany({
       where: { companyId, estado: 'POSTED', ...FILTRO_ASIENTOS_CIERRE, fecha: rangoEjercicio(ejercicio) },
-      select: { id: true },
+      select: { numeroAsiento: true },
+      orderBy: { numeroAsiento: 'asc' },
     });
-    if (otra) throw conflict(`El ejercicio ${ejercicio} ya está cerrado.`);
+    if (otra.length) throw conflict(mensajeYaCerrado(ejercicio, otra.map((a) => a.numeroAsiento)));
     // Pudo entrar un borrador (lector, amortizacion) entre la vista y el cierre.
     const pendientes = await tx.journalEntry.count({ where: { companyId, estado: { in: ESTADOS_BORRADOR }, fecha: rangoEjercicio(ejercicio) } });
     if (pendientes) throw conflict(`Hay ${pendientes} asiento(s) en borrador con fecha de ${ejercicio}: apruébalos en el Motor contable antes de cerrar.`);
@@ -452,7 +468,6 @@ export async function ejecutarCierreEjercicio(
     }));
     const creados = await grabarAsientos(tx, companyId, nuevos);
 
-    const fy = await asegurarEjercicio(tx, companyId, ejercicio);
     await tx.fiscalYear.update({
       where: { id: fy.id },
       data: {
@@ -466,7 +481,17 @@ export async function ejecutarCierreEjercicio(
     });
     await asegurarEjercicio(tx, companyId, ejercicio + 1);
     return { creados, fyId: fy.id };
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_CIERRE).catch(async (e: unknown) => {
+    // Red por si el bloqueo no basta (el ejercicio se crea a la vez, otra base): el indice unico
+    // del numero de asiento o del ejercicio corta al segundo. Es un 409, no un fallo de la base.
+    if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') throw e;
+    const hechos = await asientosDeCierre(companyId, ejercicio);
+    throw conflict(
+      hechos.length
+        ? mensajeYaCerrado(ejercicio, hechos.map((a) => a.numeroAsiento))
+        : `No se ha cerrado el ejercicio ${ejercicio}: otra operación estaba grabando asientos a la vez. Vuelve a intentarlo.`,
+    );
+  });
 
   await crearLibrosPendientes(companyId, resultado.fyId);
 
