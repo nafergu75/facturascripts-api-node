@@ -741,12 +741,24 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
 
     if (!fecha) {
       // Encabezado de cuenta en un mayor: "Cuenta: 4300000001 Cliente S.L."
+      // B8-IMP-01: no lo son las filas de saldo o de total ("Saldo anterior | 100",
+      // "Total 43000001 | 1310 | 1210"), ni las celdas de importe, ni un numero
+      // suelto que no abre la fila (un saldo): antes pasaban a ser la cuenta de
+      // los apuntes siguientes.
       if (mayorPorCuenta) {
-        for (const c of f) {
-          const cn = cuentaYNombre(c);
-          if (cn && texto(c).length >= cn.codigo.length) {
-            cuentaActual = cn;
-            break;
+        const primera = f.findIndex((c) => texto(c) !== '');
+        if (!ES_TOTAL.test(normalizarTitulo(f[primera]))) {
+          let soloRotulos = true; // hasta aqui la fila solo trae "Cuenta", "Subcuenta:", "Cta."
+          for (let i = primera; i < f.length; i++) {
+            const c = f[i];
+            if (texto(c) === '') continue;
+            const cn = colsImporte.includes(i) ? null : cuentaYNombre(c);
+            const suelto = cn !== null && cn.nombre === '' && /^\d/.test(texto(c));
+            if (cn && texto(c).length >= cn.codigo.length && (!suelto || soloRotulos)) {
+              cuentaActual = cn;
+              break;
+            }
+            if (!/^((sub)?cuenta|cta)\b/.test(normalizarTitulo(c))) soloRotulos = false;
           }
         }
       }
