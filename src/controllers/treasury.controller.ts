@@ -6,6 +6,25 @@ import { badRequest } from '../utils/http-errors';
 import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { autorizado } from '../services/rbac.service';
 import { enmascararIban } from '../utils/iban';
+import { registrarAuditoria } from '../services/auditoria.service';
+
+/**
+ * B9-5-05: rastro del alta (o de la reactivacion) de una cuenta bancaria de la empresa,
+ * con el IBAN tapado. Lo usan las dos rutas que dan de alta (tesoreria y bancos).
+ */
+export async function auditarAltaCuentaBancaria(
+  req: { user?: { userId: string }; companyId?: string },
+  cuenta: { id: string; iban: string; subcuentaCodigo?: string | null; bancoNombre?: string | null; reactivada?: boolean },
+): Promise<void> {
+  await registrarAuditoria({
+    userId: req.user?.userId || 'unknown',
+    companyId: req.companyId,
+    action: cuenta.reactivada ? 'CUENTA_BANCARIA_REACTIVADA' : 'CUENTA_BANCARIA_ALTA',
+    resourceType: 'BankAccount',
+    resourceId: cuenta.id,
+    meta: { iban: enmascararIban(cuenta.iban), subcuentaCodigo: cuenta.subcuentaCodigo ?? null, bancoNombre: cuenta.bancoNombre ?? null },
+  });
+}
 
 export const treasuryController = {
   resumen: asyncHandler(async (req, res) => {
@@ -27,7 +46,9 @@ export const treasuryController = {
   }),
 
   crearCuenta: asyncHandler(async (req, res) => {
-    sendOk(res, await treasuryService.crearCuentaBancaria(req.companyId!, req.body ?? {}), undefined, 201);
+    const cuenta = await treasuryService.crearCuentaBancaria(req.companyId!, req.body ?? {});
+    await auditarAltaCuentaBancaria(req, cuenta);
+    sendOk(res, cuenta, undefined, 201);
   }),
 
   // Cambia la subcuenta 572 de una cuenta (solo si la de antes no tiene saldo).
