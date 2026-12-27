@@ -16,8 +16,8 @@
  *     el script se niega (salida 2) sin tocar nada, tambien con --simular. Si
  *     no hay ningun valor cifrado, no hay con que comprobarla y sigue.
  *   - Un dato en claro que no se puede cifrar (B8-IMP-09: discapacidad fuera
- *     de 0..3) se deja como esta y sale como error, pero el otro dato de la
- *     fila se cifra igual.
+ *     de 0..3; B8-X-04: NAF que cifrado no cabe en la columna) se deja como
+ *     esta y sale como error, pero el otro dato de la fila se cifra igual.
  *   - Cada fila se escribe sola y solo si no ha cambiado mientras tanto.
  *   - Con --simular no escribe nada: solo cuenta.
  *   - Lo primero que escribe (B7-E5-H4) es el nombre de la base y su host, para
@@ -50,6 +50,8 @@ function seAbre(clave: Buffer, cifrado: string, ctx: string, vale: (plano: strin
   }
 }
 const esGrado = (plano: string) => ['0', '1', '2', '3'].includes(plano);
+/** Empleado.nafEnc y discapacidadEnc son VARCHAR(255) (prisma/schema.prisma). */
+const LARGO_COLUMNA_ENC = 255;
 
 export async function migrarCifradoEmpleados(
   prisma: PrismaClient,
@@ -78,9 +80,13 @@ export async function migrarCifradoEmpleados(
       continue;
     }
     if (e.naf !== null) {
-      data.naf = null;
-      if (!e.nafEnc && e.naf !== '') {
-        data.nafEnc = cifrarV1Con(clave, e.naf, contexto(e.companyId, 'naf'));
+      const nafEnc = !e.nafEnc && e.naf !== '' ? cifrarV1Con(clave, e.naf, contexto(e.companyId, 'naf')) : undefined;
+      if (nafEnc !== undefined && nafEnc.length > LARGO_COLUMNA_ENC) {
+        // B8-X-04: no cabe en la columna (un NAF real tiene 12 cifras). Se dice por que; la discapacidad de la fila sigue.
+        r.errores.push({ id: e.id, motivo: 'NAF demasiado largo para cifrarlo: corrige el dato' });
+      } else {
+        data.naf = null;
+        if (nafEnc !== undefined) data.nafEnc = nafEnc;
       }
     }
     if (e.discapacidad !== null) {
