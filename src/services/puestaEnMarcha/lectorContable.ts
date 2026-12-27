@@ -394,9 +394,18 @@ export interface FilaDescartada {
   motivo: string;
 }
 
+/** Un guion suelto en una celda de importe es «nada», como la celda vacia (B8-IMP-11). */
+const esGuion = (v: unknown): boolean => /^[-–—]+$/.test(texto(v));
+
+/** Importe de una celda del diario o del balance: parsearImporte, con el guion suelto como 0. */
+function importeDeCelda(v: unknown, decimal: SeparadorDecimal): number {
+  return esGuion(v) ? 0 : parsearImporte(v, decimal);
+}
+
 /** Primer importe de la fila que no vale con ese separador, entre esas columnas. */
 function falloDeImporteEnFila(f: unknown[], columnas: number[], decimal: SeparadorDecimal): ReturnType<typeof falloDeImporte> {
   for (const c of columnas) {
+    if (esGuion(f[c])) continue;
     const fallo = falloDeImporte(f[c], decimal);
     if (fallo) return fallo;
   }
@@ -420,6 +429,19 @@ function errorFechasIlegibles(sinFecha: FilaDescartada[]): string[] {
     `${sinFecha.length === 1 ? 'Hay 1 apunte' : `Hay ${sinFecha.length} apuntes`} con una fecha que no se entiende ` +
       `(${sinFecha.length === 1 ? '' : 'el primero, '}fila ${sinFecha[0].fila}: ${sinFecha[0].motivo.replace('Fecha ilegible: ', '')}). ` +
       'Escribe las fechas como día/mes/año (20/12/2026) y vuelve a subir el fichero: sin ellos faltarían asientos.',
+  ];
+}
+
+/**
+ * Error del fichero por las filas con un importe que no es un numero (B8-IMP-11):
+ * antes solo iban a «filas descartadas» y un asiento entero o una cuenta podian
+ * desaparecer sin que nada impidiera confirmar.
+ */
+function errorImportesIlegibles(ilegibles: FilaDescartada[]): string[] {
+  if (ilegibles.length === 0) return [];
+  return [
+    `${ilegibles.length === 1 ? 'Hay 1 fila' : `Hay ${ilegibles.length} filas`} con un importe que no se entiende ` +
+      `(${ilegibles.length === 1 ? '' : 'la primera, '}fila ${ilegibles[0].fila}: ${ilegibles[0].motivo}). Corrige el fichero y vuelve a subirlo.`,
   ];
 }
 
@@ -536,6 +558,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
 
   const ambiguas: FilaDescartada[] = [];
   const grandes: FilaDescartada[] = [];
+  const ilegibles: FilaDescartada[] = [];
   const porCodigo = new Map<string, CuentaSaldo>();
   let duplicadas = 0;
   let saldoUnico = false;
@@ -559,7 +582,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
       }
       return;
     }
-    const imp = (c?: number) => (c === undefined ? 0 : parsearImporte(f[c], decimal));
+    const imp = (c?: number) => (c === undefined ? 0 : importeDeCelda(f[c], decimal));
     let saldo: number;
     if (mapeo.saldoDeudor !== undefined || mapeo.saldoAcreedor !== undefined) {
       const sd = imp(mapeo.saldoDeudor);
@@ -576,7 +599,10 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
       if (fallo?.tipo === 'ambiguo' || fallo?.tipo === 'grande') {
         (fallo.tipo === 'ambiguo' ? ambiguas : grandes).push({ fila: nFila, motivo: fallo.texto });
         descartadas.push({ fila: nFila, motivo: `Cuenta ${codigo}: ${fallo.texto}` });
-      } else descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${codigo}` });
+      } else {
+        ilegibles.push({ fila: nFila, motivo: fallo?.texto ?? 'importe ilegible' });
+        descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${codigo}` });
+      }
       return;
     }
     const previa = porCodigo.get(codigo);
@@ -649,7 +675,7 @@ export function leerBalanceDeFilas(filas: unknown[][], opciones: OpcionesLectura
     agregadasOmitidas: agregadas,
     filasDescartadas: descartadas.slice(0, 50),
     avisos,
-    errores: [...errorImportesAmbiguos(ambiguas), ...errorImportesGrandes(grandes)],
+    errores: [...errorImportesAmbiguos(ambiguas), ...errorImportesGrandes(grandes), ...errorImportesIlegibles(ilegibles)],
   };
 }
 
@@ -707,6 +733,7 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
 
   const ambiguas: FilaDescartada[] = [];
   const grandes: FilaDescartada[] = [];
+  const ilegibles: FilaDescartada[] = [];
   const sinFecha: FilaDescartada[] = [];
   const apuntes: ApunteLeido[] = [];
   let cuentaActual: { codigo: string; nombre: string } | null = null;
@@ -729,7 +756,7 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
       const pareceFecha = /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/.test(celdaFecha) || /^\d{1,2} (de )?[a-z]{3,} (de )?\d{2,4}$/.test(normalizarTitulo(celdaFecha));
       if (!pareceFecha) return false;
     }
-    return colsImporte.some((c) => parsearImporte(f[c], decimal) !== 0);
+    return colsImporte.some((c) => importeDeCelda(f[c], decimal) !== 0);
   };
   let asientoAnterior = '';
   let fechaAnterior = '';
@@ -796,10 +823,10 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     let debe = 0;
     let haber = 0;
     if (mapeo.debe !== undefined && mapeo.haber !== undefined) {
-      debe = parsearImporte(f[mapeo.debe], decimal);
-      haber = parsearImporte(f[mapeo.haber], decimal);
+      debe = importeDeCelda(f[mapeo.debe], decimal);
+      haber = importeDeCelda(f[mapeo.haber], decimal);
     } else {
-      const importe = parsearImporte(f[mapeo.importe!], decimal);
+      const importe = importeDeCelda(f[mapeo.importe!], decimal);
       const lado = mapeo.signo !== undefined ? esDebe(f[mapeo.signo]) : null;
       if (lado === true) debe = importe;
       else if (lado === false) haber = importe;
@@ -811,7 +838,10 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
       if (fallo?.tipo === 'ambiguo' || fallo?.tipo === 'grande') {
         (fallo.tipo === 'ambiguo' ? ambiguas : grandes).push({ fila: nFila, motivo: fallo.texto });
         descartadas.push({ fila: nFila, motivo: `Cuenta ${cuenta}: ${fallo.texto}` });
-      } else descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${cuenta}` });
+      } else {
+        ilegibles.push({ fila: nFila, motivo: fallo?.texto ?? 'importe ilegible' });
+        descartadas.push({ fila: nFila, motivo: `Importe ilegible en la cuenta ${cuenta}` });
+      }
       return;
     }
     // Importes negativos o con debe y haber a la vez: se deja el neto en su lado.
@@ -855,7 +885,7 @@ export function leerDiarioDeFilas(filas: unknown[][], opciones: OpcionesLectura<
     apuntes,
     filasDescartadas: [...sinFecha, ...descartadas].sort((a, b) => a.fila - b.fila).slice(0, 50),
     avisos,
-    errores: [...errorFechasIlegibles(sinFecha), ...errorImportesAmbiguos(ambiguas), ...errorImportesGrandes(grandes)],
+    errores: [...errorFechasIlegibles(sinFecha), ...errorImportesAmbiguos(ambiguas), ...errorImportesGrandes(grandes), ...errorImportesIlegibles(ilegibles)],
   };
 }
 
