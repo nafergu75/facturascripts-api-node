@@ -1,14 +1,23 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
-import { listarSeries, listarSeriesConUso, crearSerie, actualizarSerie, contextoPlantillas } from '../services/series.service';
+import { prisma } from '../config/database';
+import { listarSeriesConUso, crearSerie, actualizarSerie, contextoPlantillas } from '../services/series.service';
 import { registrarAuditoria } from '../services/auditoria.service';
 import type { SerieDocumento } from '../domain/series.model';
 import { TIPOS_DOCUMENTO_SERIE as TIPOS, esTipoDocumentoSerie } from '../domain/series.model';
 import { catalogoPlantillas } from '../domain/plantillasFactura';
 
 /** B9-5-07: lo que se compara de una serie para dejar en la auditoria el antes y el despues. */
-const fotoSerie = (s: SerieDocumento) => ({
+type FotoSerie = {
+  ultimoNumero?: number | null;
+  activa: boolean;
+  porDefecto: boolean;
+  plantillaElegida?: string | null;
+  descripcion: string;
+  observacionesDefecto?: string | null;
+};
+const fotoSerie = (s: FotoSerie) => ({
   numeroSiguiente: (s.ultimoNumero ?? 0) + 1,
   activa: s.activa,
   porDefecto: s.porDefecto,
@@ -17,7 +26,16 @@ const fotoSerie = (s: SerieDocumento) => ({
   observacionesDefecto: s.observacionesDefecto ?? null,
 });
 
-function cambiosDeSerie(antes: SerieDocumento | undefined, despues: SerieDocumento): Record<string, { antes: unknown; despues: unknown }> {
+/**
+ * B9-5-07-R1: la serie de antes, solo para el rastro. Una lectura de la fila y nada mas (la
+ * lista de series siembra las que falten y lee ajustes); si falla, el cambio sigue adelante.
+ */
+async function serieDeAntes(companyId: string, id: string): Promise<FotoSerie | undefined> {
+  const fila = await prisma.invoiceSeries.findFirst({ where: { id, companyId } }).catch(() => null);
+  return fila ? { ...fila, plantillaElegida: fila.plantilla ?? null } : undefined;
+}
+
+function cambiosDeSerie(antes: FotoSerie | undefined, despues: SerieDocumento): Record<string, { antes: unknown; despues: unknown }> {
   const a = antes ? (fotoSerie(antes) as Record<string, unknown>) : {};
   const d = fotoSerie(despues) as Record<string, unknown>;
   const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
@@ -78,7 +96,7 @@ export const seriesController = {
     // Solo lo que se puede cambiar: el codigo y el tipo no; el numero inicial, solo sin documentos.
     // La plantilla vale para lo que se cree o se guarde despues (las emitidas conservan la suya).
     // La serie de antes, para el rastro (si no existe, el cambio da su propio error).
-    const antes = (await listarSeries(req.companyId!)).find((x) => x.id === req.params.id);
+    const antes = await serieDeAntes(req.companyId!, req.params.id);
     const serie = await actualizarSerie(req.companyId!, req.params.id, {
       descripcion: b.descripcion,
       activa: b.activa,
