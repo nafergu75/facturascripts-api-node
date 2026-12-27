@@ -10,9 +10,8 @@
  * memoria, forzar «lista» (quien puede y que queda en AuditLog), balance y PyG contra el
  * mayor, XBRL, versiones al regenerar y empresas cruzadas.
  *
- * Los cuatro `it.failing` son FALLOS REALES encontrados en la tanda E: describen el
- * comportamiento correcto y hoy fallan. Cuando se arregle uno, su test avisara (pasa a
- * rojo por «pasar»): entonces se le quita el `.failing`.
+ * Los cuatro fallos reales de la tanda E (B7-E1-02/E2-F1, F2, F3 y F4) estan arreglados:
+ * sus tests eran `it.failing` y ahora son tests normales.
  */
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { randomBytes } from 'crypto';
@@ -393,9 +392,9 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect(r.body.data.memoria.notas).toHaveLength(12);
     });
 
-    // FALLO REAL (gravedad baja): con Tomo, Folio y Hoja rellenos en los datos de la sociedad, la memoria
-    // sigue dando por pendiente «datos registrales (tomo, folio, hoja)»: memoria.service.ts (nota 1) solo mira
-    // el texto libre `datosRegistrales` y no usa registroTomo/registroFolio/registroHoja/registroInscripcion,
+    // B7-E2-F4, arreglado. Era: con Tomo, Folio y Hoja rellenos en los datos de la sociedad, la memoria
+    // seguía dando por pendiente «datos registrales (tomo, folio, hoja)»: memoria.service.ts (nota 1) solo mira
+    // el texto libre `datosRegistrales` y no usaba registroTomo/registroFolio/registroHoja/registroInscripcion,
     // que es lo que se pide a una sociedad española en Datos de la empresa.
     it('prepara: la sociedad tiene tomo, folio, hoja e inscripción', async () => {
       await prisma.legalConfig.update({
@@ -405,8 +404,17 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       guardado.memoria = await como('contable').get(`/fiscal-years/${fyA}/memoria`);
       expect(guardado.memoria.status).toBe(200);
     });
-    it.failing('FALLO REAL: con tomo, folio y hoja en los datos de la sociedad, los datos registrales no salen pendientes', () => {
+    // B7-E2-F4: la memoria solo miraba el texto libre de datos registrales y pedia otra vez un dato que
+    // la sociedad ya tenia por campos. Ahora, si falta el texto libre, usa tomo, folio, hoja e inscripcion.
+    it('con tomo, folio y hoja en los datos de la sociedad, los datos registrales no salen pendientes', async () => {
       expect(guardado.memoria.body.data.pendientes).not.toContain('datos registrales (tomo, folio, hoja)');
+      const nota1 = (guardado.memoria.body.data.memoria.notas as Array<{ numero: string; parrafos: string[] }>).find((x) => x.numero === '1')!;
+      expect(nota1.parrafos.join(' ')).toContain('Figura inscrita en el Registro Mercantil de Valencia, Tomo 1234, Folio 56, Hoja V-99999, Inscripción 1.');
+      // Sin la hoja vuelve a salir pendiente: con el dato a medias no se da por bueno.
+      await prisma.legalConfig.update({ where: { companyId: A }, data: { registroHoja: '' } });
+      const sinHoja = await como('contable').get(`/fiscal-years/${fyA}/memoria`);
+      expect(sinHoja.body.data.pendientes).toContain('datos registrales (tomo, folio, hoja)');
+      await prisma.legalConfig.update({ where: { companyId: A }, data: { registroHoja: 'V-99999' } });
     });
 
     it('con la memoria completa pasa a «lista» sin forzar', async () => {
