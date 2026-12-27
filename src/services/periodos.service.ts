@@ -278,6 +278,97 @@ export async function comprobarFechaAbierta(companyId: string, fecha: string, ac
   }
 }
 
+/** Año y mes de una fecha yyyy-mm-dd, o null si no lo es. */
+function anioYMes(fecha: string): { ejercicio: number; mes: number } | null {
+  const m = /^(\d{4})-(\d{2})-\d{2}/.exec(fecha);
+  const mes = m ? Number(m[2]) : 0;
+  return m && mes >= 1 && mes <= 12 ? { ejercicio: Number(m[1]), mes } : null;
+}
+
+/** Crea, si faltan, la fila del ejercicio y la del mes de esa fecha (abiertos, como los crean el cierre y listarPeriodos). */
+async function crearFilasDeFecha(db: Db, companyId: string, ejercicio: number, mes: number, falta: { ejercicio: boolean; mes: boolean }): Promise<void> {
+  const label = String(ejercicio);
+  if (falta.ejercicio) {
+    await db.fiscalYear.createMany({
+      data: [{ companyId, label, fechaInicio: `${label}-01-01`, fechaFin: `${label}-12-31`, estado: 'OPEN' }],
+      skipDuplicates: true,
+    });
+  }
+  if (falta.mes) {
+    await db.periodo.createMany({ data: [{ companyId, ejercicio, mes, estado: 'abierto', fechaApertura: new Date().toISOString() }], skipDuplicates: true });
+  }
+}
+
+/**
+ * Antes de abrir la transaccion que graba un asiento en firme: deja creadas la fila del
+ * ejercicio y la del mes de su fecha, que son las que bloquearYComprobarFechaAbierta bloquea
+ * dentro. Sin fila no hay nada que bloquear, y crearlas dentro serian mas viajes a la base con
+ * la transaccion abierta. Va despues de comprobarFechaAbierta: en una fecha que no admite
+ * apuntes no se crea nada.
+ */
+export async function prepararBloqueoFecha(companyId: string, fecha: string): Promise<void> {
+  const f = anioYMes(fecha);
+  if (!f) return;
+  const [fy, periodo] = await Promise.all([
+    prisma.fiscalYear.findFirst({ where: { companyId, label: String(f.ejercicio) }, select: { id: true } }),
+    prisma.periodo.findUnique({ where: { companyId_ejercicio_mes: { companyId, ejercicio: f.ejercicio, mes: f.mes } }, select: { id: true } }),
+  ]);
+  if (fy && periodo) return;
+  await crearFilasDeFecha(prisma, companyId, f.ejercicio, f.mes, { ejercicio: !fy, mes: !periodo });
+}
+
+/**
+ * La comprobacion de la fecha DENTRO de la transaccion que va a grabar el asiento, con el
+ * ejercicio y el mes bloqueados (B9-2-02, B9-2-01-R1). La de antes de la transaccion
+ * (comprobarFechaAbierta) no basta: entre ella y el INSERT pueden cerrar el ejercicio o
+ * bloquear el mes, y el asiento quedaria confirmado en un periodo que ya no admite apuntes.
+ *
+ *  - Bloquea la fila del ejercicio (la misma que bloquean el cierre y «Deshacer cierre»): o
+ *    este asiento se confirma antes de que el cierre lea el diario, o espera al cierre y lo ve.
+ *  - Bloquea la fila del mes: bloquearlo a mano es un UPDATE de esa fila, que o ya esta
+ *    confirmado (y se ve aqui) o espera a que esta transaccion termine.
+ *  - Se decide con lo que devuelven esas dos lecturas con bloqueo: son las unicas que ven lo
+ *    ultimo confirmado. Tras esperar un bloqueo, las lecturas normales de la transaccion pueden
+ *    seguir viendo la foto de su inicio (TiDB la toma en el BEGIN).
+ *
+ * Son dos sentencias si todo sigue abierto (las filas las deja creadas prepararBloqueoFecha).
+ * Va lo primero de la transaccion, antes de bloquear facturas o cuentas: el mismo orden en
+ * todos los caminos, para que los bloqueos no se crucen.
+ */
+export async function bloquearYComprobarFechaAbierta(tx: TransaccionBD, companyId: string, fecha: string, accion?: string): Promise<void> {
+  const f = anioYMes(fecha);
+  if (!f) return comprobarFechaAbierta(companyId, fecha, accion, tx);
+  const { ejercicio, mes } = f;
+  const label = String(ejercicio);
+  const leerEjercicio = () =>
+    tx.$queryRaw<Array<{ estado: string; llevanza: string }>>`SELECT estado, llevanza FROM FiscalYear WHERE companyId = ${companyId} AND label = ${label} FOR UPDATE`;
+  const leerMes = () =>
+    tx.$queryRaw<Array<{ estado: string }>>`SELECT estado FROM Periodo WHERE companyId = ${companyId} AND ejercicio = ${ejercicio} AND mes = ${mes} FOR UPDATE`;
+  let fy = await leerEjercicio();
+  if (!fy.length) {
+    // No paso por prepararBloqueoFecha (o borraron la fila): se crea aqui y se bloquea.
+    await crearFilasDeFecha(tx, companyId, ejercicio, mes, { ejercicio: true, mes: false });
+    fy = await leerEjercicio();
+  }
+  let periodo = await leerMes();
+  if (!periodo.length) {
+    await crearFilasDeFecha(tx, companyId, ejercicio, mes, { ejercicio: false, mes: true });
+    periodo = await leerMes();
+  }
+  const estadoMes = periodo[0]?.estado ?? 'abierto';
+  const ejercicioAbierto = !fy.length || (fy[0].estado !== 'CLOSED' && fy[0].llevanza !== 'EXTERNA');
+  if (ejercicioAbierto && estadoMes === 'abierto') return;
+  // Ya no admite apuntes: el error, con sus textos de siempre (año de la gestoria, ejercicio
+  // cerrado, mes bloqueado o cerrado).
+  await comprobarFechaAbierta(companyId, fecha, accion, tx);
+  // Solo llega aqui si la lectura normal no ve todavia lo que las lecturas con bloqueo si.
+  const queNo = accion ? `No se puede ${accion} con fecha ${ddmmaaaa(fecha)}: ` : 'No se pueden añadir asientos con esa fecha: ';
+  if (!ejercicioAbierto) {
+    throw badRequest(`${queNo}el ejercicio ${ejercicio} está cerrado.`, { motivo: 'ejercicio_cerrado', enlace: enlaceCierre(ejercicio) });
+  }
+  throw badRequest(`${queNo}el mes ${String(mes).padStart(2, '0')}/${ejercicio} está ${estadoMes}.`, { motivo: `periodo_${estadoMes}` });
+}
+
 /**
  * true si se puede apuntar en esa fecha; false si no (mes cerrado o bloqueado,
  * ejercicio cerrado, año llevado por la gestoria): los motivos de

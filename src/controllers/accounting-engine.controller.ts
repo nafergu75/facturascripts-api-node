@@ -23,7 +23,7 @@ import { repartoIngresos } from '../domain/ieepnr';
 import { aCentimos, cuadraEnCentimos } from '../utils/money';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { asegurarCuentasDelPgc } from '../services/puestaEnMarcha/planCuentas';
-import { comprobarFechaAbierta, exigirFechaContabilizable, periodoNoAbierto } from '../services/periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, periodoNoAbierto, prepararBloqueoFecha } from '../services/periodos.service';
 import { esEmpresaEspanola, perfilEmpresa } from '../services/perfilEmpresa.service';
 import { motivoSinTipoFijado, notaDivisa } from '../domain/divisas';
 import { esTipoOperacion, fechaDevengoVenta } from '../domain/tipo-operacion.model';
@@ -329,6 +329,7 @@ export class AccountingEngineController {
       }
       // Ni en un mes bloqueado ni en un ejercicio cerrado (tambien desde el hook AUTO).
       await comprobarFechaAbierta(companyId, factura.fechaEmision, 'contabilizar la factura');
+      await prepararBloqueoFecha(companyId, factura.fechaEmision);
       // Cuenta del IEEPNR (plantilla A): la que la factura guardo al emitirse
       // (la de los ajustes de entonces o, en una rectificativa, la de su
       // original), no la de hoy. null = la de ingresos de cada linea.
@@ -351,6 +352,9 @@ export class AccountingEngineController {
       const result = await conReintentoSubcuenta(async () => {
         const preparada = await prepararSubcuentaCliente(companyId, factura.customer);
         return prisma.$transaction(async (tx) => {
+          // B9-2-02: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
+          // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+          await bloquearYComprobarFechaAbierta(tx, companyId, factura.fechaEmision, 'contabilizar la factura');
           const cliente = preparada ? await aplicarSubcuentaPreparada(tx, companyId, preparada) : await subcuentaClienteParaApunte(tx, companyId, factura.customerId);
           const asiento = await accountingEngineService.contabilizarFacturaIngreso(
             companyId,
@@ -379,7 +383,7 @@ export class AccountingEngineController {
               notaDescripcion: `${rect?.nota ?? ''}${notaDivisa(factura, monedaCuenta)}`,
               ...(rect ? { observacionesLibro: rect.libro } : {}),
               estadoAsiento: desdeOcr ? 'DRAFT' : 'POSTED',
-              // Ya comprobada arriba con comprobarFechaAbierta.
+              // Ya comprobada arriba, dentro de esta transaccion.
               fechaComprobada: true,
             },
             tx,
@@ -494,6 +498,7 @@ export class AccountingEngineController {
       // Ni en un mes bloqueado ni en un ejercicio cerrado. Cuenta la fecha del
       // asiento (la de registro si se recibio mas tarde), no la de expedicion.
       await comprobarFechaAbierta(companyId, fechaContableGasto(factura), 'contabilizar la factura de gasto');
+      await prepararBloqueoFecha(companyId, fechaContableGasto(factura));
 
       // Transacción atómica: crear asiento + líneas + VATBook + RetentionBook + marcar factura
       // Los mismos datos que el alta: la fecha de registro (si se recibio mas
@@ -507,6 +512,10 @@ export class AccountingEngineController {
       const result = await conReintentoSubcuenta(async () => {
         const subcuenta = cuentaAcreedor ? null : await prepararSubcuentaProveedor(companyId, factura.supplier, factura.tipoGasto);
         return prisma.$transaction(async (tx) => {
+          // B9-2-02 y B9-2-01-R1: la fecha se comprobo arriba, fuera de la transaccion. Otra vez
+          // aqui, con el ejercicio y el mes bloqueados: si entretanto cerraron el ejercicio o
+          // bloquearon el mes, el asiento no se confirma en un periodo que ya no admite apuntes.
+          await bloquearYComprobarFechaAbierta(tx, companyId, fechaContableGasto(factura), 'contabilizar la factura de gasto');
           // B9-2-06: la factura se leyo arriba, fuera de la transaccion. Bloqueada y marcada solo si
           // sigue sin contabilizar ni anular: si la anularon mientras tanto, no vuelve a ACCOUNTED
           // con un asiento definitivo (misma guarda que aprobarAsiento).
@@ -523,7 +532,7 @@ export class AccountingEngineController {
           const asiento = await accountingEngineService.contabilizarFacturaGasto(
             companyId,
             invoiceId,
-            // Fecha ya comprobada arriba con comprobarFechaAbierta.
+            // Fecha ya comprobada arriba, dentro de esta transaccion.
             { ...datos, sinLibroIva, fechaComprobada: true },
             tx,
           );
