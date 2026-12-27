@@ -3,10 +3,12 @@
  * Conciliar comprobaba la fecha del movimiento FUERA de su transacción y grababa el asiento en
  * firme sin volver a mirarla. Si entre medias otro usuario bloqueaba ese mes o cerraba el
  * ejercicio, el asiento quedaba confirmado en un periodo que ya no admite apuntes: el año
- * cerrado dejaba de estar a cero.
+ * cerrado dejaba de estar a cero. Deshacer la conciliación decidía fuera si el mes seguía
+ * abierto y dentro dejaba el asiento en REVERSED: lo mismo al revés.
  *
  * El orden se fuerza sin depender del reloj: el bloqueo del mes o el cierre, enteros, se cuelan
- * en una función que la operación llama entre su comprobación y su transacción. En ese momento
+ * en una función que la operación llama entre su comprobación y su transacción (al deshacer,
+ * justo antes de que la abra). En ese momento
  * la operación no retiene ninguna conexión, así que vale igual con una sola.
  *
  * El movimiento es siempre de marzo del año pasado. Necesita MySQL.
@@ -17,7 +19,7 @@ import { prisma } from '../config/database';
 import * as bancos from '../services/bancos.service';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { ejecutarCierreEjercicio } from '../services/cierreEjercicio.service';
-import { conciliarMovimientoConCuenta } from '../services/conciliacionConfirmar.service';
+import { conciliarMovimientoConCuenta, desconciliarMovimientoConCuenta } from '../services/conciliacionConfirmar.service';
 import { cambiarBloqueoMes } from '../services/periodos.service';
 import { borrarEmpresas } from './b7-c1-limpieza';
 import { saldosPorCuenta } from './b7-e1-ayuda';
@@ -71,13 +73,29 @@ function colarTrasLaComprobacion(intruso: () => Promise<unknown>) {
   return estado;
 }
 
+/** Cuela `intruso`, entero, justo antes de que la siguiente operación abra su transacción. */
+function colarAntesDeLaTransaccion(intruso: () => Promise<unknown>) {
+  const real = prisma.$transaction.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+  const estado = { colado: false, resultado: undefined as unknown };
+  jest.spyOn(prisma, '$transaction').mockImplementation((async (...args: unknown[]) => {
+    if (!estado.colado) {
+      estado.colado = true;
+      estado.resultado = await intruso();
+    }
+    return real(...args);
+  }) as never);
+  return estado;
+}
+
 const enY = { fecha: { gte: new Date(Date.UTC(Y, 0, 1)), lt: new Date(Date.UTC(Y + 1, 0, 1)) } };
 const conSaldo = (m: Map<string, number>) => Object.fromEntries([...m].filter(([, v]) => v !== 0));
 const asientosDe = (E: string, movId: string, estados: string[]) => prisma.journalEntry.count({ where: { companyId: E, invoiceId: movId, estado: { in: estados } } });
 const mov = (id: string) => prisma.bankMovement.findUniqueOrThrow({ where: { id } });
 const error = (p: Promise<unknown>) => p.then(() => null, (e: { statusCode?: number }) => e);
+const conciliar = (E: string, movId: string) => conciliarMovimientoConCuenta(E, movId, '629', undefined, U);
+const deshacer = (E: string, movId: string, fecha?: string) => desconciliarMovimientoConCuenta(E, movId, U, { fecha, motivo: 'Conciliado por error' });
 
-describe('B9-2-02-R3: conciliar un movimiento contra una cuenta mientras se bloquea el mes o se cierra el ejercicio', () => {
+describe('B9-2-02-R3: conciliar un movimiento contra una cuenta, o deshacerlo, mientras se bloquea el mes o se cierra el ejercicio', () => {
   afterAll(async () => {
     await prisma.auditLog.deleteMany({ where: { companyId: { in: empresas } } });
     await borrarEmpresas(empresas);
@@ -117,6 +135,51 @@ describe('B9-2-02-R3: conciliar un movimiento contra una cuenta mientras se bloq
     expect((await prisma.fiscalYear.findFirst({ where: { companyId: E, label: String(Y) } }))?.estado).toBe('CLOSED');
     expect(await asientosDe(E, movId, ['POSTED'])).toBe(0);
     expect((await mov(movId)).conciliado).toBe(false);
+    expect(conSaldo(await saldosPorCuenta(E, enY))).toEqual({});
+    expect(e?.statusCode).toBe(400);
+  });
+
+  it('sin carrera, se deshace como siempre', async () => {
+    const { E, movId } = await empresaConMovimiento();
+    await conciliar(E, movId);
+    const r = await deshacer(E, movId);
+    expect(r.contraasiento).toBeNull();
+    expect(await asientosDe(E, movId, ['POSTED'])).toBe(0);
+    expect(await asientosDe(E, movId, ['REVERSED'])).toBe(1);
+    expect((await mov(movId)).conciliado).toBe(false);
+  });
+
+  it('deshacer: si bloquean el mes entre la comprobación y la transacción, el asiento del mes bloqueado no cambia; al repetir sale el contraasiento', async () => {
+    const { E, movId } = await empresaConMovimiento();
+    await conciliar(E, movId);
+    const colada = colarAntesDeLaTransaccion(() => cambiarBloqueoMes(E, Y, 3, 'bloqueado'));
+
+    const e = await error(deshacer(E, movId));
+
+    expect(colada.colado).toBe(true);
+    expect(await asientosDe(E, movId, ['POSTED'])).toBe(1);
+    expect(await asientosDe(E, movId, ['REVERSED'])).toBe(0);
+    expect((await mov(movId)).conciliado).toBe(true);
+    expect(e?.statusCode).toBe(400);
+
+    // Repetido, ya con el mes bloqueado a la vista: contraasiento en abril y el original sigue en firme.
+    const r = await deshacer(E, movId, `${Y}-04-02`);
+    expect(r.asientoRevertido).toBeNull();
+    expect(r.contraasiento).not.toBeNull();
+    expect(await asientosDe(E, movId, ['REVERSED'])).toBe(0);
+    expect((await mov(movId)).conciliado).toBe(false);
+  });
+
+  it('deshacer: si cierran el ejercicio entre la comprobación y la transacción, el año cerrado sigue a cero', async () => {
+    const { E, movId } = await empresaConMovimiento();
+    await conciliar(E, movId);
+    const colada = colarAntesDeLaTransaccion(() => ejecutarCierreEjercicio(E, Y));
+
+    const e = await error(deshacer(E, movId));
+
+    expect(colada.resultado).toBeTruthy();
+    expect(await asientosDe(E, movId, ['REVERSED'])).toBe(0);
+    expect((await mov(movId)).conciliado).toBe(true);
     expect(conSaldo(await saldosPorCuenta(E, enY))).toEqual({});
     expect(e?.statusCode).toBe(400);
   });

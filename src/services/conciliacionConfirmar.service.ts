@@ -238,15 +238,22 @@ export async function desconciliarMovimientoConCuenta(
   }
   const fechaAsiento = original.fecha.toISOString().slice(0, 10);
   const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [fechaAsiento], opciones.fecha);
+  const abierto = abiertos.get(fechaAsiento) ?? true;
+  // B9-2-02-R3: la fecha en la que se va a tocar el diario (la del asiento si su mes sigue abierto;
+  // si no, la del contraasiento) se comprueba otra vez dentro, bloqueada. Si entretanto
+  // bloquearon el mes o cerraron el ejercicio, no se deshace nada: al repetir sale el contraasiento.
+  const fechaDelCambio = abierto ? fechaAsiento : fechaAnulacion;
+  await prepararBloqueoFecha(companyId, fechaDelCambio);
   const r = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      await bloquearYComprobarFechaAbierta(tx, companyId, fechaDelCambio, 'deshacer la conciliación');
       const liberado = await tx.bankMovement.updateMany({
         where: { id: movimientoId, companyId, conciliado: true, referencia },
         data: { conciliado: false, referencia: null },
       });
       if (liberado.count !== 1) throw conflict('El movimiento ha cambiado mientras tanto: vuelve a cargarlo.');
       const rev = await revertirAsiento(tx, companyId, original.id, {
-        abierto: abiertos.get(fechaAsiento) ?? true,
+        abierto,
         fechaAnulacion,
         origen: 'TESORERIA',
         invoiceType: TIPO_CONCILIACION_CUENTA_ANULADA,
