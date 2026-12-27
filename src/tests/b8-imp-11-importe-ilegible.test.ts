@@ -57,4 +57,36 @@ describe('importe ilegible: error del fichero (B8-IMP-11)', () => {
       ['4300000001', 1500],
     ]);
   });
+
+  // B8-IMP-11-R1: el cero del formato «Contabilidad» de Excel sale en el CSV como « -   € ».
+  it.each(['- €', ' -   € ', '-   €', '– EUR', '- euros'])('el guion con el símbolo de moneda («%s») también es 0', (cero) => {
+    const diario = leerDiarioDeFilas([CAB, [1, '05/12/2026', '628', 'Luz', '80,50', cero], [1, '05/12/2026', '572', 'Luz', cero, '80,50']]);
+    expect(diario.errores).toEqual([]);
+    expect(diario.filasDescartadas).toEqual([]);
+    expect(diario.apuntes.map((a) => [a.debe, a.haber])).toEqual([
+      [80.5, 0],
+      [0, 80.5],
+    ]);
+
+    const balance = leerBalanceDeFilas([
+      ['Cuenta', 'Descripción', 'Debe', 'Haber'],
+      ['4300000001', 'Cliente Alfa SL', '1.500,00', cero],
+      ['1000000000', 'Capital', cero, '1.500,00'],
+    ]);
+    expect(balance.errores).toEqual([]);
+    expect(balance.filasDescartadas).toEqual([]);
+    expect(balance.cuentas.map((c) => [c.codigo, c.saldo])).toEqual([
+      ['1000000000', -1500],
+      ['4300000001', 1500],
+    ]);
+  });
+
+  it('un negativo con el símbolo de moneda no es un guion: se lee con su signo', () => {
+    const diario = leerDiarioDeFilas([CAB, [1, '05/12/2026', '628', 'Abono luz', '-80,50 €', ''], [1, '05/12/2026', '572', 'Abono luz', '', '- 80,50 €']]);
+    expect(diario.errores).toEqual([]);
+    expect(diario.apuntes.map((a) => [a.debe, a.haber])).toEqual([
+      [0, 80.5],
+      [80.5, 0],
+    ]);
+  });
 });

@@ -394,8 +394,12 @@ export interface FilaDescartada {
   motivo: string;
 }
 
-/** Un guion suelto en una celda de importe es «nada», como la celda vacia (B8-IMP-11). */
-const esGuion = (v: unknown): boolean => /^[-–—]+$/.test(texto(v));
+/**
+ * Un guion suelto en una celda de importe es «nada», como la celda vacia (B8-IMP-11).
+ * Tambien con el simbolo de moneda: el cero del formato Contabilidad de Excel sale en
+ * el CSV como « -   € » (B8-IMP-11-R1). Se quita igual que al leer el importe.
+ */
+const esGuion = (v: unknown): boolean => /^[-–—]+$/.test(texto(v).replace(/€|eur(os)?/gi, '').trim());
 
 /** Importe de una celda del diario o del balance: parsearImporte, con el guion suelto como 0. */
 function importeDeCelda(v: unknown, decimal: SeparadorDecimal): number {

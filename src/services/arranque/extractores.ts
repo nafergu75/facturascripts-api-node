@@ -556,8 +556,9 @@ function extraerInmovilizado(filas: unknown[][], m: Partial<Record<Campo, number
   const cols = [m.coste, m.amortAcumulada, m.valorResidual].filter((c): c is number => c !== undefined);
   const datos = filas.slice(desde + 1);
   const decimal = detectarSeparadorDecimal(datos.flatMap((f) => cols.map((c) => f?.[c])));
-  // Un guion suelto en una celda de importe es «nada»: 0, como la celda vacia.
-  const esGuion = (v: unknown) => /^[-–—]+$/.test(texto(v));
+  // Un guion suelto en una celda de importe es «nada»: 0, como la celda vacia. Tambien con
+  // el simbolo de moneda (« -   € », el cero del formato Contabilidad de Excel): B8-IMP-11-R1.
+  const esGuion = (v: unknown) => /^[-–—]+$/.test(texto(v).replace(/€|eur(os)?/gi, '').trim());
   const num = (f: unknown[], c?: number) => (c === undefined || esGuion(f[c]) ? 0 : parsearImporte(f[c], decimal));
   const activos: ActivoLeido[] = [];
   // B8-X-05: bienes con el coste, la amortizacion acumulada o el valor residual escritos

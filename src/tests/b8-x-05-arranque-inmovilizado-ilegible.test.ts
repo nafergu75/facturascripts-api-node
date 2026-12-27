@@ -81,4 +81,14 @@ describe('inmovilizado con importes que no se entienden (B8-X-05)', () => {
     expect(r.extraccion).toBeNull();
     expect(r.error!.mensaje).toMatch(/^Hay 1 bien con un importe que no se entiende \(fila 4: /);
   });
+
+  // B8-IMP-11-R1: el cero del formato «Contabilidad» de Excel sale en el CSV como « -   € ».
+  it('un guion con el símbolo de moneda («- €») es 0, como el guion solo', () => {
+    const { r } = extraer([TORNO, ['Mesas y sillas', '2160000000', '2816000000', '01/01/2025', '3.000,00', '- €', ' -   € ', 10]]);
+    expect(r.error).toBeNull();
+    expect(leidos(r)).toEqual([
+      ['Torno CNC', 10000, 3000, 500],
+      ['Mesas y sillas', 3000, 0, 0],
+    ]);
+  });
 });
