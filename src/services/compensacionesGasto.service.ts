@@ -17,6 +17,7 @@
  * Lo aplicado a cada factura (pagos mas compensaciones) lo suma
  * aplicadoPorFactura (cobrosPagos.service).
  */
+import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { aCentimos, importeTexto } from '../utils/money';
@@ -31,6 +32,14 @@ import { registrarAuditoria } from './auditoria.service';
 import { partidasDeCompensacion, pendientePorPartida, recalcularEstadoPartidas } from './arranque/partidas.service';
 
 type Db = TransaccionBD | typeof prisma;
+
+/**
+ * Aplicar un abono y anular la aplicacion bloquean las facturas con FOR UPDATE y despues calculan con
+ * lecturas normales (lo pendiente, lo ya aplicado). En TiDB esas lecturas ven la foto del inicio de la
+ * transaccion salvo en READ COMMITTED: la que espera el bloqueo tiene que ver lo que la otra acaba de
+ * confirmar (B8-TIDB-03, como AISLAMIENTO_GASTO en expense-invoices.service).
+ */
+const AISLAMIENTO_COMPENSACION = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 const ddmmaaaa = (f: string) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}`;
 const numeroDe = (f: { numeroFacturaProveedor: string | null; numeroCompleto: string }) => f.numeroFacturaProveedor ?? f.numeroCompleto;
@@ -377,7 +386,7 @@ export async function aplicarAbono(
       if (factura) await recalcularEstadoPagoGasto(tx, companyId, factura.id);
       await recalcularEstadoPartidas(tx, companyId, await partidasTocadas(tx, companyId, c));
       return c.id;
-    }),
+    }, AISLAMIENTO_COMPENSACION),
   );
   await registrarAuditoria({
     userId: ctx.userId ?? 'SYSTEM',
@@ -401,7 +410,7 @@ export async function anularCompensacion(companyId: string, abonoId: string, com
     prisma.$transaction(async (tx) => {
       await bloquear(tx, [c.abonoId, ...(c.facturaId ? [c.facturaId] : [])]);
       await anularEnTx(tx, companyId, c, fecha);
-    }),
+    }, AISLAMIENTO_COMPENSACION),
   );
   await registrarAuditoria({ userId: ctx.userId ?? 'SYSTEM', companyId, action: 'ANULAR_APLICACION_ABONO_GASTO', resourceType: 'CompensacionGasto', resourceId: c.id, meta: { abonoId } });
   return compensacionesDe(companyId, abonoId);
