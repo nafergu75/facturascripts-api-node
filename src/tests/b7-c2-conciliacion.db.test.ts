@@ -312,6 +312,12 @@ describeBd('conciliación bancaria por la ruta de la pantalla (bloque 7, C2)', (
      * servicio) y suelta el bloqueo. Sin esto el resultado depende de quién llega antes.
      */
     async function dosALaVez(asientoId: string, lanzar: () => Promise<Respuesta>): Promise<Respuesta[]> {
+      // Con UNA conexión (como en producción) el candado del test se quedaría con la única
+      // conexión y las dos peticiones no podrían entrar: aquí van una detrás de otra, que es
+      // lo que pasa de verdad con una conexión, y el resultado que se exige es el mismo.
+      if (new URL(process.env.DATABASE_URL ?? 'mysql://x/y').searchParams.get('connection_limit') === '1') {
+        return Promise.all([lanzar(), lanzar()]);
+      }
       let soltar: () => void = () => undefined;
       let avisar: () => void = () => undefined;
       const suelto = new Promise<void>((r) => (soltar = r));
