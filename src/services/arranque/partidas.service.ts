@@ -24,7 +24,7 @@ import { hoyEspana } from '../../utils/fechas';
 import { conReintento } from '../../utils/reintento';
 import { registrarAuditoria } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
-import { comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta } from '../periodos.service';
+import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
 import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from '../subcuentaBanco.service';
 
@@ -638,11 +638,15 @@ export async function liquidarPartida(
   if (comision < 0) throw badRequest('La comisión no puede ser negativa.', { campo: 'comision' });
   const nota = typeof datos.nota === 'string' && datos.nota.trim() ? datos.nota.trim().slice(0, 1000) : null;
   await comprobarFechaAbierta(companyId, fecha, `apuntar el ${t.cobro}`);
+  await prepararBloqueoFecha(companyId, fecha);
   const tesoreria = await tesoreriaDe(prisma, companyId, datos, tipo);
   if (comision) await asegurarPlanContableEmpresa(companyId);
 
   const pagoId = await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: la fecha se comprobo fuera de la transaccion. Otra vez aqui, con el ejercicio
+      // y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fecha, `apuntar el ${t.cobro}`);
       await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${partidaId} FOR UPDATE`;
       const f = await tx.partidaPendiente.findUniqueOrThrow({ where: { id: partidaId } });
       if (f.estado === 'ANULADA') throw conflict('Esta factura pendiente está anulada.');
@@ -737,10 +741,16 @@ export async function anularLiquidacion(
   if (!abierto && !FECHA_RE.test(fechaRaw)) throw badRequest('La fecha no es válida (AAAA-MM-DD).', { campo: 'fecha' });
   const fechaAnulacion = abierto ? pago.fecha : fechaRaw;
   if (!abierto) await comprobarFechaAbierta(companyId, fechaAnulacion, `anular el ${t.cobro}`);
+  await prepararBloqueoFecha(companyId, fechaAnulacion);
   const original = pago.journalEntryId ? await prisma.journalEntry.findFirst({ where: { id: pago.journalEntryId, companyId }, include: { lineas: true } }) : null;
 
   await conReintento(() =>
     prisma.$transaction(async (tx) => {
+      // B9-2-02-R3: fuera se decidio si el mes del cobro seguia abierto (REVERSED) o no
+      // (contraasiento con otra fecha). La fecha en la que se va a tocar el diario se comprueba
+      // otra vez aqui, bloqueada: si entretanto bloquearon el mes o cerraron el ejercicio, no se
+      // anula nada y al repetir ya sale por el otro camino.
+      await bloquearYComprobarFechaAbierta(tx, companyId, fechaAnulacion, `anular el ${t.cobro}`);
       await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${f.id} FOR UPDATE`;
       const r = await tx.invoicePayment.updateMany({ where: { id: pago.id, estado: 'ACTIVO' }, data: { estado: 'ANULADO', anuladoEn: new Date() } });
       if (r.count !== 1) throw conflict(`El ${t.cobro} ya está anulado.`);
