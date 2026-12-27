@@ -197,6 +197,9 @@ export const annualAccountsService = {
   /** Fichero XBRL guardado al generar esa version de las cuentas. */
   async obtenerXbrl(id: string): Promise<{ companyId: string; xml: string; nombre: string }> {
     const c = await this.obtener(id);
+    // Retirada al deshacer el cierre (B7-E1-02): su XBRL lleva las cifras del cierre anterior
+    // y es el fichero que se importa en D2 para presentar.
+    if (cierreDeshecho(c.dataJson)) throw conflict('Esta versión dejó de valer al deshacerse el cierre: genera una versión nueva.');
     const datos = (c.dataJson ?? {}) as { xbrl?: string | null; ejercicio?: number; xbrlNoGenerado?: string | null };
     if (datos.xbrlNoGenerado) throw conflict(`No se generó el XBRL de esta versión: ${datos.xbrlNoGenerado}`);
     if (!datos.xbrl) {
