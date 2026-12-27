@@ -11,8 +11,8 @@
  *    cuerpo, con la configuracion forzada a PRODUCCION no emite, y un registro de
  *    PRODUCCION metido a mano en la base no se envia con el candado cerrado.
  *
- * Y un fallo real encontrado al emitir (cliente «nuevo» con un NIF que ya existe),
- * marcado con it.failing.
+ * Y el arreglo de un fallo encontrado al emitir (B7-E4-F2): un cliente «nuevo» con
+ * un NIF que ya existe responde 409, no 500.
  */
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import https from 'https';
@@ -241,17 +241,22 @@ describe('E4: VERI*FACTU en modo PRUEBAS, en local', () => {
     expect([...new Set(recibidas.map((p) => p.huellaCert))]).toEqual([cert.huellaSha256.toUpperCase()]);
   });
 
-  // FALLO REAL: POST /income-invoices con customer.nuevo y un NIF que ya es de un cliente de la empresa responde
-  // 500 (la base rechaza el duplicado, P2002) en vez de decirlo (409 «Ya existe un cliente con ese NIF», como
-  // POST /clientes) o de usar el cliente que ya hay. No se crea factura.
-  it.failing('emitir con un cliente «nuevo» cuyo NIF ya existe no responde 500', async () => {
+  // B7-E4-F2. Antes: POST /income-invoices con customer.nuevo y un NIF que ya es de un cliente de la empresa
+  // respondia 500 (la base rechazaba el duplicado, P2002). Ahora lo dice, como POST /clientes: 409 con el id.
+  it('emitir con un cliente «nuevo» cuyo NIF ya existe responde 409 con el cliente que ya hay, y no crea nada', async () => {
     const antes = await prisma.incomeInvoice.count({ where: { companyId: P } });
-    const r = await emitir(20, clienteNuevo);
+    const clientesAntes = await prisma.customer.count({ where: { companyId: P } });
+    const yaEsta = await clienteId();
+    // Tal cual, y escrito de otra forma (minusculas, guion y prefijo ES): es el mismo NIF.
+    for (const nifCif of [NIF_CLIENTE, `es-${NIF_CLIENTE.toLowerCase()}`]) {
+      const r = await emitir(20, { nuevo: { ...clienteNuevo.nuevo, nifCif } });
+      expect(r.status).toBe(409);
+      expect(r.body.message).toBe('Ya existe un cliente con ese NIF: Cliente de Pruebas SL.');
+      expect(r.body.details).toMatchObject({ campo: 'nifCif', clienteId: yaEsta });
+    }
     await esperarSegundoPlano();
-    // Por si algun dia se acepta usando el cliente que ya hay: que no cuente en las pruebas de despues.
-    const despues = await prisma.incomeInvoice.count({ where: { companyId: P } });
-    expect([201, 409]).toContain(r.status);
-    expect(despues - antes).toBe(r.status === 201 ? 1 : 0);
+    expect(await prisma.incomeInvoice.count({ where: { companyId: P } })).toBe(antes);
+    expect(await prisma.customer.count({ where: { companyId: P } })).toBe(clientesAntes);
   });
 
   it('un registro de PRODUCCION metido a mano en la base no se envia: el candado lo para', async () => {

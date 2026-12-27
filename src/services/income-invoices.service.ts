@@ -29,6 +29,7 @@ import type { TipoDocumentoSerie } from '../domain/series.model';
 import { MENSAJE_IVA_5, devengoMasAntiguo, tipoIvaVigente } from '../domain/tipos-iva-vigentes';
 import { listarCobros, recalcularEstadoCobroVenta, registrarCobroFactura, tieneCobrosActivos, type DatosCobro } from './cobrosPagos.service';
 import { comprobarFechaAbierta } from './periodos.service';
+import { clientePorNif } from './lectura/terceros-lector';
 import {
   calcularImportesFactura,
   lineasEspejo,
@@ -730,20 +731,33 @@ async function resolverCliente(
 
   const n = customerData.nuevo;
   const nifCif = n.nifCif.replace(/[\s-]/g, '').toUpperCase();
-  // Con su subcuenta 430 asignada en la misma transaccion que el alta.
-  const customer = await crearClienteConSubcuenta({
-    companyId,
-    nombreFiscal: n.nombreFiscal,
-    nifCif,
-    direccion: n.direccion,
-    pais: paisClienteNuevo(n.pais, nifCif),
-    provincia: n.provincia,
-    municipio: n.municipio,
-    cp: n.cp,
-    email: n.email,
-  });
-
-  return { id: customer.id, fiscal: clienteFiscal(customer) };
+  // B7-E4-F2: si el NIF ya es de un cliente de la empresa, se dice (409 con su id,
+  // como POST /clientes) en vez de dejar que la base rechace el duplicado (500).
+  const repetido = async () => {
+    const ya = await clientePorNif(companyId, nifCif);
+    return ya ? conflict(`Ya existe un cliente con ese NIF: ${ya.nombreFiscal}.`, { campo: 'nifCif', clienteId: ya.id }) : null;
+  };
+  const yaEsta = await repetido();
+  if (yaEsta) throw yaEsta;
+  try {
+    // Con su subcuenta 430 asignada en la misma transaccion que el alta.
+    const customer = await crearClienteConSubcuenta({
+      companyId,
+      nombreFiscal: n.nombreFiscal,
+      nifCif,
+      direccion: n.direccion,
+      pais: paisClienteNuevo(n.pais, nifCif),
+      provincia: n.provincia,
+      municipio: n.municipio,
+      cp: n.cp,
+      email: n.email,
+    });
+    return { id: customer.id, fiscal: clienteFiscal(customer) };
+  } catch (e) {
+    // Dos altas a la vez con el mismo NIF: la segunda choca con el indice unico.
+    if ((e as { code?: unknown } | null)?.code === 'P2002') throw (await repetido()) ?? e;
+    throw e;
+  }
 }
 
 /** Comprueba las lineas antes de guardarlas: una factura con datos absurdos no se emite. */
