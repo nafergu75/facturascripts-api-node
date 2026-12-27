@@ -11,7 +11,7 @@
  */
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
-import { obtenerAsientosHastaFinDe, saldosDelEjercicio, AsientoSimple } from './contabilidadDatos.service';
+import { obtenerAsientosHastaFinDe, saldosDelEjercicio, tipoAsiento, AsientoSimple } from './contabilidadDatos.service';
 import { listarPeriodos, cambiarEstadoPeriodo, ENLACE_ARRANQUE, llevanzaExterna } from './periodos.service';
 import { obtenerCierreConfig } from './cierreConfig.service';
 import { calcularCuadreBancos } from './cuadreBancos.service';
@@ -383,6 +383,30 @@ const mensajeYaCerrado = (ejercicio: number, numeros: string[]) =>
 const AISLAMIENTO_CIERRE = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 /**
+ * Lo que saldria ahora mismo de regularizacion, cierre y apertura, leido con la transaccion
+ * del cierre (B9-2-01). Mismo criterio que obtenerAsientosHastaFinDe, que lee con el cliente
+ * global y por eso no sirve dentro: con una sola conexion se quedaria esperandose a si misma.
+ */
+async function calculoDentroDeTx(tx: Tx, companyId: string, ejercicio: number): Promise<CalculoCierre> {
+  const filas = await tx.journalEntry.findMany({
+    where: { companyId, estado: 'POSTED', fecha: { lt: new Date(Date.UTC(ejercicio + 1, 0, 1)) } },
+    select: { fecha: true, numeroAsiento: true, descripcion: true, origen: true, lineas: { select: { accountCode: true, debe: true, haber: true } } },
+    orderBy: { fecha: 'asc' },
+  });
+  const todos: AsientoSimple[] = filas.map((a) => ({
+    fecha: a.fecha.toISOString().slice(0, 10),
+    numero: a.numeroAsiento,
+    concepto: a.descripcion,
+    tipo: tipoAsiento(a.origen, a.descripcion),
+    lineas: a.lineas.map((l) => ({ subcuenta: l.accountCode, debe: Number(l.debe ?? 0), haber: Number(l.haber ?? 0) })),
+  }));
+  return calcularAsientosCierre(todos, ejercicio);
+}
+
+/** Cuentas e importes (en centimos) de unas lineas de cierre, para comparar dos calculos. */
+const huellaLineas = (lineas: LineaCierre[] = []) => lineas.map((l) => `${l.cuenta}:${aCentimos(l.debe)}:${aCentimos(l.haber)}`).join('|');
+
+/**
  * Ejecuta el cierre. Los meses que sigan abiertos se bloquean (antes se exigia
  * hacerlo a mano mes a mes). Rechaza un segundo cierre del mismo ejercicio.
  */
@@ -431,6 +455,20 @@ export async function ejecutarCierreEjercicio(
       throw conflict(
         `Hay ${sinAsientoTx.total} factura(s) de venta de ${ejercicio} sin asiento: no se ha cerrado. Los meses de ${ejercicio} ya han quedado bloqueados; desbloquea el mes de cada factura en Configuración > Ejercicios y periodos, contabilízalas desde su ficha y vuelve a cerrar.`,
         { ventasSinAsiento: sinAsientoTx.total, enlace: ENLACE_VENTAS },
+      );
+    }
+
+    // B9-2-01: la vista se calculo antes de bloquear los meses. Si entre tanto se contabilizo
+    // algo del año (su comprobacion de fecha paso: el mes seguia abierto), los asientos de la
+    // vista ya no saldan las cuentas: no se graban.
+    const ahora = await calculoDentroDeTx(tx, companyId, ejercicio);
+    const previsto = (tipo: AsientoCierrePrevisto['tipo']) => vista.asientos.find((a) => a.tipo === tipo)?.lineas;
+    if (
+      huellaLineas(previsto('REGULARIZACION')) !== huellaLineas(ahora.regularizacion) ||
+      huellaLineas(previsto('CIERRE')) !== huellaLineas(ahora.cierre)
+    ) {
+      throw conflict(
+        `Mientras se cerraba el ejercicio ${ejercicio} se ha contabilizado algún asiento que cambia sus saldos: no se ha cerrado, para no dejarlo fuera. Los meses de ${ejercicio} ya han quedado bloqueados. Vuelve a cerrar: el cierre recogerá los saldos actuales.`,
       );
     }
 
