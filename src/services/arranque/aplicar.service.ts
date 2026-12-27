@@ -21,7 +21,8 @@ import { badRequest, conflict } from '../../utils/http-errors';
 import { importeTexto } from '../../utils/money';
 import { registrarAuditoria } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
-import { grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo } from '../puestaEnMarcha/asientosEnBloque';
+import { grabarAsientos, rangoEjercicio, type AsientoNuevo } from '../puestaEnMarcha/asientosEnBloque';
+import { AISLAMIENTO_CARGA } from './aislamiento';
 import { confirmarPlanEnTx, type CreadoPorPlan, type PermisosAlta } from '../puestaEnMarcha/planAnterior';
 import { asegurarEjercicio, guardarSaldosComparativo } from '../puestaEnMarcha/puestaEnMarcha.service';
 import { conReintentoSubcuenta } from '../terceros/subcuentas';
@@ -201,7 +202,7 @@ export async function aplicarFase(companyId: string, ejercicioRaw: unknown, carg
     });
     return { hecho, fases };
   };
-  const r = await conReintentoSubcuenta(() => prisma.$transaction(ejecutar, OPCIONES_TX));
+  const r = await conReintentoSubcuenta(() => prisma.$transaction(ejecutar, AISLAMIENTO_CARGA));
   const { fases } = r;
   let { hecho } = r;
   const actual = fases.find((f) => f.fase === pendiente.fase)!;

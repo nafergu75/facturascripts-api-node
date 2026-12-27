@@ -11,7 +11,8 @@ import { FILTRO_ASIENTOS_APERTURA } from '../../domain/asientosCierre';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { registrarAuditoria } from '../auditoria.service';
-import { rangoEjercicio, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
+import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
+import { AISLAMIENTO_CARGA } from './aislamiento';
 import { actualizarSerie, crearSerie, listarSeries } from '../series.service';
 import { EJERCICIO_ARRANQUE, type VistaCarga } from './analisis.service';
 import { aplicarBancos, saldos572 } from './bancos.service';
@@ -134,7 +135,7 @@ async function conCargaBloqueada(id: string, cambiar: (resumen: ReturnType<typeo
     const fila = await tx.cargaArranque.findUniqueOrThrow({ where: { id } });
     if (fila.estado !== 'CONFIRMADA') throw conflict('La carga ha cambiado: vuelve a cargar la página.');
     await tx.cargaArranque.update({ where: { id }, data: { resumen: json(cambiar(resumenDe(fila), fila)) } });
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_CARGA);
 }
 
 /** Acepta un punto de «Faltan datos» con un motivo (deja de salir en el aviso del panel). */
@@ -201,7 +202,7 @@ export async function guardarBancos(companyId: string, ejercicioRaw: unknown, ra
       data: { anterior: json(anterior), creado: json(creado), resumen: json({ ...resumen, bancos: { ...(resumen.bancos ?? {}), ...bancos } }) },
     });
     return hecho;
-  }, OPCIONES_TX);
+  }, AISLAMIENTO_CARGA);
   await registrarAuditoria({ userId, companyId, action: 'ARRANQUE_BANCOS', resourceType: 'CargaArranque', resourceId: c0.id, meta: { bancos, ...r } });
   return comprobacionesArranque(companyId, ejercicio);
 }
