@@ -15,13 +15,13 @@ import { logger } from '../config/logger';
 import { AVISO_NO_FACTURA, gastosExtractorService, GastoExtraido, GastoExtraidoEmpresa } from '../services/gastos-extractor.service';
 import { cuentaHabitualDeProveedor } from '../services/cuentasLinea.service';
 import { empresaConNominas, expenseInvoicesService } from '../services/expense-invoices.service';
-import { normalizarNumeroProveedor } from '../domain/factura-gasto.model';
 import { limpiarNif } from '../domain/tipo-operacion.model';
 import { normalizarNif } from '../utils/nif';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { CODIGO_FALLO_BD, errorFalloBD, QUE_HACER_REGISTRAR } from '../utils/errores-bd';
 import { comprobarLecturaParaConfirmar, esLecturaRectificativa, prefijoObservaciones, vincularLectura } from '../services/lectura/confirmar';
 import { exigirProveedorDadoDeAlta } from '../services/lectura/terceros-lector';
+import { repeticionGasto } from '../services/lectura/contexto';
 
 /** Tamano maximo del archivo: el cuerpo de una funcion de Vercel no pasa de 4,5 MB. */
 export const MAX_ARCHIVO_LECTOR = 4 * 1024 * 1024;
@@ -70,7 +70,7 @@ export const gastosExtractorController = {
    * POST /extraer-ia — extraer datos contables de un comprobante de gasto (síncrono).
    * Retorna GastoExtraido con sugerencia de cuenta contable, y el proveedor de
    * la empresa con ese NIF (si lo hay) y la factura ya registrada con ese
-   * numero (si la hay).
+   * numero (duplicada) o, si no la hay, la del mismo importe y fecha (posibleRepetida).
    */
   extraer: asyncHandler(async (req: Request, res: Response) => {
     const companyId = req.companyId as string;
@@ -78,7 +78,6 @@ export const gastosExtractorController = {
     const resultado: GastoExtraido = await gastosExtractorService.extraer(archivo);
 
     let proveedorExistente: GastoExtraidoEmpresa['proveedorExistente'] = null;
-    let duplicada: GastoExtraidoEmpresa['duplicada'] = null;
     if (resultado.nifProveedor) {
       const nifs = [...new Set([normalizarNif(resultado.nifProveedor), limpiarNif(resultado.nifProveedor)].filter(Boolean))];
       proveedorExistente = await prisma.supplier.findFirst({
@@ -86,15 +85,13 @@ export const gastosExtractorController = {
         select: { id: true, nombreFiscal: true, nifCif: true },
       });
     }
-    if (proveedorExistente && resultado.numeroFactura) {
-      const f = await prisma.expenseInvoice.findFirst({
-        where: { companyId, supplierId: proveedorExistente.id, numeroProveedorActivo: normalizarNumeroProveedor(resultado.numeroFactura) },
-        select: { id: true, numeroCompleto: true },
-      });
-      duplicada = f ? { facturaId: f.id, numeroCompleto: f.numeroCompleto } : null;
-    }
+    // Lo mismo que dice el lector nuevo (B8-DUP-02): la duplicada con lo que coincide o, si no la hay, la
+    // posible repetida. `total` ya es el total a pagar (base + IVA - retencion), el que se guarda en totalFactura.
+    const { duplicada, posibleRepetida } = proveedorExistente
+      ? await repeticionGasto(companyId, proveedorExistente.id, { numero: resultado.numeroFactura, fecha: resultado.fecha, total: resultado.total })
+      : { duplicada: null, posibleRepetida: null };
     const cuentaHabitual = proveedorExistente ? await cuentaHabitualDeProveedor(companyId, proveedorExistente.id) : null;
-    const data: GastoExtraidoEmpresa = { ...resultado, proveedorExistente, duplicada, cuentaHabitual };
+    const data: GastoExtraidoEmpresa = { ...resultado, proveedorExistente, duplicada, posibleRepetida, cuentaHabitual };
     res.status(201).json({ ok: true, data });
   }),
 

@@ -33,6 +33,7 @@ import { prefijoNifIvaUe } from '../domain/tipo-operacion.model';
 import { TIPO_GASTO_INFO, tipoGastoDeCuenta, type TipoGasto } from '../domain/factura-gasto.model';
 import { listarCuentasBase } from './planContable.service';
 import type { DireccionFicha } from './lectura/direccion';
+import type { GastoDuplicado, GastoPosibleRepetida } from './lectura/contexto';
 import { direccionDeIa, PROPIEDADES_DIRECCION } from './lectura/direccion-ia';
 import type { DireccionLeida } from './lectura/tipos';
 
@@ -77,8 +78,10 @@ export interface GastoExtraido {
 export interface GastoExtraidoEmpresa extends GastoExtraido {
   /** El proveedor dado de alta con ese NIF, o null. */
   proveedorExistente: { id: string; nombreFiscal: string; nifCif: string } | null;
-  /** La factura ya registrada de ese proveedor con ese numero, o null. */
-  duplicada: { facturaId: string; numeroCompleto: string } | null;
+  /** La factura ya registrada de ese proveedor con ese numero (con lo que coincide y el aviso), o null. */
+  duplicada: GastoDuplicado | null;
+  /** Sin duplicada: la del mismo proveedor, total a pagar y fecha con otro numero (solo avisa), o null. */
+  posibleRepetida: GastoPosibleRepetida | null;
   /**
    * Cuenta de gasto que suele llevar ese proveedor en sus facturas (la mas
    * repetida en sus lineas), para proponerla en cada linea; null si no hay.
