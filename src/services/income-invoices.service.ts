@@ -59,6 +59,7 @@ import { diferenciasDeSustituciones } from './resumenFiscal.service';
 import { fechaTexto, hoyEspana, sumarDiasISO } from '../utils/fechas';
 import { inicioLlevanzaApp, periodo303FueraDeLaApp, regimenFiscalEn } from '../utils/anios';
 import { aCentimos, importeTexto } from '../utils/money';
+import { esClaveRepetida } from '../utils/reintento';
 import { copiaAlEmitir, cuentaBancariaDeCobro, leerAjustesFacturacion } from './ajustesFacturacion.service';
 import { FORMAS_PAGO, type FormaPago } from '../domain/ajustes.model';
 import { leerPais } from './clientes.service';
@@ -2355,13 +2356,27 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
   if (dto.numero) {
     const numero = dto.numero;
     const numeroCompleto = numeroCompletoLeido(opciones.numeroLeido, serie) ?? `${serie}-${numero}`;
+    // La ya grabada con ese numero y el error que la cuenta (B8-DUP-05): cliente, importe, si el importe
+    // es el de la que se guarda, y su id para enlazarla. Sigue siendo 400 FACTURA_DUPLICADA en el numero.
+    const buscarRepetida = (db: Pick<Tx, 'incomeInvoice'>) =>
+      db.incomeInvoice.findFirst({
+        where: { companyId: dto.companyId, OR: [{ serie, numero }, { numeroCompleto }] },
+        select: { id: true, numeroCompleto: true, totalFactura: true, totalFacturaDoc: true, customer: { select: { nombreFiscal: true } } },
+      });
+    const errorRepetida = (f: NonNullable<Awaited<ReturnType<typeof buscarRepetida>>>) => {
+      const grabada = Number(f.totalFacturaDoc ?? f.totalFactura);
+      const aqui = Number(comunes.totalFacturaDoc ?? comunes.totalFactura);
+      const comparacion = aCentimos(aqui) === aCentimos(grabada) ? 'Mismo importe.' : `El importe es distinto: ${importeTexto(aqui)} aquí, ${importeTexto(grabada)} en la grabada.`;
+      return badRequest(`La factura ${f.numeroCompleto ?? numeroCompleto} ya existe: cliente ${f.customer.nombreFiscal}, de ${importeTexto(grabada)}. ${comparacion}`, {
+        codigo: 'FACTURA_DUPLICADA',
+        campo: 'numero',
+        facturaId: f.id,
+      });
+    };
     const factura = await transaccion(async (tx) => {
       if (rect) await exigirRectificablesEnTx(tx, dto.companyId, rect);
-      const existe = await tx.incomeInvoice.findFirst({
-        where: { companyId: dto.companyId, OR: [{ serie, numero }, { numeroCompleto }] },
-        select: { numeroCompleto: true },
-      });
-      if (existe) throw badRequest(`La factura ${existe.numeroCompleto ?? numeroCompleto} ya existe.`, { codigo: 'FACTURA_DUPLICADA', campo: 'numero' });
+      const existe = await buscarRepetida(tx);
+      if (existe) throw errorRepetida(existe);
       const creada = await tx.incomeInvoice.create({
         data: {
           ...comunes,
@@ -2380,7 +2395,14 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
         data: { ultimoNumero: numero },
       });
       return creada;
-    }, rect ? AISLAMIENTO_RECTIFICATIVAS : undefined);
+    }, rect ? AISLAMIENTO_RECTIFICATIVAS : undefined).catch(async (e: unknown) => {
+      // Dos a la vez con el mismo numero: la que pierde choca con el indice unico. Es el mismo «ya existe».
+      if (esClaveRepetida(e, ['serie_numero', 'numeroCompleto'])) {
+        const ya = await buscarRepetida(prisma);
+        if (ya) throw errorRepetida(ya);
+      }
+      throw e;
+    });
     return respuesta(factura, ctx);
   }
 
