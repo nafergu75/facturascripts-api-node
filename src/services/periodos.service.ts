@@ -187,6 +187,19 @@ export async function periodoNoAbierto(companyId: string, fecha: string, db: Db 
   const ejercicio = Number(fecha.slice(0, 4));
   const deshacerCierre =
     'Esta factura cuenta en ese periodo: para contabilizarla o corregirla hay que deshacer antes el cierre en Contabilidad > Cierre y traspaso de saldos. Consúltalo antes con tu asesor.';
+  // El ejercicio antes que el mes (B8-X-01, como la rama general desde B7-E1-O1): el cierre
+  // bloquea sus meses y con el ejercicio cerrado no se desbloquean (409). Decir «desbloquéalo»
+  // mandaba a una pantalla que no deja; lo que toca es deshacer el cierre o reabrir el ejercicio.
+  const estadoEj = await estadoCierreAnio(companyId, ejercicio, db);
+  if (estadoEj !== 'ABIERTO') {
+    const sinAsientos = estadoEj === 'CERRADO_SIN_ASIENTOS';
+    return {
+      motivo: 'ejercicio_cerrado',
+      situacion: `el ejercicio ${ejercicio} está cerrado`,
+      queHacer: sinAsientos ? await textoReabrir(companyId, ejercicio, db) : deshacerCierre,
+      enlace: sinAsientos ? ENLACE_CONFIG_EJERCICIOS : enlaceCierre(ejercicio),
+    };
+  }
   if (estado === 'bloqueado') {
     return {
       motivo: 'periodo_bloqueado',
@@ -199,15 +212,7 @@ export async function periodoNoAbierto(companyId: string, fecha: string, db: Db 
   if (estado === 'cerrado') {
     return { motivo: 'periodo_cerrado', situacion: `el mes ${mes} está cerrado`, queHacer: deshacerCierre, enlace: enlaceCierre(ejercicio) };
   }
-  const estadoEj = await estadoCierreAnio(companyId, ejercicio, db);
-  if (estadoEj === 'ABIERTO') return null;
-  const sinAsientos = estadoEj === 'CERRADO_SIN_ASIENTOS';
-  return {
-    motivo: 'ejercicio_cerrado',
-    situacion: `el ejercicio ${ejercicio} está cerrado`,
-    queHacer: sinAsientos ? await textoReabrir(companyId, ejercicio, db) : deshacerCierre,
-    enlace: sinAsientos ? ENLACE_CONFIG_EJERCICIOS : enlaceCierre(ejercicio),
-  };
+  return null;
 }
 
 /**
