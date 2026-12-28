@@ -17,6 +17,7 @@ import {
   generarPdfModelo,
   calcularCasillasModelo,
   filaPorId,
+  casillasGuardadas,
   hayHistorialDeclaraciones,
   marcarEjercicioPresentadoFueraApp,
   marcarPresentadoFueraApp,
@@ -29,16 +30,22 @@ import { fichaModelo } from '../services/impuestosTextos';
 import { generarPdfSimple } from '../utils/pdf-simple';
 import { auditarDescarga, registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
-import { enmascararIbanEnTexto } from '../utils/iban';
+import { casillasParaPantalla, enmascararIbanEnTexto } from '../utils/iban';
 
 /** B9-5-08: valor de una casilla para la auditoria (un IBAN escrito en una casilla va tapado). */
 const valorDeRastro = (v: unknown): unknown => (typeof v === 'string' ? enmascararIbanEnTexto(v) : v ?? null);
 
-/** B9-5-08: casillas de `claves` que no valen lo mismo antes que despues, con los dos valores. */
+/**
+ * B9-5-08: casillas de `claves` que no valen lo mismo antes que despues, con los dos valores.
+ * D20: se comparan las guardadas (con el IBAN entero: dos cuentas pueden verse igual tapadas)
+ * y se tapan solo al escribirlas.
+ */
 function casillasCambiadas(claves: string[], antes: Record<string, unknown>, despues: Record<string, unknown>): Record<string, { antes: unknown; despues: unknown }> {
   const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
+  const a = casillasParaPantalla(antes);
+  const d = casillasParaPantalla(despues);
   for (const k of claves) {
-    if ((antes[k] ?? null) !== (despues[k] ?? null)) cambios[k] = { antes: valorDeRastro(antes[k]), despues: valorDeRastro(despues[k]) };
+    if ((antes[k] ?? null) !== (despues[k] ?? null)) cambios[k] = { antes: valorDeRastro(a[k]), despues: valorDeRastro(d[k]) };
   }
   return cambios;
 }
@@ -68,11 +75,11 @@ export const impuestosModuloController = {
   /** "Recalcular importes": autorrellena desde contabilidad y GUARDA (pisa lo manual). */
   recalcular: asyncHandler(async (req, res) => {
     // B9-5-08: lo editado a mano se pierde al recalcular; queda dicho quien lo hizo y que casillas cambiaron.
-    const antes = await obtenerDetalleModelo(req.companyId!, req.params.modeloId);
+    const antes = await casillasGuardadas(req.companyId!, req.params.modeloId);
     const r = await autorrellenarModelo(req.companyId!, req.params.modeloId);
     if (antes.origen === 'manual-mixto') {
       const a = antes.casillas as Record<string, unknown>;
-      const d = r.casillas as Record<string, unknown>;
+      const d = (await casillasGuardadas(req.companyId!, r.resumen.id)).casillas as Record<string, unknown>;
       await registrarAuditoria({
         userId: req.user!.userId,
         companyId: req.companyId,
@@ -97,8 +104,9 @@ export const impuestosModuloController = {
     if (!casillas || typeof casillas !== 'object' || Array.isArray(casillas)) {
       throw badRequest('Envia { casillas: { "01": 123.45, ... } } con los cambios manuales.');
     }
-    const antes = await obtenerDetalleModelo(req.companyId!, req.params.modeloId);
+    const antes = await casillasGuardadas(req.companyId!, req.params.modeloId);
     const r = await guardarModeloManual(req.companyId!, req.params.modeloId, casillas);
+    const despues = await casillasGuardadas(req.companyId!, r.resumen.id);
     await registrarAuditoria({
       userId: req.user!.userId,
       companyId: req.companyId,
@@ -110,7 +118,7 @@ export const impuestosModuloController = {
         ejercicio: r.resumen.ejercicio,
         periodo: r.resumen.periodo,
         origen: r.origen,
-        casillas: casillasCambiadas(Object.keys(casillas), antes.casillas as Record<string, unknown>, r.casillas as Record<string, unknown>),
+        casillas: casillasCambiadas(Object.keys(casillas), antes.casillas as Record<string, unknown>, despues.casillas as Record<string, unknown>),
       },
     });
     sendOk(res, r);

@@ -5,6 +5,7 @@
  *  - las filas de /tax-models (una y la lista);
  *  - si al guardar llega el IBAN tapado y es el del guardado, se conserva el guardado;
  *    si es otro, 400;
+ *  - el rastro anota que la cuenta ha cambiado aunque las dos se vean igual tapadas;
  *  - lo guardado y el fichero oficial para Hacienda siguen con el IBAN ENTERO.
  * App REAL (token con su sesión, empresa de la ruta y authorize). Necesita MySQL.
  */
@@ -113,6 +114,32 @@ describeBd('D20: el IBAN de la empresa va tapado en las pantallas de los modelos
     expect(r.status).toBe(400);
     expect(r.body.message).toMatch(/IBAN/);
     expect(await guardado()).toEqual(antes);
+  }, 60_000);
+
+  it('cambiar la cuenta por otra que acaba igual, y recalcular después: el rastro lo anota con los dos IBAN tapados', async () => {
+    const OTRO = 'ES9121000418450200061332';
+    const rastro = async (action: string) => {
+      const filas = await prisma.auditLog.findMany({ where: { companyId: E, action }, orderBy: [{ timestamp: 'asc' }, { id: 'asc' }] });
+      return (filas[filas.length - 1]?.meta ?? {}) as { casillas?: Record<string, unknown> };
+    };
+
+    expect((await pide('put', `/impuestos/modelos/${id}`, { casillas: { config_iban: OTRO } })).status).toBe(200);
+    expect((await guardado()).config_iban).toBe(OTRO);
+    const editar = await rastro('MODELO_EDITAR_CASILLAS');
+    expect(editar.casillas).toEqual({ config_iban: { antes: TAPADO, despues: TAPADO } });
+
+    // Guardar de ida y vuelta (el tapado de la pantalla) no cambia la cuenta: no se anota como cambio.
+    expect((await pide('put', `/impuestos/modelos/${id}`, { casillas: { config_iban: TAPADO } })).status).toBe(200);
+    expect((await rastro('MODELO_EDITAR_CASILLAS')).casillas).toEqual({});
+
+    // Recalcular vuelve a la cuenta de la empresa: también consta.
+    expect((await pide('post', `/impuestos/modelos/${id}/recalcular`, {})).status).toBe(200);
+    expect((await guardado()).config_iban).toBe(IBAN);
+    expect((await rastro('MODELO_RECALCULAR')).casillas).toMatchObject({ config_iban: { antes: TAPADO, despues: TAPADO } });
+
+    const todo = JSON.stringify(await prisma.auditLog.findMany({ where: { companyId: E } }));
+    expect(todo).not.toContain(IBAN);
+    expect(todo).not.toContain(OTRO);
   }, 60_000);
 
   it('las filas de /tax-models (una y la lista) salen sin el IBAN entero', async () => {

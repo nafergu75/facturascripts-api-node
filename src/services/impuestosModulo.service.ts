@@ -664,6 +664,15 @@ export async function filaPorId(
   return { id: f.id, codigo: f.codigo, ejercicio: f.ejercicio, periodo: f.periodo, estado: f.estado, origen: f.origen };
 }
 
+/**
+ * Origen y casillas de una fila tal como estan guardadas, con el IBAN ENTERO: solo para comparar
+ * antes y despues en el rastro (D20). Nunca para una respuesta: eso es obtenerDetalleModelo.
+ */
+export async function casillasGuardadas(companyId: string, modeloId: string): Promise<{ origen: string | null; casillas: Casillas }> {
+  const f = await cargarFila(companyId, modeloId);
+  return { origen: f.origen ?? null, casillas: { ...(f.casillas ?? {}) } };
+}
+
 // --- Presentado fuera de la app (spec arranque-2027, B.8) ---
 
 /** Origen de las filas que se marcaron como presentadas fuera de la app. */
