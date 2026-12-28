@@ -198,7 +198,8 @@ producción, la «prueba» es contra datos reales.
 - El primer usuario lo crea `prisma/seed.ts`, que fuera de una base local
   exige `SEED_DEMO_PASSWORD` (12 caracteres o más, una contraseña nueva solo
   para la vista previa); después, `scripts/hacer-admin-global.sh` si hace
-  falta, y la empresa de prueba se da de alta desde la app. Los datos de
+  falta (le pone una contraseña provisional nueva, que enseña una sola vez, y
+  le cierra las sesiones), y la empresa de prueba se da de alta desde la app. Los datos de
   ejemplo (`scripts/seed-demo-data.ts`, `seed-test-data.ts`) se niegan fuera
   de una base local.
 
@@ -577,7 +578,7 @@ a hacer y piden confirmación (o tienen `--simular`).
 | `scripts/aplicar-arreglos-datos.sh` | Ejecuta todos los `prisma/arreglos/*.sql` (repetibles). |
 | `scripts/configurar-vercel-prod.sh` | **Solo para la primera instalación, y solo el propietario.** No pide confirmación: sube a *Production* las variables obligatorias (con `--force`), aplica el esquema con `prisma db push`, ejecuta `prisma/seed.ts` y redespliega producción. Si no encuentra su fichero local de claves, **genera `JWT_SECRET` y `ENCRYPTION_KEY` nuevas**: con producción ya en marcha eso cierra todas las sesiones y deja sin poder descifrar lo guardado. No sirve para una vista previa. |
 | `scripts/validar-database-url.sh` | Comprueba una `DATABASE_URL` recibida por stdin: `mysql://`, una sola vez, sin espacios, con `sslaccept=strict`. |
-| `scripts/hacer-admin-global.sh <correo> [--quitar]` | Da o quita el modo administrador global. |
+| `scripts/hacer-admin-global.sh <correo> [--quitar]` | Da o quita el modo administrador global. Antes de preguntar enseña el nombre y el host de la base. Al darlo a quien no lo era, en una sola transacción: lo marca, le pone una **contraseña provisional nueva** (se enseña una sola vez; vale 7 días y hay que cambiarla al entrar), **cierra todas sus sesiones** y lo anota en la auditoría (`UPDATE_USUARIO`, autor `script:hacer-admin-global`). Si ya lo era no toca nada. `--quitar` no cambia la contraseña, queda en la auditoría y se niega con el único administrador global activo. |
 | `scripts/rescatar-admin.ts` | Contraseña provisional para un administrador que ha perdido la suya (abajo). |
 | `scripts/rotar-encryption-key.ts [--simular]` | Vuelve a cifrar con la `ENCRYPTION_KEY` nueva (arriba). |
 | `scripts/migrar-cifrado-empleados.ts [--simular]` | Cifra el NAF y la discapacidad que quedan en claro (SEG-06), después de desplegar el código que los lee. |
@@ -594,6 +595,13 @@ es el único administrador global, se usa `scripts/rescatar-admin.ts` (AUT-15).
 **Antes de entregar: deja al menos DOS administradores globales activos** (con
 `scripts/hacer-admin-global.sh`). Así uno siempre puede restablecer la del otro
 desde el panel y este script queda solo para la emergencia.
+
+Ojo al nombrar: `hacer-admin-global.sh` **cambia la contraseña** de quien
+nombra (la que tenía deja de valer) y le cierra las sesiones. La provisional
+sale una sola vez por la consola: apúntala antes de cerrarla. Si te nombras a
+ti mismo y la pierdes, o pasan los 7 días sin entrar, la salida es
+`scripts/rescatar-admin.ts`. A quien ya era administrador global no le cambia
+nada.
 
 Qué hace, para el correo que le pases:
 

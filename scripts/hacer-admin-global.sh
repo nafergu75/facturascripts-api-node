@@ -3,16 +3,25 @@
 # produccion. Un administrador global ve y gestiona todas las empresas, tiene
 # todos los permisos y ve la pantalla "Administracion" del panel.
 #
-# Ejecutar DESPUES de desplegar en Vercel la version con el modo administrador
-# (con el codigo anterior el permiso sale del token y no basta con recargar),
-# desde Git Bash, en una copia del backend con el esquema nuevo:
+# Desde Git Bash, en una copia del backend con el esquema nuevo:
 #   bash scripts/hacer-admin-global.sh tu@email.com             (dar)
 #   bash scripts/hacer-admin-global.sh tu@email.com --quitar    (quitar)
 #
+# DAR, a quien no lo era, hace todo esto en una sola transaccion (D30):
+#   - lo marca como administrador global;
+#   - le pone una contrasena provisional NUEVA (la que tenia deja de valer), que
+#     se ensena UNA sola vez por pantalla y que la app obliga a cambiar al entrar;
+#   - cierra todas sus sesiones;
+#   - lo anota en la auditoria (sin la contrasena).
+# Si algo falla no queda nada a medias. Si ya lo era, no toca nada (para
+# cambiarle la contrasena esta scripts/rescatar-admin.ts).
+# QUITAR no cambia la contrasena, queda en la auditoria y se niega si es el
+# unico administrador global activo.
+#
 # Usa la DATABASE_URL que dejo configurar-vercel-prod.sh en .env.vercel-prod.local
-# (sin mostrarla). Antes de cambiar nada ensena a quien afecta y pide
-# confirmacion. Tabla y columnas segun prisma/schema.prisma: modelo User
-# (tabla `User`, sin @@map), columnas email, isGlobalAdmin e isActive.
+# (sin mostrarla). Antes de cambiar nada ensena el NOMBRE y el HOST de la base y
+# a quien afecta, y pide confirmacion. La logica esta en
+# src/services/adminGlobalScript.service.ts (la lanza scripts/hacer-admin-global.ts).
 set -euo pipefail
 export LC_ALL=C
 
@@ -36,8 +45,7 @@ done
 [ -n "$EMAIL" ] || { uso; exit 1; }
 
 # Email estricto ANTES de usarlo: letras, numeros y . _ % + - antes de la @, y
-# un dominio con punto. Sin comillas, espacios, barras ni punto y coma, asi que
-# no puede romper la sentencia SQL de abajo.
+# un dominio con punto. Sin comillas, espacios, barras ni punto y coma.
 EMAIL_RE='^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$'
 if [[ ! "$EMAIL" =~ $EMAIL_RE ]] || [ "${#EMAIL}" -gt 191 ]; then
   echo "Ese email no tiene un formato valido. Abortado: no se ha cambiado nada."
@@ -52,83 +60,10 @@ DATABASE_URL="$(grep -m1 '^DATABASE_URL=' "$FICHERO" | cut -d= -f2- || true)"
 export DATABASE_URL
 trap 'unset DATABASE_URL' EXIT
 
-# Lee el usuario (solo lectura). El email llega por variable de entorno, nunca
-# pegado dentro del codigo. Salida: EXISTE|email|activo|admin|empresas|adminsActivos
-consultar() {
-  EMAIL_OBJETIVO="$EMAIL" node - <<'JS'
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
-(async () => {
-  const u = await prisma.user.findUnique({
-    where: { email: process.env.EMAIL_OBJETIVO },
-    select: { email: true, isActive: true, isGlobalAdmin: true, _count: { select: { memberships: true } } },
-  });
-  const admins = await prisma.user.count({ where: { isGlobalAdmin: true, isActive: true } });
-  const si = (b) => (b ? 'si' : 'no');
-  console.log(u
-    ? ['SI', u.email, si(u.isActive), si(u.isGlobalAdmin), u._count.memberships, admins].join('|')
-    : ['NO', '', '', '', '', admins].join('|'));
-})()
-  .catch((e) => {
-    console.error('No se pudo leer la base de datos: ' + String((e && e.message) || e).split('\n')[0]);
-    process.exitCode = 1;
-  })
-  .finally(() => prisma.$disconnect());
-JS
-}
+export PRISMA_HIDE_UPDATE_MESSAGE=1
 
-echo "Consultando la base de datos de PRODUCCION..."
-LINEA="$(consultar)" || { echo "Abortado: no se ha cambiado nada."; exit 1; }
-IFS='|' read -r EXISTE EMAIL_BD ACTIVO ES_ADMIN N_EMPRESAS N_ADMINS <<< "$LINEA"
-
-if [ "$EXISTE" != "SI" ]; then
-  echo "No hay ningun usuario con el email $EMAIL. Revisa el email. No se ha cambiado nada."
-  exit 1
-fi
-
-echo
-echo "Usuario afectado:"
-echo "  Email:                $EMAIL_BD"
-echo "  Activo:               $ACTIVO"
-echo "  Administrador global: $ES_ADMIN"
-echo "  Empresas con acceso:  $N_EMPRESAS"
-echo "  Administradores globales activos ahora: $N_ADMINS"
-echo
-
-if [ "$QUITAR" = 1 ]; then
-  [ "$ES_ADMIN" = "si" ] || { echo "No es administrador global: no hay nada que quitar."; exit 0; }
-  if [ "$ACTIVO" = "si" ] && [ "$N_ADMINS" -le 1 ]; then
-    echo "Es el unico administrador global activo. Nombra antes a otro para no dejar la plataforma sin administrador. Abortado."
-    exit 1
-  fi
-  PREGUNTA="Quitar el modo administrador global a $EMAIL_BD? (s/N) "
-  VALOR=0
-else
-  [ "$ES_ADMIN" = "no" ] || { echo "Ya es administrador global: no hay nada que cambiar."; exit 0; }
-  [ "$ACTIVO" = "si" ] || echo "AVISO: este usuario esta DESACTIVADO; no podra entrar hasta que se reactive."
-  PREGUNTA="Dar el modo administrador global (todas las empresas y todos los permisos) a $EMAIL_BD? (s/N) "
-  VALOR=1
-fi
-
-read -rp "$PREGUNTA" RESPUESTA
-# Vale s, si, SI, sí... (empieza por s); se quitan espacios y el retorno de carro.
-RESPUESTA="$(printf '%s' "$RESPUESTA" | tr -d '[:space:]')"
-case "$RESPUESTA" in
-  [sS]*) ;;
-  *) echo "Cancelado. No se ha cambiado nada."; exit 0 ;;
-esac
-
-printf "UPDATE \`User\` SET isGlobalAdmin = %d WHERE email = '%s';\n" "$VALOR" "$EMAIL" |
-  npx prisma db execute --stdin --schema prisma/schema.prisma
-
-LINEA="$(consultar)" || { echo "Cambio enviado, pero no se ha podido comprobar. Revisalo en el panel."; exit 1; }
-IFS='|' read -r _ _ _ ES_ADMIN _ N_ADMINS <<< "$LINEA"
-echo "Ahora $EMAIL_BD -> administrador global: $ES_ADMIN (administradores activos: $N_ADMINS)."
-
-if [ "$VALOR" = 1 ]; then
-  echo "LISTO. Si tiene la app abierta, basta con RECARGAR la pagina: el servidor mira el permiso"
-  echo "en cada peticion. Despues vera 'Administracion' en el menu."
-else
-  echo "LISTO. Lo pierde al momento: la pantalla de Administracion y el acceso a las empresas"
-  echo "de las que no es miembro. Sigue entrando en las suyas con el rol que tenga en cada una."
-fi
+# Lee, pregunta y escribe el mismo proceso (sin SQL suelto): entre ensenar a quien
+# afecta y cambiarlo no hay otra orden por medio.
+ARGS=("$EMAIL")
+[ "$QUITAR" = 0 ] || ARGS+=(--quitar)
+npx ts-node --transpile-only scripts/hacer-admin-global.ts "${ARGS[@]}"
