@@ -260,6 +260,13 @@ export interface OpcionesSumas {
    * cero). Sin ellas, solo salen las que tienen saldo o movimientos.
    */
   cuentasSinMovimiento?: string[];
+  /**
+   * D22: funde las filas de varias subcuentas en una (cuentaAgregada: las 465 y
+   * 460 de los trabajadores). La fila suma los saldos deudores y acreedores sin
+   * compensarlos, como los subtotales, para que los totales no cambien; y el
+   * filtro mira la cuenta fundida, asi que pedir la de un trabajador no da nada.
+   */
+  agregar?: (cuenta: string) => string;
 }
 
 const sumarFilas = (filas: FilaSumasSaldos[]) =>
@@ -302,7 +309,8 @@ export function calcularSumasYSaldos(
   nombre: (cuenta: string) => string,
   opciones: OpcionesSumas = {},
 ): SumasYSaldos {
-  const entra = (cuenta: string) => !opciones.filtro || cuentaEnFiltro(cuenta, opciones.filtro);
+  const agregar = opciones.agregar ?? ((cuenta: string) => cuenta);
+  const entra = (cuenta: string) => !opciones.filtro || cuentaEnFiltro(agregar(cuenta), opciones.filtro);
   const clave = (cuenta: string) => (nivel === 'subcuenta' ? cuenta : cuenta.slice(0, nivel));
   const mapa = new Map<string, { inicial: number; debe: number; haber: number }>();
   const fila = (c: string) => {
@@ -320,7 +328,7 @@ export function calcularSumasYSaldos(
     }
   }
 
-  const filas: FilaSumasSaldos[] = [...mapa.entries()]
+  let filas: FilaSumasSaldos[] = [...mapa.entries()]
     .map(([cuenta, f]) => {
       const final = round2(f.inicial + f.debe - f.haber);
       return {
@@ -334,9 +342,14 @@ export function calcularSumasYSaldos(
       };
     })
     .filter((f) => f.saldoInicial || f.debe || f.haber);
+  if (opciones.agregar) {
+    const grupos = new Map<string, FilaSumasSaldos[]>();
+    for (const f of filas) grupos.set(agregar(f.cuenta), [...(grupos.get(agregar(f.cuenta)) ?? []), f]);
+    filas = [...grupos].map(([cuenta, fs]) => ({ cuenta, nombre: nombre(cuenta), ...sumarFilas(fs) }));
+  }
   if (nivel === 'subcuenta') {
     const ya = new Set(filas.map((f) => f.cuenta));
-    for (const c of opciones.cuentasSinMovimiento ?? []) {
+    for (const c of (opciones.cuentasSinMovimiento ?? []).map(agregar)) {
       if (ya.has(c) || !entra(c)) continue;
       ya.add(c);
       filas.push({ cuenta: c, nombre: nombre(c), saldoInicial: 0, debe: 0, haber: 0, saldoDeudor: 0, saldoAcreedor: 0 });

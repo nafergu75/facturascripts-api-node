@@ -61,6 +61,8 @@ export interface FiltroApuntes {
   importeMax?: number;
   /** Con la regularizacion y el cierre del ejercicio (por defecto no salen, como en el diario). */
   incluirCierre: boolean;
+  /** D22: quien lee tiene el permiso de Nominas (lo rellena la ruta). Con false, las nominas van agrupadas por mes. */
+  verNominas?: boolean;
 }
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];

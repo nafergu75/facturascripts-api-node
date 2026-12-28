@@ -271,10 +271,12 @@ describeBd('D23: el texto de los pagos de nómina no sale sin permiso de Nómina
       const r = await pide(tkTesorero, 'post', `/bancos/movimientos/${id}/conciliar-cuenta`, { subcuenta: '465' });
       expect(r.status).toBe(201);
       expect(r.text).not.toContain('IBARRA');
+      expect(await descripcion(id)).toBe('Conciliacion Pago de nóminas');
       for (const ruta of INFORMES('465')) {
         const inf = await pide(tkLector, 'get', ruta);
         expect(inf.status).toBe(200);
-        expect(inf.text).toContain('Conciliacion Pago de nóminas');
+        // D22: sin Nóminas, un asiento con una cuenta de sueldos llega dentro del agrupado del mes.
+        expect(inf.text).toMatch(/Conciliacion Pago de nóminas|Pago de nóminas 06\/2026 \(agrupado\)/);
         expect(inf.text).not.toContain('IBARRA');
       }
     }, 60_000);
