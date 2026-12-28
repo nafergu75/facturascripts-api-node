@@ -82,7 +82,7 @@ describe('clasificación de las tablas', () => {
 
   it('las hijas sin companyId se vacían con su padre', () => {
     const t = new Map(c.tablas.map((x) => [x.nombre, x]));
-    for (const hija of ['IncomeInvoiceLine', 'ExpenseInvoiceLine', 'BankMovementSplit', 'SupplierContact', 'SupplierBankAccount', 'SupplierAudit']) {
+    for (const hija of ['IncomeInvoiceLine', 'ExpenseInvoiceLine', 'BankMovementSplit', 'SupplierContact', 'SupplierBankAccount']) {
       expect([hija, t.get(hija)?.destino, t.get(hija)?.empresaPor?.padre]).toEqual([hija, 'VACIAR', expect.any(String)]);
     }
   });

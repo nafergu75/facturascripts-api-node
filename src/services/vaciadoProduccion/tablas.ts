@@ -65,7 +65,7 @@ export const REGLAS: Record<string, { destino: Destino; motivo: string }> = {
   },
   SupplierAudit: {
     destino: 'VACIAR',
-    motivo: 'Historial de cambios de los proveedores. No tiene companyId, pero cada fila es de un proveedor (supplierId) de una empresa.',
+    motivo: 'Historial de cambios de los proveedores. Las filas antiguas de proveedores ya borrados no llevan companyId (D38), pero se vacian igual: la tabla se borra entera.',
   },
   User: {
     destino: 'PARCIAL',
@@ -139,11 +139,6 @@ export const REGLAS: Record<string, { destino: Destino; motivo: string }> = {
     destino: 'VACIAR',
     motivo: 'Logo de la marca y sello de cada empresa para la plantilla B de las facturas. Van dentro de la base y se borran con la empresa.',
   },
-};
-
-/** Tablas que no tienen clave ajena pero se cuentan por empresa a traves de otra. */
-const EMPRESA_POR_COLUMNA: Record<string, { padre: string; columna: string; columnaPadre: string }> = {
-  SupplierAudit: { padre: 'Supplier', columna: 'supplierId', columnaPadre: 'id' },
 };
 
 type ModeloDmmf = (typeof Prisma.dmmf.datamodel.models)[number];
@@ -224,8 +219,6 @@ export function clasificarTablas(modelos: readonly ModeloDmmf[] = Prisma.dmmf.da
 
 function empresaPor(t: Omit<Tabla, 'destino' | 'motivo' | 'empresaPor'>, base: Map<string, { t: Omit<Tabla, 'destino' | 'motivo' | 'empresaPor'> }>): Tabla['empresaPor'] {
   if (t.columnaEmpresa) return null;
-  const fija = EMPRESA_POR_COLUMNA[t.nombre];
-  if (fija) return fija;
   const r = t.relaciones.find((x) => x.obligatoria && x.columnas.length === 1 && base.get(x.padre)?.t.columnaEmpresa);
   return r ? { padre: r.padre, columna: r.columnas[0], columnaPadre: r.columnasPadre[0] ?? 'id' } : null;
 }
