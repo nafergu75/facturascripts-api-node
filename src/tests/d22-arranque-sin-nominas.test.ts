@@ -5,7 +5,20 @@ import request from 'supertest';
 
 const mockVista = {
   ejercicio: 2027,
-  hojas: [],
+  hojas: [
+    {
+      id: 'h1',
+      columnas: [{ indice: 0, letra: 'A', titulo: 'Concepto', ejemplo: 'Nómina Fulano', ejemplos: ['Nómina Fulano'] }],
+      error: null,
+    },
+  ],
+  plan: {
+    nuevasMuestra: [{ codigo: '4650001', nombre: 'Fulano Uno' }],
+    fueraDelPlan: ['4650001'],
+    nombresCambian: [{ codigo: '4650002', actual: 'Trabajador 2', nuevo: 'Fulano Dos' }],
+    nombresSeQuedan: [],
+    omitidas: [],
+  },
   bancos: null,
   repeticion: {
     modo: 'REEMPLAZAR',
