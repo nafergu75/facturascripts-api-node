@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, notFound } from '../utils/http-errors';
 import { putObject } from '../utils/storage';
 import { nombreSeguro } from '../utils/nombre-seguro';
@@ -16,6 +16,7 @@ import {
   TIPOS_DOCUMENTO_PRIVADOS,
 } from './archivoFacturas.service';
 import { validarEjercicio } from '../utils/anios';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 
 /** Filtro de tipo del archivo de facturas: nunca los documentos de nominas (solo con nominas:read). */
 function filtroTipo(tipo?: string): string | { notIn: string[] } {
@@ -293,43 +294,79 @@ export async function actualizarEstadoDocumento(
   return (await cambiarEstadoDocumento(companyId, documentoId, nuevoEstado, observaciones)).documento;
 }
 
-/** Lo mismo, y ademas el estado que tenia antes (para el rastro: B9-5-15-R1). */
+/** D37: quien cambia el documento. Sin el (usos internos) no se deja rastro. */
+export interface ActorArchivo {
+  userId: string;
+}
+
+/**
+ * Lo mismo, y ademas el estado que tenia antes. D37: con `actor`, el rastro va en la misma
+ * transaccion; anular por aqui queda como anulacion, y repetir el mismo estado no se anota
+ * (B9-5-15-R1).
+ */
 export async function cambiarEstadoDocumento(
   companyId: string,
   documentoId: string,
   nuevoEstado: 'activo' | 'reemplazado' | 'anulado',
   observaciones?: string,
+  actor?: ActorArchivo,
 ): Promise<{ documento: DocumentoArchivoDTO; estadoAnterior: string }> {
   const documento = await obtenerDocumento(companyId, documentoId);
 
-  const actualizado = await prisma.documentoArchivo.update({
-    where: { id: documentoId },
-    data: {
-      estado: nuevoEstado,
-      observaciones: observaciones || documento.observaciones,
-      updatedAt: new Date(),
-    },
-  });
+  const guardar = (db: TransaccionBD) =>
+    db.documentoArchivo.update({
+      where: { id: documentoId },
+      data: {
+        estado: nuevoEstado,
+        observaciones: observaciones || documento.observaciones,
+        updatedAt: new Date(),
+      },
+    });
+  const actualizado =
+    actor && documento.estado !== nuevoEstado
+      ? await prisma.$transaction(async (tx) => {
+          const cambiado = await guardar(tx);
+          await registrarAuditoriaEnTransaccion(tx, {
+            userId: actor.userId,
+            companyId,
+            action: nuevoEstado === 'anulado' ? 'ANULAR_DOCUMENTO_ARCHIVO' : 'CAMBIAR_ESTADO_DOCUMENTO_ARCHIVO',
+            resourceType: 'DOCUMENTO_ARCHIVO',
+            resourceId: documentoId,
+            meta: { antes: documento.estado, despues: nuevoEstado },
+          });
+          return cambiado;
+        })
+      : await guardar(prisma);
 
   return { documento: mapearDocumento(actualizado), estadoAnterior: documento.estado };
 }
 
 /**
- * Elimina/marca como anulado un documento
+ * Elimina/marca como anulado un documento. D37: con `actor`, el rastro va en la misma transaccion.
  */
 export async function eliminarDocumento(
   companyId: string,
   documentoId: string,
+  actor?: ActorArchivo,
 ): Promise<void> {
-  const documento = await obtenerDocumento(companyId, documentoId);
+  await obtenerDocumento(companyId, documentoId);
 
   // Marca como anulado en lugar de borrar
-  await prisma.documentoArchivo.update({
-    where: { id: documentoId },
-    data: {
-      estado: 'anulado',
-      updatedAt: new Date(),
-    },
+  const anular = (db: TransaccionBD) =>
+    db.documentoArchivo.update({
+      where: { id: documentoId },
+      data: {
+        estado: 'anulado',
+        updatedAt: new Date(),
+      },
+    });
+  if (!actor) {
+    await anular(prisma);
+    return;
+  }
+  await prisma.$transaction(async (tx) => {
+    await anular(tx);
+    await registrarAuditoriaEnTransaccion(tx, { userId: actor.userId, companyId, action: 'ANULAR_DOCUMENTO_ARCHIVO', resourceType: 'DOCUMENTO_ARCHIVO', resourceId: documentoId });
   });
 }
 
