@@ -262,3 +262,64 @@ describe('D6: abonos y rectificativas de una factura con cuota escrita', () => {
     expect((g.datosSustitucion as { corregida: { totales: { total: number } } }).corregida.totales.total).toBe(36.31);
   });
 });
+
+describe('C-D6-2: los dos caminos que solo estaban probados en el esquema', () => {
+  it('sustitución con la original de fuera de la app y su cuota escrita (4,52) frente a la corregida calculada (4,51): -0,01 de IVA, asiento cuadrado y libro coherente', async () => {
+    const r = await alta({
+      ...factura([], { fechaEmision: '2026-11-15', totalDocumento: 26.01 }),
+      lineas: undefined,
+      rectificativa: {
+        tipo: 'S',
+        causa: 'ERROR_DERECHO',
+        originales: [{ numero: 'FUERA-1', fecha: '2026-10-01' }],
+        importesOriginales: { lineas: [linea({ cuotaIva: 4.52 })] },
+        corregida: { lineas: [linea()] },
+      },
+    });
+    const g = await fila(r.id);
+    expect(g).toMatchObject({ baseTotal: 0, ivaTotal: -0.01, totalFactura: -0.01 });
+    expect(g.lineas.reduce((s, l) => s + Math.round(Number(l.ivaImporte) * 100), 0)).toBe(-1);
+    const d = g.datosSustitucion as { original: { totales: { iva: number; total: number } }; corregida: { totales: { iva: number; total: number } } };
+    expect(d.original.totales).toMatchObject({ iva: 4.52, total: 26.02 });
+    expect(d.corregida.totales).toMatchObject({ iva: 4.51, total: 26.01 });
+    // Asiento cuadrado: el céntimo sale de la 472 y baja la deuda con el proveedor.
+    const a = await asiento(r.id);
+    expect(a.debe).toBe(a.haber);
+    expect(a.de('472')).toBe(-0.01);
+    expect(a.de('400')).toBe(0.01);
+    expect(a.de('6')).toBe(0);
+    // Libro de IVA: la misma cuota que la factura y que la 472.
+    const l = await libro(a.id);
+    expect(l.length).toBeGreaterThan(0);
+    expect(l.every((x) => x.tipoLibro === 'RECIBIDAS')).toBe(true);
+    expect(l.reduce((s, x) => s + Math.round(Number(x.baseImponible) * 100), 0)).toBe(0);
+    expect(l.reduce((s, x) => s + Math.round(Number(x.cuotaIva) * 100), 0)).toBe(-1);
+  });
+
+  it('corregir (PUT) un abono por diferencias reenviando su cuota escrita en negativo: sigue en -26,02 y la original con 0 pendiente', async () => {
+    const o = await alta(factura([linea({ cuotaIva: 4.52 })]));
+    const cuerpo = factura([linea({ precioUnitario: -21.5, cuotaIva: -4.52 })], {
+      fechaEmision: '2026-11-15',
+      totalDocumento: -26.02,
+      rectificativa: { tipo: 'I', causa: 'DEVOLUCION', originales: [{ id: o.id }] },
+    });
+    const ab = await alta(cuerpo);
+    const r = await request(app()).put(`/expense-invoices/${ab.id}`).send({ ...cuerpo, observaciones: 'Abono corregido' });
+    expect(r.body.error?.message ?? r.body.message ?? '').toBe('');
+    expect(r.status).toBe(200);
+    const g = await fila(ab.id);
+    expect(g).toMatchObject({ baseTotal: -21.5, ivaTotal: -4.52, totalFactura: -26.02, observaciones: 'Abono corregido' });
+    expect(g.lineas).toHaveLength(1);
+    expect(g.lineas[0]).toMatchObject({ baseLine: -21.5, ivaImporte: -4.52 });
+    const a = await asiento(ab.id);
+    expect(a.debe).toBe(a.haber);
+    expect(a.de('472')).toBe(-4.52);
+    expect(a.de('400')).toBe(26.02);
+    const l = await libro(a.id);
+    expect(l).toHaveLength(1);
+    expect(l[0]).toMatchObject({ tipoLibro: 'RECIBIDAS', baseImponible: -21.5, cuotaIva: -4.52 });
+    const p = await request(app()).get(`/expense-invoices/${o.id}/pagos`);
+    expect(p.status).toBe(200);
+    expect(p.body.data.importePendiente).toBe(0);
+  });
+});
