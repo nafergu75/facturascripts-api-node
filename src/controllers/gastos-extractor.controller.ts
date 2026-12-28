@@ -140,14 +140,13 @@ export const gastosExtractorController = {
         : 'Leída con el lector de gastos.';
     const { cuentaContableBase: _antigua, lecturaId: _lectura, revisado: _revisado, noEsRectificativa: _noEs, repetidaVista: _vista, ...resto } = cuerpo;
     // D5: al guardar se mira otra vez si hay una factura parecida ya grabada, con la fecha y el total
-    // que se guardan. Vale la confirmacion de ESA factura (`repetidaVista` con su id) o el «He revisado»
-    // de una lectura que ya aviso de ella (se vio en el panel). Un «He revisado» por otro motivo, no.
-    const avisos = lectura && Array.isArray(lectura.validaciones) ? (lectura.validaciones as Array<{ codigo?: unknown; mensaje?: unknown }>) : [];
+    // que se guardan. Solo vale la confirmacion de ESA factura: `repetidaVista` con el id de la que se
+    // enseño. Un «He revisado» sin ese id no dice cual se vio: el aviso guardado en la lectura cambia
+    // cada vez que se consulta y puede señalar ya a otra (G1-02).
     const comprobarRepetida = async (supplierId: string, datos: { numero: string; fecha: string; total: number }): Promise<void> => {
       const p = await gastoPosibleRepetida(companyId, supplierId, datos);
       if (!p) return;
       if (cuerpo.repetidaVista === p.facturaId) return;
-      if (cuerpo.revisado === true && avisos.some((a) => a.codigo === 'POSIBLE_REPETIDA' && a.mensaje === p.mensaje)) return;
       throw badRequest(MENSAJE_FALTA_REVISION, {
         codigo: 'FALTA_REVISION',
         motivo: 'POSIBLE_REPETIDA',

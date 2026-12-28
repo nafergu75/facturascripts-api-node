@@ -6,8 +6,8 @@
  * sin aviso.
  *
  * La confirmación va ligada a la factura parecida concreta: el cuerpo trae
- * `repetidaVista` con su id. Un «He revisado» marcado por otro motivo no vale; sí
- * vale el de una lectura que ya avisó de esa misma factura (se vio en el panel).
+ * `repetidaVista` con su id, también cuando ya avisó de ella la lectura. Un «He
+ * revisado» sin ese id no vale: no dice qué factura se vio (G1-02).
  *
  * Sobre BD real y sin llamar a Azure ni a Anthropic. Fixture resultado-simple:
  * F2026/0012, 04-03-2026, 242,00 €.
@@ -202,14 +202,32 @@ describeBd('D5: al guardar se vuelve a mirar si hay una factura parecida', () =>
     expect(await cuantas(E)).toBe(2);
   });
 
-  it('la que ya avisó la lectura sigue valiendo con «He revisado»', async () => {
+  it('la que ya avisó la lectura vale con «He revisado» y el id de la que se vio', async () => {
     const { E, sup } = await nuevaEmpresa('avisada');
     const f = await grabada(E, sup, { numero: 'OTRO-3', total: 242, fecha: '2026-03-04' });
     const data = await leer(E);
     expect(data.gasto.posibleRepetida).toMatchObject({ facturaId: f.id });
     expect((await confirmar(E, cuerpo(data.lecturaId, sup))).status).toBe(400);
-    expect((await confirmar(E, cuerpo(data.lecturaId, sup, { revisado: true }))).status).toBe(201);
+    expect((await confirmar(E, cuerpo(data.lecturaId, sup, { revisado: true, repetidaVista: f.id }))).status).toBe(201);
     expect(await cuantas(E)).toBe(2);
+  });
+
+  it('G1-02: lo revisado vale para la que se vio, no para otra que el aviso pase a señalar al volver a consultar la lectura', async () => {
+    const { E, sup } = await nuevaEmpresa('otra-consulta');
+    const f1 = await grabada(E, sup, { numero: 'OTRO-5', total: 242, fecha: '2026-03-04' });
+    const data = await leer(E);
+    expect(data.gasto.posibleRepetida).toMatchObject({ facturaId: f1.id });
+
+    // Después se graba otra parecida, y alguien vuelve a consultar la lectura: el aviso guardado ya habla de F2.
+    const f2 = await grabada(E, sup, { numero: 'OTRO-6', total: 242, fecha: '2026-03-04' });
+    const otraVez = await request(app(E)).get(`/gastos-extractor/lecturas/${data.lecturaId}`);
+    expect(otraVez.body.data.gasto.posibleRepetida).toMatchObject({ facturaId: f2.id });
+
+    pideConfirmar(await confirmar(E, cuerpo(data.lecturaId, sup, { revisado: true })), f2);
+    pideConfirmar(await confirmar(E, cuerpo(data.lecturaId, sup, { revisado: true, repetidaVista: f1.id })), f2);
+    expect(await cuantas(E)).toBe(2);
+    expect((await confirmar(E, cuerpo(data.lecturaId, sup, { revisado: true, repetidaVista: f2.id }))).status).toBe(201);
+    expect(await cuantas(E)).toBe(3);
   });
 
   it('control: sin parecida se guarda sin confirmar nada, y `repetidaVista` no se guarda en la factura', async () => {
