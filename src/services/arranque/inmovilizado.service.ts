@@ -16,7 +16,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
@@ -440,16 +440,17 @@ export async function calcularDotaciones(companyId: string, hastaRaw: unknown, u
       }
       out.push({ periodo: m.periodo, importe: m.importe, bienes: m.lineas.length, asiento });
     }
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, no se apunta ningún mes.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId,
+      companyId,
+      action: 'DOTACION_AMORTIZACION',
+      resourceType: 'ActivoFijo',
+      meta: { hasta, meses: out.map((m) => ({ periodo: m.periodo, importe: m.importe, asiento: m.asiento?.numero })) },
+    });
     return out;
   }, AISLAMIENTO_DOTACIONES);
   if (!hechos.length) return nadaPendiente;
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'DOTACION_AMORTIZACION',
-    resourceType: 'ActivoFijo',
-    meta: { hasta, meses: hechos.map((m) => ({ periodo: m.periodo, importe: m.importe, asiento: m.asiento?.numero })) },
-  });
   const total = r2(hechos.reduce((s, m) => s + m.importe, 0));
   const meses = hechos.length === 1 ? `el mes ${mesES(hechos[0].periodo)}` : `${hechos.length} meses (de ${mesES(hechos[0].periodo)} a ${mesES(hechos[hechos.length - 1].periodo)})`;
   return {
@@ -478,7 +479,8 @@ export async function anularDotacionMes(companyId: string, periodoRaw: unknown, 
     for (const fecha of fechasEnFirme) await bloquearYComprobarFechaAbierta(tx, companyId, fecha, 'anular la amortización');
     await tx.journalEntry.updateMany({ where: { companyId, id: { in: ids }, estado: { in: ['DRAFT', 'PENDING_REVIEW', 'POSTED'] } }, data: { estado: 'REVERSED' } });
     await tx.dotacionAmortizacion.updateMany({ where: { companyId, periodo, anulada: false }, data: { anulada: true } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, no se anula nada.
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'DOTACION_AMORTIZACION_ANULADA', resourceType: 'ActivoFijo', meta: { periodo, asientos: asientos.map((a) => a.numeroAsiento) } });
   }, OPCIONES_TX);
-  await registrarAuditoria({ userId, companyId, action: 'DOTACION_AMORTIZACION_ANULADA', resourceType: 'ActivoFijo', meta: { periodo, asientos: asientos.map((a) => a.numeroAsiento) } });
   return { periodo, asientos: asientos.map((a) => a.numeroAsiento), texto: `Amortización de ${mesES(periodo)} anulada. Puedes volver a calcularla.` };
 }
