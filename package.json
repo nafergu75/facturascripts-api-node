@@ -35,7 +35,7 @@
     "@vercel/blob": "^3.0.1",
     "axios": "^1.7.7",
     "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
+    "dotenv": "^18.0.10",
     "express": "^4.21.0",
     "fast-xml-parser": "5.12.1",
     "jsonwebtoken": "^9.0.2",
