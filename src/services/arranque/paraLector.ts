@@ -15,9 +15,11 @@ const esDeTrabajador = (cuenta: string): boolean => cuentaAgregada(cuenta) !== c
 /**
  * El detalle de un punto son textos que empiezan por la subcuenta («4650001 Nombre (-1.500,00 €)...»)
  * o, en la cartera, que acaban en ella («Fila 4: NOM-12 · Nombre · 4650001»): los de los trabajadores
- * se cambian por una sola línea por cuenta, sin nombre ni importe.
+ * se cambian por una sola línea por cuenta, sin nombre ni importe. El de los asientos descuadrados
+ * empieza por el número del asiento («46512 del 31/01/2026...»), que no es una cuenta: se queda igual.
  */
-function sinTrabajadores(detalle: string[]): string[] {
+function sinTrabajadores(clave: string, detalle: string[]): string[] {
+  if (clave === 'diario:descuadre') return detalle;
   const puestas = new Set<string>();
   return detalle.flatMap((texto) => {
     const cuenta = /^\d+|(?<=^Fila \d+: .* · )\d+$/.exec(texto)?.[0] ?? '';
@@ -80,7 +82,7 @@ function planSinTrabajadores(plan: VistaCarga['plan']): VistaCarga['plan'] {
 /** Las comprobaciones de la carga para ese lector, sin el saldo de cada trabajador. El mensaje copia los textos de los puntos. */
 export function comprobacionesParaLector<C extends { puntos: PuntoComprobacion[]; mensaje?: string } | null>(c: C, lector: LectorContable): C {
   if (!c || lector.verNominas) return c;
-  const puntos = c.puntos.map((p) => ({ ...p, texto: sinLaCelda(p.texto), ...(p.detalle ? { detalle: sinTrabajadores(p.detalle) } : {}) }));
+  const puntos = c.puntos.map((p) => ({ ...p, texto: sinLaCelda(p.texto), ...(p.detalle ? { detalle: sinTrabajadores(p.clave, p.detalle) } : {}) }));
   return { ...c, ...(c.mensaje ? { mensaje: sinLaCelda(c.mensaje) } : {}), puntos };
 }
 
