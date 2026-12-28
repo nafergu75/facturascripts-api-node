@@ -353,4 +353,59 @@ describeBd('D37: el rastro de las nóminas va en la misma transacción', () => {
     expect(filas[filas.length - 1]).toMatchObject({ userId: admin, resourceId: '2026-07' });
     expect(filas[filas.length - 1].meta).toEqual({ asientos: [mes.asientos[0].numero], subcuentasCreadas: mes.subcuentasCreadas });
   }, 60_000);
+
+  // --- Dos ediciones a la vez (G6-R2) ---
+
+  const borrador = async (mes: number) => (await c.post(N, { empleadoId, ejercicio: 2026, mes, ...IMPORTES })).body.data.id as string;
+  const ediciones = async (id: string) => (await rastro('EDITAR_NOMINA')).filter((f) => f.resourceId === id);
+
+  it('editar mientras otra edición está a medias: 409, sin pisarla y sin rastro', async () => {
+    const id = await borrador(9);
+    let bloqueada!: () => void;
+    let confirmar!: () => void;
+    const conBloqueo = new Promise<void>((r) => (bloqueada = r));
+    const alConfirmar = new Promise<void>((r) => (confirmar = r));
+    // La otra edición: tiene la fila bloqueada y aún no ha confirmado.
+    const otra = prisma.$transaction(
+      async (tx) => {
+        await tx.nomina.update({ where: { id }, data: { irpf: 320, liquido: 1553 } });
+        bloqueada();
+        await alConfirmar;
+      },
+      { timeout: 20_000 },
+    );
+    await conBloqueo;
+    // Esta lee la nómina de antes y se queda esperando el bloqueo.
+    const [r] = await Promise.all([
+      c.put(`${N}/${id}`, { anticipos: 100, liquido: 1473 }),
+      new Promise((listo) => setTimeout(listo, 1500)).then(confirmar),
+    ]);
+    await otra;
+    expect(r.status).toBe(409);
+    expect(r.body.message).toMatch(/ha cambiado mientras la editabas/);
+    const n = await nomina(id);
+    expect([Number(n?.irpf), Number(n?.anticipos), Number(n?.liquido)]).toEqual([320, 0, 1553]);
+    expect(await ediciones(id)).toHaveLength(0);
+  }, 60_000);
+
+  it('dos ediciones a la vez: el rastro cuenta lo que queda en la nómina', async () => {
+    const id = await borrador(10);
+    for (let i = 0; i < 5; i++) {
+      await prisma.nomina.update({ where: { id }, data: { irpf: 300, anticipos: 0, liquido: 1573 } });
+      const previas = (await ediciones(id)).length;
+      const rs = await Promise.all([c.put(`${N}/${id}`, { irpf: 320, liquido: 1553 }), c.put(`${N}/${id}`, { anticipos: 100, liquido: 1473 })]);
+      const estados = rs.map((r) => r.status);
+      // Según el orden, la segunda ve la primera ya guardada (y no cuadra: 400) o choca con ella (409).
+      expect(estados).toContain(200);
+      expect(estados.filter((s) => ![200, 400, 409].includes(s))).toEqual([]);
+      const filas = (await ediciones(id)).slice(previas);
+      expect(filas).toHaveLength(estados.filter((s) => s === 200).length);
+      const guardada = (await nomina(id)) as unknown as Record<string, unknown>;
+      const ultimo: Record<string, unknown> = {};
+      for (const f of filas) {
+        for (const [campo, v] of Object.entries((f.meta as { cambios: Record<string, { despues: unknown }> }).cambios)) ultimo[campo] = v.despues;
+      }
+      expect(Object.fromEntries(Object.keys(ultimo).map((k) => [k, Number(guardada[k])]))).toEqual(ultimo);
+    }
+  }, 60_000);
 });

@@ -76,6 +76,12 @@ const periodoTexto = (ejercicio: number, mes: number) => `${mm(mes)}/${ejercicio
 
 /** Tiempo maximo de las transacciones de nominas (un mes con muchos trabajadores son muchas escrituras). */
 const OPCIONES_TX = { timeout: 120_000, maxWait: 15_000 };
+/**
+ * READ COMMITTED para la edicion, que bloquea la nomina y despues la relee: en TiDB, con el
+ * aislamiento por defecto, leeria la foto del inicio de la transaccion y no lo que otra edicion
+ * acaba de confirmar (mismo motivo que AISLAMIENTO_GASTO).
+ */
+const AISLAMIENTO_EDICION = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 /** Reintenta si dos procesos a la vez chocan en un indice unico (numero de asiento, subcuenta...). */
 async function conReintento<T>(fn: () => Promise<T>): Promise<T> {
@@ -450,6 +456,14 @@ export async function actualizarNomina(companyId: string, id: string, body: unkn
   await comprobarCambioTrimestre(companyId, actual.fechaPago, fechaPago);
   try {
     await prisma.$transaction(async (tx) => {
+      // G6-R2: lo de arriba se leyo sin bloqueo. Con la fila bloqueada se comprueba que nadie la ha
+      // tocado entretanto: si no, esta edicion pisaria la otra sin avisar y el «antes» del rastro
+      // seria falso.
+      await tx.$queryRaw`SELECT id FROM Nomina WHERE id = ${actual.id} AND companyId = ${companyId} FOR UPDATE`;
+      const antes = await tx.nomina.findFirst({ where: { id: actual.id, companyId } });
+      if (!antes || antes.updatedAt.getTime() !== actual.updatedAt.getTime()) {
+        throw conflict('La nómina ha cambiado mientras la editabas: vuelve a cargarla.');
+      }
       const r = await tx.nomina.updateMany({
         where: { id: actual.id, estado: 'BORRADOR' },
         data: {
@@ -473,10 +487,10 @@ export async function actualizarNomina(companyId: string, id: string, body: unkn
           action: 'EDITAR_NOMINA',
           resourceType: 'NOMINA',
           resourceId: actual.id,
-          meta: { empleadoId: actual.empleadoId, cambios: cambiosNomina(aNominaDTO(actual), aNominaDTO(nueva)) },
+          meta: { empleadoId: actual.empleadoId, cambios: cambiosNomina(aNominaDTO(antes), aNominaDTO(nueva)) },
         });
       }
-    }, OPCIONES_TX);
+    }, AISLAMIENTO_EDICION);
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
       throw conflict(`${nombreCompleto(actual.empleado)} ya tiene una nómina ${textoTipo(d.tipo ?? actual.tipo)} de ${periodoTexto(ejercicio, mes)}.`);
