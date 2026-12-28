@@ -605,6 +605,17 @@ export class AccountingEngineController {
           `No se puede aprobar un asiento en estado ${asiento.estado}. Solo se pueden aprobar asientos en DRAFT o PENDING_REVIEW.`
         );
       }
+      // D13: el borrador de amortización tiene que seguir siendo el de un cálculo en vigor de esta
+      // empresa. Uno suelto (de cuando dos cálculos seguidos creaban cada uno el suyo, B9-2-03) no
+      // se aprueba: contaría el gasto dos veces.
+      if (asiento.origen === 'AMORTIZACION') {
+        const enVigor = await prisma.dotacionAmortizacion.findFirst({ where: { companyId, journalEntryId, anulada: false }, select: { id: true } });
+        if (!enVigor) {
+          throw conflict('Este asiento de amortización ya no pertenece a ningún cálculo en vigor: no se puede aprobar. Anúlalo o vuelve a calcular la amortización.', {
+            codigo: 'AMORTIZACION_SIN_CALCULO',
+          });
+        }
+      }
 
       // Un borrador (p. ej. del lector) no pasa a definitivo en un mes bloqueado
       // ni en un ejercicio cerrado. El de una factura de gasto tampoco en un

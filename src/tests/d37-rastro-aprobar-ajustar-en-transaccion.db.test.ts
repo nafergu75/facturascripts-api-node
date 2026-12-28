@@ -8,9 +8,6 @@
  *  A) si el rastro no se puede grabar, la operación se deshace entera;
  *  B) en el caso normal queda UNA sola fila por operación, con la misma acción de siempre.
  *
- * D13: un borrador de amortización que ya no pertenece a ningún cálculo en vigor no se
- * puede aprobar (al final del fichero).
- *
  * Por la ruta HTTP real. Necesita MySQL.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
