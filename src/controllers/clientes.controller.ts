@@ -4,14 +4,18 @@ import { registrarAuditoria } from '../services/auditoria.service';
 import { sendMessage, sendOk } from '../utils/response';
 
 // B9-5-03: campos de la ficha que se comparan para dejar en la auditoria el antes y el despues.
-const CAMPOS_FICHA = ['nombreFiscal', 'nifCif', 'pais', 'email', 'telefono', 'web', 'direccion', 'cp', 'municipio', 'provincia', 'monedaPreferida', 'activo'] as const;
+// D41: el valor, solo en los fiscales; el contacto y la direccion (datos personales si es un autonomo o
+// un particular) quedan por nombre de campo, con el formato de los trabajadores y los datos de la empresa.
+const CAMPOS_CON_VALOR = ['nombreFiscal', 'nifCif', 'pais', 'monedaPreferida', 'activo'] as const;
+const CAMPOS_SOLO_NOMBRE = ['cp', 'direccion', 'email', 'municipio', 'provincia', 'telefono', 'web'] as const;
 
-function cambiosDeFicha(antes: Record<string, unknown>, despues: Record<string, unknown>): Record<string, { antes: unknown; despues: unknown }> {
+function cambiosDeFicha(antes: Record<string, unknown>, despues: Record<string, unknown>): { cambios: Record<string, { antes: unknown; despues: unknown }>; camposSinDetalle?: string[] } {
   const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
-  for (const campo of CAMPOS_FICHA) {
+  for (const campo of CAMPOS_CON_VALOR) {
     if (antes[campo] !== despues[campo]) cambios[campo] = { antes: antes[campo] ?? null, despues: despues[campo] ?? null };
   }
-  return cambios;
+  const camposSinDetalle = CAMPOS_SOLO_NOMBRE.filter((campo) => antes[campo] !== despues[campo]);
+  return camposSinDetalle.length ? { cambios, camposSinDetalle } : { cambios };
 }
 
 export const clientesController = {
@@ -56,7 +60,7 @@ export const clientesController = {
       action: 'EDITAR_CLIENTE',
       resourceType: 'CLIENTE',
       resourceId: req.params.id,
-      meta: { cambios: cambiosDeFicha(antes, data as unknown as Record<string, unknown>) },
+      meta: { ...cambiosDeFicha(antes, data as unknown as Record<string, unknown>) },
     });
     sendOk(res, data);
   }),
