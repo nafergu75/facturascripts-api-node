@@ -1045,6 +1045,19 @@ export class AccountingEngineController {
         if (!Number.isFinite(n)) throw badRequest(`El ${campo} no es un número.`);
         data[campo] = Math.round(n * 100) / 100;
       }
+      // D12: en un borrador que no es manual, la línea que resulta no lleva importes negativos ni
+      // debe y haber a la vez. Solo si la petición toca un importe: el cambio de cuenta de un
+      // borrador antiguo no se bloquea. El manual se valida entero al aprobarlo (validarAsientoManual).
+      if (!esAsientoManual(asiento) && (data.debe !== undefined || data.haber !== undefined)) {
+        const debe = data.debe ?? Number(linea.debe);
+        const haber = data.haber ?? Number(linea.haber);
+        if (debe < 0 || haber < 0) {
+          throw badRequest('La línea no puede llevar un importe negativo: pásalo al otro lado (debe o haber).', { campo: debe < 0 ? 'debe' : 'haber' });
+        }
+        if (aCentimos(debe) !== 0 && aCentimos(haber) !== 0) {
+          throw badRequest('La línea lleva importe al debe y al haber a la vez: deja uno de los dos a cero.', { campo: data.haber !== undefined ? 'haber' : 'debe' });
+        }
+      }
 
       // Debe = haber con el cambio aplicado, ANTES de guardarlo (antes se
       // guardaba y luego se avisaba, y el asiento quedaba descuadrado).

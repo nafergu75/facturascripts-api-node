@@ -7,9 +7,9 @@
  *      depender del reloj: la aprobación entera se cuela cuando el PATCH consulta la
  *      cuenta nueva en el plan (después de leer el asiento y antes de escribir). Vale
  *      igual con una sola conexión.
- *  (b) En asientos que no son manuales el PATCH admite importes negativos y debe y
- *      haber en la misma línea. Rechazarlo cambiaría una respuesta que hoy es 200 a
- *      400: no se corrige aquí (it.failing), queda a decisión del propietario.
+ *  (b) En asientos que no son manuales el PATCH admitía importes negativos y debe y
+ *      haber en la misma línea. Decidido (D12): se rechaza con un 400 y la línea no
+ *      cambia. En un asiento manual el PATCH sigue igual (su forma se mira al aprobar).
  *
  * Necesita MySQL.
  */
@@ -115,8 +115,8 @@ describe('B9-2-04: PATCH de una línea de asiento', () => {
     expect(r.status).toBeLessThan(500);
   });
 
-  // FALLO REAL, sin corregir: rechazarlo cambia una respuesta que hoy es 200 a 400.
-  it.failing('(b) no admite debe y haber en la misma línea de un asiento que no es manual', async () => {
+  // D12: antes respondía 200 y guardaba la línea.
+  it('(b) no admite debe y haber en la misma línea de un asiento que no es manual', async () => {
     const a = await borrador();
     const r = await patch(a.id, a.gasto, { debe: 150, haber: 50 });
     expect(r.status).toBe(400);
@@ -124,7 +124,7 @@ describe('B9-2-04: PATCH de una línea de asiento', () => {
     expect(Number((await linea(a.gasto)).haber)).toBe(0);
   });
 
-  it.failing('(b) no admite un importe negativo en una línea de un asiento que no es manual', async () => {
+  it('(b) no admite un importe negativo en una línea de un asiento que no es manual', async () => {
     const a = await borrador();
     const r = await patch(a.id, a.gasto, { debe: 0, haber: -100 });
     expect(r.status).toBe(400);
