@@ -1,10 +1,18 @@
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { randomUUID } from 'crypto';
-import { prisma } from '../config/database';
+import type { ChartOfAccounts } from '@prisma/client';
+import { prisma, type TransaccionBD } from '../config/database';
 import { esClaveRepetida } from '../utils/reintento';
 import { PGC_BASE, PgcNode } from '../domain/pgc-model';
 import { fichaDeSubcuenta } from './terceros/subcuentas';
 import { esSubcuentaDeTercero } from './terceros/numeracion';
+
+/**
+ * D37: lo que tiene que ir en la MISMA transacción que la escritura de la cuenta (su
+ * rastro de auditoría). Si falla, la cuenta no se crea ni se cambia. Puede devolver la
+ * fila tal como la deja (p. ej. si además la desactiva).
+ */
+export type ConLaCuenta = (tx: TransaccionBD, fila: ChartOfAccounts) => Promise<ChartOfAccounts | void>;
 
 export interface CrearCuentaDTO {
   companyId: string;
@@ -14,6 +22,8 @@ export interface CrearCuentaDTO {
   naturaleza: string;
   tipoUso: string;
   notas?: string;
+  /** D37: opcional. Sin él, el alta va suelta como siempre (llamadas internas sin actor). */
+  enTransaccion?: ConLaCuenta;
 }
 
 // --- Plan de cuentas de cada empresa ---
@@ -196,24 +206,27 @@ export async function crearSubcuentaPersonalizada(
   // Determinar nivel (padre.nivel + 1)
   const nivel = padre.nivel + 1;
 
-  const nueva = await prisma.chartOfAccounts.create({
-    data: {
-      companyId: dto.companyId,
-      codigo: dto.codigo,
-      nombre: dto.nombre,
-      grupo: padre.grupo,
-      nivel,
-      naturaleza: dto.naturaleza || padre.naturaleza,
-      tipoUso: dto.tipoUso || padre.tipoUso,
-      esBasePGC: false,
-      esPersonalizadaEmpresa: true,
-      parentId: padre.id,
-      parentCodigo: padre.codigo,
-      notas: dto.notas,
-    },
+  const data = {
+    companyId: dto.companyId,
+    codigo: dto.codigo,
+    nombre: dto.nombre,
+    grupo: padre.grupo,
+    nivel,
+    naturaleza: dto.naturaleza || padre.naturaleza,
+    tipoUso: dto.tipoUso || padre.tipoUso,
+    esBasePGC: false,
+    esPersonalizadaEmpresa: true,
+    parentId: padre.id,
+    parentCodigo: padre.codigo,
+    notas: dto.notas,
+  };
+  const enTransaccion = dtoEntrada.enTransaccion;
+  if (!enTransaccion) return prisma.chartOfAccounts.create({ data });
+  // D37: el alta y lo que la acompaña (su rastro), o todo o nada.
+  return prisma.$transaction(async (tx) => {
+    const nueva = await tx.chartOfAccounts.create({ data });
+    return (await enTransaccion(tx, nueva)) ?? nueva;
   });
-
-  return nueva;
 }
 
 /**
@@ -223,6 +236,8 @@ export async function actualizarCuenta(
   id: string,
   companyId: string,
   datos: { nombre?: string; activo?: boolean; notas?: string },
+  /** D37: opcional. Lo que va en la misma transacción que el cambio (su rastro). */
+  enTransaccion?: ConLaCuenta,
 ) {
   const cuenta = await prisma.chartOfAccounts.findFirst({
     where: { id, companyId },
@@ -258,12 +273,12 @@ export async function actualizarCuenta(
   if (datos.notas !== undefined) data.notas = datos.notas ? String(datos.notas) : null;
   if (Object.keys(data).length === 0) throw badRequest('Nada que actualizar (nombre, activo o notas).');
 
-  const actualizada = await prisma.chartOfAccounts.update({
-    where: { id },
-    data,
+  if (!enTransaccion) return prisma.chartOfAccounts.update({ where: { id }, data });
+  // D37: el cambio y lo que lo acompaña (su rastro), o todo o nada.
+  return prisma.$transaction(async (tx) => {
+    const actualizada = await tx.chartOfAccounts.update({ where: { id }, data });
+    return (await enTransaccion(tx, actualizada)) ?? actualizada;
   });
-
-  return actualizada;
 }
 
 /**

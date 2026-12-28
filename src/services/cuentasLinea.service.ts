@@ -19,6 +19,7 @@ import { PGC_OFICIAL } from '../domain/pgc-oficial';
 import { badRequest, conflict } from '../utils/http-errors';
 import { conReintento } from '../utils/reintento';
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { asegurarCuentasDelPgc } from './puestaEnMarcha/planCuentas';
 import { longitudSubcuentasEmpresa } from './terceros/subcuentas';
 
@@ -280,6 +281,8 @@ export interface SubcuentaCreada {
 export async function crearSubcuentaLinea(
   companyId: string,
   datos: { tipo: unknown; madre: unknown; nombre: unknown; codigo?: unknown },
+  /** D37: quien la crea. Con él, el rastro (CREATE_SUBCUENTA) va en la misma transacción que el alta. */
+  userId?: string,
 ): Promise<SubcuentaCreada> {
   const tipo = tipoCuentaLinea(datos.tipo);
   const nombre = typeof datos.nombre === 'string' ? datos.nombre.trim() : '';
@@ -327,7 +330,9 @@ export async function crearSubcuentaLinea(
           notas: 'Creada desde una factura (cuenta por línea).',
         },
       });
-      return { id: c.id, codigo: c.codigo, nombre: c.nombre, madre: madre.codigo, tipo };
+      const sub = { id: c.id, codigo: c.codigo, nombre: c.nombre, madre: madre.codigo, tipo };
+      if (userId) await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'CREATE_SUBCUENTA', resourceType: 'SUBCUENTA', resourceId: sub.id, after: sub });
+      return sub;
     });
 
   // Con un codigo pedido, el choque es un 409; con el automatico, se repite y sale el siguiente.

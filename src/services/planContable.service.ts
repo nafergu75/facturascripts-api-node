@@ -6,8 +6,9 @@ import {
   SubgrupoCuenta,
 } from '../domain/plan-contable.model';
 import { badRequest } from '../utils/http-errors';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import { actualizarCuenta, asegurarPlanContableEmpresa, crearSubcuentaPersonalizada } from './chart-of-accounts.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { PGC_BASE } from '../domain/pgc-model';
 
 // --- Plan base PGC-PYME (grupos 1-7) ---
@@ -94,10 +95,12 @@ export async function listarSubcuentasEmpresa(companyId: string): Promise<Subcue
 export async function crearSubcuentaEmpresa(
   companyId: string,
   data: Omit<SubcuentaEmpresa, 'id' | 'companyId' | 'creadoEn' | 'actualizadoEn'>,
+  /** D37: quien la crea y con qué acción queda en el rastro, dentro de la misma transacción que el alta. */
+  rastro?: { userId: string; action: 'CREATE_SUBCUENTA' | 'CREATE_SUBCUENTA_GASTO' },
 ): Promise<SubcuentaEmpresa> {
   comprobarCuentaBase(data.cuentaBaseCodigo);
   await asegurarCuentaMadre(companyId, data.cuentaBaseCodigo);
-  let fila = await crearSubcuentaPersonalizada({
+  const fila = await crearSubcuentaPersonalizada({
     companyId,
     codigo: data.codigo,
     nombre: data.nombre,
@@ -105,8 +108,17 @@ export async function crearSubcuentaEmpresa(
     naturaleza: '',
     tipoUso: '',
     notas: data.analitica,
+    // D37: el alta, la desactivación (si se crea ya desactivada) y el rastro, en una sola
+    // transacción y con una sola fila. La subcuenta acaba de crearse y es propia: desactivarla
+    // aquí equivale a actualizarCuenta (que solo protege las del PGC y las de un tercero).
+    enTransaccion: async (tx, creada) => {
+      const f = data.activa === false ? await tx.chartOfAccounts.update({ where: { id: creada.id }, data: { activo: false } }) : creada;
+      if (rastro) {
+        await registrarAuditoriaEnTransaccion(tx, { userId: rastro.userId, companyId, action: rastro.action, resourceType: 'SUBCUENTA', resourceId: f.id, after: aSubcuenta(f) });
+      }
+      return f;
+    },
   });
-  if (data.activa === false) fila = await actualizarCuenta(fila.id, companyId, { activo: false });
   return aSubcuenta(fila);
 }
 
@@ -114,6 +126,8 @@ export async function actualizarSubcuentaEmpresa(
   companyId: string,
   subcuentaId: string,
   data: Partial<Omit<SubcuentaEmpresa, 'id' | 'companyId' | 'creadoEn'>>,
+  /** D37: quien la cambia. Con él, el rastro (UPDATE_SUBCUENTA) va en la misma transacción. */
+  userId?: string,
 ): Promise<SubcuentaEmpresa | null> {
   const actual = await buscarPropia(companyId, subcuentaId);
   if (!actual) return null;
@@ -127,14 +141,26 @@ export async function actualizarSubcuentaEmpresa(
   if (data.nombre !== undefined) datos.nombre = data.nombre;
   if (data.activa !== undefined) datos.activo = data.activa;
   if (data.analitica !== undefined) datos.notas = data.analitica;
-  if (Object.keys(datos).length === 0) return aSubcuenta(actual);
-  return aSubcuenta(await actualizarCuenta(subcuentaId, companyId, datos));
+  const rastro = (tx: TransaccionBD, f: ChartOfAccounts) =>
+    registrarAuditoriaEnTransaccion(tx, { userId: userId!, companyId, action: 'UPDATE_SUBCUENTA', resourceType: 'SUBCUENTA', resourceId: f.id, after: aSubcuenta(f) });
+  if (Object.keys(datos).length === 0) {
+    // Nada que cambiar: la fila de rastro se sigue dejando, como hacía el controlador.
+    if (userId) await prisma.$transaction((tx) => rastro(tx, actual));
+    return aSubcuenta(actual);
+  }
+  return aSubcuenta(await actualizarCuenta(subcuentaId, companyId, datos, userId ? rastro : undefined));
 }
 
-export async function desactivarSubcuentaEmpresa(companyId: string, subcuentaId: string): Promise<boolean> {
+/** userId (D37): quien la desactiva. Con él, el rastro (DESACTIVAR_SUBCUENTA) va en la misma transacción. */
+export async function desactivarSubcuentaEmpresa(companyId: string, subcuentaId: string, userId?: string): Promise<boolean> {
   const actual = await buscarPropia(companyId, subcuentaId);
   if (!actual) return false;
-  await actualizarCuenta(subcuentaId, companyId, { activo: false });
+  await actualizarCuenta(
+    subcuentaId,
+    companyId,
+    { activo: false },
+    userId ? (tx) => registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'DESACTIVAR_SUBCUENTA', resourceType: 'SUBCUENTA', resourceId: subcuentaId }) : undefined,
+  );
   return true;
 }
 
@@ -159,6 +185,8 @@ export async function crearSubcuentaGastoEmpresa(
   cuentaBaseCodigo: string,
   nombre: string,
   sufijoOpcional?: string,
+  /** D37: quien la crea. Con él, el rastro (CREATE_SUBCUENTA_GASTO) va en la misma transacción. */
+  userId?: string,
 ): Promise<SubcuentaEmpresa> {
   const base = comprobarCuentaBase(cuentaBaseCodigo);
   if (base.tipo !== 'gasto') throw badRequest(`La cuenta '${cuentaBaseCodigo}' no es de tipo gasto (es '${base.tipo}').`);
@@ -188,7 +216,7 @@ export async function crearSubcuentaGastoEmpresa(
       codigo = formar(siguiente++);
     }
     try {
-      return await crearSubcuentaEmpresa(companyId, { codigo, nombre, cuentaBaseCodigo, activa: true });
+      return await crearSubcuentaEmpresa(companyId, { codigo, nombre, cuentaBaseCodigo, activa: true }, userId ? { userId, action: 'CREATE_SUBCUENTA_GASTO' } : undefined);
     } catch (err) {
       if (!esCodigoRepetido(err)) throw err;
     }

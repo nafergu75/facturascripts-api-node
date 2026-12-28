@@ -12,7 +12,6 @@ import {
   listarSubcuentasEmpresa,
   listarSubgruposBase,
 } from '../services/planContable.service';
-import { registrarAuditoria } from '../services/auditoria.service';
 
 export const planContableController = {
   // --- Plan base (lectura, sin empresa) ---
@@ -40,28 +39,27 @@ export const planContableController = {
       cuentaBaseCodigo: req.body.cuentaBaseCodigo,
       activa: req.body.activa ?? true,
       analitica: req.body.analitica,
-    });
-    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'CREATE_SUBCUENTA', resourceType: 'SUBCUENTA', resourceId: sub.id, after: sub });
+    }, { userId: req.user!.userId, action: 'CREATE_SUBCUENTA' }); // D37: el rastro lo graba el servicio, en su transacción.
     sendOk(res, sub, undefined, 201);
   }),
   // Alta rapida de subcuenta de GASTO (concreta el gasto, ej. 'Luz oficina').
   crearSubcuentaGasto: asyncHandler(async (req, res) => {
     const b = req.body ?? {};
     if (!b.cuentaBaseCodigo || !b.nombre) throw badRequest('cuentaBaseCodigo y nombre son obligatorios.');
-    const sub = await crearSubcuentaGastoEmpresa(req.companyId!, String(b.cuentaBaseCodigo), String(b.nombre), b.sufijoOpcional ? String(b.sufijoOpcional) : undefined);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'CREATE_SUBCUENTA_GASTO', resourceType: 'SUBCUENTA', resourceId: sub.id, after: sub });
+    // D37: el rastro (CREATE_SUBCUENTA_GASTO) lo graba el servicio, en su transacción.
+    const sub = await crearSubcuentaGastoEmpresa(req.companyId!, String(b.cuentaBaseCodigo), String(b.nombre), b.sufijoOpcional ? String(b.sufijoOpcional) : undefined, req.user!.userId);
     sendOk(res, sub, undefined, 201);
   }),
   actualizarSubcuenta: asyncHandler(async (req, res) => {
-    const sub = await actualizarSubcuentaEmpresa(req.companyId!, req.params.id, req.body);
+    // D37: el rastro (UPDATE_SUBCUENTA) lo graba el servicio, en su transacción.
+    const sub = await actualizarSubcuentaEmpresa(req.companyId!, req.params.id, req.body, req.user!.userId);
     if (!sub) throw notFound('Subcuenta no encontrada.');
-    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'UPDATE_SUBCUENTA', resourceType: 'SUBCUENTA', resourceId: sub.id, after: sub });
     sendOk(res, sub);
   }),
   desactivarSubcuenta: asyncHandler(async (req, res) => {
-    const ok = await desactivarSubcuentaEmpresa(req.companyId!, req.params.id);
+    // D37: el rastro (DESACTIVAR_SUBCUENTA) lo graba el servicio, en su transacción.
+    const ok = await desactivarSubcuentaEmpresa(req.companyId!, req.params.id, req.user!.userId);
     if (!ok) throw notFound('Subcuenta no encontrada.');
-    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'DESACTIVAR_SUBCUENTA', resourceType: 'SUBCUENTA', resourceId: req.params.id });
     sendMessage(res, 'Subcuenta desactivada');
   }),
 };
