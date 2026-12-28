@@ -9,7 +9,9 @@ import {
   esAsientoDeNomina,
   leerIdAgrupado,
   mesesCompletos,
+  whereNoAsientoDeNomina,
 } from '../services/nominas/lecturaAgrupada';
+import { tipoAsiento } from '../services/contabilidadDatos.service';
 import { esCuentaDeSueldos } from '../services/movimientosNomina';
 import type { AsientoInforme, LineaInforme } from '../services/informesContables.calculo';
 
@@ -175,6 +177,16 @@ describe('qué es un asiento de nómina', () => {
   it('la apertura, la regularización y el cierre no lo son', () => {
     for (const tipo of ['APERTURA', 'REGULARIZACION', 'CIERRE'] as const) expect(esAsientoDeNomina(manual('640000', { tipo }))).toBe(false);
   });
+
+  // FUS-2: en TiDB el startsWith de Prisma distingue mayúsculas. Se simula con el de JavaScript.
+  it.each(['Apertura ejercicio 2026', 'cierre ejercicio 2026', 'CIERRE EJERCICIO 2026', 'REGULARIZACIÓN EJERCICIO 2026', ' Cierre contable 2026', ' CIERRE CONTABLE 2026'])(
+    'la condición de Prisma reconoce «%s» como especial, igual que el código',
+    (concepto) => {
+      const prefijos = [...JSON.stringify(whereNoAsientoDeNomina()).matchAll(/"descripcion":\{"startsWith":"([^"]*)"/g)].map((m) => m[1]);
+      expect([concepto, tipoAsiento('IMPORTACION', concepto) !== 'NORMAL', prefijos.some((p) => concepto.startsWith(p))]).toEqual([concepto, true, true]);
+      expect(prefijos.some((p) => 'Pago Fulano, cierre ejercicio 2026'.startsWith(p))).toBe(false);
+    },
+  );
 
   it('el concepto y los nombres de un asiento manual o de la gestoría no salen; el pago va con los pagos', () => {
     const g = agruparNominasParaLector([manual('640000'), { ...manual('4650009', { origen: 'HISTORICO' }), id: 'h' }], { hasta: '2026-03-31' });

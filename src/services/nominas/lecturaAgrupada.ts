@@ -329,8 +329,9 @@ const lineaDe = (cuentas: string[]): Prisma.JournalEntryLineWhereInput => ({ OR:
 const lineaDeSueldosWhere = () => lineaDe(CUENTAS_DE_SUELDOS);
 
 function especialWhere(): Prisma.JournalEntryWhereInput {
-  // En TiDB la comparación distingue mayúsculas: el concepto, en minúsculas y con la inicial mayúscula.
-  const conceptos = CONCEPTOS_ESPECIALES.flatMap((c) => [c, c.charAt(0).toUpperCase() + c.slice(1)]);
+  // En TiDB la comparación distingue mayúsculas: el concepto, en minúsculas, con la inicial mayúscula y en
+  // MAYÚSCULAS. Y Prisma no tiene TRIM: cada uno, también con un espacio delante (con dos o más no se reconoce).
+  const conceptos = CONCEPTOS_ESPECIALES.flatMap((c) => [c, c.charAt(0).toUpperCase() + c.slice(1), c.toUpperCase()]).flatMap((c) => [c, ` ${c}`]);
   return {
     OR: [
       { origen: { in: ORIGENES_ESPECIALES } },

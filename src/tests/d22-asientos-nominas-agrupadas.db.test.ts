@@ -206,6 +206,23 @@ describeBd('D22: listado y detalle de asientos sin permiso de Nóminas', () => {
     }
   });
 
+  // FUS-2: la base no lo reconocía como cierre, lo daba por nómina y desaparecía de los dos sitios.
+  it.each([' Cierre ejercicio 2026', ' CIERRE EJERCICIO 2026'])('el cierre con una 465 sale en el listado aunque su concepto empiece por un espacio («%s»)', async (concepto) => {
+    await asiento('cierre', '2026-12-31', concepto, [['4650001', 1500, 0, 'Fulano de Tal'], ['5720001', 0, 1500]], { origen: 'IMPORTACION' });
+    try {
+      const q = '?page=1&limit=50&desde=2026-12-01&hasta=2026-12-31';
+      for (const perfil of ['contable', 'solo_lectura'] as Perfil[]) {
+        const r = await ver<{ items: Item[]; total: number }>(perfil, q);
+        expect([perfil, r.total, idsDe(r.items)]).toEqual([perfil, 1, [ids.cierre]]);
+      }
+      const d = await ver<{ lineas: Item['lineas'] }>('solo_lectura', `/${ids.cierre}`);
+      expect(d.lineas.map((l) => l.accountCode).sort()).toEqual(['465', '5720001']);
+      expect(rastrosEn(await ver('solo_lectura', q))).toEqual([]);
+    } finally {
+      await prisma.journalEntry.delete({ where: { id: ids.cierre } });
+    }
+  });
+
   it('con una apertura a mitad de mes, los informes y el listado llevan a los mismos asientos', async () => {
     await nomina('junio1', '2026-06-10', '4650001', 700);
     await asiento('aperturaJunio', '2026-06-15', 'Apertura ejercicio 2026', [['5720001', 700, 0], ['4650001', 0, 700]], { origen: 'APERTURA' });
