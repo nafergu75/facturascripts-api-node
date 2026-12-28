@@ -15,7 +15,7 @@ import { controlCif } from '../utils/nif';
 import { clientesService } from '../services/clientes.service';
 import { proveedoresService } from '../services/proveedores.service';
 import { incomeInvoicesService } from '../services/income-invoices.service';
-import { editarGasto, expenseInvoicesService, registrarGasto } from '../services/expense-invoices.service';
+import { editarGasto, registrarGasto } from '../services/expense-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { listarCobros, registrarCobroFactura } from '../services/cobrosPagos.service';
 import { conciliarMovimientoConCuenta, conciliarMovimientoConFactura } from '../services/conciliacionConfirmar.service';
@@ -23,6 +23,7 @@ import { importarMovimientosDesdeCSV } from '../services/bancos.service';
 import { actualizarCuenta, asegurarPlanContableEmpresa, crearSubcuentaPersonalizada } from '../services/chart-of-accounts.service';
 import chartOfAccountsRoutes from '../routes/chart-of-accounts.routes';
 import { errorMiddleware } from '../middleware/error.middleware';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const SUFIJO = Date.now();
 const E = `subc-cont-${SUFIJO}`;
@@ -217,7 +218,7 @@ describe('gastos', () => {
   });
 
   it('pago antes de contabilizar: a la 410N; al contabilizar despues, el asiento usa la misma', async () => {
-    const g = await expenseInvoicesService.crearGasto({
+    const g = await crearGastoSinAsiento({
       companyId: E,
       provider: { id: provId },
       serie: 'P',
@@ -236,7 +237,7 @@ describe('gastos', () => {
   });
 
   it('boton Contabilizar de un gasto anterior sin pagos: a la subcuenta segun el tipo', async () => {
-    const g = await expenseInvoicesService.crearGasto({
+    const g = await crearGastoSinAsiento({
       companyId: E,
       provider: { id: provId },
       serie: 'P',

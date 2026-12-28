@@ -52,7 +52,6 @@ import {
   aplicarSubcuentaPreparada,
   asignarSubcuentasProveedor,
   conReintentoSubcuenta,
-  crearProveedorConSubcuenta,
   INDICES_SUBCUENTA,
   subcuentaProveedorParaApunte,
   type SubcuentaPreparada,
@@ -66,18 +65,6 @@ import { avisoMonedaGasto } from '../domain/divisas';
 /**
  * DTOs para creación y manipulación de facturas de gasto
  */
-
-export interface CrearProveedorNuevoDTO {
-  nombreFiscal: string;
-  nifCif: string;
-  direccion?: string;
-  pais?: string;
-  provincia?: string;
-  municipio?: string;
-  cp?: string;
-  email?: string;
-  telefono?: string;
-}
 
 export interface CrearLineaGastoDTO {
   descripcion: string;
@@ -95,28 +82,6 @@ export interface CrearLineaGastoDTO {
    * sustitucion (la cuota por tipo con los totales de las dos facturas).
    */
   ivaFijado?: number;
-}
-
-export interface CrearFacturaGastoDTO {
-  companyId: string;
-  provider: { id?: string; nuevo?: CrearProveedorNuevoDTO };
-  serie: string;
-  numero?: number;
-  fechaEmision?: string; // YYYY-MM-DD
-  fechaVencimiento?: string;
-  tipoGasto?: string; // COMPRA, SERVICIO_PROFESIONAL, ALQUILER, SUMINISTROS
-  lineas?: CrearLineaGastoDTO[];
-  observaciones?: string;
-  /** Numero que puso el proveedor (opcional en este camino interno). */
-  numeroFacturaProveedor?: string;
-  fechaRegistro?: string;
-  // Legacy fields (para compatibilidad con OCR/extractores)
-  baseAmount?: number;
-  base?: number;
-  ivaPercentage?: number;
-  iva?: number;
-  description?: string;
-  concepto?: string;
 }
 
 export interface ExpenseInvoiceResp {
@@ -290,72 +255,11 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/**
- * Resuelve el proveedor:
- * - Si hay provider.id, verifica que existe y pertenece a esta empresa.
- * - Si hay provider.nuevo, crea un proveedor nuevo.
- */
-async function resolverProveedor(
-  companyId: string,
-  providerData: CrearFacturaGastoDTO['provider'],
-): Promise<string> {
-  if (providerData.id) {
-    // Verificar que existe y pertenece a esta empresa (MULTITENANCY)
-    const exists = await prisma.supplier.findFirst({
-      where: { id: providerData.id, companyId },
-    });
-    if (!exists) throw badRequest('Proveedor no encontrado.');
-    return providerData.id;
-  }
-
-  // Crear proveedor nuevo
-  if (!providerData.nuevo?.nombreFiscal || !providerData.nuevo?.nifCif) {
-    throw badRequest('Indica provider.id o provider.nuevo con nombreFiscal y nifCif.');
-  }
-
-  const p = providerData.nuevo;
-  // Con sus subcuentas 400N y 410N asignadas en la misma transaccion que el alta.
-  const supplier = await crearProveedorConSubcuenta({
-    companyId,
-    nombreFiscal: p.nombreFiscal,
-    nifCif: p.nifCif,
-    direccion: p.direccion,
-    pais: p.pais || 'ES',
-    provincia: p.provincia,
-    municipio: p.municipio,
-    cp: p.cp,
-    email: p.email,
-    telefono: p.telefono,
-  });
-
-  return supplier.id;
-}
-
 /** Proveedor nuevo dentro de la transaccion de la factura, con sus subcuentas 400N y 410N asignadas. */
 async function crearProveedorEnTx(tx: TransaccionBD, companyId: string, nuevo: DatosProveedor): Promise<ProveedorBasico> {
   const s = await tx.supplier.create({ data: { companyId, ...nuevo } as Prisma.SupplierUncheckedCreateInput });
   await asignarSubcuentasProveedor(tx, companyId, s);
   return s;
-}
-
-/**
- * Resuelve el siguiente número de factura para una serie (gasto).
- */
-async function resolverNumeroFactura(companyId: string, serie: string, numeroSugerido?: number): Promise<number> {
-  if (numeroSugerido) {
-    const exists = await prisma.expenseInvoice.findFirst({
-      where: { companyId, serie, numero: numeroSugerido },
-    });
-    if (exists) throw badRequest(`Factura de gasto ${serie}-${numeroSugerido} ya existe.`);
-    return numeroSugerido;
-  }
-
-  const ultima = await prisma.expenseInvoice.findFirst({
-    where: { companyId, serie },
-    orderBy: { numero: 'desc' },
-  });
-
-  return (ultima?.numero ?? 0) + 1;
 }
 
 /**
@@ -413,12 +317,12 @@ export function calcularTotales(lineas: CrearLineaGastoDTO[]): {
 /**
  * Determina el estado de una factura de gasto según su fecha de vencimiento.
  */
-function determinarEstado(fechaVencimiento: string): string {
+export function determinarEstado(fechaVencimiento: string): string {
   return fechaVencimiento < hoyEspana() ? 'OVERDUE' : 'PENDING';
 }
 
 /** Fecha de la factura (hoy si no viene) y vencimiento (por defecto, 30 dias despues). */
-function resolverFechasGasto(dto: { fechaEmision?: string; fechaVencimiento?: string }): { fechaEmision: string; fechaVencimiento: string } {
+export function resolverFechasGasto(dto: { fechaEmision?: string; fechaVencimiento?: string }): { fechaEmision: string; fechaVencimiento: string } {
     // 3) Resolver fechas
     const fechaEmision = (dto.fechaEmision ?? hoyEspana()).slice(0, 10);
     // Mismo plazo por defecto que las facturas de venta (en UTC: sin saltos de dia).
@@ -1498,137 +1402,12 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
 }
 
 /**
- * Alta interna de siempre (sin asiento): la usan los tests de cobros y de
- * archivo y otros llamadores internos. Guarda ademas la cabecera tipoIva y
- * tipoRetencion (la de la mayor base) y los campos nuevos si vienen.
+ * Crear factura de gasto (controlador HTTP y lector): el alta validada con su
+ * asiento (ver registrarGasto) y la ficha completa. No hay otra alta (D8).
  */
-async function crearGastoSinAsiento(dto: CrearFacturaGastoDTO): Promise<ExpenseInvoiceResp> {
-    // En desarrollo, si no hay líneas, crear una automáticamente
-    let lineas = dto.lineas;
-    if (!lineas || lineas.length === 0) {
-      const anyDto = dto as any;
-      const descripcion = anyDto.description || anyDto.concepto || 'Gasto general';
-      const baseAmount = anyDto.baseAmount || anyDto.base || 0;
-      const ivaPercentage = anyDto.ivaPercentage || anyDto.iva || 21;
-
-      if (baseAmount > 0) {
-        lineas = [{
-          descripcion,
-          cantidad: 1,
-          precioUnitario: baseAmount,
-          tipoIva: ivaPercentage,
-        }];
-      } else {
-        throw badRequest('La factura necesita al menos una línea o baseAmount.');
-      }
-    }
-
-    // 1) Resolver proveedor (con validación multitenancy)
-    const supplierId = await resolverProveedor(dto.companyId, dto.provider);
-
-    // 2) Resolver numeración
-    const numero = await resolverNumeroFactura(dto.companyId, dto.serie, dto.numero);
-    const numeroCompleto = `${dto.serie}-${numero}`;
-
-    // 3) Resolver fechas
-    const { fechaEmision, fechaVencimiento } = resolverFechasGasto(dto);
-
-    // 4) Calcular totales
-    const { baseTotal, ivaTotal, retencionTotal, totalFactura, lineasConTotales } = calcularTotales(lineas);
-    const cabecera = cabeceraTipos(lineasConTotales.map((l) => ({ tipoIva: l.tipoIva ?? 21, tipoRetencion: l.tipoRetencion ?? 0, baseLine: l.baseLine })));
-
-    // 5) Crear factura en BD
-    const factura = await prisma.expenseInvoice.create({
-      data: {
-        companyId: dto.companyId,
-        supplierId,
-        serie: dto.serie,
-        numero,
-        numeroCompleto,
-        fechaEmision,
-        fechaVencimiento,
-        estado: determinarEstado(fechaVencimiento),
-        tipoGasto: dto.tipoGasto || 'COMPRA',
-        baseTotal,
-        ivaTotal,
-        tipoIva: cabecera.tipoIva,
-        retencionTotal,
-        tipoRetencion: cabecera.tipoRetencion,
-        totalFactura,
-        observaciones: dto.observaciones,
-        ...(dto.numeroFacturaProveedor?.trim()
-          ? { numeroFacturaProveedor: dto.numeroFacturaProveedor.trim(), numeroProveedorActivo: normalizarNumeroProveedor(dto.numeroFacturaProveedor) }
-          : {}),
-        ...(dto.fechaRegistro ? { fechaRegistro: dto.fechaRegistro } : {}),
-        lineas: {
-          create: lineasConTotales.map((l) => ({
-            descripcion: l.descripcion,
-            cantidad: l.cantidad,
-            precioUnitario: l.precioUnitario,
-            baseLine: l.baseLine,
-            descuentoPorcentaje: l.descuentoPorcentaje ?? 0,
-            descuentoImporte: l.descuentoImporte,
-            tipoIva: l.tipoIva ?? 21,
-            ivaImporte: l.ivaImporte,
-            tipoRetencion: l.tipoRetencion ?? 0,
-            retencionImporte: l.retencionImporte,
-            porcentajeDeducible: l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
-          })),
-        },
-      },
-      include: { lineas: true },
-    });
-
-    // 6) Mapear respuesta
-    return {
-      id: factura.id,
-      companyId: factura.companyId,
-      supplierId: factura.supplierId,
-      serie: factura.serie,
-      numero: factura.numero,
-      numeroCompleto: factura.numeroCompleto,
-      fechaEmision: factura.fechaEmision,
-      fechaVencimiento: factura.fechaVencimiento,
-      estado: factura.estado,
-      estadoPago: factura.estadoPago,
-      tipoGasto: factura.tipoGasto,
-      baseTotal: factura.baseTotal,
-      ivaTotal: factura.ivaTotal,
-      retencionTotal: factura.retencionTotal,
-      totalFactura: factura.totalFactura,
-      observaciones: factura.observaciones ?? undefined,
-      createdAt: factura.createdAt,
-      updatedAt: factura.updatedAt,
-      lineas: factura.lineas.map((l) => ({
-        id: l.id,
-        descripcion: l.descripcion,
-        cantidad: l.cantidad,
-        precioUnitario: l.precioUnitario,
-        baseLine: l.baseLine,
-        descuentoPorcentaje: l.descuentoPorcentaje,
-        descuentoImporte: l.descuentoImporte,
-        tipoIva: l.tipoIva,
-        ivaImporte: l.ivaImporte,
-        tipoRetencion: l.tipoRetencion,
-        retencionImporte: l.retencionImporte,
-        porcentajeDeducible: l.porcentajeDeducible,
-      })),
-    };
-}
-
-/**
- * Crear factura de gasto. Sin `opciones.contabilizar`, el alta interna de
- * siempre (sin asiento). Con ella (controlador HTTP y lector), el alta
- * validada con su asiento (ver registrarGasto) y la ficha completa.
- */
-function crearGasto(dto: CrearFacturaGastoDTO): Promise<ExpenseInvoiceResp>;
-function crearGasto(dto: unknown, opciones: OpcionesAlta & { contabilizar: 'POSTED' | 'DRAFT' }): Promise<GastoDetalle>;
-function crearGasto(dto: unknown, opciones: OpcionesAlta = {}): Promise<ExpenseInvoiceResp | GastoDetalle> {
-  if (opciones.contabilizar) {
-    const companyId = String((dto as { companyId?: unknown })?.companyId ?? '');
-    return registrarGasto(companyId, dto, { ...opciones, contabilizar: opciones.contabilizar }).then((r) => r.factura);
-  }
-  return crearGastoSinAsiento(dto as CrearFacturaGastoDTO);
+function crearGasto(dto: unknown, opciones: OpcionesAlta & { contabilizar: 'POSTED' | 'DRAFT' }): Promise<GastoDetalle> {
+  const companyId = String((dto as { companyId?: unknown })?.companyId ?? '');
+  return registrarGasto(companyId, dto, opciones).then((r) => r.factura);
 }
 
 // ---------------------------------------------------------------------------

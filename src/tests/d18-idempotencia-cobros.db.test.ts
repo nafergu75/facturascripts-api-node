@@ -14,13 +14,13 @@ import { prisma } from '../config/database';
 import { authService } from '../services/auth.service';
 import { liquidarPartida, type DatosLiquidacion } from '../services/arranque/partidas.service';
 import { anularCobroFactura, registrarCobroFactura, type DatosCobro } from '../services/cobrosPagos.service';
-import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { incomeInvoicesService } from '../services/income-invoices.service';
 import { hashPassword } from '../utils/password';
 import { esClaveRepetida } from '../utils/reintento';
 import { BD_DE_PRUEBAS, empresaDePrueba, linea, type EmpresaDePrueba } from './b9-ayuda-ventas';
 import { AJUSTES_A, ficherosEmpresaA } from './fixtures/arranque/generar';
 import { empresaDePrueba as empresaDeArranque, traerCarga } from './fixtures/arranque/importar';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
 const BANCO = '57200001';
@@ -49,7 +49,7 @@ async function venta(precio = 100): Promise<string> {
   return f.id;
 }
 async function gasto(precio = 100): Promise<string> {
-  const g = await expenseInvoicesService.crearGasto({
+  const g = await crearGastoSinAsiento({
     companyId: e.id,
     provider: { id: proveedorId },
     serie: 'P',

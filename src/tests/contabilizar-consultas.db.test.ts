@@ -15,10 +15,10 @@
 import { prisma } from '../config/database';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { clientesService } from '../services/clientes.service';
-import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { incomeInvoicesService } from '../services/income-invoices.service';
 import { proveedoresService } from '../services/proveedores.service';
 import { consultasEnTransacciones } from './consultas-transaccion';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const SUFIJO = `${Date.now()}`;
 const E = `conta-consultas-${SUFIJO}`;
@@ -100,7 +100,7 @@ describe('dos ventas del mismo cliente nuevo a la vez', () => {
 describe('contabilizar una compra desde su ficha', () => {
   it('proveedor con retencion y dos tipos de IVA: asiento, libro de IVA y de retenciones completos, con pocas sentencias', async () => {
     const proveedor = (await proveedoresService.create(E, { nombreFiscal: 'Asesores del Turia SL', nifCif: 'B98765431' })) as { id: string };
-    const f = await expenseInvoicesService.crearGasto({
+    const f = await crearGastoSinAsiento({
       companyId: E,
       provider: { id: proveedor.id },
       serie: 'G',

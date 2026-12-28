@@ -20,6 +20,7 @@ import { errorMiddleware } from '../middleware/error.middleware';
 import { accountingEngineRoutes } from '../routes/accounting-engine.routes';
 import * as gastos from '../services/expense-invoices.service';
 import { controlCif } from '../utils/nif';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const E = `b9-2-06-${Date.now()}${randomBytes(3).toString('hex')}`;
 let proveedorId = '';
@@ -49,7 +50,7 @@ const contabilizar = (id: string) => request(appMotor()).post(`/companies/${E}/a
 
 /** Factura anterior al alta con asiento: PENDING y sin asiento. */
 const anterior = () =>
-  gastos.expenseInvoicesService.crearGasto({
+  crearGastoSinAsiento({
     companyId: E,
     provider: { id: proveedorId },
     serie: 'G',

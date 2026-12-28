@@ -15,6 +15,7 @@ import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { registrarCobroFactura } from '../services/cobrosPagos.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { controlCif } from '../utils/nif';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const E = `compras-listado-${Date.now()}`;
 const motor = new AccountingEngineController();
@@ -59,7 +60,7 @@ beforeAll(async () => {
   }
   for (let i = 0; i < 8; i++) {
     ids[`l${i}`] = (
-      await expenseInvoicesService.crearGasto({
+      await crearGastoSinAsiento({
         companyId: E,
         provider: { id: sup },
         serie: 'L',

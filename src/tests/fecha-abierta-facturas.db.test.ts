@@ -10,10 +10,10 @@
 import { describe, it, expect, beforeAll } from '@jest/globals';
 import { prisma } from '../config/database';
 import { incomeInvoicesService } from '../services/income-invoices.service';
-import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { accountingHooksService } from '../services/accounting-hooks.service';
 import { cambiarEstadoPeriodo, comprobarFechaAbierta, listarPeriodos } from '../services/periodos.service';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const COMPANY_ID = `fecha-abierta-test-${Date.now()}`;
 const motor = new AccountingEngineController();
@@ -113,7 +113,7 @@ describe('emitir facturas de venta', () => {
 
 describe('facturas de gasto y aprobacion de asientos', () => {
   it('no se contabiliza un gasto en un mes bloqueado', async () => {
-    const g = await expenseInvoicesService.crearGasto({
+    const g = await crearGastoSinAsiento({
       companyId: COMPANY_ID,
       provider: { id: supplierId },
       serie: 'G',
@@ -132,7 +132,7 @@ describe('facturas de gasto y aprobacion de asientos', () => {
   });
 
   it('un gasto expedido en un mes bloqueado y recibido en uno abierto se contabiliza con la fecha de registro', async () => {
-    const g = await expenseInvoicesService.crearGasto({
+    const g = await crearGastoSinAsiento({
       companyId: COMPANY_ID,
       provider: { id: supplierId },
       serie: 'G',

@@ -27,6 +27,7 @@ import { calcularModelo303, calcularModelo347 } from '../services/impuestosCalcu
 import { periodoFiscal } from '../services/nominas/fiscal';
 import { controlCif } from '../utils/nif';
 import { esperarCuadre } from './ayuda-cuadre-recibidas';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const SUFIJO = `${Date.now()}`;
 const motor = new AccountingEngineController();
@@ -158,7 +159,7 @@ describe('alta en un trimestre con el 303 presentado', () => {
 
 /** Factura anterior al alta con asiento: PENDING y sin asiento (crearGasto sin opciones). */
 async function anterior(E: string, sup: string, extra: Record<string, unknown> = {}) {
-  return expenseInvoicesService.crearGasto({
+  return crearGastoSinAsiento({
     companyId: E,
     provider: { id: sup },
     serie: 'G',

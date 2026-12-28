@@ -9,9 +9,9 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jes
 import { prisma } from '../config/database';
 import * as auditoria from '../services/auditoria.service';
 import { registrarCobroFactura } from '../services/cobrosPagos.service';
-import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { incomeInvoicesService } from '../services/income-invoices.service';
 import { BD_DE_PRUEBAS, empresaDePrueba, linea, type EmpresaDePrueba } from './b9-ayuda-ventas';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
 const BANCO = '57200001';
@@ -32,7 +32,7 @@ async function venta(precio = 100): Promise<string> {
   return f.id;
 }
 async function gasto(precio = 100): Promise<string> {
-  const g = await expenseInvoicesService.crearGasto({
+  const g = await crearGastoSinAsiento({
     companyId: e.id,
     provider: { id: proveedorId },
     serie: 'P',

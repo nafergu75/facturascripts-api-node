@@ -25,6 +25,7 @@ import * as subcuentas from '../services/terceros/subcuentas';
 import { controlCif } from '../utils/nif';
 import { borrarEmpresas } from './b7-c1-limpieza';
 import { saldosPorCuenta } from './b7-e1-ayuda';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const SUFIJO = `${Date.now()}${randomBytes(3).toString('hex')}`;
 const E = `b9-2-02-${SUFIJO}`;
@@ -58,7 +59,7 @@ const contabilizar = (id: string, tipo: 'GASTO' | 'INGRESO') => request(appMotor
 
 /** Factura de gasto anterior al alta con asiento: PENDING y sin asiento. */
 const gasto = (mes: string) =>
-  gastos.expenseInvoicesService.crearGasto({
+  crearGastoSinAsiento({
     companyId: E,
     provider: { id: proveedorId },
     serie: 'G',

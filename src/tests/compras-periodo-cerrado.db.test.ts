@@ -24,6 +24,7 @@ import { cambiarEstadoPeriodo } from '../services/periodos.service';
 import { controlCif } from '../utils/nif';
 import { calcularBorrador303 } from '../services/impuestosModulo.service';
 import { periodoFiscal } from '../services/nominas/fiscal';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const SUFIJO = `${Date.now()}`;
 const motor = new AccountingEngineController();
@@ -89,7 +90,7 @@ const factura = (supplierId: string, extra: Record<string, unknown> = {}) => ({
 
 /** Factura anterior al alta con asiento: PENDING y sin asiento (crearGasto sin opciones). */
 const anterior = (E: string, sup: string) =>
-  expenseInvoicesService.crearGasto({
+  crearGastoSinAsiento({
     companyId: E,
     provider: { id: sup },
     serie: 'G',

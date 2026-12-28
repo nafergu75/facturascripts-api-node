@@ -19,7 +19,6 @@ import { marcarEmpresaPruebas } from './ayuda-empresa-pruebas';
 import { hashPassword } from '../utils/password';
 import { crearEmpresa, crearUsuario } from '../services/admin.service';
 import { incomeInvoicesService, type CrearFacturaIngresoDTO } from '../services/income-invoices.service';
-import { expenseInvoicesService, type CrearFacturaGastoDTO } from '../services/expense-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { registrarCobroFactura } from '../services/cobrosPagos.service';
 import { crearEmpleado } from '../services/empleados.service';
@@ -27,6 +26,7 @@ import { contabilizarNominas, crearNomina } from '../services/nominas.service';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { letraNif } from '../utils/nif';
 import { ordenDeRestauracion, clasificarTablas } from '../services/vaciadoProduccion/tablas';
+import { crearGastoSinAsiento, type CrearFacturaGastoDTO } from './ayuda-gasto-sin-asiento';
 
 /** Lo que hace de PFX y contraseña cifrados del certificado de VERI*FACTU (no van en la copia local). */
 export const SECRETO_PFX_PRUEBA = 'v1:pfx-cifrado-de-prueba-que-no-va-en-la-copia';
@@ -80,7 +80,7 @@ async function datosDeEmpresa(companyId: string, n: number, almacen: string, fic
   } as unknown as CrearFacturaIngresoDTO);
 
   // Gastos: uno contabilizado y pagado.
-  const g = await expenseInvoicesService.crearGasto({
+  const g = await crearGastoSinAsiento({
     companyId,
     provider: { id: proveedor.id },
     serie: 'P',

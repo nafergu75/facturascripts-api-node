@@ -6,8 +6,8 @@
 import { describe, it, expect, beforeAll } from '@jest/globals';
 import { prisma } from '../config/database';
 import { incomeInvoicesService } from '../services/income-invoices.service';
-import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { DIAS_VENCIMIENTO_POR_DEFECTO, sumarDiasISO, vencimientoPorDefecto } from '../utils/fechas';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const COMPANY_ID = `venc-defecto-${Date.now()}`;
 let customerId: string;
@@ -42,7 +42,7 @@ describe('facturas sin vencimiento', () => {
   });
 
   it('una factura de gasto tambien', async () => {
-    const g = await expenseInvoicesService.crearGasto({
+    const g = await crearGastoSinAsiento({
       companyId: COMPANY_ID,
       provider: { id: supplierId },
       serie: 'G',
