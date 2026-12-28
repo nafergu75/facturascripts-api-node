@@ -171,6 +171,7 @@ export const accountingClosureController = {
       req.companyId!,
       validarEjercicio(req.params.ejercicio),
       req.params.archivoId,
+      lectorDe(req),
     );
     res.setHeader('Content-Type', a.tipo);
     res.setHeader('Content-Disposition', `attachment; filename="${a.nombre}"`);

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { badRequest, notFound } from '../utils/http-errors';
+import { badRequest, forbidden, notFound } from '../utils/http-errors';
 import { randomUUID as uuid } from 'crypto';
 import { prisma } from '../config/database';
 import { getObject, putObject } from '../utils/storage';
@@ -16,6 +16,12 @@ const TIPOS_CIERRE = ['application/pdf', MIME_XLSX, 'text/plain'];
 
 /** Que documento es (AccountingClosureFile.tipoContenido). */
 export const CONTENIDOS_CIERRE = ['BALANCE_GENERAL', 'CUENTA_RESULTADOS', 'MEMORIA', 'LIBROS_DIARIOS', 'LIBRO_MAYOR', 'OTRO'] as const;
+
+/**
+ * Los que llevan las cuentas una a una, con las de cada trabajador (D22). El balance también: es el
+ * tipo que se pone si no se dice cuál, y puede ser un sumas y saldos.
+ */
+const CON_DETALLE_DE_NOMINAS: readonly string[] = ['BALANCE_GENERAL', 'LIBROS_DIARIOS', 'LIBRO_MAYOR'];
 
 /** Lo que se devuelve de cada archivo: sin storagePath, que es interno. */
 const CAMPOS_ARCHIVO = {
@@ -193,10 +199,16 @@ export async function subirArchivoCierre(
   return archivoRegistro;
 }
 
-/** Un archivo del cierre, para descargarlo. Solo si es de esa empresa y ese ejercicio. */
-export async function leerArchivoCierre(companyId: string, ejercicio: number, archivoId: string) {
+/**
+ * Un archivo del cierre, para descargarlo. Solo si es de esa empresa y ese ejercicio y, si puede
+ * llevar el detalle de las nóminas, con ese permiso (como los libros oficiales: exigirNominasParaDescargar).
+ */
+export async function leerArchivoCierre(companyId: string, ejercicio: number, archivoId: string, lector: LectorContable) {
   const a = await prisma.accountingClosureFile.findFirst({ where: { id: archivoId, companyId, ejercicio } });
   if (!a) throw notFound('Ese documento no está en el archivo de cierres.');
+  if (!lector.verNominas && CON_DETALLE_DE_NOMINAS.includes(a.tipoContenido)) {
+    throw forbidden('Este documento puede incluir el detalle de las nóminas de cada trabajador: para descargarlo hace falta también el permiso de Nóminas.');
+  }
   return { buffer: await getObject(a.storagePath), nombre: a.nombre, tipo: a.mimeType };
 }
 
