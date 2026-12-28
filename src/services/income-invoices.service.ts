@@ -1845,6 +1845,52 @@ export interface RastroDelLector {
   adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
 }
 
+/**
+ * D39: lo que importa de un borrador para dejar anotado que habia antes y que quedo
+ * al modificarlo: cabecera fiscal, totales (en la moneda de cuenta) y lineas. Sin las
+ * observaciones (texto libre que puede llevar datos personales).
+ */
+function fotoVenta(f: FacturaConLineas): Record<string, unknown> {
+  const n = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+  return {
+    cliente: f.customerId,
+    serie: f.serie,
+    numeroCompleto: f.numeroCompleto,
+    tipoFactura: f.tipoFactura,
+    fechaEmision: f.fechaEmision,
+    fechaVencimiento: f.fechaVencimiento,
+    fechaOperacion: f.fechaOperacion ?? null,
+    tipoOperacion: f.tipoOperacion ?? null,
+    moneda: f.moneda,
+    tipoCambio: n(f.tipoCambio),
+    base: n(f.baseTotal),
+    iva: n(f.ivaTotal),
+    retencion: n(f.retencionTotal),
+    total: n(f.totalFactura),
+    totalDoc: n(f.totalFacturaDoc),
+    lineas: f.lineas.map((l) => ({
+      descripcion: l.descripcion,
+      cantidad: l.cantidad,
+      precioUnitario: n(l.precioUnitario),
+      descuentoPorcentaje: l.descuentoPorcentaje,
+      tipoIva: l.tipoIva,
+      tipoRetencion: l.tipoRetencion,
+      cuenta: l.accountCode ?? null,
+      base: n(l.baseLine),
+    })),
+  };
+}
+
+/** D39: la fila de «modificar un borrador» (o una proforma), con el antes y el despues, en la transaccion del cambio. */
+async function rastroModificacion(tx: Tx, actor: ActorVenta | undefined, antes: FacturaConLineas, despues: FacturaConLineas): Promise<void> {
+  await rastroVenta(tx, actor, {
+    companyId: antes.companyId,
+    accion: antes.estadoDocumento === ESTADO_PROFORMA ? 'MODIFICAR_PROFORMA' : 'MODIFICAR_BORRADOR_FACTURA',
+    resourceId: antes.id,
+    meta: { numeroCompleto: despues.numeroCompleto, antes: fotoVenta(antes), despues: fotoVenta(despues) },
+  });
+}
+
 /** Rastro de una operacion de ventas dentro de SU transaccion (solo con `tx`: nada del cliente global). */
 async function rastroVenta(
   tx: Tx,
@@ -2580,7 +2626,7 @@ function bloqueApi(b: BloqueVenta): Record<string, unknown> {
  * cuerpo se toma del borrador; la moneda, el tipo de cambio y el tipo de
  * operacion solo sin original de la app (con ella se heredan).
  */
-async function actualizarBorradorRectificativa(actual: FacturaConLineas, dto: ActualizarBorradorDTO, rectificativa: unknown): Promise<IncomeInvoiceResp> {
+async function actualizarBorradorRectificativa(actual: FacturaConLineas, dto: ActualizarBorradorDTO, rectificativa: unknown, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
   const companyId = actual.companyId;
   const r = (rectificativa && typeof rectificativa === 'object' ? rectificativa : {}) as { originales?: unknown; ticket?: unknown };
   const conApp = Array.isArray(r.originales) && r.originales.some((o) => !!o && typeof o === 'object' && typeof (o as { id?: unknown }).id === 'string');
@@ -2631,6 +2677,7 @@ async function actualizarBorradorRectificativa(actual: FacturaConLineas, dto: Ac
       include: INCLUIR,
     });
     await guardarEnlacesVenta(tx, companyId, actual.id, a.rect?.enlaces ?? []);
+    await rastroModificacion(tx, actor, actual, f);
     return f;
   });
   return respuesta(factura, a.ctx);
@@ -2679,7 +2726,7 @@ export const incomeInvoicesService = {
    * se vuelve a comprobar entero y cambia lineas y enlaces en la misma
    * transaccion. Un borrador de factura no pasa a rectificativa ni al reves.
    */
-  async actualizarBorrador(companyId: string, id: string, dto: ActualizarBorradorDTO): Promise<IncomeInvoiceResp> {
+  async actualizarBorrador(companyId: string, id: string, dto: ActualizarBorradorDTO, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
     const actual = await cargar(companyId, id);
     exigirEditable(actual, 'modificar');
     exigirNoFinal(actual);
@@ -2691,7 +2738,7 @@ export const incomeInvoicesService = {
       });
     }
     if (actual.esRectificativa && actual.estadoDocumento === ESTADO_BORRADOR && (conBloque || actual.causaRectificacion)) {
-      return actualizarBorradorRectificativa(actual, dto, conBloque ? dto.rectificativa : bloqueApi(await bloqueGuardado(actual)));
+      return actualizarBorradorRectificativa(actual, dto, conBloque ? dto.rectificativa : bloqueApi(await bloqueGuardado(actual)), actor);
     }
     const perfil = await perfilEmpresa(companyId);
 
@@ -2869,7 +2916,9 @@ export const incomeInvoicesService = {
         await tx.incomeInvoiceLine.deleteMany({ where: { invoiceId: id } });
         Object.assign(data, cabecera(importes), { lineas: { create: lineasACrear(importes) } });
       }
-      return tx.incomeInvoice.update({ where: { id }, data, include: INCLUIR });
+      const cambiada = await tx.incomeInvoice.update({ where: { id }, data, include: INCLUIR });
+      await rastroModificacion(tx, actor, actual, cambiada);
+      return cambiada;
     });
     const avisoIeepnr = avisoIeepnrFueraDeEspana(fiscal.tipoOperacion, lineas);
     return aRespuesta(factura, {
@@ -3333,7 +3382,7 @@ export const incomeInvoicesService = {
    * Se copian la moneda, los precios en esa moneda y el tipo de operacion
    * elegido; el tipo de cambio no: se pide el de hoy.
    */
-  async duplicar(companyId: string, id: string): Promise<IncomeInvoiceResp> {
+  async duplicar(companyId: string, id: string, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
     const o = await cargar(companyId, id);
     if (o.esRectificativa) throw badRequest('Las rectificativas no se duplican; crea una nueva desde la factura original.');
     const esProforma = o.estadoDocumento === ESTADO_PROFORMA;
@@ -3377,6 +3426,14 @@ export const incomeInvoicesService = {
       },
       { origen: 'copia' },
       {},
+      // D39: el rastro de la copia, con la original de la que sale, en la transaccion que la crea.
+      actor
+        ? {
+            actor,
+            accion: 'DUPLICAR_FACTURA_INGRESO',
+            meta: (f) => ({ ...metaAlta(f), origen: { id: o.id, numeroCompleto: o.numeroCompleto, total: Number(o.totalFactura) } }),
+          }
+        : undefined,
     );
   },
 

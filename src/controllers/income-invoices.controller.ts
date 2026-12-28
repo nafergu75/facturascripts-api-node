@@ -90,7 +90,7 @@ export const incomeInvoicesController = {
 
   /** PUT /:id — modifica un borrador (las emitidas no se tocan). */
   actualizar: asyncHandler(async (req, res) => {
-    const factura = await incomeInvoicesService.actualizarBorrador(req.companyId!, req.params.id, req.body ?? {});
+    const factura = await incomeInvoicesService.actualizarBorrador(req.companyId!, req.params.id, req.body ?? {}, actorDe(req));
     sendOk(res, { invoice: factura });
   }),
 
@@ -162,7 +162,7 @@ export const incomeInvoicesController = {
 
   /** POST /:id/duplicar — copia la factura en un borrador nuevo. */
   duplicar: asyncHandler(async (req, res) => {
-    const factura = await incomeInvoicesService.duplicar(req.companyId!, req.params.id);
+    const factura = await incomeInvoicesService.duplicar(req.companyId!, req.params.id, actorDe(req));
     sendOk(res, { invoice: factura }, undefined, 201);
   }),
 
