@@ -67,10 +67,10 @@ Tests: `src/tests/reparto-deduccion-parcial.test.ts` y
 
 ## Lo que queda fuera (a decidir)
 
-- `GET /tax/export/modelo-303?format=json` da un resumen sacado del libro, con
-  la cuota soportada entera: con deducción parcial su «cuota a ingresar» no
-  coincide con el 303 oficial. No se ha tocado; el 303 que vale es el de
-  Impuestos.
+- Retirado (D21): `GET /tax/export/modelo-303?format=json` daba un resumen
+  sacado del libro, con la cuota soportada entera, que con deducción parcial no
+  coincidía con el 303 oficial. Ahora esa dirección solo da el fichero oficial
+  (`format=txt`); sin él responde 400.
 - En la pantalla del 303, el desglose de facturas recibidas va con importes
   enteros y el total con lo deducible: no suman igual cuando hay deducción
   parcial.

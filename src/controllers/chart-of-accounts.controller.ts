@@ -5,7 +5,7 @@ import {
   chartOfAccountsService,
   CrearCuentaDTO,
 } from '../services/chart-of-accounts.service';
-import { registrarAuditoria } from '../services/auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../services/auditoria.service';
 import { fichaDeSubcuenta } from '../services/terceros/subcuentas';
 
 export const chartOfAccountsController = {
@@ -101,18 +101,19 @@ export const chartOfAccountsController = {
     const dto: CrearCuentaDTO = {
       ...req.body,
       companyId: req.companyId!,
+      // D37: el rastro va en la misma transacción que el alta (y tampoco lo elige el cuerpo).
+      enTransaccion: (tx, nueva) =>
+        registrarAuditoriaEnTransaccion(tx, {
+          userId: req.user?.userId || 'unknown',
+          companyId: req.companyId,
+          action: 'CREAR_SUBCUENTA',
+          resourceType: 'CHART_OF_ACCOUNTS',
+          resourceId: nueva.id,
+          meta: { codigo: nueva.codigo, nombre: nueva.nombre },
+        }),
     };
 
     const nueva = await chartOfAccountsService.crearSubcuentaPersonalizada(dto);
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'CREAR_SUBCUENTA',
-      resourceType: 'CHART_OF_ACCOUNTS',
-      resourceId: nueva.id,
-      meta: { codigo: nueva.codigo, nombre: nueva.nombre },
-    });
 
     sendOk(res, { cuenta: nueva }, undefined, 201);
   }),
@@ -126,16 +127,17 @@ export const chartOfAccountsController = {
       req.params.id,
       req.companyId!,
       req.body,
+      // D37: el rastro va en la misma transacción que el cambio.
+      (tx) =>
+        registrarAuditoriaEnTransaccion(tx, {
+          userId: req.user?.userId || 'unknown',
+          companyId: req.companyId,
+          action: 'ACTUALIZAR_CUENTA_CONTABLE',
+          resourceType: 'CHART_OF_ACCOUNTS',
+          resourceId: req.params.id,
+          meta: req.body,
+        }),
     );
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'ACTUALIZAR_CUENTA_CONTABLE',
-      resourceType: 'CHART_OF_ACCOUNTS',
-      resourceId: req.params.id,
-      meta: req.body,
-    });
 
     sendOk(res, { cuenta: actualizada });
   }),

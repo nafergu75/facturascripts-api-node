@@ -41,6 +41,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await prisma.nomina.deleteMany({ where: { companyId: { in: [E, OTRA] } } });
   await prisma.empleado.deleteMany({ where: { companyId: { in: [E, OTRA] } } });
+  // D43: la pasada real del script deja su fila de auditoria.
+  await prisma.auditLog.deleteMany({ where: { companyId: { in: [E, OTRA] } } });
   await prisma.company.deleteMany({ where: { id: { in: [E, OTRA] } } });
 });
 
@@ -153,7 +155,8 @@ describe('migracion de datos (scripts/migrar-cifrado-empleados.ts)', () => {
 
   it('el script rechaza argumentos desconocidos y no imprime valores', async () => {
     const salida: string[] = [];
-    const env = { ENCRYPTION_KEY: CLAVE.toString('hex') };
+    // D25: sin DATABASE_URL la base no cuenta como local y el script se niega; aqui va la de las pruebas.
+    const env = { ENCRYPTION_KEY: CLAVE.toString('hex'), DATABASE_URL: process.env.DATABASE_URL };
     const escribir = (s: string) => void salida.push(s);
     expect(await mainMigracion(['--borrar'], env, () => new PrismaClient(), escribir)).toBe(2);
     expect(await mainMigracion(['--simular'], {}, () => new PrismaClient(), escribir)).toBe(2);

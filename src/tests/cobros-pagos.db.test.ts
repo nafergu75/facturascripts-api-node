@@ -15,6 +15,7 @@ import { anularCobroFactura, listarCobros, registrarCobroFactura } from '../serv
 import { informeDetalleTercero, informeMayorTerceros } from '../services/informesContables.service';
 import { cambiarEstadoPeriodo } from '../services/periodos.service';
 import { fechaTexto, hoyEspana } from '../utils/fechas';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const COMPANY_ID = `cobros-test-${Date.now()}`;
 // El cliente y el proveedor de la suite (los primeros de la empresa) se
@@ -203,7 +204,7 @@ describe('pagos de facturas de gasto', () => {
   let gastoId: string;
 
   it('pago parcial y total: asientos 400/572 enlazados y estadoPago', async () => {
-    const g = await expenseInvoicesService.crearGasto({
+    const g = await crearGastoSinAsiento({
       companyId: COMPANY_ID,
       provider: { id: supplierId },
       serie: 'P',

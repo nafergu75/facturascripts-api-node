@@ -187,6 +187,8 @@ describe('111: tipo de declaracion, complementaria, domiciliacion y persona fisi
   it('domiciliacion: tipo U y el IBAN en la 553', () => {
     const d = construirDeclaracion('111', { ...base, casillas: casillas({}), opciones: { formaPago: 'U', iban: 'es91 2100 0418 4502 0005 1332' } });
     comprobarRegistro(partes(ficheroDeclaracion(d)).pag, PAG, { tipoDeclaracion: 'U', iban: 'ES9121000418450200051332'.padEnd(34, ' ') });
+    // D20: en la pantalla, tapado; el fichero de arriba lo lleva entero.
+    expect(formularioDeclaracion(d).liquidacion.iban).toBe('ES** **** **** 1332');
     // Sin IBAN valido no se genera.
     const sin = construirDeclaracion('111', { ...base, casillas: casillas({}), opciones: { formaPago: 'U', iban: 'ES0000000000000000000000' } });
     expect(() => ficheroDeclaracion(sin)).toThrow(expect.objectContaining({ statusCode: 400, message: expect.stringMatching(/IBAN válido/) }));

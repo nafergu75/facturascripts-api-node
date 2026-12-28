@@ -65,7 +65,12 @@ const delCierre = (estado: string) => prisma.journalEntry.findMany({ where: { co
 const meses = async (ejercicio: number) => (await prisma.periodo.findMany({ where: { companyId: E, ejercicio } })).map((p) => p.estado);
 const auditoria = async (accion: string) => prisma.auditLog.findMany({ where: { companyId: E, action: accion }, orderBy: { timestamp: 'asc' } });
 const ejercicio = async (label: string) => prisma.fiscalYear.findFirst({ where: { companyId: E, label } });
-const cerrar = (perfil: Perfil = 'admin') => c[perfil].post(`${R}/periodos/cierre?ejercicio=2026`);
+/** D36: marcar como lista con la memoria incompleta pide el motivo. */
+const MOTIVO_FORZAR = 'Sociedad sin participaciones propias: ese dato no aplica.';
+// D10: con la confirmación de los avisos (año sin terminar, IVA, Impuesto sobre Sociedades); sin ella el cierre da 400.
+const avisosVistos = async (): Promise<string[]> => (await vista()).avisosAConfirmar;
+const cerrar = async (perfil: Perfil = 'admin', avisos?: string[]) =>
+  c[perfil].post(`${R}/periodos/cierre?ejercicio=2026`, { confirmoAvisos: true, avisosConfirmados: avisos ?? (await avisosVistos()) });
 const deshacer = (perfil: Perfil = 'admin') => c[perfil].delete(`${R}/periodos/cierre?ejercicio=2026`);
 const vista = async (perfil: Perfil = 'admin') => (await c[perfil].get(`${R}/periodos/cierre?ejercicio=2026`)).body.data;
 
@@ -240,7 +245,8 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
   });
 
   it('dos cierres a la vez: se hace uno solo (un juego de asientos, una apertura)', async () => {
-    const respuestas = await Promise.all([cerrar(), cerrar()]);
+    const avisos = await avisosVistos();
+    const respuestas = await Promise.all([cerrar('admin', avisos), cerrar('admin', avisos)]);
     expect(respuestas.filter((r) => r.status === 200)).toHaveLength(1);
     const asientos = await delCierre('POSTED');
     expect(asientos.map((a) => a.origen)).toEqual(['APERTURA', 'CIERRE', 'REGULARIZACION']);
@@ -259,7 +265,8 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     const mensajes: string[] = [];
     for (let vuelta = 0; vuelta < 3; vuelta += 1) {
       expect((await deshacer()).status).toBe(200);
-      const respuestas = await Promise.all([cerrar(), cerrar()]);
+      const avisos = await avisosVistos();
+      const respuestas = await Promise.all([cerrar('admin', avisos), cerrar('admin', avisos)]);
       estados.push(...respuestas.map((r) => r.status).sort());
       mensajes.push(...respuestas.filter((r) => r.status !== 200).map((r) => r.body.message as string));
       expect((await delCierre('POSTED')).map((a) => a.origen)).toEqual(['APERTURA', 'CIERRE', 'REGULARIZACION']);
@@ -280,7 +287,7 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     const generadas = await c.contable.post(`/fiscal-years/${fyId}/annual-accounts/generate`, { modelo: 'PYME' });
     expect(generadas.status).toBe(201);
     const id = generadas.body.data.accountId as string;
-    expect((await c.admin.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true })).status).toBe(200);
+    expect((await c.admin.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true, motivo: MOTIVO_FORZAR })).status).toBe(200);
     const antes = await prisma.annualAccounts.findUniqueOrThrow({ where: { id } });
     expect(antes.status).toBe('READY');
     expect((antes.dataJson as { estados: { pyg: { resultadoEjercicio: number } } }).estados.pyg.resultadoEjercicio).toBe(600);
@@ -322,7 +329,7 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     // Una version nueva, generada tras el cierre vigente, si se puede marcar como lista, con las cifras de ahora.
     // (Que ademas se presenta lo comprueba b7-e2-cuentas-anuales, con un ejercicio ya terminado.)
     const nueva = await c.contable.post(`/fiscal-years/${fyId}/annual-accounts/generate`, { modelo: 'PYME' });
-    const lista = await c.admin.post(`/annual-accounts/${nueva.body.data.accountId}/forzar-lista`, { confirmo: true });
+    const lista = await c.admin.post(`/annual-accounts/${nueva.body.data.accountId}/forzar-lista`, { confirmo: true, motivo: MOTIVO_FORZAR });
     expect([lista.status, lista.body.data.status]).toEqual([200, 'READY']);
     expect((lista.body.data.dataJson as { estados: { pyg: { resultadoEjercicio: number } } }).estados.pyg.resultadoEjercicio).toBe(500);
   });

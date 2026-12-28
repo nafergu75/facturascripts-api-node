@@ -1,4 +1,5 @@
-import { CierreConfig } from '../domain/cuadreBancos.model';
+import { CierreConfig, MENSAJE_TOLERANCIA_CUADRE, toleranciaCuadreValida } from '../domain/cuadreBancos.model';
+import { badRequest } from '../utils/http-errors';
 import { prisma } from '../config/database';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 
@@ -20,13 +21,15 @@ export async function actualizarCierreConfig(
   patch: Partial<CierreConfig>,
   rastro: { userId?: string; antes?: CierreConfig } = {},
 ): Promise<CierreConfig> {
+  // D14: el margen nuevo va de 0 a 5 euros. Solo se mira el que se escribe: con un margen
+  // antiguo fuera de rango se puede seguir encendiendo o apagando la comprobación.
+  if (patch.toleranciaCuadre !== undefined && !toleranciaCuadreValida(patch.toleranciaCuadre)) {
+    throw badRequest(MENSAJE_TOLERANCIA_CUADRE, { campo: 'toleranciaCuadre' });
+  }
   const actual = await obtenerCierreConfig(companyId);
   const nueva: CierreConfig = {
     exigirCuadreBancos: patch.exigirCuadreBancos ?? actual.exigirCuadreBancos,
-    toleranciaCuadre:
-      patch.toleranciaCuadre !== undefined && Number.isFinite(patch.toleranciaCuadre)
-        ? patch.toleranciaCuadre
-        : actual.toleranciaCuadre,
+    toleranciaCuadre: patch.toleranciaCuadre ?? actual.toleranciaCuadre,
   };
   return prisma.$transaction(async (tx) => {
     const row = await tx.companyCierreConfig.upsert({

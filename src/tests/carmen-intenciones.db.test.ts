@@ -374,10 +374,84 @@ describe('cifras exactas con BD', () => {
     ]);
     expect(r.avisos).toEqual(['Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.']);
     expect(r.tabla?.filas.map((f) => f.celdas[0])).toContain('6. Gastos de personal');
-    // Sin acceso a nóminas (solo lectura): fuera los gastos de personal.
+    // D26: sin acceso a nóminas (solo lectura) también sale el total de los gastos de personal,
+    // como en Pérdidas y ganancias (esta empresa no tiene nóminas de un único trabajador).
     const lectura = cifras(await ejecutar('INT-18', {}, ['solo_lectura'], EMPRESA_PYG));
-    expect(lectura.tabla?.filas.map((f) => f.celdas[0])).not.toContain('6. Gastos de personal');
+    expect(lectura.tabla?.filas.map((f) => f.celdas[0])).toContain('6. Gastos de personal');
+    expect(lectura.avisos).toEqual(['Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.']);
     expect(lectura.kpis?.[1].valor).toBe('5.000,00 €');
+  });
+
+  // T-04 (D26): el informe suma asientos hasta hoy y la nómina se asienta el último día del mes, así
+  // que la del mes en curso todavía no está en la cifra: no cuenta para saber si es de un solo trabajador.
+  describe('INT-18: sin acceso a nóminas, un único trabajador en la cifra que se enseña', () => {
+    const HOY_DIC = '2026-12-28';
+    let n = 0;
+    /** Empresa con las nóminas dadas ([trabajador, año, mes, coste]), contabilizadas a fin de mes. */
+    async function empresaConNominas(nominas: Array<[string, number, number, number]>): Promise<string> {
+      const id = `carmen-nom-${++n}-${SUF}`;
+      await prisma.company.create({ data: { id, name: id, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
+      await prisma.legalConfig.create({ data: { companyId: id, denominacion: id, nif: `B7400000${n}` } });
+      const empleados = new Map<string, string>();
+      for (const [i, nombre] of [...new Set(nominas.map((x) => x[0]))].entries()) {
+        empleados.set(nombre, (await prisma.empleado.create({ data: { companyId: id, nif: `0000000${i}X`, nombre } })).id);
+      }
+      for (const [nombre, ejercicio, mes, bruto] of nominas) {
+        const fecha = new Date(Date.UTC(ejercicio, mes, 0)).toISOString().slice(0, 10);
+        await prisma.nomina.create({
+          data: { companyId: id, empleadoId: empleados.get(nombre)!, ejercicio, mes, tipo: 'ORDINARIA', fechaDevengo: fecha, fechaPago: fecha, brutoDinerario: bruto, ssEmpresa: 0, ssTrabajador: 0, estado: 'CONTABILIZADA' },
+        });
+        await prisma.journalEntry.create({
+          data: {
+            companyId: id,
+            fecha: new Date(`${fecha}T00:00:00Z`),
+            numeroAsiento: `NOM-${nombre}-${fecha}`,
+            descripcion: 'Nómina',
+            origen: 'NOMINA',
+            estado: 'POSTED',
+            lineas: { create: [{ accountCode: '640', accountName: 'Sueldos', debe: bruto, haber: 0, companyId: id }, { accountCode: '465', accountName: 'Remuneraciones', debe: 0, haber: bruto, companyId: id }] },
+          },
+        });
+      }
+      return id;
+    }
+    const resultado = async (empresa: string, roles: string[]) => {
+      const user: AuthUser = { userId: `u-${SUF}`, roles, rolesPorEmpresa: { [empresa]: roles }, companies: [empresa] };
+      return cifras(await intencionPorId('INT-18')!.ejecutar(construirContexto(user, empresa, HOY_DIC), {}));
+    };
+    const partidas = (r: { tabla?: { filas: Array<{ celdas: unknown[] }> } }) => r.tabla?.filas.map((f) => f.celdas[0]);
+    const PERSONAL = '6. Gastos de personal';
+
+    it('noviembre solo Ana y diciembre Ana y Luis: hasta el 28-12 la cifra es solo de Ana y no sale', async () => {
+      const id = await empresaConNominas([['Ana', 2026, 11, 2000], ['Ana', 2026, 12, 2000], ['Luis', 2026, 12, 1000]]);
+      expect((await resultado(id, ['contable'])).tabla?.filas.find((f) => f.celdas[0] === PERSONAL)?.celdas[1]).toBe(-2000);
+      const lectura = await resultado(id, ['solo_lectura']);
+      expect(partidas(lectura)).not.toContain(PERSONAL);
+      expect(lectura.descargas).toBeUndefined();
+      expect(lectura.avisos).toEqual(expect.arrayContaining([expect.stringMatching(/gastos de personal/)]));
+    });
+
+    it('lo mismo en la columna del año anterior', async () => {
+      const id = await empresaConNominas([['Ana', 2025, 11, 2000], ['Ana', 2025, 12, 2000], ['Luis', 2025, 12, 1000], ['Ana', 2026, 11, 2000], ['Luis', 2026, 11, 1000]]);
+      const lectura = await resultado(id, ['solo_lectura']);
+      expect(partidas(lectura)).not.toContain(PERSONAL);
+      expect(lectura.descargas).toBeUndefined();
+    });
+
+    it('T-01: con dos trabajadores en el año y un mes de uno solo tampoco sale: se sacaría restando los demás meses', async () => {
+      const id = await empresaConNominas([['Ana', 2026, 1, 2000], ['Ana', 2026, 2, 2000], ['Luis', 2026, 2, 1000]]);
+      const lectura = await resultado(id, ['solo_lectura']);
+      expect(partidas(lectura)).not.toContain(PERSONAL);
+      expect(lectura.descargas).toBeUndefined();
+      expect(partidas(await resultado(id, ['contable']))).toContain(PERSONAL);
+    });
+
+    it('si en la cifra hay dos trabajadores sí sale, aunque la nómina de diciembre (aún fuera) sea de uno solo', async () => {
+      const id = await empresaConNominas([['Ana', 2026, 11, 2000], ['Luis', 2026, 11, 1000], ['Ana', 2026, 12, 2000]]);
+      const lectura = await resultado(id, ['solo_lectura']);
+      expect(lectura.tabla?.filas.find((f) => f.celdas[0] === PERSONAL)?.celdas[1]).toBe(-3000);
+      expect(lectura.descargas).toHaveLength(2);
+    });
   });
 
   it('INT-28: el 303 guardado manda; si no hay, calcularModelo303 del trimestre', async () => {

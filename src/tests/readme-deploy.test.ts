@@ -25,6 +25,7 @@ describe('README-DEPLOY.md: secciones obligatorias', () => {
     'Tests',
     'Scripts de operación',
     'Rescate de administrador',
+    'Criterios de permisos y decisiones aplazadas',
     'Seguridad y conformidad',
   ];
   it.each(OBLIGATORIAS)('tiene la sección «%s»', (titulo) => {
@@ -82,6 +83,54 @@ describe('README-DEPLOY.md: secciones obligatorias', () => {
     ]) {
       expect(README).toContain(texto);
     }
+  });
+});
+
+describe('README-DEPLOY.md: criterios decididos por el propietario el 28-12-2026', () => {
+  /** El texto de la sección, de su título al siguiente título del mismo nivel. */
+  const seccion = (() => {
+    const desde = README.indexOf('## Criterios de permisos y decisiones aplazadas');
+    if (desde < 0) return '';
+    const hasta = README.indexOf('\n## ', desde + 1);
+    return README.slice(desde, hasta < 0 ? undefined : hasta);
+  })();
+
+  it('la sección lleva la fecha y dice que son decisiones del propietario', () => {
+    expect(seccion).toContain('28-12-2026');
+    expect(seccion).toContain('decisión del propietario');
+  });
+
+  it.each([
+    ['D32', 'El administrador global puede todo'],
+    ['D32', 'marcar como listas las cuentas anuales de cualquier empresa'],
+    ['D35', 'crear asientos al conciliar'],
+    ['D35', 'archivo de documentos'],
+    ['D35', 'salvo los PDF de nóminas'],
+    ['D35', 'datos legales'],
+    ['D47', 'perfil de solo lectura'],
+    ['D47', 'Puesta en marcha'],
+  ])('recoge el criterio de %s: «%s»', (id, frase) => {
+    expect(seccion).toContain(id);
+    expect(seccion).toContain(frase);
+  });
+
+  it.each([
+    ['D7', 'lector antiguo de gastos'],
+    ['D29', 'contraseña provisional'],
+    ['D42', 'intentos rechazados'],
+    ['D44', 'rastro de plataforma'],
+    ['D50', 'NIF único'],
+  ])('%s figura como «no se hace ahora», con su motivo', (id, frase) => {
+    const desde = seccion.indexOf('### No se hace ahora');
+    expect(desde).toBeGreaterThan(-1);
+    const aplazadas = seccion.slice(desde);
+    const linea = aplazadas.split(/\r?\n(?=- )/).find((l) => l.startsWith(`- **${id}.`)) ?? '';
+    expect(linea).toContain(frase);
+    expect(linea).toContain('Motivo:');
+  });
+
+  it('no promete seguridad total', () => {
+    expect(seccion).not.toMatch(/100 ?% segur|totalmente segur|seguridad total|sin ningún riesgo/i);
   });
 });
 

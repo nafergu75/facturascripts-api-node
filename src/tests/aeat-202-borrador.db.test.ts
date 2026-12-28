@@ -136,6 +136,16 @@ describe('202 de 2027, modalidad A', () => {
     expect(posiciones(contenido, P01 + 13, P01 + 13)).toBe('U');
     expect(posiciones(contenido, P01 + 166, P01 + 199)).toBe('00000000000100000' + '00000000000122222');
     expect(posiciones(contenido, P02 + 712, P02 + 759)).toBe('X2020000000001' + 'ES9121000418450200051332'.padEnd(34));
+    // D20: la pantalla (la respuesta de guardar las opciones y la consulta) lleva el IBAN tapado; el fichero de arriba, entero.
+    const consulta = await request(app(E)).get(`/companies/${E}/tax-models/202?ejercicio=2027&periodo=3P`);
+    expect(consulta.status).toBe(200);
+    for (const cuerpo of [r.body, consulta.body]) {
+      expect(JSON.stringify(cuerpo)).not.toContain('ES9121000418450200051332');
+      expect(cuerpo.data.entrada.iban).toBe('ES** **** **** 1332');
+      expect(JSON.stringify(cuerpo.data.pantalla)).toContain('1332');
+    }
+    // Lo calculado por dentro (de donde salen el fichero y lo que se guarda al presentar) sigue entero.
+    expect((await calcularBorrador202(E, 2027, '3P')).entrada.iban).toBe('ES9121000418450200051332');
     // La complementaria ya no se pone a mano en las opciones.
     expect((await request(app(E)).put(`/companies/${E}/tax-models/202/opciones`).send({ ejercicio: 2027, periodo: '3P', complementaria: true })).status).toBe(400);
     // Se cancela: vuelve a lo presentado.

@@ -10,6 +10,7 @@
 import { prisma } from '../config/database';
 import { badRequest, notFound } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
+import { idsMovimientosDeNomina, taparMovimientosDeNomina } from './movimientosNomina';
 
 export type TipoCategoria = 'INGRESO' | 'GASTO';
 
@@ -380,14 +381,21 @@ export interface FiltrosMovimientos {
 
 const POR_PAGINA = 50;
 
-/** Movimientos de todas las cuentas de la empresa, con su categoria y partes. */
-export async function listarMovimientosTesoreria(companyId: string, f: FiltrosMovimientos) {
+/**
+ * Movimientos de todas las cuentas de la empresa, con su categoria y partes.
+ * D23: con `puedeNominas` a false, el texto de los que son pago de nominas va tapado y
+ * la busqueda por texto no los encuentra (ni los cuenta en `total`).
+ */
+export async function listarMovimientosTesoreria(companyId: string, f: FiltrosMovimientos, puedeNominas = true) {
   const where: Record<string, unknown> = { companyId };
   if (f.tipo === 'cobros') where.importe = { gte: 0 };
   if (f.tipo === 'pagos') where.importe = { lt: 0 };
   if (f.cuentaId) where.cuentaBancariaId = f.cuentaId;
   if (f.desde || f.hasta) where.fecha = { ...(f.desde && { gte: f.desde }), ...(f.hasta && { lte: f.hasta }) };
-  if (f.q) where.concepto = { contains: f.q.slice(0, 100) };
+  if (f.q) {
+    where.concepto = { contains: f.q.slice(0, 100) };
+    if (!puedeNominas) where.id = { notIn: [...(await idsMovimientosDeNomina(companyId))] };
+  }
   if (f.categoriaId) {
     where.OR = [{ categoriaId: f.categoriaId }, { partes: { some: { categoriaId: f.categoriaId } } }];
   }
@@ -411,5 +419,5 @@ export async function listarMovimientosTesoreria(companyId: string, f: FiltrosMo
     }),
     prisma.bankMovement.count({ where: { companyId, ignorado: false, categoriaId: null, partes: { none: {} } } }),
   ]);
-  return { total, pagina, porPagina: POR_PAGINA, sinCategoria, items };
+  return { total, pagina, porPagina: POR_PAGINA, sinCategoria, items: await taparMovimientosDeNomina(companyId, items, puedeNominas) };
 }

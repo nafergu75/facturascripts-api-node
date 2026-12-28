@@ -58,6 +58,8 @@ describeBd('B8-X-04: un NAF en claro que no cabe cifrado sale con su motivo y no
   }, 120000);
 
   afterAll(async () => {
+    // D43: la pasada real deja una fila de auditoria de la empresa.
+    await prisma.auditLog.deleteMany({ where: { companyId: E } });
     await borrarEmpresas([E]);
   }, 120000);
 

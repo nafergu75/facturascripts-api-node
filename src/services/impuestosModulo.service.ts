@@ -7,7 +7,7 @@ import { fichaModelo } from './impuestosTextos';
 import { generarPdfA } from '../utils/pdf-a';
 import { getObject, putObject } from '../utils/storage';
 import { nombreSeguro } from '../utils/nombre-seguro';
-import { enmascararIban } from '../utils/iban';
+import { casillasParaPantalla, enmascararIban, esIbanTapado } from '../utils/iban';
 import {
   EstadoModeloImpuesto,
   ModeloImpuestoDetalle,
@@ -664,6 +664,15 @@ export async function filaPorId(
   return { id: f.id, codigo: f.codigo, ejercicio: f.ejercicio, periodo: f.periodo, estado: f.estado, origen: f.origen };
 }
 
+/**
+ * Origen y casillas de una fila tal como estan guardadas, con el IBAN ENTERO: solo para comparar
+ * antes y despues en el rastro (D20). Nunca para una respuesta: eso es obtenerDetalleModelo.
+ */
+export async function casillasGuardadas(companyId: string, modeloId: string): Promise<{ origen: string | null; casillas: Casillas }> {
+  const f = await cargarFila(companyId, modeloId);
+  return { origen: f.origen ?? null, casillas: { ...(f.casillas ?? {}) } };
+}
+
 // --- Presentado fuera de la app (spec arranque-2027, B.8) ---
 
 /** Origen de las filas que se marcaron como presentadas fuera de la app. */
@@ -971,7 +980,9 @@ export async function obtenerDetalleModelo(companyId: string, modeloId: string):
   return {
     resumen: aResumen(fila, hoyEspana()),
     ficha: fichaModelo(fila.codigo),
-    casillas: fila.casillas ?? {},
+    // D20: es lo que se ENSEÑA (pantalla y copia PDF informativa): el IBAN de la empresa, tapado.
+    // Lo guardado y los ficheros oficiales (que leen la fila, no este detalle) lo llevan entero.
+    casillas: casillasParaPantalla(fila.casillas ?? {}),
     origen: (fila.origen as 'autorrelleno' | 'manual-mixto' | null) ?? 'autorrelleno',
   };
 }
@@ -1014,6 +1025,22 @@ export async function guardarModeloManual(
   const fila = await cargarFila(companyId, modeloId, { crear: true });
   if (fila.estado === 'presentado') {
     throw forbidden('Este modelo está presentado y sus casillas quedan como se presentaron: para cambiarlo, prepara una complementaria o una sustitutiva.');
+  }
+  // D20: un IBAN tapado (el que enseña la pantalla) nunca se graba. Si es el del guardado
+  // (un guardar de ida y vuelta), se conserva el guardado; si es otro, no se sabe cual es.
+  if (esIbanTapado(casillasParciales.config_iban)) {
+    const guardadoIban = (fila.casillas ?? {}).config_iban;
+    if (enmascararIban(String(casillasParciales.config_iban)) !== enmascararIban(guardadoIban ? String(guardadoIban) : '')) {
+      throw badRequest('El IBAN llega tapado y no es el de la cuenta guardada en el modelo: escribe el IBAN completo o elige la cuenta en Tesorería > Cuentas bancarias.', {
+        codigo: 'IBAN_TAPADO',
+        campo: 'config_iban',
+      });
+    }
+    const { config_iban: _tapado, ...sinIban } = casillasParciales;
+    void _tapado;
+    // G2-04: si no llega nada más, no hay nada que cambiar: el modelo no pasa a editado a mano.
+    if (!Object.keys(sinIban).length) return obtenerDetalleModelo(companyId, fila.id);
+    casillasParciales = sinIban;
   }
   fila.casillas = { ...(fila.casillas ?? {}), ...casillasParciales };
   // Elegir la forma de pago o marcar la complementaria no es editar importes:

@@ -170,7 +170,7 @@ export const incomeReaderController = {
    * Verificar documento y crear factura de ingreso.
    */
   verificar: asyncHandler(async (req, res) => {
-    const resultado = await incomeReaderService.verificarYCrearFactura(req.companyId!, req.params.id);
+    const resultado = await incomeReaderService.verificarYCrearFactura(req.companyId!, req.params.id, req.user?.userId ? { userId: req.user.userId } : undefined);
 
     await registrarAuditoria({
       userId: req.user?.userId || 'unknown',

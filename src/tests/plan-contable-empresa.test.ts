@@ -9,8 +9,11 @@
 type Fila = { id: string; companyId: string; codigo: string; nombre: string; esBasePGC: boolean; parentId?: string | null };
 const filas: Fila[] = [];
 
-jest.mock('../config/database', () => ({
-  prisma: {
+jest.mock('../config/database', () => {
+  // D37: crear o cambiar una cuenta desde la ruta va en una transacción (con su rastro):
+  // aquí la «transacción» es el mismo cliente simulado.
+  const prisma: Record<string, unknown> = {
+    $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     company: { findUnique: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve(where.id === 'otra-inexistente' ? null : { id: where.id })) },
     chartOfAccountsVersion: { upsert: jest.fn(() => Promise.resolve({})) },
     chartOfAccounts: {
@@ -40,9 +43,10 @@ jest.mock('../config/database', () => ({
     // Ningun cliente ni proveedor con subcuenta: ninguna cuenta esta enlazada a una ficha.
     customer: { findMany: jest.fn(() => Promise.resolve([])) },
     supplier: { findMany: jest.fn(() => Promise.resolve([])) },
-  },
-}));
-jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn() }));
+  };
+  return { prisma };
+});
+jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn(), registrarAuditoriaEnTransaccion: jest.fn() }));
 
 import express from 'express';
 import request from 'supertest';

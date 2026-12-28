@@ -1825,6 +1825,112 @@ interface RastroAlta {
   actor: ActorVenta;
   accion?: string;
   meta?: (f: IncomeInvoiceResp) => Record<string, unknown>;
+  /** Otras filas sobre la misma factura que van en la misma transaccion que el alta (las del lector). */
+  adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
+}
+
+/** Una fila mas del rastro de una venta: su accion y su detalle. */
+export interface FilaRastroVenta {
+  accion: string;
+  meta?: Record<string, unknown>;
+}
+
+/**
+ * D37: lo que el lector de ventas anade al rastro del alta, dentro de su transaccion:
+ * detalle propio en la fila del alta (de donde viene) y sus filas (corregida, no es
+ * rectificativa, 303 pendiente). Solo cuenta si hay actor.
+ */
+export interface RastroDelLector {
+  meta?: Record<string, unknown>;
+  adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
+}
+
+/** Con mas lineas que estas, el rastro guarda solo cuantas hay (el JSON no crece sin tope), como en gastos. */
+const MAX_LINEAS_RASTRO = 200;
+
+/**
+ * D39: lo que importa de un borrador para dejar anotado que habia antes y que quedo
+ * al modificarlo: cabecera fiscal, que rectifica (si es rectificativa), totales (en la
+ * moneda de cuenta) y lineas (sus numeros y su cuenta). Sin las observaciones ni la
+ * descripcion de las lineas (texto libre que puede llevar datos personales).
+ */
+function fotoVenta(f: FacturaConLineas, rectificativa: RectificativaDeRastro | null): Record<string, unknown> {
+  const n = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+  return {
+    cliente: f.customerId,
+    serie: f.serie,
+    numeroCompleto: f.numeroCompleto,
+    tipoFactura: f.tipoFactura,
+    fechaEmision: f.fechaEmision,
+    fechaVencimiento: f.fechaVencimiento,
+    fechaOperacion: f.fechaOperacion ?? null,
+    tipoOperacion: f.tipoOperacion ?? null,
+    causaExencion: f.causaExencion ?? null,
+    referenciaLegal: f.referenciaLegal ?? null,
+    formaPago: f.formaPago,
+    ...(rectificativa ? { rectificativa } : {}),
+    moneda: f.moneda,
+    tipoCambio: n(f.tipoCambio),
+    base: n(f.baseTotal),
+    iva: n(f.ivaTotal),
+    retencion: n(f.retencionTotal),
+    total: n(f.totalFactura),
+    totalDoc: n(f.totalFacturaDoc),
+    lineas:
+      f.lineas.length > MAX_LINEAS_RASTRO
+        ? { numeroDeLineas: f.lineas.length }
+        : f.lineas.map((l) => ({
+            cantidad: l.cantidad,
+            precioUnitario: n(l.precioUnitario),
+            descuentoPorcentaje: l.descuentoPorcentaje,
+            tipoIva: l.tipoIva,
+            tipoRetencion: l.tipoRetencion,
+            cuenta: l.accountCode ?? null,
+            base: n(l.baseLine),
+          })),
+  };
+}
+
+/** D39: lo que el rastro guarda del bloque de una rectificativa (la explicacion, que es texto libre, no). */
+type RectificativaDeRastro = Pick<BloqueVenta, 'forma' | 'motivo' | 'originales' | 'periodo'>;
+
+/** El bloque guardado de una rectificativa, para el rastro; null si no lo es. */
+async function rectificativaDeRastro(tx: Tx, f: FacturaConLineas): Promise<RectificativaDeRastro | null> {
+  if (!f.esRectificativa) return null;
+  const { forma, motivo, originales, periodo } = await bloqueGuardado(f, tx);
+  return { forma, motivo, originales, periodo };
+}
+
+/** Textos libres (pueden nombrar a personas): si cambian, en el rastro consta solo su nombre. */
+const TEXTOS_SOLO_NOMBRE = ['motivoRectificacion', 'descripcionOperacion', 'observaciones'] as const;
+
+/**
+ * D39: la fila de «modificar un borrador» (o una proforma), con el antes y el despues, en la
+ * transaccion del cambio. `rectAntes`: lo que rectificaba, leido antes de cambiar sus enlaces;
+ * sin el, los enlaces no se han tocado y se leen ahora.
+ */
+async function rastroModificacion(
+  tx: Tx,
+  actor: ActorVenta | undefined,
+  antes: FacturaConLineas,
+  despues: FacturaConLineas,
+  rectAntes?: RectificativaDeRastro | null,
+): Promise<void> {
+  if (!actor) return;
+  const camposSinDetalle: string[] = TEXTOS_SOLO_NOMBRE.filter((c) => (antes[c] ?? '') !== (despues[c] ?? ''));
+  const descripciones = (f: FacturaConLineas) => f.lineas.map((l) => l.descripcion).join('\n');
+  if (descripciones(antes) !== descripciones(despues)) camposSinDetalle.push('lineas.descripcion');
+  await rastroVenta(tx, actor, {
+    companyId: antes.companyId,
+    accion: antes.estadoDocumento === ESTADO_PROFORMA ? 'MODIFICAR_PROFORMA' : 'MODIFICAR_BORRADOR_FACTURA',
+    resourceId: antes.id,
+    meta: {
+      numeroCompleto: despues.numeroCompleto,
+      antes: fotoVenta(antes, rectAntes ?? (await rectificativaDeRastro(tx, antes))),
+      despues: fotoVenta(despues, await rectificativaDeRastro(tx, despues)),
+      ...(camposSinDetalle.length ? { camposSinDetalle } : {}),
+    },
+  });
 }
 
 /** Rastro de una operacion de ventas dentro de SU transaccion (solo con `tx`: nada del cliente global). */
@@ -1854,6 +1960,9 @@ async function rastroAlta(tx: Tx, rastro: RastroAlta | undefined, f: FacturaConL
     resourceId: f.id,
     meta: (rastro.meta ?? metaAlta)(resp),
   });
+  for (const fila of rastro.adicionales?.(resp) ?? []) {
+    await rastroVenta(tx, rastro.actor, { companyId: f.companyId, accion: fila.accion, resourceId: f.id, meta: fila.meta });
+  }
 }
 
 /**
@@ -1912,8 +2021,8 @@ function columnasCompatibles(enlaces: EnlaceVenta[]) {
 }
 
 /** El bloque de un borrador de rectificativa ya guardado (enlaces o campos antiguos), para volver a comprobarlo. */
-async function bloqueGuardado(f: FacturaConLineas): Promise<BloqueVenta> {
-  const filas = await prisma.incomeInvoiceRectificada.findMany({ where: { companyId: f.companyId, rectificativaId: f.id }, orderBy: { createdAt: 'asc' } });
+async function bloqueGuardado(f: FacturaConLineas, db: Tx | typeof prisma = prisma): Promise<BloqueVenta> {
+  const filas = await db.incomeInvoiceRectificada.findMany({ where: { companyId: f.companyId, rectificativaId: f.id }, orderBy: { createdAt: 'asc' } });
   const motivo = f.causaRectificacion && MOTIVOS_RECT.has(f.causaRectificacion) ? (f.causaRectificacion as BloqueVenta['motivo']) : null;
   const periodo = filas.find((x) => x.periodoDesde && x.periodoHasta);
   const varias = filas.filter((x) => !x.periodoDesde).length > 1;
@@ -2462,13 +2571,29 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
     const buscarRepetida = (db: Pick<Tx, 'incomeInvoice'>) =>
       db.incomeInvoice.findFirst({
         where: { companyId: dto.companyId, OR: [{ serie, numero }, { numeroCompleto }] },
-        select: { id: true, numeroCompleto: true, totalFactura: true, totalFacturaDoc: true, customer: { select: { nombreFiscal: true } } },
+        select: {
+          id: true,
+          numeroCompleto: true,
+          totalFactura: true,
+          totalFacturaDoc: true,
+          esRectificativa: true,
+          baseTotal: true,
+          ivaTotal: true,
+          customer: { select: { nombreFiscal: true } },
+        },
       });
-    const errorRepetida = (f: NonNullable<Awaited<ReturnType<typeof buscarRepetida>>>) => {
+    // D3: el numero de una anulada no se libera, pero el error dice que lo esta (anulada entera:
+    // sus rectificativas la dejan a cero, el mismo criterio que la ficha). Solo en el camino del error.
+    const errorRepetida = async (db: Tx | typeof prisma, f: NonNullable<Awaited<ReturnType<typeof buscarRepetida>>>) => {
       const grabada = Number(f.totalFacturaDoc ?? f.totalFactura);
       const aqui = Number(comunes.totalFacturaDoc ?? comunes.totalFactura);
       const comparacion = aCentimos(aqui) === aCentimos(grabada) ? 'Mismo importe.' : `El importe es distinto: ${importeTexto(aqui)} aquí, ${importeTexto(grabada)} en la grabada.`;
-      return badRequest(`La factura ${f.numeroCompleto ?? numeroCompleto} ya existe: cliente ${f.customer.nombreFiscal}, de ${importeTexto(grabada)}. ${comparacion}`, {
+      const importes = { id: f.id, baseTotal: Number(f.baseTotal), ivaTotal: Number(f.ivaTotal), totalFactura: Number(f.totalFactura) };
+      const anulada =
+        !f.esRectificativa &&
+        aCentimos(importes.totalFactura) !== 0 &&
+        aCentimos((await restantePorOriginal(db, dto.companyId, [importes])).get(f.id)?.total ?? 1) === 0;
+      return badRequest(`La factura ${f.numeroCompleto ?? numeroCompleto} ya existe${anulada ? ' (anulada)' : ''}: cliente ${f.customer.nombreFiscal}, de ${importeTexto(grabada)}. ${comparacion}`, {
         codigo: 'FACTURA_DUPLICADA',
         campo: 'numero',
         facturaId: f.id,
@@ -2477,7 +2602,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
     const factura = await transaccion(async (tx) => {
       if (rect) await exigirRectificablesEnTx(tx, dto.companyId, rect);
       const existe = await buscarRepetida(tx);
-      if (existe) throw errorRepetida(existe);
+      if (existe) throw await errorRepetida(tx, existe);
       const creada = await tx.incomeInvoice.create({
         data: {
           ...comunes,
@@ -2501,7 +2626,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
       // Dos a la vez con el mismo numero: la que pierde choca con el indice unico. Es el mismo «ya existe».
       if (esClaveRepetida(e, ['serie_numero', 'numeroCompleto'])) {
         const ya = await buscarRepetida(prisma);
-        if (ya) throw errorRepetida(ya);
+        if (ya) throw await errorRepetida(prisma, ya);
       }
       throw e;
     });
@@ -2559,7 +2684,7 @@ function bloqueApi(b: BloqueVenta): Record<string, unknown> {
  * cuerpo se toma del borrador; la moneda, el tipo de cambio y el tipo de
  * operacion solo sin original de la app (con ella se heredan).
  */
-async function actualizarBorradorRectificativa(actual: FacturaConLineas, dto: ActualizarBorradorDTO, rectificativa: unknown): Promise<IncomeInvoiceResp> {
+async function actualizarBorradorRectificativa(actual: FacturaConLineas, dto: ActualizarBorradorDTO, rectificativa: unknown, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
   const companyId = actual.companyId;
   const r = (rectificativa && typeof rectificativa === 'object' ? rectificativa : {}) as { originales?: unknown; ticket?: unknown };
   const conApp = Array.isArray(r.originales) && r.originales.some((o) => !!o && typeof o === 'object' && typeof (o as { id?: unknown }).id === 'string');
@@ -2609,7 +2734,9 @@ async function actualizarBorradorRectificativa(actual: FacturaConLineas, dto: Ac
       data: { ...(datos as Prisma.IncomeInvoiceUncheckedUpdateInput), estadoDocumento: ESTADO_BORRADOR, estado: 'DRAFT' },
       include: INCLUIR,
     });
+    const rectAntes = actor ? await rectificativaDeRastro(tx, actual) : null;
     await guardarEnlacesVenta(tx, companyId, actual.id, a.rect?.enlaces ?? []);
+    await rastroModificacion(tx, actor, actual, f, rectAntes);
     return f;
   });
   return respuesta(factura, a.ctx);
@@ -2621,7 +2748,7 @@ export const incomeInvoicesService = {
    * `opciones.origen` lo pone quien llama desde el servidor (lector OCR,
    * copia); lo que llegue en el cuerpo con ese nombre se ignora.
    */
-  async crearIngreso(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta = {}, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
+  async crearIngreso(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta = {}, actor?: ActorVenta, delLector?: RastroDelLector): Promise<IncomeInvoiceResp> {
     const limpio = { ...dto } as CrearFacturaIngresoDTO & Record<string, unknown>;
     // Campos que fija el servidor: nunca desde el cuerpo.
     for (const campo of [
@@ -2642,7 +2769,13 @@ export const incomeInvoicesService = {
       limpio,
       { origen: opciones.origen, ...(opciones.origen === 'lector' ? { numeroLeido: opciones.numeroLeido, cuotasFijas: opciones.cuotasFijas } : {}) },
       {},
-      actor ? { actor } : undefined,
+      actor
+        ? {
+            actor,
+            ...(delLector?.meta ? { meta: (f: IncomeInvoiceResp) => ({ ...metaAlta(f), ...delLector.meta }) } : {}),
+            ...(delLector?.adicionales ? { adicionales: delLector.adicionales } : {}),
+          }
+        : undefined,
     );
   },
 
@@ -2652,7 +2785,7 @@ export const incomeInvoicesService = {
    * se vuelve a comprobar entero y cambia lineas y enlaces en la misma
    * transaccion. Un borrador de factura no pasa a rectificativa ni al reves.
    */
-  async actualizarBorrador(companyId: string, id: string, dto: ActualizarBorradorDTO): Promise<IncomeInvoiceResp> {
+  async actualizarBorrador(companyId: string, id: string, dto: ActualizarBorradorDTO, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
     const actual = await cargar(companyId, id);
     exigirEditable(actual, 'modificar');
     exigirNoFinal(actual);
@@ -2664,7 +2797,7 @@ export const incomeInvoicesService = {
       });
     }
     if (actual.esRectificativa && actual.estadoDocumento === ESTADO_BORRADOR && (conBloque || actual.causaRectificacion)) {
-      return actualizarBorradorRectificativa(actual, dto, conBloque ? dto.rectificativa : bloqueApi(await bloqueGuardado(actual)));
+      return actualizarBorradorRectificativa(actual, dto, conBloque ? dto.rectificativa : bloqueApi(await bloqueGuardado(actual)), actor);
     }
     const perfil = await perfilEmpresa(companyId);
 
@@ -2842,7 +2975,9 @@ export const incomeInvoicesService = {
         await tx.incomeInvoiceLine.deleteMany({ where: { invoiceId: id } });
         Object.assign(data, cabecera(importes), { lineas: { create: lineasACrear(importes) } });
       }
-      return tx.incomeInvoice.update({ where: { id }, data, include: INCLUIR });
+      const cambiada = await tx.incomeInvoice.update({ where: { id }, data, include: INCLUIR });
+      await rastroModificacion(tx, actor, actual, cambiada);
+      return cambiada;
     });
     const avisoIeepnr = avisoIeepnrFueraDeEspana(fiscal.tipoOperacion, lineas);
     return aRespuesta(factura, {
@@ -3306,7 +3441,7 @@ export const incomeInvoicesService = {
    * Se copian la moneda, los precios en esa moneda y el tipo de operacion
    * elegido; el tipo de cambio no: se pide el de hoy.
    */
-  async duplicar(companyId: string, id: string): Promise<IncomeInvoiceResp> {
+  async duplicar(companyId: string, id: string, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
     const o = await cargar(companyId, id);
     if (o.esRectificativa) throw badRequest('Las rectificativas no se duplican; crea una nueva desde la factura original.');
     const esProforma = o.estadoDocumento === ESTADO_PROFORMA;
@@ -3350,6 +3485,14 @@ export const incomeInvoicesService = {
       },
       { origen: 'copia' },
       {},
+      // D39: el rastro de la copia, con la original de la que sale, en la transaccion que la crea.
+      actor
+        ? {
+            actor,
+            accion: 'DUPLICAR_FACTURA_INGRESO',
+            meta: (f) => ({ ...metaAlta(f), origen: { id: o.id, numeroCompleto: o.numeroCompleto, total: Number(o.totalFactura) } }),
+          }
+        : undefined,
     );
   },
 

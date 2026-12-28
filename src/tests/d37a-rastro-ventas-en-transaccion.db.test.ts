@@ -8,8 +8,9 @@
  *  B) en el caso normal queda UNA sola fila por operación, con la misma acción y el
  *     mismo detalle que escribía el controlador (calculado aquí desde la respuesta).
  *
- * Solo las operaciones que ya se auditaban. Editar y duplicar un borrador siguen sin
- * rastro (otra decisión). Sin líneas en negativo fuera de una rectificativa (D1).
+ * Solo las operaciones que ya se auditaban. Editar y duplicar un borrador llevan su
+ * propio rastro desde D39 (d39-rastro-borrador-venta.db.test.ts). Sin líneas en negativo
+ * fuera de una rectificativa (D1).
  *
  * Por la ruta HTTP real. Necesita MySQL.
  */
@@ -253,12 +254,16 @@ describeBd('D37a: el rastro de las facturas de venta va en la transacción de la
       await esperaUnaFila('CAMBIAR_ESTADO_FACTURA_INGRESO', f.id, { nuevoEstado: 'OVERDUE', numeroCompleto: f.numeroCompleto });
     });
 
-    it('editar y duplicar un borrador siguen sin rastro (no se añaden rastros nuevos aquí)', async () => {
+    it('editar y duplicar un borrador no repiten ninguna de estas filas: llevan las suyas (D39)', async () => {
       const b = await creada({ borrador: true });
       const antes = (await foto()).rastro;
       expect((await e.pide('put', `/income-invoices/${b.id}`, { lineas: [linea(50)] })).status).toBe(200);
-      expect((await e.pide('post', `/income-invoices/${b.id}/duplicar`, {})).status).toBe(201);
+      const copia = await e.pide('post', `/income-invoices/${b.id}/duplicar`, {});
+      expect(copia.status).toBe(201);
       expect((await foto()).rastro).toBe(antes);
+      // Desde D39 sí dejan rastro, con su propia acción (d39-rastro-borrador-venta.db.test.ts).
+      expect(await filas('MODIFICAR_BORRADOR_FACTURA', b.id)).toHaveLength(1);
+      expect(await filas('DUPLICAR_FACTURA_INGRESO', copia.body.data.invoice.id)).toHaveLength(1);
     });
   });
 });

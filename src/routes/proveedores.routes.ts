@@ -80,6 +80,10 @@ const proveedorDeLaEmpresa = asyncHandler(async (req: Request, res: Response, ne
 });
 
 const email = (req: Request) => req.user?.email;
+/** El proveedor de la ruta con su empresa, para el historial. */
+const deHistorial = (req: Request) => ({ supplierId: req.params.supplierId, companyId: empresa(req) });
+/** Quien cambia una cuenta de pago (D38): el historial y el rastro general los escribe el servicio, con el cambio. */
+const actor = (req: Request) => ({ companyId: empresa(req), userId: req.user!.userId, usuarioEmail: email(req) });
 
 // Contactos
 router.get('/:supplierId/contacts', authorize('compras:read', 'contabilidad:read'), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
@@ -87,18 +91,18 @@ router.get('/:supplierId/contacts', authorize('compras:read', 'contabilidad:read
 }));
 router.post('/:supplierId/contacts', authorize('compras:write'), validarCuerpo(contactoProveedorSchema), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
   const contacto = await contactos.createContact(req.params.supplierId, req.body ?? {});
-  await auditoria.logContactChange(req.params.supplierId, 'create', contacto.nombre, email(req));
+  await auditoria.logContactChange(deHistorial(req), 'create', contacto.nombre, email(req));
   sendOk(res, contacto, undefined, 201);
 }));
 router.put('/:supplierId/contacts/:contactId', authorize('compras:write'), validarCuerpo(contactoProveedorSchema), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
   const contacto = await contactos.updateContact(req.params.supplierId, req.params.contactId, req.body ?? {});
-  await auditoria.logContactChange(req.params.supplierId, 'update', contacto.nombre, email(req));
+  await auditoria.logContactChange(deHistorial(req), 'update', contacto.nombre, email(req));
   sendOk(res, contacto);
 }));
 router.delete('/:supplierId/contacts/:contactId', authorize('compras:write'), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
   const contacto = await contactos.getContact(req.params.supplierId, req.params.contactId);
   await contactos.deleteContact(req.params.supplierId, req.params.contactId);
-  await auditoria.logContactChange(req.params.supplierId, 'delete', contacto.nombre, email(req));
+  await auditoria.logContactChange(deHistorial(req), 'delete', contacto.nombre, email(req));
   sendOk(res, { message: 'Contacto eliminado' });
 }));
 
@@ -107,34 +111,27 @@ router.get('/:supplierId/bank-accounts', authorize('compras:read', 'contabilidad
   sendOk(res, cuentasParaLector(await cuentas.listBankAccountsBySupplier(req.params.supplierId), ibanCompleto(req)));
 }));
 router.post('/:supplierId/bank-accounts', authorize('compras:write'), validarCuerpo(cuentaProveedorSchema), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
-  const cuenta = await cuentas.createBankAccount(req.params.supplierId, req.body ?? {});
-  await auditoria.logBankAccountChange(req.params.supplierId, 'create', cuenta.iban, email(req));
+  const cuenta = await cuentas.createBankAccount(req.params.supplierId, req.body ?? {}, actor(req));
   sendOk(res, cuenta, undefined, 201);
 }));
 router.put('/:supplierId/bank-accounts/:accountId', authorize('compras:write'), validarCuerpo(cuentaProveedorSchema), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
-  const cuenta = await cuentas.updateBankAccount(req.params.supplierId, req.params.accountId, req.body ?? {});
-  await auditoria.logBankAccountChange(req.params.supplierId, 'update', cuenta.iban, email(req));
+  const cuenta = await cuentas.updateBankAccount(req.params.supplierId, req.params.accountId, req.body ?? {}, actor(req));
   sendOk(res, cuenta);
 }));
 router.put('/:supplierId/bank-accounts/:accountId/set-principal', authorize('compras:write'), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
-  const cuenta = await cuentas.setBankAccountPrincipal(req.params.supplierId, req.params.accountId);
-  await auditoria.logBankAccountChange(req.params.supplierId, 'update', cuenta.iban, email(req));
+  const cuenta = await cuentas.setBankAccountPrincipal(req.params.supplierId, req.params.accountId, actor(req));
   sendOk(res, cuenta);
 }));
 router.delete('/:supplierId/bank-accounts/:accountId', authorize('compras:write'), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
-  const cuenta = await cuentas.getBankAccount(req.params.supplierId, req.params.accountId);
-  await cuentas.deleteBankAccount(req.params.supplierId, req.params.accountId);
-  await auditoria.logBankAccountChange(req.params.supplierId, 'delete', cuenta.iban, email(req));
+  await cuentas.deleteBankAccount(req.params.supplierId, req.params.accountId, actor(req));
   sendOk(res, { message: 'Cuenta bancaria eliminada' });
 }));
 
-// Historial de cambios (?tipoAccion=create|update|delete para filtrar)
-router.get('/:supplierId/audit-trail', authorize('compras:read', 'contabilidad:read'), proveedorDeLaEmpresa, asyncHandler(async (req, res) => {
+// Historial de cambios (?tipoAccion=create|update|delete para filtrar). Sin proveedorDeLaEmpresa: tambien el
+// de un proveedor ya borrado (D38); de que es de la empresa se encarga historialDeProveedor (si no, 404).
+router.get('/:supplierId/audit-trail', authorize('compras:read', 'contabilidad:read'), asyncHandler(async (req, res) => {
   const tipo = String(req.query.tipoAccion ?? '');
-  const entradas =
-    tipo === 'create' || tipo === 'update' || tipo === 'delete'
-      ? await auditoria.listByAction(req.params.supplierId, tipo)
-      : await auditoria.listBySupplier(req.params.supplierId);
+  const entradas = await auditoria.historialDeProveedor(empresa(req), req.params.supplierId, tipo === 'create' || tipo === 'update' || tipo === 'delete' ? tipo : undefined);
   sendOk(res, historialParaLector(entradas, ibanCompleto(req)));
 }));
 

@@ -24,10 +24,10 @@ import { prisma } from '../config/database';
 import { cobrosController } from '../controllers/cobrosPagos.controller';
 import { errorMiddleware } from '../middleware/error.middleware';
 import { incomeInvoicesService } from '../services/income-invoices.service';
-import { expenseInvoicesService } from '../services/expense-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { anularCobroFactura, registrarCobroFactura } from '../services/cobrosPagos.service';
 import { cambiarEstadoPeriodo } from '../services/periodos.service';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 jest.mock('../services/auditoria.service', () => ({ ...(jest.requireActual('../services/auditoria.service') as object), registrarAuditoria: jest.fn() }));
 
@@ -113,7 +113,7 @@ describe('con una sola conexion en el pool', () => {
     const { ms: msVenta } = await cronometrar(() => motor.contabilizarFacturaIngreso(COMPANY_ID, v.id));
     expect(msVenta).toBeLessThan(RAPIDO_MS);
 
-    const g = await expenseInvoicesService.crearGasto({
+    const g = await crearGastoSinAsiento({
       companyId: COMPANY_ID,
       provider: { id: supplierId },
       serie: 'P',

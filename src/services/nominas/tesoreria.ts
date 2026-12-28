@@ -353,6 +353,14 @@ export interface ResultadoPagoNominas {
   avisos: string[];
 }
 
+/**
+ * D37: quien paga. Con `userId`, el rastro del pago se escribe DENTRO de su transaccion: si no se
+ * puede grabar, el pago no queda hecho. Sin el (llamadas internas), no hay fila.
+ */
+export interface ActorPago {
+  userId?: string;
+}
+
 const refPagoNominas = (asientoId: string) => `nominas-pago:${asientoId}`;
 
 /**
@@ -360,7 +368,13 @@ const refPagoNominas = (asientoId: string) => `nominas-pago:${asientoId}`;
  * indicadas): un asiento con la 465 de cada trabajador al debe y la cuenta de
  * tesoreria al haber. Las nominas pasan a PAGADA con la fecha del pago.
  */
-export async function pagarNominas(companyId: string, ejercicio: number, mes: number, opciones: OpcionesPagoNominas = {}): Promise<ResultadoPagoNominas> {
+export async function pagarNominas(
+  companyId: string,
+  ejercicio: number,
+  mes: number,
+  opciones: OpcionesPagoNominas = {},
+  actor?: ActorPago,
+): Promise<ResultadoPagoNominas> {
   const ids = opciones.nominaIds?.length ? [...new Set(opciones.nominaIds)] : undefined;
   const nominas = await prisma.nomina.findMany({
     where: { companyId, ejercicio, mes, ...(ids ? { id: { in: ids } } : {}) },
@@ -493,6 +507,16 @@ export async function pagarNominas(companyId: string, ejercicio: number, mes: nu
       const asientoId = String(creado.asiento.idasiento);
       await tx.nomina.updateMany({ where: { id: { in: idsPago } }, data: { asientoPagoId: asientoId } });
       await conciliarMovimiento(tx, companyId, t, refPagoNominas(asientoId));
+      if (actor?.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'PAGAR_NOMINAS',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${mm(mes)}`,
+          meta: { asiento: String(creado.asiento.numero), importe: euros(total), nominas: idsPago.length, movimientoId: t.movimiento?.id ?? null },
+        });
+      }
       return {
         ejercicio,
         mes,
@@ -606,6 +630,16 @@ export async function anularPagoNominas(
       });
       if (r.count !== idsAfectadas.length) throw conflict('Alguna nómina ha cambiado de estado mientras tanto: vuelve a cargar el mes.');
       for (const [fecha, ids] of restaurar) await tx.nomina.updateMany({ where: { id: { in: ids } }, data: { fechaPago: fecha } });
+      if (opciones.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId,
+          companyId,
+          action: 'ANULAR_PAGO_NOMINAS',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${mm(mes)}`,
+          meta: { motivo: opciones.motivo ?? null, nominas: idsAfectadas.length, revertidos: asientosRevertidos, contraasientos: contraasientos.map((c) => c.numero) },
+        });
+      }
       return {
         ejercicio,
         mes,
@@ -724,6 +758,7 @@ export async function pagarModelo111(
   ejercicio: number,
   periodoTxt: string,
   opciones: MedioPago & { cuentaProfesionales?: string; cuentaResumenAntiguo?: string } = {},
+  actor?: ActorPago,
 ) {
   const periodo = periodoFiscal(ejercicio, periodoTxt);
   // Una empresa no establecida en Espana no presenta el 111 (como en Impuestos).
@@ -801,6 +836,16 @@ export async function pagarModelo111(
       });
       const asientoId = String(creado.asiento.idasiento);
       await conciliarMovimiento(tx, companyId, t, `modelo111-pago:${asientoId}`);
+      if (actor?.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'PAGAR_MODELO_111',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${periodo.periodo}`,
+          meta: { asiento: String(creado.asiento.numero), importe: euros(total) },
+        });
+      }
       return {
         ejercicio,
         periodo: periodo.periodo,
@@ -848,6 +893,16 @@ export async function anularPagoModelo111(
       // Con contraasiento el original sigue POSTED: deja de contar como pago del periodo.
       if (r.contraasiento) await tx.journalEntry.update({ where: { id: pago.id }, data: { invoiceType: TIPO_PAGO_111_ANULADO } });
       const movimientos = await desconciliarMovimiento(tx, companyId, `modelo111-pago:${pago.id}`);
+      if (opciones.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId,
+          companyId,
+          action: 'ANULAR_PAGO_MODELO_111',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${periodo.periodo}`,
+          meta: { motivo: opciones.motivo ?? null, revertido: r.revertido, contraasiento: r.contraasiento?.numero ?? null },
+        });
+      }
       return { ejercicio, periodo: periodo.periodo, asientoRevertido: r.revertido, contraasiento: r.contraasiento, movimientosDesconciliados: movimientos };
     }, OPCIONES_TX),
   );

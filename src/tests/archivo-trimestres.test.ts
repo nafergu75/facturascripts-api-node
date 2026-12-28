@@ -10,7 +10,6 @@ import * as path from 'path';
 import { inflateRawSync } from 'zlib';
 import { prisma } from '../config/database';
 import { incomeInvoicesService } from '../services/income-invoices.service';
-import { expenseInvoicesService } from '../services/expense-invoices.service';
 import {
   arbolArchivo,
   listarTrimestre,
@@ -21,6 +20,7 @@ import {
   zipTrimestre,
 } from '../services/archivoFacturas.service';
 import { crearDocumentoArchivo, descargarArchivo } from '../services/documentoArchivo.service';
+import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
 
 const COMPANY_ID = `archivo-test-${Date.now()}`;
 let customerId: string;
@@ -86,7 +86,7 @@ describe('Archivo por trimestres', () => {
     // Un borrador no forma parte del archivo.
     await incomeInvoicesService.crearIngreso({ companyId: COMPANY_ID, customer: { id: customerId }, fechaEmision: '2025-02-11', lineas: [linea(999)], borrador: true });
     gasto1T = (
-      await expenseInvoicesService.crearGasto({ companyId: COMPANY_ID, provider: { id: supplierId }, serie: 'P', fechaEmision: '2025-03-05', lineas: [linea(50)] })
+      await crearGastoSinAsiento({ companyId: COMPANY_ID, provider: { id: supplierId }, serie: 'P', fechaEmision: '2025-03-05', lineas: [linea(50)] })
     ).id;
 
     const arbol = await arbolArchivo(COMPANY_ID);

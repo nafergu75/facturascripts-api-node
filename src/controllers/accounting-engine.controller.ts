@@ -14,7 +14,8 @@ import { Prisma } from '@prisma/client';
 import type { PaginationParams } from '../utils/pagination';
 import { diaCompleto, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
-import { registrarAuditoria } from '../services/auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../services/auditoria.service';
+import { esAmortizacionSuelta } from '../services/asientosManuales.service';
 import { accountingEngineService, desgloseIvaPorTipo } from '../services/accounting-engine.service';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { nombresDeCuentas } from '../services/cuentasLinea.service';
@@ -63,6 +64,10 @@ export const QUE_HACER_CONTABILIZAR: QueHacerFalloBD = {
   resultado: 'El asiento no se ha creado',
   repetir: 'vuelve a pulsar «Contabilizar» dentro de un momento',
 };
+
+/** D13: por qué no se aprueba un borrador de amortización que ningún cálculo en vigor tiene. */
+const TEXTO_AMORTIZACION_SUELTA =
+  'Este asiento de amortización ya no pertenece a ningún cálculo en vigor: no se puede aprobar. Anúlalo con el botón «Anular» de este mismo asiento.';
 
 /** Que hacer si la base de datos falla al aprobar un asiento. */
 const QUE_HACER_APROBAR: QueHacerFalloBD = {
@@ -393,18 +398,18 @@ export class AccountingEngineController {
           // PAID, OVERDUE): contabilizarla no lo cambia. Antes se ponia ACCOUNTED y
           // la factura dejaba de verse como pendiente de cobro.
 
+          // D37: el rastro, en la misma transacción que el asiento. Si no se puede grabar, no hay asiento.
+          await registrarAuditoriaEnTransaccion(tx, {
+            userId: 'SYSTEM',
+            companyId,
+            action: 'CONTABILIZAR_FACTURA_INGRESO_AUTO',
+            resourceType: 'IncomeInvoice',
+            resourceId: invoiceId,
+            meta: { journalEntryId: asiento.asientoId, modo: mode },
+          });
+
           return asiento;
         });
-      });
-
-      // Auditoría
-      await registrarAuditoria({
-        userId: 'SYSTEM',
-        companyId,
-        action: 'CONTABILIZAR_FACTURA_INGRESO_AUTO',
-        resourceType: 'IncomeInvoice',
-        resourceId: invoiceId,
-        meta: { journalEntryId: result.asientoId, modo: mode },
       });
 
       return {
@@ -537,18 +542,18 @@ export class AccountingEngineController {
             tx,
           );
 
+          // D37: el rastro, en la misma transacción que el asiento y la marca de la factura.
+          await registrarAuditoriaEnTransaccion(tx, {
+            userId: 'SYSTEM',
+            companyId,
+            action: 'CONTABILIZAR_FACTURA_GASTO_AUTO',
+            resourceType: 'ExpenseInvoice',
+            resourceId: invoiceId,
+            meta: { journalEntryId: asiento.asientoId, modo: mode },
+          });
+
           return asiento;
         });
-      });
-
-      // Auditoría
-      await registrarAuditoria({
-        userId: 'SYSTEM',
-        companyId,
-        action: 'CONTABILIZAR_FACTURA_GASTO_AUTO',
-        resourceType: 'ExpenseInvoice',
-        resourceId: invoiceId,
-        meta: { journalEntryId: result.asientoId, modo: mode },
       });
 
       return {
@@ -604,6 +609,14 @@ export class AccountingEngineController {
         throw badRequest(
           `No se puede aprobar un asiento en estado ${asiento.estado}. Solo se pueden aprobar asientos en DRAFT o PENDING_REVIEW.`
         );
+      }
+      // D13: el borrador de amortización tiene que seguir siendo el de un cálculo en vigor de esta
+      // empresa. Uno suelto (de cuando dos cálculos seguidos creaban cada uno el suyo, B9-2-03) no
+      // se aprueba: contaría el gasto dos veces.
+      if (await esAmortizacionSuelta(companyId, asiento)) {
+        throw conflict(TEXTO_AMORTIZACION_SUELTA, {
+          codigo: 'AMORTIZACION_SIN_CALCULO',
+        });
       }
 
       // Un borrador (p. ej. del lector) no pasa a definitivo en un mes bloqueado
@@ -769,19 +782,18 @@ export class AccountingEngineController {
           // Un abono del lector resta de lo pendiente de su original al aprobarlo.
           if (asiento.invoiceId) await crearCompensacionesAuto(tx, companyId, asiento.invoiceId, { userId });
         }
+        // D37: el rastro, en la misma transacción. Si no se puede grabar, el asiento sigue sin aprobar.
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId,
+          companyId,
+          action: 'APROBAR_ASIENTO',
+          resourceType: 'JournalEntry',
+          resourceId: journalEntryId,
+          meta: { observaciones },
+        });
       }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
       if (confirmado303 && gasto && asiento.invoiceId) await marcarRectificar303(companyId, asiento.invoiceId, confirmado303, Number(gasto.ivaTotal), userId);
-
-      // Auditoría
-      await registrarAuditoria({
-        userId,
-        companyId,
-        action: 'APROBAR_ASIENTO',
-        resourceType: 'JournalEntry',
-        resourceId: journalEntryId,
-        meta: { observaciones },
-      });
 
       return {
         journalEntryId,
@@ -869,6 +881,10 @@ export class AccountingEngineController {
 
       // Asiento manual (MC-01): se corrige mientras es borrador y se anula (borrador o contabilizado).
       const esManual = esAsientoManual(asiento);
+      const enBorrador = ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado);
+      // D13: el borrador de amortización suelto no se aprueba; solo se anula.
+      const amortizacionSuelta = enBorrador && (await esAmortizacionSuelta(companyId, asiento));
+      if (amortizacionSuelta) errores.push(TEXTO_AMORTIZACION_SUELTA);
       const anuladoPor =
         asiento.invoiceType === TIPO_MANUAL_ANULADO
           ? await prisma.journalEntry.findFirst({
@@ -888,10 +904,11 @@ export class AccountingEngineController {
         },
         esManual,
         permitidoEditar: esManual && ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
-        permitidoAnular: esManual && ['DRAFT', 'PENDING_REVIEW', 'POSTED'].includes(asiento.estado),
+        // D13: también el borrador de amortización suelto, que no tiene otra salida.
+        permitidoAnular: esManual ? enBorrador || asiento.estado === 'POSTED' : amortizacionSuelta,
         ...(anuladoPor !== undefined ? { anuladoPor } : {}),
         // Lo mismo que acepta aprobarAsiento.
-        permitidoAprobar: ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
+        permitidoAprobar: enBorrador && !amortizacionSuelta,
         permitidoAjustar: ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
         ...(asiento.estado === 'SUSTITUIDO' ? { estadoTexto: ESTADO_SUSTITUIDO } : {}),
       };
@@ -1046,6 +1063,19 @@ export class AccountingEngineController {
         if (!Number.isFinite(n)) throw badRequest(`El ${campo} no es un número.`);
         data[campo] = Math.round(n * 100) / 100;
       }
+      // D12: en un borrador que no es manual, la línea que resulta no lleva importes negativos ni
+      // debe y haber a la vez. Solo si la petición toca un importe: el cambio de cuenta de un
+      // borrador antiguo no se bloquea. El manual se valida entero al aprobarlo (validarAsientoManual).
+      if (!esAsientoManual(asiento) && (data.debe !== undefined || data.haber !== undefined)) {
+        const debe = data.debe ?? Number(linea.debe);
+        const haber = data.haber ?? Number(linea.haber);
+        if (debe < 0 || haber < 0) {
+          throw badRequest('La línea no puede llevar un importe negativo: pásalo al otro lado (debe o haber).', { campo: debe < 0 ? 'debe' : 'haber' });
+        }
+        if (aCentimos(debe) !== 0 && aCentimos(haber) !== 0) {
+          throw badRequest('La línea lleva importe al debe y al haber a la vez: deja uno de los dos a cero.', { campo: data.haber !== undefined ? 'haber' : 'debe' });
+        }
+      }
 
       // Debe = haber con el cambio aplicado, ANTES de guardarlo (antes se
       // guardaba y luego se avisaba, y el asiento quedaba descuadrado).
@@ -1073,20 +1103,32 @@ export class AccountingEngineController {
             `No se puede ajustar un asiento en estado ${ahora.estado}. Solo se pueden ajustar asientos en DRAFT o PENDING_REVIEW.`
           );
         }
-        return tx.journalEntryLine.update({
+        // D39: la línea tal como está ahora, ya con el asiento bloqueado: es el «antes» del rastro.
+        const anterior = await tx.journalEntryLine.findFirst({ where: { id: lineId, entryId: journalEntryId, companyId } });
+        if (!anterior) throw notFound(`Línea ${lineId} no pertenece a este asiento.`);
+        const actualizada = await tx.journalEntryLine.update({
           where: { id: lineId },
           data,
         });
-      });
-
-      // Auditoría
-      await registrarAuditoria({
-        userId,
-        companyId,
-        action: 'AJUSTAR_LINEA_ASIENTO',
-        resourceType: 'JournalEntryLine',
-        resourceId: lineId,
-        meta: { cambios },
+        const foto = (l: typeof actualizada) => ({ accountCode: l.accountCode, accountName: l.accountName, debe: Number(l.debe), haber: Number(l.haber) });
+        // D37: el rastro, en la misma transacción. Si no se puede grabar, la línea no cambia.
+        // D39: además de lo pedido (`cambios`), de qué asiento era y qué había antes y después.
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId,
+          companyId,
+          action: 'AJUSTAR_LINEA_ASIENTO',
+          resourceType: 'JournalEntryLine',
+          resourceId: lineId,
+          meta: {
+            cambios,
+            journalEntryId,
+            numeroAsiento: asiento.numeroAsiento,
+            origen: asiento.origen,
+            antes: foto(anterior),
+            despues: foto(actualizada),
+          },
+        });
+        return actualizada;
       });
 
       return {

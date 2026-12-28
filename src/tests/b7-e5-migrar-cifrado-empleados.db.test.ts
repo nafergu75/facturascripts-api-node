@@ -26,8 +26,8 @@ import { prisma } from '../config/database';
 import { authService } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { controlNaf, letraNif } from '../utils/nif';
-import { cifrarV1Con, descifrarV1Con } from '../utils/cifradoClaves';
-import { descripcionBaseDeDatos, main as mainMigracion } from '../services/nominas/migrarCifradoEmpleados';
+import { cifrarV0Con, cifrarV1Con, descifrarV1Con } from '../utils/cifradoClaves';
+import { ACCION_MIGRACION_EMPLEADOS, ACTOR_MIGRACION_EMPLEADOS, descripcionBaseDeDatos, main as mainMigracion } from '../services/nominas/migrarCifradoEmpleados';
 import { borrarEmpresas } from './b7-c1-limpieza';
 
 function hostDeLaBd(): string {
@@ -45,7 +45,9 @@ const E = `b7e5-${SUFIJO}-a`;
 const OTRA = `b7e5-${SUFIJO}-b`;
 const CORTE = `b7e5-${SUFIJO}-c`;
 const RARA = `b7e5-${SUFIJO}-d`;
-const EMPRESAS = [E, OTRA, CORTE, RARA];
+/** D25: una empresa sin ningun dato cifrado (ni trabajadores, ni clave de FacturaScripts, ni certificado). */
+const NADA = `b7e5-${SUFIJO}-e`;
+const EMPRESAS = [E, OTRA, CORTE, RARA, NADA];
 const CONTRASENA = randomBytes(18).toString('base64url');
 
 const CLAVE = Buffer.from(process.env.ENCRYPTION_KEY ?? '', 'hex');
@@ -154,6 +156,8 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     await alta('otraCifrado', OTRA, 81000002, { nafEnc: enc(OTRA, 'naf', N.otraCifrado) });
     // En RARA, un cifrado que se abre con la clave: sin el, el script no sabria si la clave es la buena (B7-E5-H2).
     await alta('testigoRara', RARA, 83000000, { nafEnc: enc(RARA, 'naf', naf(28, 53000000)) });
+    // D25: CORTE no tiene trabajadores cifrados; su testigo es la clave de FacturaScripts de la empresa, cifrada con la clave buena.
+    await prisma.company.update({ where: { id: CORTE }, data: { fsApiKeyEnc: cifrarV0Con(CLAVE, 'testigo') } });
 
     filasAntes = await filas([E, OTRA]);
     apiAntes = await fotoApi();
@@ -190,6 +194,8 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     expect((await migrar(['--simular'], [OTRA])).salida).toContain('Trabajadores que cambiarian: 1 (NAF cifrados 1; discapacidades cifradas 1).');
     // Ni una fila tocada: ni siquiera updatedAt.
     expect(json(await filas([E, OTRA]))).toEqual(json(filasAntes));
+    // D43: la simulacion no deja nada en la auditoria.
+    expect(await prisma.auditLog.count({ where: { companyId: { in: [E, OTRA] }, action: ACCION_MIGRACION_EMPLEADOS } })).toBe(0);
   });
 
   it('la pasada real cifra lo que estaba en claro, no recifra lo ya cifrado y respeta los nulos', async () => {
@@ -200,8 +206,19 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
         'MIGRACION aplicada.\n  Trabajadores con datos en claro: 8.\n  Trabajadores cambiados: 8 (NAF cifrados 5; discapacidades cifradas 4).\n' +
         // B8-IMP-07: una linea por empresa, por su id.
         `  Empresa ${E}: con datos en claro 7; cambiados 7 (NAF cifrados 4; discapacidades cifradas 3); errores 0.\n` +
-        `  Empresa ${OTRA}: con datos en claro 1; cambiados 1 (NAF cifrados 1; discapacidades cifradas 1); errores 0.\n`,
+        `  Empresa ${OTRA}: con datos en claro 1; cambiados 1 (NAF cifrados 1; discapacidades cifradas 1); errores 0.\n` +
+        // D43
+        '  Anotado en la auditoria: 2 empresas.\n',
     );
+    // D43: una fila de auditoria por empresa, solo con recuentos (ni ids de trabajador ni valores).
+    const rastro = await prisma.auditLog.findMany({ where: { companyId: { in: [E, OTRA] }, action: ACCION_MIGRACION_EMPLEADOS }, orderBy: { companyId: 'asc' } });
+    expect(rastro.map((x) => ({ companyId: x.companyId, userId: x.userId, resourceType: x.resourceType, resourceId: x.resourceId, meta: x.meta }))).toEqual([
+      { companyId: E, userId: ACTOR_MIGRACION_EMPLEADOS, resourceType: 'EMPLEADO', resourceId: null, meta: { revisados: 7, registrosCambiados: 7, nafCifrados: 4, discapacidadesCifradas: 3, errores: 0 } },
+      { companyId: OTRA, userId: ACTOR_MIGRACION_EMPLEADOS, resourceType: 'EMPLEADO', resourceId: null, meta: { revisados: 1, registrosCambiados: 1, nafCifrados: 1, discapacidadesCifradas: 1, errores: 0 } },
+    ]);
+    for (const v of [...Object.values(N), TILDES, FALSO, ...Object.values(id)]) expect(JSON.stringify(rastro)).not.toContain(v);
+    // D43: la fecha de ultima modificacion de una ficha migrada cambia (consta que se toco).
+    expect((await crudo(id.claro)).updatedAt.getTime()).toBeGreaterThan(filasAntes.find((f) => f.id === id.claro)!.updatedAt.getTime());
     // No imprime valores.
     for (const v of [...Object.values(N), TILDES, FALSO]) expect(r.salida).not.toContain(v);
 
@@ -283,7 +300,7 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     for (const args of [['--simula'], ['--SIMULAR'], ['--simular', '--forzar']]) {
       const r = await migrar(args, [CORTE], ENTORNO, cliente);
       expect(r.codigo).toBe(2);
-      expect(r.salida).toMatch(/^Argumento desconocido: .*Uso: migrar-cifrado-empleados\.ts \[--simular\]\n$/);
+      expect(r.salida).toMatch(/^Argumento desconocido: .*Uso: migrar-cifrado-empleados\.ts \[--simular\] \[--base=<nombre de la base>\]\n$/);
     }
     expect(clientes).toBe(0);
     expect(json(await crudo(victima.id))).toEqual(json(antes));
@@ -355,8 +372,13 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     // En el script: es la primera linea, tambien al simular y cuando se niega por la clave, y no lleva secretos.
     // (El cliente es el de las pruebas: aqui solo se mira lo que se escribe, no se conecta a esa direccion.)
     for (const env of [{ ...ENTORNO, DATABASE_URL: url }, { ENCRYPTION_KEY: randomBytes(32).toString('hex'), DATABASE_URL: url }]) {
-      const r = await migrar(['--simular'], [E], env);
+      // D25: esa direccion no es local, asi que se confirma con --base (sin el, se niega tras esa primera linea).
+      const r = await migrar(['--simular', '--base=mi_base'], [E], env);
       expect(r.salida.startsWith('Base de datos: «mi_base» en bd.ejemplo.invalid:3307.\n')).toBe(true);
+      const sinConfirmar = await migrar(['--simular'], [E], env);
+      expect(sinConfirmar.codigo).toBe(2);
+      expect(sinConfirmar.salida.startsWith('Base de datos: «mi_base» en bd.ejemplo.invalid:3307.\n')).toBe(true);
+      expect(sinConfirmar.salida).not.toMatch(/usuario_secreto|contrasena|secreta|sslcert|mysql:|SIMULACION/);
       expect(r.salida).not.toMatch(/usuario_secreto|contrasena|secreta|sslcert|mysql:/);
     }
     // Y con la base de verdad de estas pruebas, antes del resumen.
@@ -368,7 +390,7 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
   // abre con la clave recibida, se niega a empezar sin tocar nada.
   it('con una clave que no es la de la aplicacion se niega a empezar y no toca nada', async () => {
     const victima = await prisma.empleado.create({ data: { companyId: E, nif: nif(84000001), nombre: 'Victima', naf: naf(28, 54000001), discapacidad: 1 } });
-    const otraClave = { ENCRYPTION_KEY: randomBytes(32).toString('hex') };
+    const otraClave = { ENCRYPTION_KEY: randomBytes(32).toString('hex'), DATABASE_URL: process.env.DATABASE_URL };
     try {
       const antes = json(await filas([E, OTRA]));
       for (const args of [['--simular'], []]) {
@@ -389,7 +411,7 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     }
   });
 
-  it('un solo cifrado estropeado entre otros que se abren no hace que se niegue; sin ningun cifrado, no hay nada que comprobar', async () => {
+  it('un solo cifrado estropeado entre otros que se abren no hace que se niegue; sin trabajadores cifrados, la clave se prueba contra otro dato cifrado (D25)', async () => {
     // RARA tiene su testigo (se abre) y aqui un valor estropeado: la clave es buena, se sigue.
     const rota = await prisma.empleado.create({ data: { companyId: RARA, nif: nif(84000002), nombre: 'Rota', nafEnc: 'v1:esto-no-es-un-cifrado' } });
     try {
@@ -397,9 +419,33 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     } finally {
       await prisma.empleado.delete({ where: { id: rota.id } });
     }
-    // CORTE no tiene ningun valor cifrado: no se puede comprobar la clave y no se niega (solo simulando).
+    // D25. CORTE no tiene trabajadores cifrados, pero si la clave de FacturaScripts de la empresa: con una clave
+    // que no la abre, se niega (antes seguia: «no hay nada que comprobar»); con la buena, sigue.
     expect(await prisma.empleado.count({ where: { companyId: CORTE } })).toBe(0);
-    expect((await migrar(['--simular'], [CORTE], { ENCRYPTION_KEY: randomBytes(32).toString('hex') })).codigo).toBe(0);
+    const mala = await migrar(['--simular'], [CORTE], { ENCRYPTION_KEY: randomBytes(32).toString('hex'), DATABASE_URL: process.env.DATABASE_URL });
+    expect(mala.codigo).toBe(2);
+    expect(mala.salida).toMatch(/la clave no es la de la aplicacion/);
+    expect((await migrar(['--simular'], [CORTE])).codigo).toBe(0);
+  });
+
+  // D25: sin NINGUN dato cifrado no hay con que comprobar la clave: la pasada real se niega; la simulacion pasa y avisa.
+  it('sin ningun dato cifrado, la pasada real se niega sin tocar nada y --simular lo avisa', async () => {
+    const e = await prisma.empleado.create({ data: { companyId: NADA, nif: nif(84000003), nombre: 'Sin testigo', naf: naf(28, 54000003), discapacidad: 1 } });
+    try {
+      const antes = json(await crudo(e.id));
+      const real = await migrar([], [NADA]);
+      expect(real.codigo).toBe(2);
+      expect(real.salida).toMatch(/No hay ningun dato cifrado/);
+      expect(real.salida).toContain('No se ha tocado nada.');
+      expect(real.salida).not.toMatch(/MIGRACION/);
+      const simulada = await migrar(['--simular'], [NADA]);
+      expect(simulada.codigo).toBe(0);
+      expect(simulada.salida).toMatch(/no se ha podido comprobar la clave/);
+      expect(simulada.salida).toContain('Trabajadores que cambiarian: 1 ');
+      expect(json(await crudo(e.id))).toEqual(antes);
+    } finally {
+      await prisma.empleado.delete({ where: { id: e.id } });
+    }
   });
 
   // B7-E5-H1. Antes: si la fila tenia el NAF en claro Y un nafEnc que no se descifra (basura, o un

@@ -380,6 +380,7 @@ export async function altaEnEmpresa(actor: Actor, companyId: string, datos: Dato
     // AUT-02: con la cuenta ya bloqueada se vuelve a mirar en que empresas entra (otro pudo
     // darle un acceso entretanto) y, si su contrasena la pudo conocer otro, se restablece.
     const acceso = await asignarRol(existente.id, companyId, datos.rol, datos.areas, {
+      actorId: actor.userId,
       restablecerSiAccesoNuevo: {
         actorId: actor.userId,
         comprobarEmpresas: (actuales) =>
@@ -390,7 +391,7 @@ export async function altaEnEmpresa(actor: Actor, companyId: string, datos: Dato
   }
   const usuarioCreado = await crearUsuario(
     { email, password: undefined, companyId, rol: datos.rol, areas: datos.areas, nombre: datos.nombre, telefono: datos.telefono },
-    { generarSiFalta: true, exigirNombre: true },
+    { generarSiFalta: true, exigirNombre: true, actorId: actor.userId },
   );
   return { usuarioNuevo: true, userId: usuarioCreado.id, contrasenaProvisional: usuarioCreado.contrasenaProvisional!, usuarioCreado };
 }
@@ -421,8 +422,11 @@ export async function editarEnEmpresa(
     if (datos.nombre !== undefined) normalizarNombrePersona(datos.nombre);
     normalizarTelefono(datos.telefono);
   }
-  const acceso = await asignarRol(userId, companyId, datos.rol, datos.areas, { protegerUltimoAdmin: true });
-  const cambios = hayDatos ? (await actualizarUsuario(actor.userId, userId, { nombre: datos.nombre, telefono: datos.telefono })).cambios : {};
+  // D37: cada una de las dos escrituras graba su rastro en su propia transaccion.
+  const acceso = await asignarRol(userId, companyId, datos.rol, datos.areas, { protegerUltimoAdmin: true, actorId: actor.userId });
+  const cambios = hayDatos
+    ? (await actualizarUsuario(actor.userId, userId, { nombre: datos.nombre, telefono: datos.telefono }, { companyIdRastro: companyId })).cambios
+    : {};
   return { acceso, email, cambios };
 }
 
@@ -440,7 +444,10 @@ export async function nuevaContrasenaEnEmpresa(
     actor.userId,
     userId,
     { restablecerContrasena: true },
-    { comprobarEmpresas: (actuales) => exigir(motivoNoNuevaContrasena(actor, { ...objetivo, empresas: actuales }, administradas)) },
+    {
+      companyIdRastro: companyId,
+      comprobarEmpresas: (actuales) => exigir(motivoNoNuevaContrasena(actor, { ...objetivo, empresas: actuales }, administradas)),
+    },
   );
   return {
     email: r.usuario.email,
@@ -454,5 +461,5 @@ export async function nuevaContrasenaEnEmpresa(
 export async function quitarDeEmpresa(actor: Actor, companyId: string, userId: string): Promise<{ rolAnterior: string; personalizadoAntes: boolean }> {
   const { objetivo } = await contexto(actor, companyId, userId);
   exigir(motivoNoEditarAcceso(actor, objetivo));
-  return quitarAcceso(userId, companyId, { protegerUltimoAdmin: true });
+  return quitarAcceso(userId, companyId, { protegerUltimoAdmin: true, actorId: actor.userId });
 }

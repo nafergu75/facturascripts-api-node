@@ -4,12 +4,14 @@ import { avisoMonedaCuentaBancaria, importeConMoneda, monedaOpcional } from '../
 import { aCentimos } from '../utils/money';
 import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 import { isValidIban } from '../utils/validateIban';
+import { enmascararIban } from '../utils/iban';
 import { TOPE_MOVIMIENTOS } from '../utils/skipTake';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { importarMovimientosDesdeCSV } from './bancos.service';
 import { conciliarMovimientoConAsiento, propuestasDeMovimiento, soltarMovimientoDeAsiento } from './conciliacionAsiento.service';
 import { conciliarMovimientoConCuenta, conciliarMovimientoConFactura, desconciliarMovimientoConCuenta } from './conciliacionConfirmar.service';
-import { perfilEmpresa } from './perfilEmpresa.service';
+import { taparMovimientosDeNomina } from './movimientosNomina';
+import { monedaDeCuenta, perfilEmpresa } from './perfilEmpresa.service';
 import {
   asignarSubcuentaBanco,
   esSubcuentaDeBanco,
@@ -125,10 +127,14 @@ async function cuentaDeEmpresa(companyId: string, accountId: string) {
  * Si ese IBAN es de una cuenta desactivada, se vuelve a activar tal como estaba
  * (con su subcuenta y su saldo inicial) en vez de dar un error sin salida: la
  * app no tiene otra forma de reactivarla. La respuesta lleva `reactivada`.
+ *
+ * D37: con `actor`, el rastro del alta o de la reactivacion (IBAN tapado) se graba en la
+ * misma transaccion: si no se puede grabar, la cuenta no queda dada de alta ni reactivada.
  */
 export async function crearCuentaBancaria(
   companyId: string,
   datos: { iban?: string; bic?: string; bancoNombre?: string; subcuentaCodigo?: string; saldoInicial?: number; moneda?: string | null },
+  actor?: { userId: string },
 ) {
   const iban = normalizarIban(String(datos.iban ?? ''));
   if (!iban) throw badRequest('Escribe el IBAN de la cuenta.', { campo: 'iban' });
@@ -162,6 +168,17 @@ export async function crearCuentaBancaria(
   };
   const escrita = String(datos.subcuentaCodigo ?? '').trim();
   const nombre = nombreSubcuentaBanco(bancoNombre, iban);
+  const rastro = async (tx: TransaccionBD, c: { id: string; iban: string; subcuentaCodigo: string; bancoNombre: string | null }, reactivada: boolean) => {
+    if (!actor) return;
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: actor.userId,
+      companyId,
+      action: reactivada ? 'CUENTA_BANCARIA_REACTIVADA' : 'CUENTA_BANCARIA_ALTA',
+      resourceType: 'BankAccount',
+      resourceId: c.id,
+      meta: { iban: enmascararIban(c.iban), subcuentaCodigo: c.subcuentaCodigo ?? null, bancoNombre: c.bancoNombre ?? null },
+    });
+  };
   return conReintentoDeAltas(() =>
     prisma.$transaction(async (tx) => {
       // El IBAN repetido se mira dentro de la transaccion y con bloqueo: dos altas
@@ -171,10 +188,13 @@ export async function crearCuentaBancaria(
       if (existe?.activa) throw badRequest(`Ya tienes dada de alta una cuenta con el IBAN ${iban}.`, { campo: 'iban' });
       if (existe) {
         const reactivada = await tx.bankAccount.update({ where: { id: existe.id }, data: { activa: true } });
+        await rastro(tx, reactivada, true);
         return conAvisos({ ...aCuenta(reactivada), reactivada: true });
       }
       const subcuentaCodigo = escrita ? await usarSubcuentaBanco(tx, companyId, escrita, nombre) : await asignarSubcuentaBanco(tx, companyId, nombre);
-      return conAvisos(aCuenta(await tx.bankAccount.create({ data: { ...datosCuenta, subcuentaCodigo } })));
+      const creada = await tx.bankAccount.create({ data: { ...datosCuenta, subcuentaCodigo } });
+      await rastro(tx, creada, false);
+      return conAvisos(aCuenta(creada));
     }),
   );
 }
@@ -230,17 +250,19 @@ export async function cambiarSubcuentaCuentaBancaria(companyId: string, accountI
         );
       }
       const subcuentaCodigo = await usarSubcuentaBanco(tx, companyId, escrita, nombreSubcuentaBanco(cuenta.bancoNombre, cuenta.iban), { cuentaId: cuenta.id });
-      return tx.bankAccount.update({ where: { id: cuenta.id }, data: { subcuentaCodigo } });
+      const cambiada = await tx.bankAccount.update({ where: { id: cuenta.id }, data: { subcuentaCodigo } });
+      // D37: el rastro, en la misma transaccion; si no se puede grabar, la subcuenta no cambia.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: 'CUENTA_BANCARIA_SUBCUENTA',
+        resourceType: 'BankAccount',
+        resourceId: cuenta.id,
+        meta: { antes, despues: cambiada.subcuentaCodigo },
+      });
+      return cambiada;
     }),
   );
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'CUENTA_BANCARIA_SUBCUENTA',
-    resourceType: 'BankAccount',
-    resourceId: cuenta.id,
-    meta: { antes, despues: actualizada.subcuentaCodigo },
-  });
   return aCuenta(actualizada);
 }
 
@@ -257,9 +279,10 @@ export async function subcuentaPropuesta(companyId: string) {
 /**
  * Cuentas de la empresa, cada una con sus ultimos 5 movimientos pendientes y
  * cuantos tiene en total por conciliar (`pendientes`) y conciliados: contar los
- * de la muestra daba siempre 5 y 0.
+ * de la muestra daba siempre 5 y 0. D23: con `puedeNominas` a false, el texto de los
+ * movimientos que son pago de nominas va tapado.
  */
-export async function listarCuentasBancarias(companyId: string) {
+export async function listarCuentasBancarias(companyId: string, puedeNominas = true) {
   const [cuentas, recuento] = await Promise.all([
     prisma.bankAccount.findMany({
       where: { companyId },
@@ -269,24 +292,28 @@ export async function listarCuentasBancarias(companyId: string) {
     prisma.bankMovement.groupBy({ by: ['cuentaBancariaId', 'conciliado'], where: { companyId }, _count: { _all: true } }),
   ]);
   const cuantos = (id: string, conciliado: boolean) => recuento.find((r) => r.cuentaBancariaId === id && r.conciliado === conciliado)?._count._all ?? 0;
+  const vistos = new Map((await taparMovimientosDeNomina(companyId, cuentas.flatMap((c) => c.movimientos), puedeNominas)).map((m) => [m.id, m]));
   return cuentas.map((c) => ({
     ...aCuenta(c),
     pendientes: cuantos(c.id, false),
     conciliados: cuantos(c.id, true),
-    movimientos: c.movimientos.map(aMovimiento),
+    movimientos: c.movimientos.map((m) => aMovimiento(vistos.get(m.id) ?? m)),
   }));
 }
 
 /**
  * Movimientos de una cuenta, los mas recientes primero. Sigue devolviendo un
  * array (la pantalla de conciliacion lo espera asi), pero con tope (CAL-13):
- * sin `pagina`, los TOPE_MOVIMIENTOS mas recientes.
+ * sin `pagina`, los TOPE_MOVIMIENTOS mas recientes. D23: con `puedeNominas` a false,
+ * el texto de los que son pago de nominas va tapado (los pendientes de conciliar y sin
+ * clasificar conservan el suyo: la conciliacion lo necesita).
  */
 export async function listarMovimientos(
   companyId: string,
   accountId: string,
   estado?: string,
   pagina: { skip: number; take: number } = { skip: 0, take: TOPE_MOVIMIENTOS },
+  puedeNominas = true,
 ) {
   await cuentaDeEmpresa(companyId, accountId);
   if (estado && estado !== 'pendiente' && estado !== 'conciliado') {
@@ -302,7 +329,7 @@ export async function listarMovimientos(
     skip: pagina.skip,
     take: pagina.take,
   });
-  return movimientos.map(aMovimiento);
+  return (await taparMovimientosDeNomina(companyId, movimientos, puedeNominas)).map(aMovimiento);
 }
 
 /** Sube un extracto CSV. El parseo (separador, decimales, fechas) es el de bancos. */
@@ -362,11 +389,13 @@ export async function deshacerConciliacion(companyId: string, movementId: string
   throw conflict('Este movimiento se concilió con un cobro o un pago: anúlalo desde su documento (la factura, la nómina…) y el movimiento volverá a quedar pendiente.');
 }
 
+/** Resumen de tesoreria. `moneda` es la de la contabilidad de la empresa: en ella va el saldo. */
 export async function obtenerResumen(companyId: string) {
-  const [cuentas, conciliados, pendientes] = await Promise.all([
+  const [cuentas, conciliados, pendientes, moneda] = await Promise.all([
     prisma.bankAccount.findMany({ where: { companyId, activa: true }, orderBy: { createdAt: 'desc' } }),
     prisma.bankMovement.count({ where: { companyId, conciliado: true } }),
     prisma.bankMovement.count({ where: { companyId, conciliado: false } }),
+    monedaDeCuenta(companyId),
   ]);
 
   // Saldo actual por cuenta = saldo inicial declarado + suma de sus movimientos.
@@ -384,6 +413,7 @@ export async function obtenerResumen(companyId: string) {
 
   return {
     cuentasActivas: cuentas.length,
+    moneda,
     saldoTotal: Math.round(detalle.reduce((acc, c) => acc + c.saldoActual, 0) * 100) / 100,
     conciliados,
     pendientes,

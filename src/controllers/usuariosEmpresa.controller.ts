@@ -1,7 +1,6 @@
 import type { Request, Response } from 'express';
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
-import { auditarAcceso, auditarAltaUsuario, auditarCambioUsuario, auditarQuitarAcceso } from './admin.controller';
 import {
   altaEnEmpresa,
   catalogoUsuariosEmpresa,
@@ -23,6 +22,7 @@ const actorDe = (req: Request): Actor => ({ userId: req.user!.userId, esAdminGlo
  * Configuracion > Usuarios (/companies/:companyId/usuarios). La empresa es
  * siempre req.companyId (companyScope), nunca la del cuerpo. Cada cambio queda
  * en AuditLog con la empresa desde la que se hizo; la contrasena, nunca.
+ * D37: el rastro lo graba el servicio dentro de la transaccion de cada cambio.
  */
 export const usuariosEmpresaController = {
   listar: asyncHandler(async (req, res) => {
@@ -42,13 +42,6 @@ export const usuariosEmpresaController = {
     const actor = actorDe(req);
     const companyId = req.companyId!;
     const r = await altaEnEmpresa(actor, companyId, req.body);
-    if (r.usuarioNuevo) await auditarAltaUsuario(actor.userId, r.usuarioCreado);
-    else {
-      await auditarAcceso(actor.userId, r.userId, companyId, r.acceso);
-      if (r.acceso.contrasenaProvisional) {
-        await auditarCambioUsuario(actor.userId, r.userId, r.acceso.emailUsuario ?? '', r.acceso.cambiosUsuario ?? {}, companyId);
-      }
-    }
     const usuario = await usuarioDeEmpresa(actor, companyId, r.userId);
     sinCache(res);
     if (r.usuarioNuevo) sendOk(res, { usuarioNuevo: true, usuario, contrasenaProvisional: r.contrasenaProvisional }, undefined, 201);
@@ -60,9 +53,7 @@ export const usuariosEmpresaController = {
     const actor = actorDe(req);
     const companyId = req.companyId!;
     const { userId } = req.params;
-    const { acceso, email, cambios } = await editarEnEmpresa(actor, companyId, userId, req.body);
-    await auditarAcceso(actor.userId, userId, companyId, acceso);
-    await auditarCambioUsuario(actor.userId, userId, email, cambios, companyId);
+    const { acceso, cambios } = await editarEnEmpresa(actor, companyId, userId, req.body);
     const usuario = await usuarioDeEmpresa(actor, companyId, userId);
     sendOk(res, { ...usuario, cambiado: acceso.cambiado || Object.keys(cambios).length > 0 });
   }),
@@ -72,7 +63,6 @@ export const usuariosEmpresaController = {
     const companyId = req.companyId!;
     const { userId } = req.params;
     const r = await nuevaContrasenaEnEmpresa(actor, companyId, userId);
-    await auditarCambioUsuario(actor.userId, userId, r.email, r.cambios, companyId);
     sinCache(res);
     sendOk(res, {
       userId,
@@ -86,7 +76,7 @@ export const usuariosEmpresaController = {
     const actor = actorDe(req);
     const companyId = req.companyId!;
     const { userId } = req.params;
-    await auditarQuitarAcceso(actor.userId, userId, companyId, await quitarDeEmpresa(actor, companyId, userId));
+    await quitarDeEmpresa(actor, companyId, userId);
     sendOk(res, { userId, companyId, quitado: true });
   }),
 };

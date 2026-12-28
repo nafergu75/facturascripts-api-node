@@ -19,6 +19,7 @@ import { DISENO_200 } from '../aeat/oficial/modelo200';
 import type { PaginaOficial } from '../aeat/oficial/diseno';
 import { validarEjercicio } from '../utils/anios';
 import { auditarDescarga } from '../services/auditoria.service';
+import { taparIbanes } from '../utils/iban';
 
 /**
  * Borradores de los modelos 347, 390 y 200 con el diseño oficial de la AEAT
@@ -60,6 +61,20 @@ function conDetalle<P extends { codigo: string; casillas: Record<string, number 
   });
 }
 
+/**
+ * D20: el borrador tal como se enseña. En el 200, la línea del documento de ingreso o
+ * devolución (DID00) lleva el IBAN de la empresa: se tapa (sin quitar la línea ni cambiar
+ * su longitud). El 390 y el 347 no llevan cuenta. El fichero oficial se descarga aparte.
+ */
+export function borradorParaPantalla<B extends object>(modelo: string, b: B): B {
+  if (modelo !== '200') return b;
+  const paginas = (b as { paginas?: Array<{ codigo: string; linea?: string }> }).paginas;
+  const campo = DISENO_200.paginas.DID00?.campos.find((c) => /IBAN/i.test(c.desc));
+  const did = paginas?.find((p) => p.codigo === 'DID00')?.linea;
+  if (!campo || !did) return b;
+  return taparIbanes(b, [did.slice(campo.pos - 1, campo.pos - 1 + campo.len)]);
+}
+
 function enviarFichero(res: Response, nombre: string, contenido: string): void {
   res.setHeader('Content-Type', 'text/plain; charset=ISO-8859-1');
   res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
@@ -78,7 +93,7 @@ export const borradoresAeatController = {
           ? await borrador390(req.companyId!, ejercicio, opciones390(req))
           : await borrador200(req.companyId!, ejercicio, opciones200(req));
     // El fichero se descarga aparte: no hace falta repetirlo en la respuesta.
-    const { fichero: _fichero, ...resto } = b;
+    const { fichero: _fichero, ...resto } = borradorParaPantalla(modelo, b);
     if ('paginas' in resto) {
       const disenos = modelo === '390' ? diseno390De(ejercicio).diseno.paginas : DISENO_200.paginas;
       sendOk(res, { modelo, ...resto, paginas: conDetalle(resto.paginas, disenos) });

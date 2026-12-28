@@ -25,15 +25,18 @@ jest.mock('../config/database', () => {
     delete: jest.fn(),
     count: jest.fn(),
   });
-  return {
-    prisma: {
-      supplier: delegado(),
-      supplierContact: delegado(),
-      supplierBankAccount: delegado(),
-      supplierAudit: delegado(),
-      expenseInvoice: delegado(),
-    },
+  const prisma: Record<string, unknown> = {
+    supplier: delegado(),
+    supplierContact: delegado(),
+    supplierBankAccount: delegado(),
+    supplierAudit: delegado(),
+    expenseInvoice: delegado(),
+    auditLog: delegado(),
+    // Las cuentas se cambian en una transaccion (D38) con el proveedor bloqueado (G1-01): aqui, el mismo doble.
+    $queryRaw: async () => [],
+    $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
   };
+  return { prisma };
 });
 
 // Mock de middleware de autenticación
@@ -307,6 +310,23 @@ describe('Proveedores Routes', () => {
         where: { supplierId, esPrincipal: true },
         data: { esPrincipal: false },
       });
+    });
+  });
+
+  // D38: el IBAN anterior, entero en el historial del proveedor y tapado en el rastro general.
+  it('PUT /bank-accounts/:accountId guarda el IBAN anterior', async () => {
+    const cuenta = { id: 'acc-1', supplierId: 'supplier-123', iban: 'ES9121000418450200051332', esPrincipal: false };
+    (prisma.supplierBankAccount.findFirst as jest.Mock).mockResolvedValueOnce(cuenta).mockResolvedValueOnce(null).mockResolvedValueOnce(cuenta);
+    (prisma.supplierBankAccount.update as jest.Mock).mockResolvedValue({ ...cuenta, iban: 'ES7921000813610123456789' });
+    (prisma.supplierAudit.create as jest.Mock).mockResolvedValue({});
+    const res = await request(app).put('/api/companies/1/proveedores/supplier-123/bank-accounts/acc-1').send({ iban: 'ES7921000813610123456789' });
+    expect(res.status).toBe(200);
+    expect(prisma.supplierAudit.create).toHaveBeenCalledTimes(1);
+    expect(prisma.supplierAudit.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ companyId: '1', tipoAccion: 'update', campo: 'cuenta_bancaria', valorAnterior: 'ES9121000418450200051332', valorNuevo: 'ES7921000813610123456789' }),
+    });
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'CAMBIAR_IBAN_PROVEEDOR', meta: { cuentaId: 'acc-1', ibanAnterior: 'ES** **** **** 1332', ibanNuevo: 'ES** **** **** 6789' } }),
     });
   });
 

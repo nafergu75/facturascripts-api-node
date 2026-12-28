@@ -11,6 +11,7 @@ jest.mock('../services/rotacionClave.service', () => ({ contextoEmpleadoRotacion
 import { describe, it, expect } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import type { PrismaClient } from '@prisma/client';
+import { cifrarV0Con } from '../utils/cifradoClaves';
 import { main, migrarCifradoEmpleados } from '../services/nominas/migrarCifradoEmpleados';
 
 const CLAVE_HEX = randomBytes(32).toString('hex');
@@ -34,6 +35,11 @@ function cliente(n: number, alEscribir: (van: number) => void = () => undefined)
           return { count: 1 };
         },
       },
+      // D25: sin trabajadores cifrados, la clave se comprueba contra otro dato cifrado (aqui, la clave de FacturaScripts).
+      company: { findMany: async () => [{ id: 'emp-a', fsApiKeyEnc: cifrarV0Con(CLAVE, 'testigo') }] },
+      verifactuCertificado: { findMany: async () => [] },
+      // D43: la pasada real anota una fila de auditoria por empresa.
+      auditLog: { create: async () => ({}) },
       $disconnect: async () => undefined,
     }) as unknown as PrismaClient;
 }
@@ -53,7 +59,8 @@ describe('B8-IMP-10: progreso de la migracion de empleados', () => {
     const salida: string[] = [];
     const escritasAlAvisar: number[] = [];
     let escritas = 0;
-    const codigo = await main([], ENTORNO, cliente(1200, (van) => (escritas = van)), (s) => {
+    // D25: la base de ENTORNO no es local, asi que se confirma con --base.
+    const codigo = await main(['--base=mi_base'], ENTORNO, cliente(1200, (van) => (escritas = van)), (s) => {
       if (s.includes(' de 1200')) escritasAlAvisar.push(escritas);
       salida.push(s);
     });
@@ -64,6 +71,8 @@ describe('B8-IMP-10: progreso de la migracion de empleados', () => {
       '  … 1000 de 1200\n',
       'MIGRACION aplicada.\n  Trabajadores con datos en claro: 1200.\n  Trabajadores cambiados: 1200 (NAF cifrados 1200; discapacidades cifradas 0).\n' +
         '  Empresa emp-a: con datos en claro 1200; cambiados 1200 (NAF cifrados 1200; discapacidades cifradas 0); errores 0.\n',
+      // D43
+      '  Anotado en la auditoria: 1 empresa.\n',
     ]);
     // Sale mientras se escribe, no al final: en cada aviso van justo esas filas.
     expect(escritasAlAvisar).toEqual([500, 1000]);
@@ -71,7 +80,7 @@ describe('B8-IMP-10: progreso de la migracion de empleados', () => {
 
   it('con menos de 500 filas no hay lineas de progreso (la salida de siempre)', async () => {
     const salida: string[] = [];
-    await main(['--simular'], ENTORNO, cliente(499), (s) => void salida.push(s));
+    await main(['--simular', '--base=mi_base'], ENTORNO, cliente(499), (s) => void salida.push(s));
     expect(salida.join('')).not.toContain('…');
     expect(salida).toHaveLength(2);
   });

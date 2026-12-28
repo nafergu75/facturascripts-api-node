@@ -374,7 +374,7 @@ describe('auditoria, PDF borrados, atrasos y lector de gastos', () => {
 
   it('atrasos: el ejercicio de devengo se guarda al importar y no se hereda al reimportar sin el', async () => {
     const fila = (extra: Record<string, unknown>) =>
-      filasDesdeJson([{ nif: nif(84000001), nombre: 'Persona', apellidos: 'Auditada', ejercicio: 2026, mes: 3, tipo: 'ATRASOS', brutoDinerario: 400, irpf: 40, liquido: 360, ...extra }]);
+      filasDesdeJson([{ nif: nif(84000001), nombre: 'Persona', apellidos: 'Auditada', ejercicio: 2026, mes: 3, tipo: 'ATRASOS', brutoDinerario: 400, ssTrabajador: 0, irpf: 40, liquido: 360, ssEmpresa: 0, ...extra }]);
     const r = await confirmarImportacion(R4, { filas: fila({ ejercicioDevengo: 2025 }) });
     const [id] = r.nominaIds;
     expect(await prisma.nomina.findUniqueOrThrow({ where: { id } })).toMatchObject({ tipo: 'ATRASOS', ejercicioDevengo: 2025 });

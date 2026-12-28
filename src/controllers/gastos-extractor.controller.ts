@@ -17,11 +17,10 @@ import { cuentaHabitualDeProveedor } from '../services/cuentasLinea.service';
 import { empresaConNominas, expenseInvoicesService } from '../services/expense-invoices.service';
 import { limpiarNif } from '../domain/tipo-operacion.model';
 import { normalizarNif } from '../utils/nif';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { CODIGO_FALLO_BD, errorFalloBD, QUE_HACER_REGISTRAR } from '../utils/errores-bd';
-import { comprobarLecturaParaConfirmar, esLecturaRectificativa, prefijoObservaciones, vincularLectura } from '../services/lectura/confirmar';
+import { comprobarLecturaParaConfirmar, esLecturaRectificativa, MENSAJE_FALTA_REVISION, prefijoObservaciones, vincularLectura } from '../services/lectura/confirmar';
 import { exigirProveedorDadoDeAlta } from '../services/lectura/terceros-lector';
-import { repeticionGasto } from '../services/lectura/contexto';
+import { gastoPosibleRepetida, repeticionGasto } from '../services/lectura/contexto';
 
 /** Tamano maximo del archivo: el cuerpo de una funcion de Vercel no pasa de 4,5 MB. */
 export const MAX_ARCHIVO_LECTOR = 4 * 1024 * 1024;
@@ -139,17 +138,42 @@ export const gastosExtractorController = {
       : pct !== null
         ? `Leída con el lector de gastos (confianza ${pct} %).`
         : 'Leída con el lector de gastos.';
-    const { cuentaContableBase: _antigua, lecturaId: _lectura, revisado: _revisado, noEsRectificativa: _noEs, ...resto } = cuerpo;
+    const { cuentaContableBase: _antigua, lecturaId: _lectura, revisado: _revisado, noEsRectificativa: _noEs, repetidaVista: _vista, ...resto } = cuerpo;
+    // D5: al guardar se mira otra vez si hay una factura parecida ya grabada, con la fecha y el total
+    // que se guardan. Solo vale la confirmacion de ESA factura: `repetidaVista` con el id de la que se
+    // enseño. Un «He revisado» sin ese id no dice cual se vio: el aviso guardado en la lectura cambia
+    // cada vez que se consulta y puede señalar ya a otra (G1-02).
+    const comprobarRepetida = async (supplierId: string, datos: { numero: string; fecha: string; total: number }): Promise<void> => {
+      const p = await gastoPosibleRepetida(companyId, supplierId, datos);
+      if (!p) return;
+      if (cuerpo.repetidaVista === p.facturaId) return;
+      throw badRequest(MENSAJE_FALTA_REVISION, {
+        codigo: 'FALTA_REVISION',
+        motivo: 'POSIBLE_REPETIDA',
+        posibleRepetida: p,
+        validaciones: [{ codigo: 'POSIBLE_REPETIDA', nivel: 'revisar', campos: [], mensaje: p.mensaje }],
+      });
+    };
     // Factura y asiento van en la misma transaccion: si la base de datos falla,
     // no queda nada registrado y se dice asi, en castellano (no el texto de Prisma).
     // Si falla justo despues de grabarla, registrarGasto ya dice que si esta
     // registrada (y su id): la lectura se enlaza igual, para que el original
     // quede con la factura y no se pueda registrar otra vez.
+    // El lector la leyo como rectificativa o abono y quien registra dice que no lo es: queda constancia,
+    // en la misma transaccion del alta (D37).
+    const noEsRectificativa = !!lectura && esLecturaRectificativa(lectura) && cuerpo.noEsRectificativa === true && cuerpo.rectificativa == null;
     const r = await expenseInvoicesService
       .registrarGasto(
         companyId,
         { ...resto, ...(cuerpo.cuentaGasto === undefined && cuenta ? { cuentaGasto: cuenta } : {}) },
-        { contabilizar: 'DRAFT', prefijoObservaciones: prefijo, usuarioEmail: req.user?.email, userId: req.user?.userId },
+        {
+          contabilizar: 'DRAFT',
+          prefijoObservaciones: prefijo,
+          usuarioEmail: req.user?.email,
+          userId: req.user?.userId,
+          comprobarRepetida,
+          ...(noEsRectificativa && lectura ? { rastroExtra: [{ action: 'LECTOR_NO_ES_RECTIFICATIVA', meta: { lecturaId: lectura.id } }] } : {}),
+        },
       )
       .catch(async (e: unknown) => {
         const d = (e as { details?: { codigo?: unknown; facturaYaRegistradaId?: unknown } } | null)?.details;
@@ -162,17 +186,6 @@ export const gastosExtractorController = {
         throw errorFalloBD(e, QUE_HACER_REGISTRAR, 'registrar la factura de gasto leída') ?? e;
       });
     if (lectura) await vincularLectura(companyId, { lecturaId: lectura.id }, { expenseInvoiceId: r.factura.id, userId: req.user?.userId, revisada: cuerpo.revisado === true });
-    // El lector la leyo como rectificativa o abono y quien registra dice que no lo es: queda constancia.
-    if (lectura && esLecturaRectificativa(lectura) && cuerpo.noEsRectificativa === true && cuerpo.rectificativa == null) {
-      await registrarAuditoria({
-        userId: req.user?.userId ?? 'SYSTEM',
-        companyId,
-        action: 'LECTOR_NO_ES_RECTIFICATIVA',
-        resourceType: 'ExpenseInvoice',
-        resourceId: r.factura.id,
-        meta: { lecturaId: lectura.id },
-      });
-    }
     res.status(201).json({ ok: true, data: { factura: r.factura, asientoId: r.asientoId, asientoEstado: 'DRAFT', proveedorCreado: r.proveedorCreado } });
   }),
 };

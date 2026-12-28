@@ -169,6 +169,11 @@ describe('rutas que se quedan', () => {
   it('GET /tax/export/modelo-303 sigue existiendo (sin periodo: 400, no 404)', async () => {
     expect(await estado('get', '/companies/A/tax/export/modelo-303')).toBe(400);
   });
+
+  it('D21: el resumen en JSON del 303 esta retirado (400), con format=json y sin format', async () => {
+    expect(await estado('get', '/companies/A/tax/export/modelo-303?period=Q1-2026&format=json')).toBe(400);
+    expect(await estado('get', '/companies/A/tax/export/modelo-303?period=Q1-2026')).toBe(400);
+  });
 });
 
 /** Ficheros que se quedaron sin uso al retirar sus rutas (relativos a src/). */

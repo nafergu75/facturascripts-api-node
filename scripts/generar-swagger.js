@@ -147,10 +147,10 @@ ep(B + '/extractos/cuentas/{cuentaId}/revision', 'get', 'Bancos', 'Revision extr
 ep(B + '/cuadre-bancos', 'get', 'Cierre', 'Cuadre saldo contable 57x vs extracto por cuenta', { query: ['ejercicio'] });
 ep(B + '/cuadre-bancos/chequeo-cierre', 'get', 'Cierre', 'Chequeo previo al cierre (config + cuadre)', { query: ['ejercicio'] });
 ep(B + '/cuadre-bancos/config', 'get', 'Cierre', 'Config de cierre (exigirCuadreBancos, tolerancia)');
-ep(B + '/cuadre-bancos/config', 'put', 'Cierre', 'Actualizar config de cierre');
+ep(B + '/cuadre-bancos/config', 'put', 'Cierre', 'Actualizar config de cierre (solo administrador de la empresa; toleranciaCuadre entre 0 y 5 euros)');
 ep(B + '/periodos', 'get', 'Cierre', 'Periodos del ejercicio (persistidos en BD)', { query: ['ejercicio'] });
 ep(B + '/periodos/{mes}/estado', 'put', 'Cierre', 'Cambiar estado del periodo', { body: { estado: 'cerrado' } });
-ep(B + '/periodos/cierre', 'post', 'Cierre', 'CIERRE REAL: regularizacion+cierre+apertura. 409 si bancos descuadran', { query: ['ejercicio'] });
+ep(B + '/periodos/cierre', 'post', 'Cierre', 'CIERRE REAL: regularizacion+cierre+apertura. 409 si bancos descuadran; 400 si hay avisos sin confirmar', { query: ['ejercicio'], body: { reemplazarApertura: false, confirmoAvisos: true, avisosConfirmados: ['...'] } });
 require('./swagger-nominas')(ep, B); // nominas y trabajadores
 ep(B + '/compliance/alertas', 'get', 'Compliance', 'Alertas IVA/347', { query: ['ejercicio'] });
 

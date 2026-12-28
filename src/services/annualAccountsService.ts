@@ -99,6 +99,10 @@ export async function rehacerPdfCuentas(
   return { filePath: await guardarArtefacto(c.companyId, c.fiscalYearId, `cuentas-anuales-${d.ejercicio}-v${c.version}.pdf`, pdf), hash: sha256(pdf) };
 }
 
+/** D36: longitud del motivo al marcar como lista unas cuentas con la memoria incompleta (tras recortar espacios). */
+const MOTIVO_FORZAR_MIN = 10;
+const MOTIVO_FORZAR_MAX = 500;
+
 export const annualAccountsService = {
   /**
    * Genera las cuentas anuales (balance, PyG, ECPN, EFE, aplicacion del
@@ -229,6 +233,9 @@ export const annualAccountsService = {
     // Retirada al deshacer el cierre (B7-E1-02): su XBRL lleva las cifras del cierre anterior
     // y es el fichero que se importa en D2 para presentar.
     if (cierreDeshecho(c.dataJson)) throw conflict('Esta versión dejó de valer al deshacerse el cierre: genera una versión nueva.');
+    // D11: de ningún borrador. Es el fichero que se importa en el programa del Registro: con cifras
+    // provisionales no debe poder acabar presentado. El PDF del borrador sí se descarga (lleva su portada).
+    if (c.status === 'DRAFT') throw conflict('Estas cuentas están en borrador: el fichero XBRL se descarga cuando estén listas para presentar.');
     const datos = (c.dataJson ?? {}) as { xbrl?: string | null; ejercicio?: number; xbrlNoGenerado?: string | null };
     if (datos.xbrlNoGenerado) throw conflict(`No se generó el XBRL de esta versión: ${datos.xbrlNoGenerado}`);
     if (!datos.xbrl) {
@@ -265,8 +272,16 @@ export const annualAccountsService = {
     return this.obtenerMemoria(fyId);
   },
 
+  /**
+   * Versiones de las cuentas del ejercicio. G5-R3 (D11): de un borrador no sale el XML del XBRL,
+   * que tampoco se descarga; `dataJson.tieneXbrl` dice si lo tiene guardado (la pantalla lo avisa).
+   */
   async listar(fyId: string) {
-    return prisma.annualAccounts.findMany({ where: { fiscalYearId: fyId }, orderBy: { version: 'desc' } });
+    const versiones = await prisma.annualAccounts.findMany({ where: { fiscalYearId: fyId }, orderBy: { version: 'desc' } });
+    return versiones.map((c) => {
+      const datos = c.dataJson as Prisma.JsonObject | null;
+      return c.status === 'DRAFT' && datos ? { ...c, dataJson: { ...datos, xbrl: null, tieneXbrl: !!datos.xbrl } } : c;
+    });
   },
 
   async obtener(id: string) {
@@ -325,8 +340,12 @@ export const annualAccountsService = {
    * (se mira ahora, con sus fechas), el balance cuadrar y el NIF ser valido.
    * Quien y cuando queda en dataJson.forzadaLista y en la auditoria (FORCE_READY_ANNUAL_ACCOUNTS),
    * que se graba en la misma transaccion que el cambio (D37): sin rastro no queda como lista.
+   * D36: con la memoria incompleta hay que decir por qué se da por buena. `motivo` es el texto
+   * que llega de la ruta (que lo pasa SIEMPRE, vacío si no vino): de 10 a 500 caracteres, o 400.
+   * Con la memoria completa no se pide. Sin el parámetro (llamadas internas) tampoco. Queda en
+   * forzadaLista y en el detalle del rastro.
    */
-  async forzarLista(id: string, userId: string) {
+  async forzarLista(id: string, userId: string, motivo?: string) {
     const c = await this.obtener(id);
     if (c.status !== 'DRAFT') throw conflict('Solo se puede marcar como lista una versión en borrador.');
     if (!c.isLatestVersion) {
@@ -346,7 +365,14 @@ export const annualAccountsService = {
     // Va detrás de los bloqueos guardados (B8-X-03-R1): el borrador hecho con el ejercicio abierto
     // también es anterior al cierre, y su motivo es ese, no un cierre deshecho.
     if (await anteriorAlCierreVigente(c, fy)) throw conflict(VERSION_DE_OTRO_CIERRE);
-    const forzadaLista = { userId, fecha: new Date().toISOString(), bloqueos };
+    // D36: detrás de lo que no se fuerza (cada 409 conserva su motivo) y antes de tocar nada.
+    const porQue = typeof motivo === 'string' ? motivo.trim() : '';
+    const memoriaIncompleta = bloqueos.some((b) => b.startsWith('La memoria tiene'));
+    const faltaMotivo = motivo !== undefined && memoriaIncompleta && porQue.length < MOTIVO_FORZAR_MIN;
+    if (faltaMotivo || porQue.length > MOTIVO_FORZAR_MAX) {
+      throw badRequest(`Escribe por qué das por buena la memoria incompleta (entre ${MOTIVO_FORZAR_MIN} y ${MOTIVO_FORZAR_MAX} caracteres). Quedará anotado.`, { campo: 'motivo' });
+    }
+    const forzadaLista = { userId, fecha: new Date().toISOString(), bloqueos, ...(porQue ? { motivo: porQue } : {}) };
     // El PDF del borrador empieza por «BORRADOR: NO PRESENTAR»: se rehace sin esa
     // portada con lo guardado al generar (cifras y memoria de esa version).
     const fichero = await rehacerPdfCuentas(c, []);
@@ -363,7 +389,7 @@ export const annualAccountsService = {
         action: 'FORCE_READY_ANNUAL_ACCOUNTS',
         resourceType: 'ANNUAL_ACCOUNTS',
         resourceId: id,
-        meta: { version: c.version, bloqueosAsumidos: bloqueos },
+        meta: { version: c.version, bloqueosAsumidos: bloqueos, ...(porQue ? { motivo: porQue } : {}) },
       });
     });
     return { cuentas: await this.obtener(id), bloqueos };

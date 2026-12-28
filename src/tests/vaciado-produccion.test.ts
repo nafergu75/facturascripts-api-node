@@ -42,7 +42,7 @@ describe('clasificación de las tablas', () => {
     const conservadas = c.tablas.filter((t) => t.destino === 'CONSERVAR').map((t) => t.nombre).sort();
     expect(conservadas).toEqual(['AjustePlataforma', 'ChartOfAccountsVersion', 'TipoCambioBce']);
     const parciales = c.tablas.filter((t) => t.destino === 'PARCIAL').map((t) => t.nombre).sort();
-    expect(parciales).toEqual(['AuditLog', 'CarmenContador', 'ChartOfAccounts', 'RevokedToken', 'User', 'VerifactuBitacora']);
+    expect(parciales).toEqual(['AuditLog', 'CarmenContador', 'ChartOfAccounts', 'LimiteIntento', 'RevokedToken', 'User', 'VerifactuBitacora']);
   });
 
   it('las tablas de VERI*FACTU F1 y las imágenes de la plantilla B tienen su regla escrita', () => {
@@ -82,7 +82,7 @@ describe('clasificación de las tablas', () => {
 
   it('las hijas sin companyId se vacían con su padre', () => {
     const t = new Map(c.tablas.map((x) => [x.nombre, x]));
-    for (const hija of ['IncomeInvoiceLine', 'ExpenseInvoiceLine', 'BankMovementSplit', 'SupplierContact', 'SupplierBankAccount', 'SupplierAudit']) {
+    for (const hija of ['IncomeInvoiceLine', 'ExpenseInvoiceLine', 'BankMovementSplit', 'SupplierContact', 'SupplierBankAccount']) {
       expect([hija, t.get(hija)?.destino, t.get(hija)?.empresaPor?.padre]).toEqual([hija, 'VACIAR', expect.any(String)]);
     }
   });
@@ -147,6 +147,7 @@ describe('condiciones de borrado', () => {
     expect(condicionBorrado(t('User'), admins)).toEqual({ sql: '`id` NOT IN (?, ?)', params: admins });
     expect(condicionBorrado(t('RevokedToken'), admins)).toEqual({ sql: '`userId` NOT IN (?, ?)', params: admins });
     expect(condicionBorrado(t('ChartOfAccounts'), admins)).toEqual({ sql: '`companyId` IS NOT NULL', params: [] });
+    expect(condicionBorrado(t('LimiteIntento'), admins)).toEqual({ sql: '1 = 1', params: [] });
     const carmen = condicionBorrado(t('CarmenContador'), admins)!;
     expect(carmen.sql).toContain("LIKE 'global:%'");
     expect(carmen.params).toEqual(admins);

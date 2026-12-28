@@ -1972,6 +1972,8 @@ model SupplierBankAccount {
 model SupplierAudit {
   id            String   @id @default(cuid())
   supplierId    String
+  /// D38: empresa del proveedor, para poder consultar el historial aunque se borre el proveedor (null en filas antiguas de proveedores ya borrados).
+  companyId     String?
   usuarioEmail  String?
   tipoAccion    String // "create" | "update" | "delete"
   campo         String? // Campo modificado (si es update)
@@ -1981,6 +1983,7 @@ model SupplierAudit {
   createdAt     DateTime @default(now())
 
   @@index([supplierId])
+  @@index([companyId, supplierId])
   @@index([tipoAccion])
   @@index([createdAt])
 }

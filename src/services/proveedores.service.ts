@@ -184,7 +184,7 @@ export const proveedoresService = {
       if (nifRepetido(e)) throw await errorNifRepetido(String(companyId), d.nifCif!);
       throw e;
     }
-    await logCreate(s.id, usuarioEmail);
+    await logCreate({ supplierId: s.id, companyId: String(companyId) }, usuarioEmail);
     return aProveedor(s);
   },
 
@@ -211,7 +211,7 @@ export const proveedoresService = {
       if (nifRepetido(e)) throw await errorNifRepetido(String(companyId), d.nifCif ?? '', existe.id);
       throw e;
     }
-    for (const k of cambios) await logUpdate(existe.id, k, existe[k], d[k], usuarioEmail);
+    for (const k of cambios) await logUpdate({ supplierId: existe.id, companyId: String(companyId) }, k, existe[k], d[k], usuarioEmail);
     return (await aProveedores(String(companyId), [s]))[0];
   },
 
@@ -238,9 +238,10 @@ export const proveedoresService = {
         // Sus inmuebles del modelo 180 (sin facturas, ninguna apunta a ellos): se van con él.
         await tx.inmuebleArrendado.deleteMany({ where: { companyId: String(companyId), supplierId: existe.id } });
         await tx.supplier.delete({ where: { id: existe.id } });
+        // D38: con el borrado. Es lo que deja consultar despues su historial.
+        await logDelete({ supplierId: existe.id, companyId: String(companyId) }, usuarioEmail, `Proveedor eliminado: ${existe.nombreFiscal} (${existe.nifCif})`, tx);
       }),
     );
-    await logDelete(existe.id, usuarioEmail, `Proveedor eliminado: ${existe.nombreFiscal} (${existe.nifCif})`);
   },
 };
 

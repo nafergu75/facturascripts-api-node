@@ -4068,7 +4068,7 @@
         "tags": [
           "Cierre"
         ],
-        "summary": "Actualizar config de cierre",
+        "summary": "Actualizar config de cierre (solo administrador de la empresa; toleranciaCuadre entre 0 y 5 euros)",
         "security": [
           {
             "bearerAuth": []
@@ -4180,7 +4180,7 @@
         "tags": [
           "Cierre"
         ],
-        "summary": "CIERRE REAL: regularizacion+cierre+apertura. 409 si bancos descuadran",
+        "summary": "CIERRE REAL: regularizacion+cierre+apertura. 409 si bancos descuadran; 400 si hay avisos sin confirmar",
         "security": [
           {
             "bearerAuth": []
@@ -4189,6 +4189,9 @@
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "CIERRE_AVISOS_SIN_CONFIRMAR: hay avisos sin confirmar"
           }
         },
         "parameters": [
@@ -4208,7 +4211,32 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reemplazarApertura": {
+                    "type": "boolean"
+                  },
+                  "confirmoAvisos": {
+                    "type": "boolean",
+                    "description": "Obligatorio a true si la vista del cierre trae avisos"
+                  },
+                  "avisosConfirmados": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Los avisos que vio la persona; si falta alguno de los actuales, 400 CIERRE_AVISOS_SIN_CONFIRMAR con la lista al dia"
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/companies/{companyId}/empleados": {
@@ -10794,25 +10822,20 @@
         "tags": [
           "🏛️ Tax"
         ],
-        "summary": "[AUTO] GET /export/modelo-303",
+        "summary": "Fichero oficial del modelo 303 (format=txt). El resumen en JSON se retiro: sin format=txt responde 400",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Fichero oficial",
             "content": {
-              "application/json": {
+              "text/plain": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "ok": {
-                      "type": "boolean"
-                    },
-                    "data": {
-                      "type": "object"
-                    }
-                  }
+                  "type": "string"
                 }
               }
             }
+          },
+          "400": {
+            "description": "Falta format=txt"
           }
         },
         "security": [

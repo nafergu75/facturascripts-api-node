@@ -44,6 +44,7 @@ import {
   type TipoFicha,
 } from '../terceros/subcuentas';
 import { OPCIONES_TX } from './asientosEnBloque';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { cuentaYNombre, normalizarCuenta, normalizarTitulo, texto } from './lectorContable';
 import type { DatosFicha } from '../arranque/extractores';
 
@@ -824,9 +825,31 @@ async function enlazarEnTx(tx: TransaccionBD, companyId: string, codigo: string,
   return { sustituida: antigua };
 }
 
-export async function confirmarPlan(companyId: string, entrada: EntradaPlan): Promise<ResultadoPlan> {
+/** userId (D37): quien lo hace. Con él, el rastro se graba en la misma transacción que el traslado. */
+export async function confirmarPlan(companyId: string, entrada: EntradaPlan, userId?: string): Promise<ResultadoPlan> {
   await asegurarPlanContableEmpresa(companyId);
-  return conReintentoSubcuenta(() => prisma.$transaction((tx) => confirmarPlanEnTx(tx, companyId, entrada), OPCIONES_TX));
+  return conReintentoSubcuenta(() =>
+    prisma.$transaction(async (tx) => {
+      const r = await confirmarPlanEnTx(tx, companyId, entrada);
+      if (userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId,
+          companyId,
+          action: 'IMPORTAR_PLAN_ANTERIOR',
+          resourceType: 'PLAN_CONTABLE',
+          resourceId: companyId,
+          meta: {
+            cuentasCreadas: r.cuentasCreadas,
+            fichasEnlazadas: r.fichasEnlazadas,
+            fichasCreadas: r.fichasCreadas,
+            pendientes: r.pendientes,
+            longitudFijada: r.longitudFijada,
+          },
+        });
+      }
+      return r;
+    }, OPCIONES_TX),
+  );
 }
 
 /** Pais de la ficha nueva: el que diga el fichero (ISO de 2 letras) o el del NIF. */
@@ -969,6 +992,8 @@ export async function enlazarSubcuenta(
   companyId: string,
   datos: { codigo?: unknown; fichaId?: unknown; nueva?: { nombreFiscal?: unknown; nifCif?: unknown } | null },
   permisos: PermisosAlta = TODOS_PERMISOS,
+  /** D37: quien lo hace. Con él, el rastro se graba en la misma transacción que el enlace. */
+  userId?: string,
 ): Promise<{ codigo: string; tipo: TipoFicha; fichaId: string; fichaCreada: boolean; sustituida: string | null }> {
   const codigo = normalizarCuenta(datos.codigo);
   if (!codigo || !esSubcuentaDeTercero(codigo)) throw badRequest('Indica una subcuenta de clientes (430) o de proveedores (400 o 410).', { campo: 'codigo' });
@@ -1023,7 +1048,18 @@ export async function enlazarSubcuenta(
       }
       // Enlazada a una ficha, la subcuenta vuelve a estar activa (con el nombre fiscal, ya puesto al enlazarla).
       await tx.chartOfAccounts.updateMany({ where: { companyId, codigo }, data: { activo: true } });
-      return { codigo, tipo, fichaId: id, fichaCreada, sustituida };
+      const r = { codigo, tipo, fichaId: id, fichaCreada, sustituida };
+      if (userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId,
+          companyId,
+          action: 'ENLAZAR_SUBCUENTA_TERCERO',
+          resourceType: tipo === 'cliente' ? 'CLIENTE' : 'PROVEEDOR',
+          resourceId: id,
+          meta: r,
+        });
+      }
+      return r;
     }),
   );
 }

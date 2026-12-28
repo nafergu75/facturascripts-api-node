@@ -32,8 +32,11 @@ import { badRequest, HttpError } from '../utils/http-errors';
  */
 const router = Router({ mergeParams: true });
 
-/** MB que admite el Excel de nominas en una sola peticion. */
-const MB_EXCEL = 10;
+/**
+ * MB que admite el Excel de nominas en una sola peticion. D28: 4, lo que deja pasar el
+ * alojamiento en una peticion; lo que pese mas se sube por trozos.
+ */
+const MB_EXCEL = 4;
 const excel = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MB_EXCEL * 1024 * 1024, files: 1 },
@@ -43,8 +46,8 @@ const excel = multer({
   },
 });
 /**
- * B7-E3-07: el 413 general dice «4 MB» (el limite de las demas subidas) y aqui
- * entran 10: el aviso de esta ruta dice su limite.
+ * B7-E3-07: el aviso de esta ruta dice su limite y como seguir (dividir el fichero).
+ * Desde D28 el limite coincide con el de las demas subidas, 4 MB.
  */
 const subida = {
   single: (campo: string): RequestHandler => (req, res, next) =>

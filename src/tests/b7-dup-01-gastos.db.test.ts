@@ -234,11 +234,11 @@ describe('B7-DUP-01 mismo proveedor, importe y fecha con otro número: avisa y d
     expect(data.lectura.campos.numero).toMatchObject({ estado: 'ok' });
     expect(await codigos(data.lecturaId)).toEqual([expect.objectContaining({ codigo: 'POSIBLE_REPETIDA', nivel: 'revisar', campos: [], mensaje })]);
 
-    // Sin «He revisado» no se guarda; con ella, si: no bloquea.
+    // Sin «He revisado» no se guarda; con ella y el id de la que se vio (G1-02), si: no bloquea.
     const sin = await request(app(E)).post('/gastos-extractor/confirmar').send(cuerpo(data.lecturaId, sup));
     expect(sin.status).toBe(400);
     expect(sin.body.details.codigo).toBe('FALTA_REVISION');
-    const con = await request(app(E)).post('/gastos-extractor/confirmar').send(cuerpo(data.lecturaId, sup, { revisado: true }));
+    const con = await request(app(E)).post('/gastos-extractor/confirmar').send(cuerpo(data.lecturaId, sup, { revisado: true, repetidaVista: f.id }));
     expect(con.status).toBe(201);
     expect(con.body.data.factura).toMatchObject({ numeroFacturaProveedor: 'F2026/0012', estado: 'DRAFT' });
     expect(await prisma.expenseInvoice.count({ where: { companyId: E } })).toBe(2);

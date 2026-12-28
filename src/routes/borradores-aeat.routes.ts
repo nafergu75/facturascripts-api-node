@@ -29,7 +29,7 @@ import { badRequest } from '../utils/http-errors';
 import { auditarDescarga } from '../services/auditoria.service';
 import { calcularBorrador349, ficheroModelo349 } from '../services/borradoresAeat/borrador349.service';
 import { calcularBorrador180, ficheroModelo180 } from '../services/borradoresAeat/borrador180.service';
-import { calcularBorrador202, ficheroModelo202, opcionesEntrada202 } from '../services/borradoresAeat/borrador202.service';
+import { borrador202ParaPantalla, calcularBorrador202, ficheroModelo202, opcionesEntrada202 } from '../services/borradoresAeat/borrador202.service';
 import { ejercicioDe, enviarFicheroAeat, guardarOpciones } from '../services/borradoresAeat/comun';
 import { ficheroRetenciones, periodoRetenciones, taxModelsService } from '../services/tax-models.service';
 import { anularTraspaso4709, traspasarExcesoA4709 } from '../services/aeatRetenciones/traspaso4709';
@@ -148,7 +148,7 @@ router.put(
 router.get(
   '/202',
   authorize('impuestos:read'),
-  asyncHandler(async (req, res) => sendOk(res, await calcularBorrador202(empresa(req), ejercicioDe(req.query.ejercicio), periodoDe(req.query.periodo)))),
+  asyncHandler(async (req, res) => sendOk(res, borrador202ParaPantalla(await calcularBorrador202(empresa(req), ejercicioDe(req.query.ejercicio), periodoDe(req.query.periodo))))),
 );
 router.get(
   '/202/fichero',
@@ -167,7 +167,7 @@ router.put(
     const periodo = periodoDe(req.body?.periodo);
     if (!['1P', '2P', '3P'].includes(periodo)) throw badRequest('El 202 tiene tres periodos: 1P, 2P y 3P.');
     await guardarOpciones(empresa(req), '202', ejercicio, periodo, opcionesEntrada202(req.body ?? {}));
-    sendOk(res, await calcularBorrador202(empresa(req), ejercicio, periodo));
+    sendOk(res, borrador202ParaPantalla(await calcularBorrador202(empresa(req), ejercicio, periodo)));
   }),
 );
 

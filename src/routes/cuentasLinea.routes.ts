@@ -22,7 +22,6 @@ import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { forbidden } from '../utils/http-errors';
 import { autorizado } from '../services/rbac.service';
-import { registrarAuditoria } from '../services/auditoria.service';
 import {
   crearSubcuentaLinea,
   esCuentaDeUsoContable,
@@ -112,15 +111,8 @@ router.post(
     const tipo = tipoCuentaLinea(b.tipo);
     exigir(req, tipo, 'crear');
     exigirSiUsoContable(req, tipo, b.madre, b.codigo);
-    const sub = await crearSubcuentaLinea(req.companyId!, { tipo, madre: b.madre, nombre: b.nombre, codigo: b.codigo });
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'CREATE_SUBCUENTA',
-      resourceType: 'SUBCUENTA',
-      resourceId: sub.id,
-      after: sub,
-    });
+    // D37: el rastro (CREATE_SUBCUENTA) lo graba el servicio, en su transacción.
+    const sub = await crearSubcuentaLinea(req.companyId!, { tipo, madre: b.madre, nombre: b.nombre, codigo: b.codigo }, req.user!.userId);
     sendOk(res, sub, undefined, 201);
   }),
 );

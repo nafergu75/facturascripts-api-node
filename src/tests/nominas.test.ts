@@ -316,7 +316,8 @@ describe('lector del Excel de la gestoria', () => {
   });
 
   it('sin mes en ningun sitio, error en la fila', () => {
-    const libro = [['NIF', 'Bruto', 'Líquido', 'Nombre'], [nif(10000001), 100, 100, 'Uno']];
+    // D46: las columnas de SS e IRPF tienen que estar (aqui, a cero).
+    const libro = [['NIF', 'Bruto', 'Líquido', 'Nombre', 'SS trabajador', 'IRPF', 'SS empresa'], [nif(10000001), 100, 100, 'Uno', 0, 0, 0]];
     expect(leerNominasDeFilas(libro).filas[0].errores.join(' ')).toMatch(/Falta el mes/);
     expect(leerNominasDeFilas(libro, { ejercicio: 2026, mes: 5 }).filas[0]).toMatchObject({ mes: 5, errores: [] });
   });
@@ -330,7 +331,7 @@ describe('lector del Excel de la gestoria', () => {
   });
 
   it('si no reconoce las columnas pide el mapeo, y con el mapeo lee', () => {
-    const filas = [['Col1', 'Col2', 'Col3', 'Col4'], [nif(10000001), 'Uno', 1000, 1000]];
+    const filas = [['Col1', 'Col2', 'Col3', 'Col4', 'Col5', 'Col6', 'Col7'], [nif(10000001), 'Uno', 1000, 1000, 0, 0, 0]];
     let detalles: { necesitaMapeo?: boolean; columnas?: unknown[] } | undefined;
     try {
       leerNominasDeFilas(filas);
@@ -338,8 +339,9 @@ describe('lector del Excel de la gestoria', () => {
       detalles = (e as { details?: typeof detalles }).details;
     }
     expect(detalles?.necesitaMapeo).toBe(true);
-    expect(detalles?.columnas).toHaveLength(4);
-    const l = leerNominasDeFilas(filas, { mapeo: { nif: 0, nombre: 1, bruto: 2, liquido: 3 }, filaCabecera: 1, ejercicio: 2026, mes: 1 });
+    expect(detalles?.columnas).toHaveLength(7);
+    // D46: el mapeo tiene que señalar tambien las columnas de SS e IRPF.
+    const l = leerNominasDeFilas(filas, { mapeo: { nif: 0, nombre: 1, bruto: 2, liquido: 3, ssTrabajador: 4, irpf: 5, ssEmpresa: 6 }, filaCabecera: 1, ejercicio: 2026, mes: 1 });
     expect(l.filas[0]).toMatchObject({ nif: nif(10000001), brutoDinerario: 1000, liquido: 1000, errores: [] });
     expect(() => leerNominasDeFilas(filas, { mapeo: { nif: 0, bruto: 0, liquido: 3 } })).toThrow(/dos datos/);
   });

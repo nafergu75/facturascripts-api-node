@@ -45,14 +45,13 @@ import { partidaDeFacturaProveedor } from './arranque/partidas.service';
 
 import { archivarGastoSinRomper } from './archivoFacturas.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { datosProveedor, type DatosProveedor } from './proveedores.service';
 import { logCreate } from './suppliers/supplierAudit.service';
 import {
   aplicarSubcuentaPreparada,
   asignarSubcuentasProveedor,
   conReintentoSubcuenta,
-  crearProveedorConSubcuenta,
   INDICES_SUBCUENTA,
   subcuentaProveedorParaApunte,
   type SubcuentaPreparada,
@@ -66,18 +65,6 @@ import { avisoMonedaGasto } from '../domain/divisas';
 /**
  * DTOs para creación y manipulación de facturas de gasto
  */
-
-export interface CrearProveedorNuevoDTO {
-  nombreFiscal: string;
-  nifCif: string;
-  direccion?: string;
-  pais?: string;
-  provincia?: string;
-  municipio?: string;
-  cp?: string;
-  email?: string;
-  telefono?: string;
-}
 
 export interface CrearLineaGastoDTO {
   descripcion: string;
@@ -95,28 +82,6 @@ export interface CrearLineaGastoDTO {
    * sustitucion (la cuota por tipo con los totales de las dos facturas).
    */
   ivaFijado?: number;
-}
-
-export interface CrearFacturaGastoDTO {
-  companyId: string;
-  provider: { id?: string; nuevo?: CrearProveedorNuevoDTO };
-  serie: string;
-  numero?: number;
-  fechaEmision?: string; // YYYY-MM-DD
-  fechaVencimiento?: string;
-  tipoGasto?: string; // COMPRA, SERVICIO_PROFESIONAL, ALQUILER, SUMINISTROS
-  lineas?: CrearLineaGastoDTO[];
-  observaciones?: string;
-  /** Numero que puso el proveedor (opcional en este camino interno). */
-  numeroFacturaProveedor?: string;
-  fechaRegistro?: string;
-  // Legacy fields (para compatibilidad con OCR/extractores)
-  baseAmount?: number;
-  base?: number;
-  ivaPercentage?: number;
-  iva?: number;
-  description?: string;
-  concepto?: string;
 }
 
 export interface ExpenseInvoiceResp {
@@ -290,72 +255,11 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/**
- * Resuelve el proveedor:
- * - Si hay provider.id, verifica que existe y pertenece a esta empresa.
- * - Si hay provider.nuevo, crea un proveedor nuevo.
- */
-async function resolverProveedor(
-  companyId: string,
-  providerData: CrearFacturaGastoDTO['provider'],
-): Promise<string> {
-  if (providerData.id) {
-    // Verificar que existe y pertenece a esta empresa (MULTITENANCY)
-    const exists = await prisma.supplier.findFirst({
-      where: { id: providerData.id, companyId },
-    });
-    if (!exists) throw badRequest('Proveedor no encontrado.');
-    return providerData.id;
-  }
-
-  // Crear proveedor nuevo
-  if (!providerData.nuevo?.nombreFiscal || !providerData.nuevo?.nifCif) {
-    throw badRequest('Indica provider.id o provider.nuevo con nombreFiscal y nifCif.');
-  }
-
-  const p = providerData.nuevo;
-  // Con sus subcuentas 400N y 410N asignadas en la misma transaccion que el alta.
-  const supplier = await crearProveedorConSubcuenta({
-    companyId,
-    nombreFiscal: p.nombreFiscal,
-    nifCif: p.nifCif,
-    direccion: p.direccion,
-    pais: p.pais || 'ES',
-    provincia: p.provincia,
-    municipio: p.municipio,
-    cp: p.cp,
-    email: p.email,
-    telefono: p.telefono,
-  });
-
-  return supplier.id;
-}
-
 /** Proveedor nuevo dentro de la transaccion de la factura, con sus subcuentas 400N y 410N asignadas. */
 async function crearProveedorEnTx(tx: TransaccionBD, companyId: string, nuevo: DatosProveedor): Promise<ProveedorBasico> {
   const s = await tx.supplier.create({ data: { companyId, ...nuevo } as Prisma.SupplierUncheckedCreateInput });
   await asignarSubcuentasProveedor(tx, companyId, s);
   return s;
-}
-
-/**
- * Resuelve el siguiente número de factura para una serie (gasto).
- */
-async function resolverNumeroFactura(companyId: string, serie: string, numeroSugerido?: number): Promise<number> {
-  if (numeroSugerido) {
-    const exists = await prisma.expenseInvoice.findFirst({
-      where: { companyId, serie, numero: numeroSugerido },
-    });
-    if (exists) throw badRequest(`Factura de gasto ${serie}-${numeroSugerido} ya existe.`);
-    return numeroSugerido;
-  }
-
-  const ultima = await prisma.expenseInvoice.findFirst({
-    where: { companyId, serie },
-    orderBy: { numero: 'desc' },
-  });
-
-  return (ultima?.numero ?? 0) + 1;
 }
 
 /**
@@ -413,12 +317,12 @@ export function calcularTotales(lineas: CrearLineaGastoDTO[]): {
 /**
  * Determina el estado de una factura de gasto según su fecha de vencimiento.
  */
-function determinarEstado(fechaVencimiento: string): string {
+export function determinarEstado(fechaVencimiento: string): string {
   return fechaVencimiento < hoyEspana() ? 'OVERDUE' : 'PENDING';
 }
 
 /** Fecha de la factura (hoy si no viene) y vencimiento (por defecto, 30 dias despues). */
-function resolverFechasGasto(dto: { fechaEmision?: string; fechaVencimiento?: string }): { fechaEmision: string; fechaVencimiento: string } {
+export function resolverFechasGasto(dto: { fechaEmision?: string; fechaVencimiento?: string }): { fechaEmision: string; fechaVencimiento: string } {
     // 3) Resolver fechas
     const fechaEmision = (dto.fechaEmision ?? hoyEspana()).slice(0, 10);
     // Mismo plazo por defecto que las facturas de venta (en UTC: sin saltos de dia).
@@ -678,15 +582,18 @@ export const avisoRectificar303 = (b: BloqueoPeriodo) =>
  * presentado: recuerda la rectificativa del 303 y los asientos que hay que
  * hacer a mano (seccion 11 de la especificacion).
  */
-export async function marcarRectificar303(companyId: string, facturaId: string, b: BloqueoPeriodo, cuota: number, userId?: string): Promise<void> {
-  await registrarAuditoria({
+export async function marcarRectificar303(companyId: string, facturaId: string, b: BloqueoPeriodo, cuota: number, userId?: string, tx?: TransaccionBD): Promise<void> {
+  const fila = {
     userId: userId ?? 'SYSTEM',
     companyId,
     action: 'RECTIFICAR_303_PENDIENTE',
     resourceType: 'ExpenseInvoice',
     resourceId: facturaId,
     meta: { modelo: '303', ejercicio: b.ejercicio, periodo: b.periodo, cuota, aviso: avisoRectificar303(b) },
-  });
+  };
+  // D37: con `tx` (alta y correccion de gastos) la marca va en la transaccion de la factura.
+  if (tx) await registrarAuditoriaEnTransaccion(tx, fila);
+  else await registrarAuditoria(fila);
 }
 
 /**
@@ -838,13 +745,15 @@ async function ivaIntracomunitarioFuera(
  * el importe de la que se intenta guardar (`totalNuevo`, el total a pagar) es el mismo o no (B8-DUP-03).
  */
 const errorDuplicada = (
-  f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; totalFactura: unknown; supplier: { nombreFiscal: string } },
+  f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; totalFactura: unknown; estado?: string; supplier: { nombreFiscal: string } },
   totalNuevo: number,
 ) => {
+  // D3: si la que ya consta la dejo el lector sin contabilizar, se dice.
+  const borrador = f.estado === 'DRAFT' ? ' (en borrador)' : '';
   const grabada = Number(f.totalFactura);
   const mismoImporte = aCentimos(totalNuevo) === aCentimos(grabada);
   const comparacion = mismoImporte ? 'Mismo importe.' : `El importe es distinto: ${importeTexto(totalNuevo)} aquí, ${importeTexto(grabada)} en la grabada.`;
-  return conflict(`Esta factura ya está registrada: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor}, de ${importeTexto(grabada)} (registro ${f.numeroCompleto}). ${comparacion}`, {
+  return conflict(`Esta factura ya está registrada${borrador}: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor}, de ${importeTexto(grabada)} (registro ${f.numeroCompleto}). ${comparacion}`, {
     campo: 'numeroFacturaProveedor',
     facturaId: f.id,
     coincide: { numero: true, proveedor: true, importe: mismoImporte },
@@ -1310,6 +1219,17 @@ export interface OpcionesAlta {
   userId?: string;
   /** Texto que va delante de las observaciones (p. ej. la confianza del lector). */
   prefijoObservaciones?: string;
+  /**
+   * D37: anotaciones del rastro sobre la factura que se graban en la misma transaccion
+   * del alta, despues de la del alta (p. ej. LECTOR_NO_ES_RECTIFICATIVA del lector).
+   */
+  rastroExtra?: Array<{ action: string; meta?: Record<string, unknown> }>;
+  /**
+   * D5: comprobacion de la factura parecida (mismo proveedor, importe y fecha con otro numero)
+   * con lo que de verdad se va a guardar. Solo la pasa el lector, que decide si esta confirmada
+   * y lanza el 400 si no. Llega desde el controlador para no importar aqui el modulo de lecturas.
+   */
+  comprobarRepetida?: (supplierId: string, datos: { numero: string; fecha: string; total: number }) => Promise<void>;
 }
 
 export interface ResultadoAlta {
@@ -1361,6 +1281,14 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   if (prov.existente) {
     await comprobarDuplicado(companyId, prov.existente.id, numeroActivo, totalFactura);
     await comprobarPartidaGestoria(companyId, prov.existente.id, v.numeroFacturaProveedor, v.fechaEmision);
+    // D5: la parecida se mira otra vez aqui, con la fecha y el total que se guardan.
+    if (opciones.comprobarRepetida) {
+      await opciones.comprobarRepetida(prov.existente.id, {
+        numero: v.numeroFacturaProveedor,
+        fecha: resolverFechasGasto({ fechaEmision: v.fechaEmision, fechaVencimiento: v.fechaVencimiento }).fechaEmision,
+        total: totalFactura,
+      });
+    }
   }
 
   const fechaContable = v.fechaRegistro ?? v.fechaEmision;
@@ -1450,6 +1378,19 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
         const { asientoId } = await contabilizarFacturaGasto(companyId, f.id, datos, tx);
         // Un abono en firme resta de lo pendiente de su original (las del lector, al aprobar el asiento).
         if (rect && opciones.contabilizar === 'POSTED') await crearCompensacionesAuto(tx, companyId, f.id, { fuera: rect.compensarFuera, userId: opciones.userId });
+        // D37: el rastro va en esta misma transaccion. Si no se puede grabar, la factura no queda registrada.
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId ?? 'SYSTEM',
+          companyId,
+          action: opciones.contabilizar === 'POSTED' ? 'ALTA_FACTURA_GASTO' : 'ALTA_FACTURA_GASTO_LECTOR',
+          resourceType: 'ExpenseInvoice',
+          resourceId: f.id,
+          meta: { asientoId, proveedorCreado: !prov.existente, ...(rect ? { rectificativa: { tipo: rect.tipo, causa: rect.causa, rectifica: rect.rectifica } } : {}) },
+        });
+        for (const extra of opciones.rastroExtra ?? []) {
+          await registrarAuditoriaEnTransaccion(tx, { userId: opciones.userId ?? 'SYSTEM', companyId, action: extra.action, resourceType: 'ExpenseInvoice', resourceId: f.id, meta: extra.meta });
+        }
+        if (confirmado303) await marcarRectificar303(companyId, f.id, confirmado303, ivaTotal, opciones.userId, tx);
         return { id: f.id, asientoId, supplierId: supplier.id };
       }, AISLAMIENTO_GASTO);
     } catch (e) {
@@ -1470,21 +1411,12 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   const grabada = resultado;
   const proveedorCreado = !prov.existente;
   if (proveedorCreado) {
-    await logCreate(grabada.supplierId, opciones.usuarioEmail, 'Proveedor creado al registrar una factura de gasto').catch((e: unknown) => {
+    await logCreate({ supplierId: grabada.supplierId, companyId }, opciones.usuarioEmail, 'Proveedor creado al registrar una factura de gasto').catch((e: unknown) => {
       logger.warn('No se ha podido anotar el alta del proveedor en su historial', { supplierId: grabada.supplierId, error: e instanceof Error ? e.message : String(e) });
     });
   }
   // Queda registrada en el archivo de su trimestre (sin original). No bloqueante.
   await archivarGastoSinRomper(companyId, resultado.id);
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: opciones.contabilizar === 'POSTED' ? 'ALTA_FACTURA_GASTO' : 'ALTA_FACTURA_GASTO_LECTOR',
-    resourceType: 'ExpenseInvoice',
-    resourceId: resultado.id,
-    meta: { asientoId: resultado.asientoId, proveedorCreado, ...(rect ? { rectificativa: { tipo: rect.tipo, causa: rect.causa, rectifica: rect.rectifica } } : {}) },
-  });
-  if (confirmado303) await marcarRectificar303(companyId, resultado.id, confirmado303, ivaTotal, opciones.userId);
   const factura = await obtenerDetalle(companyId, grabada.id).catch((e: unknown) => {
     throw errorFalloBD(e, QUE_HACER_GASTO_YA_REGISTRADO, `leer la factura de gasto ${grabada.id} recién registrada`, { facturaYaRegistradaId: grabada.id }) ?? e;
   });
@@ -1498,142 +1430,98 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
 }
 
 /**
- * Alta interna de siempre (sin asiento): la usan los tests de cobros y de
- * archivo y otros llamadores internos. Guarda ademas la cabecera tipoIva y
- * tipoRetencion (la de la mayor base) y los campos nuevos si vienen.
+ * Crear factura de gasto (controlador HTTP y lector): el alta validada con su
+ * asiento (ver registrarGasto) y la ficha completa. No hay otra alta (D8).
  */
-async function crearGastoSinAsiento(dto: CrearFacturaGastoDTO): Promise<ExpenseInvoiceResp> {
-    // En desarrollo, si no hay líneas, crear una automáticamente
-    let lineas = dto.lineas;
-    if (!lineas || lineas.length === 0) {
-      const anyDto = dto as any;
-      const descripcion = anyDto.description || anyDto.concepto || 'Gasto general';
-      const baseAmount = anyDto.baseAmount || anyDto.base || 0;
-      const ivaPercentage = anyDto.ivaPercentage || anyDto.iva || 21;
-
-      if (baseAmount > 0) {
-        lineas = [{
-          descripcion,
-          cantidad: 1,
-          precioUnitario: baseAmount,
-          tipoIva: ivaPercentage,
-        }];
-      } else {
-        throw badRequest('La factura necesita al menos una línea o baseAmount.');
-      }
-    }
-
-    // 1) Resolver proveedor (con validación multitenancy)
-    const supplierId = await resolverProveedor(dto.companyId, dto.provider);
-
-    // 2) Resolver numeración
-    const numero = await resolverNumeroFactura(dto.companyId, dto.serie, dto.numero);
-    const numeroCompleto = `${dto.serie}-${numero}`;
-
-    // 3) Resolver fechas
-    const { fechaEmision, fechaVencimiento } = resolverFechasGasto(dto);
-
-    // 4) Calcular totales
-    const { baseTotal, ivaTotal, retencionTotal, totalFactura, lineasConTotales } = calcularTotales(lineas);
-    const cabecera = cabeceraTipos(lineasConTotales.map((l) => ({ tipoIva: l.tipoIva ?? 21, tipoRetencion: l.tipoRetencion ?? 0, baseLine: l.baseLine })));
-
-    // 5) Crear factura en BD
-    const factura = await prisma.expenseInvoice.create({
-      data: {
-        companyId: dto.companyId,
-        supplierId,
-        serie: dto.serie,
-        numero,
-        numeroCompleto,
-        fechaEmision,
-        fechaVencimiento,
-        estado: determinarEstado(fechaVencimiento),
-        tipoGasto: dto.tipoGasto || 'COMPRA',
-        baseTotal,
-        ivaTotal,
-        tipoIva: cabecera.tipoIva,
-        retencionTotal,
-        tipoRetencion: cabecera.tipoRetencion,
-        totalFactura,
-        observaciones: dto.observaciones,
-        ...(dto.numeroFacturaProveedor?.trim()
-          ? { numeroFacturaProveedor: dto.numeroFacturaProveedor.trim(), numeroProveedorActivo: normalizarNumeroProveedor(dto.numeroFacturaProveedor) }
-          : {}),
-        ...(dto.fechaRegistro ? { fechaRegistro: dto.fechaRegistro } : {}),
-        lineas: {
-          create: lineasConTotales.map((l) => ({
-            descripcion: l.descripcion,
-            cantidad: l.cantidad,
-            precioUnitario: l.precioUnitario,
-            baseLine: l.baseLine,
-            descuentoPorcentaje: l.descuentoPorcentaje ?? 0,
-            descuentoImporte: l.descuentoImporte,
-            tipoIva: l.tipoIva ?? 21,
-            ivaImporte: l.ivaImporte,
-            tipoRetencion: l.tipoRetencion ?? 0,
-            retencionImporte: l.retencionImporte,
-            porcentajeDeducible: l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
-          })),
-        },
-      },
-      include: { lineas: true },
-    });
-
-    // 6) Mapear respuesta
-    return {
-      id: factura.id,
-      companyId: factura.companyId,
-      supplierId: factura.supplierId,
-      serie: factura.serie,
-      numero: factura.numero,
-      numeroCompleto: factura.numeroCompleto,
-      fechaEmision: factura.fechaEmision,
-      fechaVencimiento: factura.fechaVencimiento,
-      estado: factura.estado,
-      estadoPago: factura.estadoPago,
-      tipoGasto: factura.tipoGasto,
-      baseTotal: factura.baseTotal,
-      ivaTotal: factura.ivaTotal,
-      retencionTotal: factura.retencionTotal,
-      totalFactura: factura.totalFactura,
-      observaciones: factura.observaciones ?? undefined,
-      createdAt: factura.createdAt,
-      updatedAt: factura.updatedAt,
-      lineas: factura.lineas.map((l) => ({
-        id: l.id,
-        descripcion: l.descripcion,
-        cantidad: l.cantidad,
-        precioUnitario: l.precioUnitario,
-        baseLine: l.baseLine,
-        descuentoPorcentaje: l.descuentoPorcentaje,
-        descuentoImporte: l.descuentoImporte,
-        tipoIva: l.tipoIva,
-        ivaImporte: l.ivaImporte,
-        tipoRetencion: l.tipoRetencion,
-        retencionImporte: l.retencionImporte,
-        porcentajeDeducible: l.porcentajeDeducible,
-      })),
-    };
-}
-
-/**
- * Crear factura de gasto. Sin `opciones.contabilizar`, el alta interna de
- * siempre (sin asiento). Con ella (controlador HTTP y lector), el alta
- * validada con su asiento (ver registrarGasto) y la ficha completa.
- */
-function crearGasto(dto: CrearFacturaGastoDTO): Promise<ExpenseInvoiceResp>;
-function crearGasto(dto: unknown, opciones: OpcionesAlta & { contabilizar: 'POSTED' | 'DRAFT' }): Promise<GastoDetalle>;
-function crearGasto(dto: unknown, opciones: OpcionesAlta = {}): Promise<ExpenseInvoiceResp | GastoDetalle> {
-  if (opciones.contabilizar) {
-    const companyId = String((dto as { companyId?: unknown })?.companyId ?? '');
-    return registrarGasto(companyId, dto, { ...opciones, contabilizar: opciones.contabilizar }).then((r) => r.factura);
-  }
-  return crearGastoSinAsiento(dto as CrearFacturaGastoDTO);
+function crearGasto(dto: unknown, opciones: OpcionesAlta & { contabilizar: 'POSTED' | 'DRAFT' }): Promise<GastoDetalle> {
+  const companyId = String((dto as { companyId?: unknown })?.companyId ?? '');
+  return registrarGasto(companyId, dto, opciones).then((r) => r.factura);
 }
 
 // ---------------------------------------------------------------------------
 // Corregir (PUT) y anular
 // ---------------------------------------------------------------------------
+
+/** D39: lo que el rastro compara de una factura de gasto antes y despues de corregirla. */
+interface FotoGasto {
+  supplierId: string;
+  numeroFacturaProveedor: string | null;
+  fechaEmision: string;
+  fechaRegistro: string | null;
+  fechaVencimiento: string;
+  tipoGasto: string;
+  estado: string;
+  baseTotal: unknown;
+  ivaTotal: unknown;
+  retencionTotal: unknown;
+  totalFactura: unknown;
+  tipoIvaIsp: number | null;
+  tipoIvaIntra: number | null;
+  observaciones: string | null;
+  lineas: Array<{
+    descripcion: string;
+    cantidad: unknown;
+    precioUnitario: unknown;
+    baseLine: unknown;
+    tipoIva: number;
+    ivaImporte: unknown;
+    tipoRetencion: number;
+    retencionImporte: unknown;
+    accountCode: string | null;
+    porcentajeDeducible?: number | null;
+    baseImportacion?: unknown;
+  }>;
+}
+
+const CAMPOS_TEXTO_GASTO = ['supplierId', 'numeroFacturaProveedor', 'fechaEmision', 'fechaRegistro', 'fechaVencimiento', 'tipoGasto', 'estado', 'tipoIvaIsp', 'tipoIvaIntra'] as const;
+const CAMPOS_IMPORTE_GASTO = ['baseTotal', 'ivaTotal', 'retencionTotal', 'totalFactura'] as const;
+/** Con mas lineas que estas por lado, el rastro guarda solo cuantas habia (el JSON no crece sin tope). */
+const MAX_LINEAS_RASTRO = 200;
+
+/** La linea para el rastro: sus numeros y su cuenta, sin la descripcion (texto libre). */
+const lineaDeRastro = (l: FotoGasto['lineas'][number]) => ({
+  cantidad: Number(l.cantidad),
+  precioUnitario: Number(l.precioUnitario),
+  baseLine: Number(l.baseLine),
+  tipoIva: l.tipoIva,
+  ivaImporte: Number(l.ivaImporte),
+  tipoRetencion: l.tipoRetencion,
+  retencionImporte: Number(l.retencionImporte),
+  accountCode: l.accountCode ?? null,
+  porcentajeDeducible: l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
+  baseImportacion: l.baseImportacion == null ? null : Number(l.baseImportacion),
+});
+
+/**
+ * D39: que habia antes y que quedo al corregir una factura de gasto. Solo lo que cambia:
+ * proveedor, numero, fechas, tipo, estado e importes con su valor, y las lineas (sus
+ * numeros y su cuenta) si alguna cambia. Las observaciones y la descripcion de las
+ * lineas son texto libre (pueden nombrar a personas): van solo por nombre en
+ * `camposSinDetalle`, como en la ficha de un trabajador.
+ */
+export function cambiosDeGasto(antes: FotoGasto, despues: FotoGasto): { cambios: Record<string, { antes: unknown; despues: unknown }>; camposSinDetalle?: string[] } {
+  const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
+  for (const c of CAMPOS_TEXTO_GASTO) {
+    const a = antes[c] ?? null;
+    const d = despues[c] ?? null;
+    if (a !== d) cambios[c] = { antes: a, despues: d };
+  }
+  for (const c of CAMPOS_IMPORTE_GASTO) {
+    if (aCentimos(Number(antes[c])) !== aCentimos(Number(despues[c]))) cambios[c] = { antes: Number(antes[c]), despues: Number(despues[c]) };
+  }
+  const la = antes.lineas.map(lineaDeRastro);
+  const ld = despues.lineas.map(lineaDeRastro);
+  if (JSON.stringify(la) !== JSON.stringify(ld)) {
+    cambios.lineas =
+      la.length > MAX_LINEAS_RASTRO || ld.length > MAX_LINEAS_RASTRO
+        ? { antes: { numeroDeLineas: la.length }, despues: { numeroDeLineas: ld.length } }
+        : { antes: la, despues: ld };
+  }
+  const sinDetalle: string[] = [];
+  if (antes.lineas.map((l) => l.descripcion).join('\n') !== despues.lineas.map((l) => l.descripcion).join('\n')) sinDetalle.push('lineas.descripcion');
+  if ((antes.observaciones ?? '') !== (despues.observaciones ?? '')) sinDetalle.push('observaciones');
+  return { cambios, ...(sinDetalle.length ? { camposSinDetalle: sinDetalle } : {}) };
+}
 
 /**
  * Modifica una factura de gasto. Sin pagos activos y con el periodo abierto:
@@ -1774,9 +1662,25 @@ export async function editarGasto(
   const fechasQueBloquear = [...new Set([fechaNueva, ...(enModelos ? [fechaContableGasto(actual)] : [])])].sort();
   for (const fecha of fechasQueBloquear) await prepararBloqueoFecha(companyId, fecha);
 
+  // Confirmado ahora (no lo estaba para ese 303): marca en AuditLog y aviso, como en el alta.
+  const nuevaMarca = confirmado303 && marca303 !== actual.rectificar303ConfirmadoEn ? confirmado303 : null;
   let r: { asientoNuevo: string | null; supplierId: string };
   try {
     r = await conReintentoSubcuenta(() => prisma.$transaction(async (tx) => {
+      // D37: el rastro (y la marca del 303) van en esta misma transaccion, por cualquiera de sus tres salidas.
+      // D39: con lo que habia antes (`actual`, que bloquearSinCambios da por bueno) y lo que queda.
+      const conRastro = async (hecho: { asientoNuevo: string | null; supplierId: string }, guardada: FotoGasto) => {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: ctx.userId ?? 'SYSTEM',
+          companyId,
+          action: 'EDITAR_FACTURA_GASTO',
+          resourceType: 'ExpenseInvoice',
+          resourceId: id,
+          meta: { asientoAnterior: asiento?.id ?? null, asientoNuevo: hecho.asientoNuevo, ...cambiosDeGasto(actual, guardada) },
+        });
+        if (nuevaMarca) await marcarRectificar303(companyId, id, nuevaMarca, ivaTotal, ctx.userId, tx);
+        return hecho;
+      };
       // Lo primero: si cerraron o bloquearon uno de esos meses despues de comprobarlos, no se toca nada.
       for (const fecha of fechasQueBloquear) await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
       // Lo comprobado arriba se vuelve a mirar con la factura (y, en un abono, sus originales) bloqueada.
@@ -1817,7 +1721,7 @@ export async function editarGasto(
         include: { lineas: true },
       });
       if (rect) await guardarEnlaces(tx, companyId, id, rect.enlaces);
-      if (!asiento) return { asientoNuevo: null, supplierId: supplier.id };
+      if (!asiento) return conRastro({ asientoNuevo: null, supplierId: supplier.id }, f);
 
       await borrarLibrosDeAsiento(tx, companyId, asiento.id);
       if (asiento.estado === 'POSTED') {
@@ -1837,7 +1741,7 @@ export async function editarGasto(
           tx,
         );
         if (rect) await crearCompensacionesAuto(tx, companyId, id, { fuera: rect.compensarFuera, userId: ctx.userId });
-        return { asientoNuevo: nuevo.asientoId, supplierId: supplier.id };
+        return conRastro({ asientoNuevo: nuevo.asientoId, supplierId: supplier.id }, f);
       }
       // Borrador (o pendiente de revisar): se rehace con el mismo numero y estado.
       await tx.journalEntry.delete({ where: { id: asiento.id } });
@@ -1848,7 +1752,7 @@ export async function editarGasto(
         tx,
       );
       if (asiento.estado !== 'DRAFT') await tx.journalEntry.update({ where: { id: nuevo.asientoId }, data: { estado: asiento.estado } });
-      return { asientoNuevo: nuevo.asientoId, supplierId: supplier.id };
+      return conRastro({ asientoNuevo: nuevo.asientoId, supplierId: supplier.id }, f);
     }, AISLAMIENTO_GASTO));
   } catch (e) {
     if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
@@ -1856,18 +1760,7 @@ export async function editarGasto(
     throw e;
   }
 
-  if (!prov.existente) await logCreate(r.supplierId, ctx.usuarioEmail, 'Proveedor creado al modificar una factura de gasto');
-  await registrarAuditoria({
-    userId: ctx.userId ?? 'SYSTEM',
-    companyId,
-    action: 'EDITAR_FACTURA_GASTO',
-    resourceType: 'ExpenseInvoice',
-    resourceId: id,
-    meta: { asientoAnterior: asiento?.id ?? null, asientoNuevo: r.asientoNuevo },
-  });
-  // Confirmado ahora (no lo estaba para ese 303): marca en AuditLog y aviso, como en el alta.
-  const nuevaMarca = confirmado303 && marca303 !== actual.rectificar303ConfirmadoEn ? confirmado303 : null;
-  if (nuevaMarca) await marcarRectificar303(companyId, id, nuevaMarca, ivaTotal, ctx.userId);
+  if (!prov.existente) await logCreate({ supplierId: r.supplierId, companyId }, ctx.usuarioEmail, 'Proveedor creado al modificar una factura de gasto');
   const detalle = await obtenerDetalle(companyId, id);
   const avisos = [
     ...(rect?.avisos ?? v.avisos ?? []),
@@ -2031,17 +1924,18 @@ export async function anularGasto(
         anulacionAsientoId: contra,
       },
     });
+    // D37: el rastro va en esta misma transaccion. Si no se puede grabar, la factura no queda anulada.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: ctx.userId ?? 'SYSTEM',
+      companyId,
+      action: 'ANULAR_FACTURA_GASTO',
+      resourceType: 'ExpenseInvoice',
+      resourceId: id,
+      meta: { motivo, asientoAnulado: asiento?.id ?? null, contraasiento: contra },
+    });
     return contra;
   }, AISLAMIENTO_GASTO);
 
-  await registrarAuditoria({
-    userId: ctx.userId ?? 'SYSTEM',
-    companyId,
-    action: 'ANULAR_FACTURA_GASTO',
-    resourceType: 'ExpenseInvoice',
-    resourceId: id,
-    meta: { motivo, asientoAnulado: asiento?.id ?? null, contraasiento: contraId },
-  });
   return { factura: await obtenerDetalle(companyId, id), contraasiento: !!contraId, asientoAnulacionId: contraId };
 }
 
@@ -2356,7 +2250,7 @@ async function listarGastos(companyId: string, filtros: FiltrosGastos = {}): Pro
  * sin contabilizar (PENDING, OVERDUE, CONFIRMED). Contabilizar y anular tienen
  * su propio camino.
  */
-async function cambiarEstado(companyId: string, id: string, nuevoEstado: unknown): Promise<GastoDetalle> {
+async function cambiarEstado(companyId: string, id: string, nuevoEstado: unknown, ctx: { userId?: string } = {}): Promise<GastoDetalle> {
   if (typeof nuevoEstado !== 'string' || !ESTADOS_SIN_CONTABILIZAR.includes(nuevoEstado)) {
     throw badRequest('Ese estado no se cambia a mano: para contabilizar usa Contabilizar, y para anular, Anular.', { campo: 'nuevoEstado' });
   }
@@ -2365,7 +2259,28 @@ async function cambiarEstado(companyId: string, id: string, nuevoEstado: unknown
   if (!ESTADOS_SIN_CONTABILIZAR.includes(factura.estado)) {
     throw conflict(`La factura está ${textoEstadoGasto(factura.estado).toLowerCase()}: su estado no se cambia a mano.`);
   }
-  await prisma.expenseInvoice.update({ where: { id }, data: { estado: nuevoEstado } });
+  // D39 y D37: el cambio y su rastro (que estado tenia y cual queda), juntos o ninguno.
+  await prisma.$transaction(async (tx) => {
+    // La factura, bloqueada: si otra operacion la esta contabilizando, se espera a que acabe (G1-03).
+    await tx.$queryRaw`SELECT id FROM ExpenseInvoice WHERE id = ${id} FOR UPDATE`;
+    // El «antes» se lee aqui dentro: es el que tenia justo antes de cambiarlo.
+    const ahora = await tx.expenseInvoice.findFirst({ where: { id, companyId }, select: { estado: true } });
+    if (!ahora) throw notFound('Factura de gasto no encontrada.');
+    if (!ESTADOS_SIN_CONTABILIZAR.includes(ahora.estado)) {
+      throw conflict(`La factura está ${textoEstadoGasto(ahora.estado).toLowerCase()}: su estado no se cambia a mano.`);
+    }
+    // Pedir el estado que ya tiene no cambia nada: no se anota.
+    if (ahora.estado === nuevoEstado) return;
+    await tx.expenseInvoice.update({ where: { id }, data: { estado: nuevoEstado } });
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: ctx.userId ?? 'SYSTEM',
+      companyId,
+      action: 'CAMBIAR_ESTADO_FACTURA_GASTO',
+      resourceType: 'ExpenseInvoice',
+      resourceId: id,
+      meta: { antes: ahora.estado, despues: nuevoEstado },
+    });
+  }, AISLAMIENTO_GASTO);
   return obtenerDetalle(companyId, id);
 }
 

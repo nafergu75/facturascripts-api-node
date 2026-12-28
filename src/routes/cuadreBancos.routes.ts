@@ -10,6 +10,7 @@ router.get('/', authorize('tesoreria:read'), cuadreBancosController.cuadre);
 router.get('/chequeo-cierre', authorize('contabilidad:read'), cuadreBancosController.chequeoCierre);
 // Configuracion de cierre (exigir cuadre / tolerancia).
 router.get('/config', authorize('contabilidad:read'), cuadreBancosController.getConfig);
-router.put('/config', authorize('contabilidad:write'), cuadreBancosController.putConfig);
+// D14: cambiarla queda reservado al administrador de la empresa (y al global); leerla, no.
+router.put('/config', authorize('admin:empresa'), cuadreBancosController.putConfig);
 
 export default router;

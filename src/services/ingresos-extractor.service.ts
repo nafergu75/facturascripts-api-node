@@ -4,7 +4,7 @@ import { logger } from '../config/logger';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { aCentimos, importeTexto } from '../utils/money';
 import { hoyEspana } from '../utils/fechas';
-import { incomeInvoicesService, type CrearLineaIngresoDTO } from './income-invoices.service';
+import { incomeInvoicesService, type ActorVenta, type CrearLineaIngresoDTO, type FilaRastroVenta, type RastroDelLector } from './income-invoices.service';
 import { invoiceExtractorService, type InvoiceExtraction } from './invoice-extractor.service';
 import { archivarVentaSinRomper } from './archivoFacturas.service';
 import { accountingHooksService } from './accounting-hooks.service';
@@ -579,6 +579,25 @@ export const ingresosExtractorService = {
         ? `Registrada a mano desde ${doc.originalFileName}.${concepto}`
         : `Digitalizada desde ${doc.originalFileName}. Corregida a mano: ${textoCorregidos(corr.correcciones)}.${concepto}`;
 
+    // D37: el rastro va en la transaccion del alta (si no se puede grabar, la venta no queda).
+    // La fila del alta dice que viene del lector, y con ella van las propias del lector.
+    const actor = opciones.userId ? { userId: opciones.userId } : undefined;
+    const filasDelLector = (f: { numeroCompleto: string | null; fechaOperacion?: string | null; avisosFiscales?: Array<{ codigo: string }> }): FilaRastroVenta[] => [
+      ...(corr
+        ? [
+            {
+              accion: 'LECTOR_VENTA_CORREGIDA',
+              meta: { documentId, lecturaId: corr.lecturaId, manual: corr.manual, numeroCompleto: f.numeroCompleto, cambios: cambiosCorregidos(corr.leida, corr.correcciones) },
+            },
+          ]
+        : []),
+      ...(noEsRectificativa ? [{ accion: 'LECTOR_VENTA_NO_ES_RECTIFICATIVA', meta: { documentId, numeroCompleto: f.numeroCompleto } }] : []),
+      // R4 que sube el IVA de un 303 ya presentado, registrada con la confirmacion: queda la marca.
+      ...(f.avisosFiscales?.some((a) => a.codigo === 'RECTIFICAR_303')
+        ? [{ accion: 'RECTIFICAR_303_PENDIENTE', meta: { documentId, numeroCompleto: f.numeroCompleto, fechaIva: f.fechaOperacion ?? null } }]
+        : []),
+    ];
+
     // Origen lector: la fiscalidad avisa en vez de rechazar (y en una empresa no
     // espanola quita el IVA que el OCR pone por defecto).
     const factura = await incomeInvoicesService
@@ -597,6 +616,7 @@ export const ingresosExtractorService = {
         },
         // El numero se guarda tal como se leyo (con sus ceros y su separador), el que ve la pantalla.
         { origen: 'lector', numeroLeido: resumen.numeroFactura, ...(cuotasFijas?.some((x) => x !== undefined) ? { cuotasFijas } : {}) },
+        ...((actor ? [actor, { meta: { origen: 'lector', documentId }, adicionales: filasDelLector }] : []) as [ActorVenta?, RastroDelLector?]),
       )
       // Si la base de datos falla, la factura no queda registrada: se dice asi, en castellano.
       .catch((err: unknown) => {
@@ -630,36 +650,11 @@ export const ingresosExtractorService = {
 
     // Despues de enlazar el documento: asi el asiento sale en borrador, como el de las compras leidas.
     const contable = await contabilizarVentaLeida(companyId, factura.id);
-    if (corr) {
-      await registrarAuditoria({
-        userId: opciones.userId ?? 'unknown',
-        companyId,
-        action: 'LECTOR_VENTA_CORREGIDA',
-        resourceType: 'INCOME_INVOICE',
-        resourceId: factura.id,
-        meta: { documentId, lecturaId: corr.lecturaId, manual: corr.manual, numeroCompleto: factura.numeroCompleto, cambios: cambiosCorregidos(corr.leida, corr.correcciones) },
-      });
-    }
-    if (noEsRectificativa) {
-      await registrarAuditoria({
-        userId: opciones.userId ?? 'unknown',
-        companyId,
-        action: 'LECTOR_VENTA_NO_ES_RECTIFICATIVA',
-        resourceType: 'INCOME_INVOICE',
-        resourceId: factura.id,
-        meta: { documentId, numeroCompleto: factura.numeroCompleto },
-      });
-    }
-    // R4 que sube el IVA de un 303 ya presentado, registrada con la confirmacion: queda la marca.
-    if (factura.avisosFiscales?.some((a) => a.codigo === 'RECTIFICAR_303')) {
-      await registrarAuditoria({
-        userId: opciones.userId ?? 'unknown',
-        companyId,
-        action: 'RECTIFICAR_303_PENDIENTE',
-        resourceType: 'INCOME_INVOICE',
-        resourceId: factura.id,
-        meta: { documentId, numeroCompleto: factura.numeroCompleto, fechaIva: factura.fechaOperacion ?? null },
-      });
+    // Sin usuario (llamadas internas) no hay transaccion con rastro: las filas del lector, despues, como antes.
+    if (!actor) {
+      for (const fila of filasDelLector(factura)) {
+        await registrarAuditoria({ userId: 'unknown', companyId, action: fila.accion, resourceType: 'INCOME_INVOICE', resourceId: factura.id, meta: fila.meta });
+      }
     }
     const avisos = (factura.avisosFiscales ?? []).map((a) => a.mensaje);
 

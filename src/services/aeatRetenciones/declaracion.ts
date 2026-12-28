@@ -11,6 +11,7 @@ import type { DatosModelo111, DatosModelo115 } from '../../domain/impuestos.mode
 import { badRequest } from '../../utils/http-errors';
 import { normalizarNif } from '../../utils/nif';
 import { importeTexto } from '../../utils/money';
+import { enmascararIban } from '../../utils/iban';
 import {
   componerRegistroDr,
   DR111,
@@ -381,7 +382,8 @@ export function formularioDeclaracion(d: DeclaracionRetenciones): FormularioRete
       formaPago: d.formaPago,
       complementaria: d.complementaria,
       justificanteAnterior: d.justificanteAnterior,
-      iban: d.iban,
+      // D20: en pantalla, tapado. El fichero y lo que se guarda al presentar leen d.iban, entero.
+      iban: enmascararIban(d.iban),
     },
     errores: d.errores,
     avisos: d.avisos,

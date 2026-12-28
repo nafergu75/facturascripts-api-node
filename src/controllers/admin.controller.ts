@@ -11,94 +11,18 @@ import {
   listarUsuarios,
   quitarAcceso,
 } from '../services/admin.service';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { crearEmpresaPruebas } from '../services/verifactu/empresaPruebas.service';
 import { badRequest } from '../utils/http-errors';
-import type { CambiosUsuario } from '../services/admin.service';
-import type { AccesoAsignado } from '../domain/admin.model';
 import type { Response } from 'express';
-import type { UsuarioConContrasena } from '../domain/admin.model';
 
 /** Las respuestas que pueden llevar una contrasena provisional no se guardan en ninguna cache. */
 const sinCache = (res: Response) => res.setHeader('Cache-Control', 'no-store');
 
 /**
- * Auditoria del alta de un usuario. Nunca la contrasena: solo que es
- * provisional y si la genero el servidor.
+ * Panel de administracion de la plataforma. Cada cambio queda en la auditoria: D37, el
+ * rastro lo graba el servicio dentro de la transaccion del cambio (aqui solo se le pasa
+ * quien lo hace). Si el rastro no se puede grabar, el cambio no queda hecho.
  */
-export async function auditarAltaUsuario(actorId: string, usuario: UsuarioConContrasena): Promise<void> {
-  await registrarAuditoria({
-    userId: actorId,
-    companyId: usuario.empresas?.[0]?.companyId,
-    action: 'CREATE_USUARIO',
-    resourceType: 'USUARIO',
-    resourceId: usuario.id,
-    after: {
-      email: usuario.email,
-      esAdminGlobal: usuario.esAdminGlobal,
-      contrasenaProvisional: true,
-      contrasenaGenerada: typeof usuario.contrasenaProvisional === 'string',
-      empresas: usuario.empresas?.map((e) => ({ companyId: e.companyId, rol: e.rol, personalizado: e.personalizado, areas: e.areas })),
-    },
-  });
-}
-
-/**
- * Auditoria de un cambio de usuario, si lo hubo. (La usa tambien Configuracion >
- * Usuarios, que indica la empresa desde la que se hizo.)
- */
-export async function auditarCambioUsuario(
-  actorId: string,
-  userId: string,
-  email: string,
-  cambios: CambiosUsuario,
-  companyId?: string,
-): Promise<void> {
-  if (!Object.keys(cambios).length) return;
-  await registrarAuditoria({
-    userId: actorId,
-    companyId,
-    action: 'UPDATE_USUARIO',
-    resourceType: 'USUARIO',
-    resourceId: userId,
-    // Solo QUE cambio: de la contrasena, que se restablecio, nunca cual es.
-    meta: { email, ...cambios },
-  });
-}
-
-/**
- * Auditoria de dar o cambiar un acceso (si cambio algo): ASIGNAR_USUARIO_EMPRESA,
- * CAMBIAR_ROL_EMPRESA o CAMBIAR_PERMISOS_EMPRESA. (La usa tambien Configuracion > Usuarios.)
- */
-export async function auditarAcceso(actorId: string, userId: string, companyId: string, r: AccesoAsignado): Promise<void> {
-  if (!r.cambiado) return;
-  const base = { targetUserId: userId, companyId, rol: r.rol, personalizado: r.personalizado, areas: r.areas };
-  const [action, meta] = !r.rolAnterior
-    ? ['ASIGNAR_USUARIO_EMPRESA', base]
-    : r.rolAnterior !== r.rol
-      ? ['CAMBIAR_ROL_EMPRESA', { ...base, rolAnterior: r.rolAnterior, areasAnteriores: r.areasAnteriores }]
-      : ['CAMBIAR_PERMISOS_EMPRESA', { ...base, personalizadoAntes: r.personalizadoAntes, areasAnteriores: r.areasAnteriores }];
-  await registrarAuditoria({ userId: actorId, companyId, action: action as string, resourceType: 'MEMBERSHIP', resourceId: userId, meta });
-}
-
-/** Auditoria de quitar el acceso a una empresa. (La usa tambien Configuracion > Usuarios.) */
-export async function auditarQuitarAcceso(
-  actorId: string,
-  userId: string,
-  companyId: string,
-  r: { rolAnterior: string; personalizadoAntes: boolean },
-): Promise<void> {
-  await registrarAuditoria({
-    userId: actorId,
-    companyId,
-    action: 'QUITAR_USUARIO_EMPRESA',
-    resourceType: 'MEMBERSHIP',
-    resourceId: userId,
-    meta: { targetUserId: userId, companyId, rolAnterior: r.rolAnterior, personalizadoAntes: r.personalizadoAntes },
-  });
-}
-
-/** Panel de administracion de la plataforma. Cada cambio queda en la auditoria. */
 export const adminController = {
   listarEmpresas: asyncHandler(async (_req, res) => {
     sendOk(res, await listarEmpresas());
@@ -121,37 +45,14 @@ export const adminController = {
     // solo envie nombre y codigo; el panel los manda siempre.
     // `primerEjercicio`: año del ejercicio que se abre con la empresa (por defecto, el actual).
     const { nombre, codigo, datos, primerEjercicio } = req.body ?? {};
-    const empresa = await crearEmpresa({ nombre, codigo, datos, primerEjercicio }, req.user!.userId);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: empresa.id,
-      action: 'CREATE_EMPRESA',
-      resourceType: 'EMPRESA',
-      resourceId: empresa.id,
-      after: {
-        nombre: empresa.nombre,
-        codigo: empresa.codigo,
-        denominacion: empresa.denominacion,
-        nif: empresa.nif,
-        pais: empresa.pais,
-        primerEjercicio: empresa.primerEjercicio,
-        pendientes: empresa.pendientes,
-      },
-    });
+    const actorId = req.user!.userId;
+    const empresa = await crearEmpresa({ nombre, codigo, datos, primerEjercicio }, actorId, undefined, actorId);
     sendOk(res, empresa, undefined, 201);
   }),
 
   actualizarEmpresa: asyncHandler(async (req, res) => {
     const { nombre, activa } = req.body ?? {};
-    const r = await actualizarEmpresa(req.params.id, { nombre, activa });
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.params.id,
-      action: 'UPDATE_EMPRESA',
-      resourceType: 'EMPRESA',
-      resourceId: req.params.id,
-      meta: { antes: r.antes, despues: r.despues },
-    });
+    const r = await actualizarEmpresa(req.params.id, { nombre, activa }, req.user!.userId);
     sendOk(res, { id: req.params.id, ...r.despues });
   }),
 
@@ -172,16 +73,15 @@ export const adminController = {
     const { email, password, esAdminGlobal, companyId, rol, role, areas, nombre, telefono } = req.body ?? {};
     const usuario = await crearUsuario(
       { email, password, esAdminGlobal, companyId, rol: rol ?? role, areas, nombre, telefono },
-      { generarSiFalta: true },
+      { generarSiFalta: true, actorId: req.user!.userId },
     );
-    await auditarAltaUsuario(req.user!.userId, usuario);
     sinCache(res);
     sendOk(res, usuario, undefined, 201);
   }),
 
   actualizarUsuario: asyncHandler(async (req, res) => {
     const { activo, esAdminGlobal, nuevaContrasena, restablecerContrasena, exigirCambioContrasena, nombre, telefono } = req.body ?? {};
-    const { usuario, cambios, contrasenaProvisional } = await actualizarUsuario(req.user!.userId, req.params.userId, {
+    const { usuario, contrasenaProvisional } = await actualizarUsuario(req.user!.userId, req.params.userId, {
       activo,
       esAdminGlobal,
       nuevaContrasena,
@@ -190,7 +90,6 @@ export const adminController = {
       nombre,
       telefono,
     });
-    await auditarCambioUsuario(req.user!.userId, req.params.userId, usuario.email, cambios);
     sinCache(res);
     sendOk(res, contrasenaProvisional ? { ...usuario, contrasenaProvisional } : usuario);
   }),
@@ -198,18 +97,17 @@ export const adminController = {
   /**
    * Da o cambia el acceso (sustitucion completa: rol y areas). El cuerpo ya
    * viene validado (admin.routes, solo rol/role/roles/areas). Sin cambios no se
-   * audita nada.
+   * audita nada. El rastro (y el de la contrasena restablecida, AUT-02) lo graba el servicio.
    */
   asignarRol: asyncHandler(async (req, res) => {
     const pedido = req.body?.rol ?? req.body?.role ?? (Array.isArray(req.body?.roles) ? req.body.roles[0] : undefined);
     const { userId, companyId } = req.params;
-    const r = await asignarRol(userId, companyId, pedido, req.body?.areas, { restablecerSiAccesoNuevo: { actorId: req.user!.userId } });
-    await auditarAcceso(req.user!.userId, userId, companyId, r);
-    // AUT-02: si el acceso nuevo ha restablecido la contrasena, se anota y la provisional sale una vez.
-    if (r.contrasenaProvisional) {
-      await auditarCambioUsuario(req.user!.userId, userId, r.emailUsuario ?? '', r.cambiosUsuario ?? {}, companyId);
-      sinCache(res);
-    }
+    const r = await asignarRol(userId, companyId, pedido, req.body?.areas, {
+      actorId: req.user!.userId,
+      restablecerSiAccesoNuevo: { actorId: req.user!.userId },
+    });
+    // AUT-02: si el acceso nuevo ha restablecido la contrasena, la provisional sale una vez.
+    if (r.contrasenaProvisional) sinCache(res);
     sendOk(res, {
       ...(r.contrasenaProvisional ? { contrasenaProvisional: r.contrasenaProvisional } : {}),
       userId,
@@ -225,7 +123,7 @@ export const adminController = {
 
   quitarAcceso: asyncHandler(async (req, res) => {
     const { userId, companyId } = req.params;
-    await auditarQuitarAcceso(req.user!.userId, userId, companyId, await quitarAcceso(userId, companyId));
+    await quitarAcceso(userId, companyId, { actorId: req.user!.userId });
     sendOk(res, { userId, companyId, quitado: true });
   }),
 };

@@ -40,6 +40,8 @@ const CONTRASENA = randomBytes(18).toString('base64url');
 const NIF_A = 'A58818501';
 const NIF_B = 'B12345674';
 const EJ = 2025;
+/** D36: por qué se da por buena la memoria incompleta al marcarla como lista. */
+const MOTIVO_FORZAR = 'Sociedad sin participaciones propias: ese dato no aplica.';
 /** Un ejercicio que siempre acaba en el futuro (para la fecha de presentacion). */
 const EJ_FUTURO = new Date().getUTCFullYear() + 1;
 
@@ -170,7 +172,9 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect((await como('contable').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`)).status).toBe(403);
       // La ruta antigua del Registro Mercantil ya no cierra.
       expect((await como('admin').post(`/fiscal-years/${fyA}/close`)).status).toBe(409);
-      const c = await como('admin').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`);
+      // D10: este ejercicio lleva avisos (IVA en la 477, Impuesto sobre Sociedades): se cierra confirmándolos.
+      const avisosConfirmados = (await como('admin').get(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`)).body.data.avisosAConfirmar;
+      const c = await como('admin').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`, { confirmoAvisos: true, avisosConfirmados });
       expect(c.status).toBe(200);
       expect(c.body.data.resultadoEjercicio).toBe(800);
     });
@@ -218,7 +222,93 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
     });
   });
 
-  describe('e) XBRL', () => {
+  describe('e) XBRL de un borrador (D11)', () => {
+    it('de un borrador no se descarga: 409 con su mensaje y sin rastro de descarga; el PDF sí', async () => {
+      expect((await fila(v.memoria)).status).toBe('DRAFT');
+      expect((await datosDe(v.memoria)).xbrl).toEqual(expect.stringContaining('<xbrli:xbrl'));
+      for (const quien of ['lectura', 'contable', 'admin']) {
+        const r = await como(quien).get(`/annual-accounts/${v.memoria}/xbrl`);
+        expect(r.status).toBe(409);
+        expect(r.body.message).toBe('Estas cuentas están en borrador: el fichero XBRL se descarga cuando estén listas para presentar.');
+        expect(r.text).not.toContain('xbrli');
+      }
+      expect(await prisma.auditLog.count({ where: { companyId: A, action: 'DOWNLOAD_ANNUAL_ACCOUNTS_XBRL' } })).toBe(0);
+      expect((await como('lectura').get(`/annual-accounts/${v.memoria}/download`)).status).toBe(200);
+    });
+
+    it('G5-R3: el listado de versiones tampoco devuelve el XML del borrador, solo si lo tiene', async () => {
+      for (const quien of ['lectura', 'contable', 'admin']) {
+        const r = await como(quien).get(`/fiscal-years/${fyA}/annual-accounts`);
+        expect(r.status).toBe(200);
+        const c = (r.body.data as Array<{ id: string; status: string; dataJson: Record<string, unknown> }>).find((x) => x.id === v.memoria)!;
+        expect(c.status).toBe('DRAFT');
+        expect(r.text).not.toContain('xbrli:xbrl');
+        expect(c.dataJson).toMatchObject({ xbrl: null, tieneXbrl: true });
+        // Lo demás de la versión sigue saliendo: la pantalla enseña los bloqueos.
+        expect(c.dataJson.bloqueos).toEqual((await datosDe(v.memoria)).bloqueos);
+      }
+      // Lo guardado no cambia.
+      expect((await datosDe(v.memoria)).xbrl).toEqual(expect.stringContaining('<xbrli:xbrl'));
+    });
+  });
+
+  describe('c) forzar «lista» con la memoria incompleta', () => {
+    it('contable, ventas y solo lectura reciben 403; el administrador de otra empresa, 404', async () => {
+      for (const q of ['contable', 'ventas', 'lectura']) {
+        expect((await como(q).post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true })).status).toBe(403);
+      }
+      expect((await como('adminB').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true })).status).toBe(404);
+      expect((await fila(v.memoria)).status).toBe('DRAFT');
+      expect(await prisma.auditLog.count({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS' } })).toBe(0);
+    });
+
+    it('sin la confirmación explícita (confirmo: true) no pasa: 400', async () => {
+      for (const body of [{}, { confirmo: 'true' }, { confirmo: 1 }, { motivo: 'La reviso yo' }]) {
+        const r = await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, body);
+        expect(r.status).toBe(400);
+        expect(r.body.details).toEqual({ campo: 'confirmo' });
+      }
+      expect((await fila(v.memoria)).status).toBe('DRAFT');
+    });
+
+    it('el administrador de la empresa la marca como lista y AuditLog guarda quién, cuándo y qué asumió', async () => {
+      const antes = Date.now() - 1000;
+      const hashBorrador = (await fila(v.memoria)).hash;
+      // D36: con la memoria incompleta, sin motivo no pasa (400 en el campo motivo) y no queda nada anotado.
+      const sinMotivo = await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true });
+      expect([sinMotivo.status, sinMotivo.body.details]).toEqual([400, { campo: 'motivo' }]);
+      expect((await fila(v.memoria)).status).toBe('DRAFT');
+      expect(await prisma.auditLog.count({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS' } })).toBe(0);
+      const r = await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true, motivo: MOTIVO_FORZAR });
+      expect(r.status).toBe(200);
+      expect(r.body.data.status).toBe('READY');
+
+      const c = await fila(v.memoria);
+      const d = c.dataJson as unknown as Datos;
+      expect(c.status).toBe('READY');
+      // El PDF se rehace sin la portada «BORRADOR: NO PRESENTAR».
+      expect(c.hash).not.toBe(hashBorrador);
+      expect(d.forzadaLista).toMatchObject({ userId: usuarios.admin, bloqueos: d.bloqueos, motivo: MOTIVO_FORZAR });
+      expect(Date.parse(d.forzadaLista!.fecha)).toBeGreaterThanOrEqual(antes);
+
+      const logs = await prisma.auditLog.findMany({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS', resourceId: v.memoria } });
+      expect(logs).toHaveLength(1);
+      expect(logs[0].userId).toBe(usuarios.admin);
+      expect(logs[0].resourceType).toBe('ANNUAL_ACCOUNTS');
+      expect(logs[0].timestamp.getTime()).toBeGreaterThanOrEqual(antes);
+      const meta = (typeof logs[0].meta === 'string' ? JSON.parse(logs[0].meta) : logs[0].meta) as { version: number; bloqueosAsumidos: string[]; motivo?: string };
+      expect(meta.version).toBe(2);
+      expect(meta.motivo).toBe(MOTIVO_FORZAR);
+      expect(meta.bloqueosAsumidos).toEqual(d.bloqueos);
+      expect(meta.bloqueosAsumidos[0]).toMatch(/^La memoria tiene/);
+
+      // Ya no está en borrador: no se fuerza dos veces ni se apunta otra vez en la auditoría.
+      expect((await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true })).status).toBe(409);
+      expect(await prisma.auditLog.count({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS' } })).toBe(1);
+    });
+  });
+
+  describe('e) XBRL, ya marcada como lista (D11: de un borrador no se descarga)', () => {
     it('es XML bien formado, con el NIF y las fechas del ejercicio, y sus importes son los del balance', async () => {
       const r = await como('lectura').get(`/annual-accounts/${v.memoria}/xbrl`);
       expect(r.status).toBe(200);
@@ -255,56 +345,6 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
     it('quien no tiene Contabilidad no lo descarga', async () => {
       expect((await como('ventas').get(`/annual-accounts/${v.memoria}/xbrl`)).status).toBe(403);
       expect((await como('ventas').get(`/annual-accounts/${v.memoria}/download`)).status).toBe(403);
-    });
-  });
-
-  describe('c) forzar «lista» con la memoria incompleta', () => {
-    it('contable, ventas y solo lectura reciben 403; el administrador de otra empresa, 404', async () => {
-      for (const q of ['contable', 'ventas', 'lectura']) {
-        expect((await como(q).post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true })).status).toBe(403);
-      }
-      expect((await como('adminB').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true })).status).toBe(404);
-      expect((await fila(v.memoria)).status).toBe('DRAFT');
-      expect(await prisma.auditLog.count({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS' } })).toBe(0);
-    });
-
-    it('sin la confirmación explícita (confirmo: true) no pasa: 400', async () => {
-      for (const body of [{}, { confirmo: 'true' }, { confirmo: 1 }, { motivo: 'La reviso yo' }]) {
-        const r = await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, body);
-        expect(r.status).toBe(400);
-        expect(r.body.details).toEqual({ campo: 'confirmo' });
-      }
-      expect((await fila(v.memoria)).status).toBe('DRAFT');
-    });
-
-    it('el administrador de la empresa la marca como lista y AuditLog guarda quién, cuándo y qué asumió', async () => {
-      const antes = Date.now() - 1000;
-      const hashBorrador = (await fila(v.memoria)).hash;
-      const r = await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true });
-      expect(r.status).toBe(200);
-      expect(r.body.data.status).toBe('READY');
-
-      const c = await fila(v.memoria);
-      const d = c.dataJson as unknown as Datos;
-      expect(c.status).toBe('READY');
-      // El PDF se rehace sin la portada «BORRADOR: NO PRESENTAR».
-      expect(c.hash).not.toBe(hashBorrador);
-      expect(d.forzadaLista).toMatchObject({ userId: usuarios.admin, bloqueos: d.bloqueos });
-      expect(Date.parse(d.forzadaLista!.fecha)).toBeGreaterThanOrEqual(antes);
-
-      const logs = await prisma.auditLog.findMany({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS', resourceId: v.memoria } });
-      expect(logs).toHaveLength(1);
-      expect(logs[0].userId).toBe(usuarios.admin);
-      expect(logs[0].resourceType).toBe('ANNUAL_ACCOUNTS');
-      expect(logs[0].timestamp.getTime()).toBeGreaterThanOrEqual(antes);
-      const meta = (typeof logs[0].meta === 'string' ? JSON.parse(logs[0].meta) : logs[0].meta) as { version: number; bloqueosAsumidos: string[] };
-      expect(meta.version).toBe(2);
-      expect(meta.bloqueosAsumidos).toEqual(d.bloqueos);
-      expect(meta.bloqueosAsumidos[0]).toMatch(/^La memoria tiene/);
-
-      // Ya no está en borrador: no se fuerza dos veces ni se apunta otra vez en la auditoría.
-      expect((await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true })).status).toBe(409);
-      expect(await prisma.auditLog.count({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS' } })).toBe(1);
     });
   });
 
@@ -451,7 +491,9 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       // Con el cierre deshecho, ni la lista se anota como presentada.
       expect((await como('contable').post(`/annual-accounts/${v.lista}/filing`, {})).status).toBe(409);
       await asiento(A, `${EJ}-12-20`, [['628', 100, 0], ['410', 0, 100]]);
-      const c = await como('admin').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`);
+      // D10: este ejercicio lleva avisos (IVA en la 477, Impuesto sobre Sociedades): se cierra confirmándolos.
+      const avisosConfirmados = (await como('admin').get(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`)).body.data.avisosAConfirmar;
+      const c = await como('admin').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`, { confirmoAvisos: true, avisosConfirmados });
       expect(c.status).toBe(200);
       expect(c.body.data.resultadoEjercicio).toBe(700);
       // B7-E1-02: al deshacer el cierre volvió a borrador (antes seguía READY y como última).

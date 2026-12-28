@@ -124,12 +124,13 @@ describeBd('datos por perfil con la app real (bloque 7, tanda A)', () => {
   });
 
   describe('que recibe cada uno', () => {
-    it('el coste de las nominas del panel, solo con Nominas (admin y contable)', async () => {
+    // D26: el total (sin nombres) tambien con Contabilidad en lectura (Solo lectura); con solo Tesoreria, no.
+    it('el coste de las nominas del panel, con Nominas o con Contabilidad; con solo Tesoreria, no', async () => {
       const incluidas: Record<string, unknown> = {};
       for (const perfil of ['admin', 'contable', 'solo_lectura', 'tesoreria'] as Perfil[]) {
         incluidas[perfil] = (await get(perfil, '/movements/stats/summary?anio=2026')).body.data.nominasIncluidas;
       }
-      expect(incluidas).toEqual({ admin: true, contable: true, solo_lectura: false, tesoreria: false });
+      expect(incluidas).toEqual({ admin: true, contable: true, solo_lectura: true, tesoreria: false });
     });
 
     it('nadie recibe el IBAN de la empresa entero en un listado, salvo el administrador en sus cuentas', async () => {

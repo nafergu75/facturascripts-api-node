@@ -149,7 +149,7 @@ describe('confirmar', () => {
       proveedor: 'Imprenta Lector SL',
       total: 242,
       coincide: { numero: true, proveedor: true, importe: true },
-      mensaje: 'Esta factura ya está grabada (G-1): número de factura repetido (FV-2026-9), mismo proveedor (Imprenta Lector SL) y mismo importe (242,00 €).',
+      mensaje: 'Esta factura ya está grabada (G-1, en borrador): número de factura repetido (FV-2026-9), mismo proveedor (Imprenta Lector SL) y mismo importe (242,00 €).',
     });
     expect(lectura.body.data.posibleRepetida).toBeNull();
     const antes = await prisma.expenseInvoice.count({ where: { companyId: E } });
@@ -191,7 +191,7 @@ describe('confirmar', () => {
   });
 
   it('sin la confianza de la lectura: la observacion lo dice sin porcentaje', async () => {
-    const r = await request(app()).post('/gastos-extractor/confirmar').send(confirmar({ numeroFacturaProveedor: 'N-2', confianza: undefined }));
+    const r = await request(app()).post('/gastos-extractor/confirmar').send(confirmar({ numeroFacturaProveedor: 'N-2', confianza: undefined, repetidaVista: facturaId }));
     expect(r.status).toBe(201);
     expect(r.body.data.proveedorCreado).toBe(false);
     expect(r.body.data.factura.observaciones).toBe('Leída con el lector de gastos.');

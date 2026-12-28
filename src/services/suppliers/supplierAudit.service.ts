@@ -2,9 +2,10 @@
  * Servicio de auditoría de proveedores (SupplierAudit).
  * Log append-only para registrar cambios en proveedores.
  * No se borran ni editan entradas: solo se crean nuevas.
+ * D38: cada fila lleva la empresa, para poder consultar el historial aunque se borre el proveedor.
  */
 
-import { prisma } from '../../config/database';
+import { prisma, type TransaccionBD } from '../../config/database';
 import { notFound } from '../../utils/http-errors';
 
 export interface SupplierAuditEntry {
@@ -19,13 +20,23 @@ export interface SupplierAuditEntry {
   createdAt: Date;
 }
 
+/** El proveedor del que se anota algo, con su empresa. */
+export interface ProveedorDeHistorial {
+  supplierId: string;
+  companyId: string;
+}
+
+/** Donde se escribe: suelto o dentro de la transaccion de quien llama. */
+type Bd = TransaccionBD | typeof prisma;
+
 /**
  * Registrar la creación de un proveedor.
  */
-export async function logCreate(supplierId: string, usuarioEmail?: string, descripcion?: string): Promise<SupplierAuditEntry> {
+export async function logCreate(proveedor: ProveedorDeHistorial, usuarioEmail?: string, descripcion?: string): Promise<SupplierAuditEntry> {
   const entry = await prisma.supplierAudit.create({
     data: {
-      supplierId: String(supplierId),
+      supplierId: proveedor.supplierId,
+      companyId: proveedor.companyId,
       usuarioEmail: usuarioEmail || null,
       tipoAccion: 'create',
       campo: null,
@@ -70,7 +81,7 @@ export function valorParaHistorial(valor: unknown): string | null {
  * Graba el campo modificado y valores anterior/nuevo (recortados si no caben).
  */
 export async function logUpdate(
-  supplierId: string,
+  proveedor: ProveedorDeHistorial,
   campo: string,
   valorAnterior: any,
   valorNuevo: any,
@@ -79,7 +90,8 @@ export async function logUpdate(
 ): Promise<SupplierAuditEntry> {
   const entry = await prisma.supplierAudit.create({
     data: {
-      supplierId: String(supplierId),
+      supplierId: proveedor.supplierId,
+      companyId: proveedor.companyId,
       usuarioEmail: usuarioEmail || null,
       tipoAccion: 'update',
       campo,
@@ -95,10 +107,11 @@ export async function logUpdate(
 /**
  * Registrar la eliminación de un proveedor.
  */
-export async function logDelete(supplierId: string, usuarioEmail?: string, descripcion?: string): Promise<SupplierAuditEntry> {
-  const entry = await prisma.supplierAudit.create({
+export async function logDelete(proveedor: ProveedorDeHistorial, usuarioEmail?: string, descripcion?: string, db: Bd = prisma): Promise<SupplierAuditEntry> {
+  const entry = await db.supplierAudit.create({
     data: {
-      supplierId: String(supplierId),
+      supplierId: proveedor.supplierId,
+      companyId: proveedor.companyId,
       usuarioEmail: usuarioEmail || null,
       tipoAccion: 'delete',
       campo: null,
@@ -115,7 +128,7 @@ export async function logDelete(supplierId: string, usuarioEmail?: string, descr
  * Registrar un cambio en contacto (crear/actualizar/eliminar).
  */
 export async function logContactChange(
-  supplierId: string,
+  proveedor: ProveedorDeHistorial,
   tipoAccion: 'create' | 'update' | 'delete',
   contactoNombre: string,
   usuarioEmail?: string,
@@ -124,7 +137,8 @@ export async function logContactChange(
 
   const entry = await prisma.supplierAudit.create({
     data: {
-      supplierId: String(supplierId),
+      supplierId: proveedor.supplierId,
+      companyId: proveedor.companyId,
       usuarioEmail: usuarioEmail || null,
       // La accion real (antes siempre 'update'): filtrar el historial por
       // creaciones o borrados no encontraba nada.
@@ -140,25 +154,27 @@ export async function logContactChange(
 }
 
 /**
- * Registrar un cambio en cuenta bancaria.
+ * Registrar un cambio en cuenta bancaria. `ibanAnterior`, entero, cuando cambia el
+ * IBAN o la cuenta principal (D38). El campo es siempre 'cuenta_bancaria': es el que
+ * mira historialParaLector para tapar los IBAN a quien solo lee.
  */
 export async function logBankAccountChange(
-  supplierId: string,
+  proveedor: ProveedorDeHistorial,
   tipoAccion: 'create' | 'update' | 'delete',
-  iban: string,
+  cambio: { ibanAnterior?: string | null; iban: string | null; descripcion: string },
   usuarioEmail?: string,
+  db: Bd = prisma,
 ): Promise<SupplierAuditEntry> {
-  const descripcion = `Cuenta bancaria ${iban} ${tipoAccion === 'create' ? 'creada' : tipoAccion === 'update' ? 'actualizada' : 'eliminada'}`;
-
-  const entry = await prisma.supplierAudit.create({
+  const entry = await db.supplierAudit.create({
     data: {
-      supplierId: String(supplierId),
+      supplierId: proveedor.supplierId,
+      companyId: proveedor.companyId,
       usuarioEmail: usuarioEmail || null,
       tipoAccion,
       campo: 'cuenta_bancaria',
-      valorAnterior: null,
-      valorNuevo: iban,
-      descripcion,
+      valorAnterior: cambio.ibanAnterior ?? null,
+      valorNuevo: cambio.iban,
+      descripcion: cambio.descripcion,
     },
   });
 
@@ -166,27 +182,21 @@ export async function logBankAccountChange(
 }
 
 /**
- * Listar historial completo de un proveedor (más reciente primero).
+ * Historial de un proveedor de la empresa (más reciente primero), tambien si ya se
+ * borro (D38). Con el proveedor en la empresa, todas sus filas, incluidas las antiguas
+ * que no llevan empresa; borrado, solo las que la llevan y es esta. En cualquier otro
+ * caso, el mismo 404 que da un proveedor que no existe.
  */
-export async function listBySupplier(supplierId: string): Promise<SupplierAuditEntry[]> {
-  // Verificar que el proveedor existe
-  const supplier = await prisma.supplier.findUnique({ where: { id: String(supplierId) } });
-  if (!supplier) throw notFound('Proveedor no encontrado.');
+export async function historialDeProveedor(companyId: string, supplierId: string, tipoAccion?: 'create' | 'update' | 'delete'): Promise<SupplierAuditEntry[]> {
+  const supplier = await prisma.supplier.findUnique({ where: { id: supplierId }, select: { companyId: true } });
+  if (supplier) {
+    if (supplier.companyId !== companyId) throw notFound('Proveedor no encontrado.');
+  } else if (!(await prisma.supplierAudit.count({ where: { companyId, supplierId } }))) {
+    throw notFound('Proveedor no encontrado.');
+  }
 
   const entries = await prisma.supplierAudit.findMany({
-    where: { supplierId: String(supplierId) },
-    orderBy: { createdAt: 'desc' },
-  });
-
-  return entries.map(formatAuditEntry);
-}
-
-/**
- * Listar historial filtrado por tipo de acción.
- */
-export async function listByAction(supplierId: string, tipoAccion: 'create' | 'update' | 'delete'): Promise<SupplierAuditEntry[]> {
-  const entries = await prisma.supplierAudit.findMany({
-    where: { supplierId: String(supplierId), tipoAccion },
+    where: { supplierId, ...(supplier ? { OR: [{ companyId }, { companyId: null }] } : { companyId }), ...(tipoAccion ? { tipoAccion } : {}) },
     orderBy: { createdAt: 'desc' },
   });
 

@@ -1,4 +1,5 @@
 import { CuentaBancariaEmpresa, MovimientoBancarioImportado } from '../domain/bancos.model';
+import { taparMovimientosDeNomina } from './movimientosNomina';
 import { badRequest } from '../utils/http-errors';
 import { prisma } from '../config/database';
 import { logger } from '../config/logger';
@@ -256,12 +257,14 @@ export async function importarExtractoArchivo(
 /**
  * Movimientos de la empresa (o de una cuenta), por fecha. Sin `pagina`, todos
  * (el extracto los necesita para los saldos); la ruta GET /bancos/movimientos
- * pasa siempre skip/take con tope (CAL-13).
+ * pasa siempre skip/take con tope (CAL-13). D23: con `puedeNominas` a false, el texto de
+ * los que son pago de nominas va tapado; por defecto (usos internos) no se tapa nada.
  */
 export async function listarMovimientos(
   companyId: string,
   cuentaBancariaId?: string,
   pagina?: { skip: number; take: number },
+  puedeNominas = true,
 ): Promise<MovimientoBancarioImportado[]> {
   const movimientos = await prisma.bankMovement.findMany({
     where: { companyId, ...(cuentaBancariaId && { cuentaBancariaId }) },
@@ -269,7 +272,7 @@ export async function listarMovimientos(
     orderBy: pagina ? [{ fecha: 'asc' }, { id: 'asc' }] : { fecha: 'asc' },
     ...(pagina && { skip: pagina.skip, take: pagina.take }),
   });
-  return movimientos.map(aMovimiento);
+  return (await taparMovimientosDeNomina(companyId, movimientos, puedeNominas)).map(aMovimiento);
 }
 
 export async function obtenerMovimiento(companyId: string, movimientoId: string): Promise<MovimientoBancarioImportado> {

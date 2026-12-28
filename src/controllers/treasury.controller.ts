@@ -7,24 +7,7 @@ import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { autorizado } from '../services/rbac.service';
 import { enmascararIban, enmascararIbanEnNombre } from '../utils/iban';
 import { registrarAuditoria } from '../services/auditoria.service';
-
-/**
- * B9-5-05: rastro del alta (o de la reactivacion) de una cuenta bancaria de la empresa,
- * con el IBAN tapado. Lo usan las dos rutas que dan de alta (tesoreria y bancos).
- */
-export async function auditarAltaCuentaBancaria(
-  req: { user?: { userId: string }; companyId?: string },
-  cuenta: { id: string; iban: string; subcuentaCodigo?: string | null; bancoNombre?: string | null; reactivada?: boolean },
-): Promise<void> {
-  await registrarAuditoria({
-    userId: req.user?.userId || 'unknown',
-    companyId: req.companyId,
-    action: cuenta.reactivada ? 'CUENTA_BANCARIA_REACTIVADA' : 'CUENTA_BANCARIA_ALTA',
-    resourceType: 'BankAccount',
-    resourceId: cuenta.id,
-    meta: { iban: enmascararIban(cuenta.iban), subcuentaCodigo: cuenta.subcuentaCodigo ?? null, bancoNombre: cuenta.bancoNombre ?? null },
-  });
-}
+import type { Request } from 'express';
 
 /**
  * B9-5-10: rastro de una importacion de movimientos del banco (CSV pegado o fichero) ya
@@ -45,6 +28,9 @@ export async function auditarImportacionExtracto(
   });
 }
 
+/** D23: sin permiso de Nominas, el texto de los movimientos que son pago de nominas sale tapado. */
+const puedeNominas = (req: Request) => !!req.user && autorizado(req.user, req.companyId, ['nominas:read']);
+
 export const treasuryController = {
   resumen: asyncHandler(async (req, res) => {
     // Listado: el IBAN siempre tapado (bloque 7, A2). El servicio lo da entero porque Carmen filtra por el.
@@ -54,7 +40,7 @@ export const treasuryController = {
 
   listarCuentas: asyncHandler(async (req, res) => {
     // El IBAN entero solo para quien da de alta y cambia las cuentas (admin:empresa): comprueba lo que tecleo.
-    const cuentas = await treasuryService.listarCuentasBancarias(req.companyId!);
+    const cuentas = await treasuryService.listarCuentasBancarias(req.companyId!, puedeNominas(req));
     const entero = !!req.user && autorizado(req.user, req.companyId, ['admin:empresa']);
     sendOk(res, entero ? cuentas : cuentas.map((c) => ({ ...c, iban: enmascararIban(c.iban) })));
   }),
@@ -65,8 +51,8 @@ export const treasuryController = {
   }),
 
   crearCuenta: asyncHandler(async (req, res) => {
-    const cuenta = await treasuryService.crearCuentaBancaria(req.companyId!, req.body ?? {});
-    await auditarAltaCuentaBancaria(req, cuenta);
+    // D37: el rastro del alta (o de la reactivacion) lo graba el servicio dentro de su transaccion.
+    const cuenta = await treasuryService.crearCuentaBancaria(req.companyId!, req.body ?? {}, { userId: req.user?.userId || 'unknown' });
     sendOk(res, cuenta, undefined, 201);
   }),
 
@@ -79,7 +65,7 @@ export const treasuryController = {
     const estado = req.query.estado ? String(req.query.estado) : undefined;
     // CAL-13: sigue siendo un array (la conciliacion lo espera asi), con tope: ?skip=&take=, 1000 como mucho.
     const pagina = parseSkipTake(req.query, { takePorDefecto: TOPE_MOVIMIENTOS, takeMaximo: TOPE_MOVIMIENTOS });
-    sendOk(res, await treasuryService.listarMovimientos(req.companyId!, req.params.accountId, estado, pagina));
+    sendOk(res, await treasuryService.listarMovimientos(req.companyId!, req.params.accountId, estado, pagina, puedeNominas(req)));
   }),
 
   subirExtracto: asyncHandler(async (req, res) => {

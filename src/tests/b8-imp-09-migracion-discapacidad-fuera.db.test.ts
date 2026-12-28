@@ -56,6 +56,8 @@ describeBd('B8-IMP-09: una discapacidad fuera de 0..3 no impide cifrar el NAF de
   }, 120000);
 
   afterAll(async () => {
+    // D43: la pasada real deja una fila de auditoria de la empresa.
+    await prisma.auditLog.deleteMany({ where: { companyId: E } });
     await borrarEmpresas([E]);
   }, 120000);
 

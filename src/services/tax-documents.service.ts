@@ -262,51 +262,6 @@ export class TaxDocumentsService {
   }
 
   /**
-   * Resumen 303 (IVA Trimestral)
-   *
-   * Calcula:
-   * - Totales de IVA emitidas (repercutido)
-   * - Totales de IVA recibidas (soportado)
-   * - Cuota a ingresar/deuda
-   */
-  async obtenerResumen303(
-    companyId: string,
-    period: string
-  ): Promise<{
-    periodo: string;
-    emitidas: { totalBases: number; totalCuotas: number };
-    recibidas: { totalBases: number; totalCuotas: number };
-    cuotaAIngresar: number;
-    deuda: boolean;
-  }> {
-    const emitidas = await this.obtenerLibroIVAEmitidas(
-      companyId,
-      period
-    );
-    const recibidas = await this.obtenerLibroIVARecibidas(
-      companyId,
-      period
-    );
-
-    // FIS-13: el autoliquidado que llevan las filas de recibidas no esta en emitidas: no resta.
-    const cuotaAIngresar = emitidas.totalCuotas - (recibidas.totalCuotas - recibidas.autoliquidadoEnFilas);
-
-    return {
-      periodo: period,
-      emitidas: {
-        totalBases: emitidas.totalBases,
-        totalCuotas: emitidas.totalCuotas,
-      },
-      recibidas: {
-        totalBases: recibidas.totalBases,
-        totalCuotas: recibidas.totalCuotas,
-      },
-      cuotaAIngresar,
-      deuda: cuotaAIngresar > 0,
-    };
-  }
-
-  /**
    * Resumen 190 (Retenciones)
    *
    * Agrupa retenciones por tercero, tipo, año
@@ -350,53 +305,6 @@ export class TaxDocumentsService {
       totalBases,
       totalRetenciones,
     };
-  }
-
-  /**
-   * Exportar Modelo 303
-   *
-   * Genera borrador de modelo 303 en formato TXT (AEAT) o JSON
-   */
-  async exportarModelo303(
-    companyId: string,
-    period: string,
-    format: 'txt' | 'json'
-  ): Promise<string | any> {
-    const resumen = await this.obtenerResumen303(
-      companyId,
-      period
-    );
-
-    if (format === 'json') {
-      return resumen;
-    }
-
-    // Formato TXT simplificado para AEAT
-    let txt = `MODELO 303 - ${period}\n`;
-    txt += `================================================\n`;
-    txt += `Empresa: ${companyId}\n`;
-    txt += `Período: ${period}\n`;
-    txt += `\n`;
-    txt += `IVA REPERCUTIDO (Facturas Emitidas):\n`;
-    txt += `  Base Imponible: ${resumen.emitidas.totalBases.toFixed(
-      2
-    )} €\n`;
-    txt += `  Cuota IVA: ${resumen.emitidas.totalCuotas.toFixed(2)} €\n`;
-    txt += `\n`;
-    txt += `IVA SOPORTADO (Facturas Recibidas):\n`;
-    txt += `  Base Imponible: ${resumen.recibidas.totalBases.toFixed(
-      2
-    )} €\n`;
-    txt += `  Cuota IVA: ${resumen.recibidas.totalCuotas.toFixed(2)} €\n`;
-    txt += `\n`;
-    txt += `RESULTADO:\n`;
-    txt += `  Cuota a ${
-      resumen.deuda ? 'INGRESAR' : 'DEVOLVER'
-    }: ${Math.abs(resumen.cuotaAIngresar).toFixed(2)} €\n`;
-    txt += `================================================\n`;
-    txt += `NOTA: Este es un borrador. Verificar con asesor antes de presentar.\n`;
-
-    return txt;
   }
 }
 

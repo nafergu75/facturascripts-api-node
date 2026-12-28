@@ -23,6 +23,7 @@ import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { crearAsientoConApuntes } from '../asientos.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { comprobarFechaAbierta } from '../cobrosPagos.service';
 import { bloquearYComprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { NOMBRES_CUENTAS, fmtEuros, ultimoDiaMes } from './calculo';
@@ -252,8 +253,26 @@ export interface DatosSegurosSociales {
   observaciones?: string | null;
 }
 
-/** Guarda el RLC real, la IT compensada o la fecha de cargo de un mes pendiente. */
-export async function guardarSegurosSociales(companyId: string, ejercicio: number, mes: number, datos: DatosSegurosSociales): Promise<SegurosSocialesMes> {
+/** D40: lo que queda en el rastro de una fila de seguros sociales (importes de la empresa y fecha de cargo). */
+const importesRastro = (f: { totalRlc: unknown; compensacionIt: unknown; fechaCargoPrevista: string }) => ({
+  totalRlc: f.totalRlc === null || f.totalRlc === undefined ? null : Number(f.totalRlc),
+  compensacionIt: Number(f.compensacionIt ?? 0),
+  fechaCargoPrevista: f.fechaCargoPrevista,
+});
+
+/**
+ * Guarda el RLC real, la IT compensada o la fecha de cargo de un mes pendiente.
+ * D40: con `actor`, deja rastro (GUARDAR_SEGUROS_SOCIALES, con los importes de antes y
+ * de despues) dentro de la misma transaccion: si el rastro no se graba, no se guarda.
+ * De las observaciones (texto libre) solo consta que se han escrito.
+ */
+export async function guardarSegurosSociales(
+  companyId: string,
+  ejercicio: number,
+  mes: number,
+  datos: DatosSegurosSociales,
+  actor?: { userId?: string },
+): Promise<SegurosSocialesMes> {
   const tipo = tipoValido(datos.tipo);
   const clave = { companyId_ejercicio_mes_tipo: { companyId, ejercicio, mes, tipo } };
   const actual = await prisma.liquidacionSS.findUnique({ where: clave });
@@ -264,10 +283,31 @@ export async function guardarSegurosSociales(companyId: string, ejercicio: numbe
     ...(datos.fechaCargoPrevista !== undefined ? { fechaCargoPrevista: validarFecha(datos.fechaCargoPrevista) } : {}),
     ...(datos.observaciones !== undefined ? { observaciones: datos.observaciones } : {}),
   };
-  await prisma.liquidacionSS.upsert({
-    where: clave,
-    update: cambios,
-    create: { companyId, ejercicio, mes, tipo, fechaCargoPrevista: fechaCargoPorDefecto(ejercicio, mes), ...cambios },
+  await prisma.$transaction(async (tx) => {
+    const antes = await tx.liquidacionSS.findUnique({ where: clave });
+    // Pagada entretanto (entre la lectura de arriba y esta transaccion): no se toca.
+    if (antes?.estado === 'PAGADA') throw conflict(`Los seguros sociales de ${periodoTexto(ejercicio, mes)} ya están pagados: anula el pago para cambiarlos.`);
+    const despues = await tx.liquidacionSS.upsert({
+      where: clave,
+      update: cambios,
+      create: { companyId, ejercicio, mes, tipo, fechaCargoPrevista: fechaCargoPorDefecto(ejercicio, mes), ...cambios },
+    });
+    if (actor?.userId) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: actor.userId,
+        companyId,
+        action: 'GUARDAR_SEGUROS_SOCIALES',
+        resourceType: 'NOMINA',
+        resourceId: `${ejercicio}-${mm(mes)}`,
+        // La complementaria comparte mes con la normal: por eso va el tipo.
+        meta: {
+          tipo,
+          antes: antes ? importesRastro(antes) : null,
+          despues: importesRastro(despues),
+          ...(datos.observaciones !== undefined ? { camposSinDetalle: ['observaciones'] } : {}),
+        },
+      });
+    }
   });
   return obtenerSegurosSociales(companyId, ejercicio, mes, tipo);
 }
@@ -277,12 +317,14 @@ const refPagoSS = (asientoId: string) => `ss-pago:${asientoId}`;
 /**
  * Paga los seguros sociales de un mes: 476 (lo previsto) y la diferencia con
  * el RLC a la 642, la IT compensada a la 471, contra la cuenta de tesoreria.
+ * D37: con `actor`, el rastro va dentro de la transaccion: si no se graba, no se paga.
  */
 export async function pagarSegurosSociales(
   companyId: string,
   ejercicio: number,
   mes: number,
   opciones: MedioPago & { tipo?: string; totalRlc?: number; compensacionIt?: number },
+  actor?: { userId?: string },
 ) {
   const tipo = tipoValido(opciones.tipo);
   const previsto = await previstoSegurosSociales(companyId, ejercicio, mes);
@@ -374,6 +416,16 @@ export async function pagarSegurosSociales(
       const asientoId = String(creado.asiento.idasiento);
       await tx.liquidacionSS.update({ where: { id: fila.id }, data: { asientoPagoId: asientoId } });
       await conciliarMovimiento(tx, companyId, t, refPagoSS(asientoId));
+      if (actor?.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'PAGAR_SEGUROS_SOCIALES',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${mm(mes)}`,
+          meta: { tipo, asiento: String(creado.asiento.numero), importe: euros(rlc), diferencia: euros(diferencia) },
+        });
+      }
       return {
         ejercicio,
         mes,
@@ -425,6 +477,16 @@ export async function anularPagoSegurosSociales(
         data: { estado: 'PENDIENTE', asientoPagoId: null, fechaPago: null, cuentaPago: null },
       });
       if (u.count !== 1) throw conflict('Los seguros sociales han cambiado mientras tanto: vuelve a cargar el mes.');
+      if (opciones.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId,
+          companyId,
+          action: 'ANULAR_PAGO_SEGUROS_SOCIALES',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${mm(mes)}`,
+          meta: { tipo, motivo: opciones.motivo ?? null, revertido: r.revertido, contraasiento: r.contraasiento?.numero ?? null },
+        });
+      }
       return { ejercicio, mes, tipo, asientoRevertido: r.revertido, contraasiento: r.contraasiento, movimientosDesconciliados: movimientos };
     }, OPCIONES_TX),
   );

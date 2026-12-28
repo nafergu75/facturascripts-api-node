@@ -14,7 +14,7 @@ import { CONCEPTO_APERTURA, ORIGENES_APERTURA, ORIGENES_CIERRE } from '../domain
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
 import { hoyEspana } from '../utils/fechas';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { listarCobros } from './cobrosPagos.service';
 import { pendientesSegunFacturas } from './informesContables.service';
 import { conReintento, OPCIONES_TX } from './nominas/tesoreria';
@@ -327,19 +327,20 @@ export async function conciliarMovimientoConAsiento(
         data: { conciliado: true, referencia: `asiento:${asientoId}` },
       });
       if (count !== 1) throw conflict('El movimiento se ha conciliado mientras tanto: vuelve a cargarlo.');
+      // D37: el rastro, en la misma transaccion; si no se puede grabar, el movimiento no queda enlazado.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: 'CONCILIAR_CON_ASIENTO',
+        resourceType: 'BankMovement',
+        resourceId: movimientoId,
+        meta: { asiento: casa.numero, asientoId },
+      });
       return casa;
       // READ COMMITTED: tras esperar al bloqueo se ve lo que la otra conciliacion o la anulacion acaba de
       // confirmar. Con la instantanea del principio, un asiento recien anulado o ya casado parecia libre.
     }, { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted }),
   );
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'CONCILIAR_CON_ASIENTO',
-    resourceType: 'BankMovement',
-    resourceId: movimientoId,
-    meta: { asiento: asiento.numero, asientoId },
-  });
   return { movimientoConciliado: true, asiento: { id: asiento.id, numero: asiento.numero, fecha: asiento.fecha } };
 }
 
@@ -348,11 +349,14 @@ export async function soltarMovimientoDeAsiento(companyId: string, movimientoId:
   const mov = await movimientoConCuenta(prisma, companyId, movimientoId);
   const referencia = mov.referencia ?? '';
   if (!mov.conciliado || !referencia.startsWith('asiento:')) throw badRequest('El movimiento no está casado con un asiento.');
-  const { count } = await prisma.bankMovement.updateMany({
-    where: { id: movimientoId, companyId, conciliado: true, referencia },
-    data: { conciliado: false, referencia: null },
-  });
-  if (count !== 1) throw conflict('El movimiento ha cambiado mientras tanto: vuelve a cargarlo.');
-  await registrarAuditoria({ userId, companyId, action: 'DESHACER_CONCILIACION_ASIENTO', resourceType: 'BankMovement', resourceId: movimientoId, meta: { referencia } });
+  // D37: soltarlo y su rastro, en una transaccion; si el rastro no se puede grabar, sigue casado.
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.bankMovement.updateMany({
+      where: { id: movimientoId, companyId, conciliado: true, referencia },
+      data: { conciliado: false, referencia: null },
+    });
+    if (count !== 1) throw conflict('El movimiento ha cambiado mientras tanto: vuelve a cargarlo.');
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'DESHACER_CONCILIACION_ASIENTO', resourceType: 'BankMovement', resourceId: movimientoId, meta: { referencia } });
+  }, OPCIONES_TX);
   return { movimientoConciliado: false };
 }
