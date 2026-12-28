@@ -65,6 +65,8 @@ const delCierre = (estado: string) => prisma.journalEntry.findMany({ where: { co
 const meses = async (ejercicio: number) => (await prisma.periodo.findMany({ where: { companyId: E, ejercicio } })).map((p) => p.estado);
 const auditoria = async (accion: string) => prisma.auditLog.findMany({ where: { companyId: E, action: accion }, orderBy: { timestamp: 'asc' } });
 const ejercicio = async (label: string) => prisma.fiscalYear.findFirst({ where: { companyId: E, label } });
+/** D36: marcar como lista con la memoria incompleta pide el motivo. */
+const MOTIVO_FORZAR = 'Sociedad sin participaciones propias: ese dato no aplica.';
 // D10: con la confirmación de los avisos (año sin terminar, IVA, Impuesto sobre Sociedades); sin ella el cierre da 400.
 const cerrar = (perfil: Perfil = 'admin') => c[perfil].post(`${R}/periodos/cierre?ejercicio=2026`, { confirmoAvisos: true });
 const deshacer = (perfil: Perfil = 'admin') => c[perfil].delete(`${R}/periodos/cierre?ejercicio=2026`);
@@ -281,7 +283,7 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     const generadas = await c.contable.post(`/fiscal-years/${fyId}/annual-accounts/generate`, { modelo: 'PYME' });
     expect(generadas.status).toBe(201);
     const id = generadas.body.data.accountId as string;
-    expect((await c.admin.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true })).status).toBe(200);
+    expect((await c.admin.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true, motivo: MOTIVO_FORZAR })).status).toBe(200);
     const antes = await prisma.annualAccounts.findUniqueOrThrow({ where: { id } });
     expect(antes.status).toBe('READY');
     expect((antes.dataJson as { estados: { pyg: { resultadoEjercicio: number } } }).estados.pyg.resultadoEjercicio).toBe(600);
@@ -323,7 +325,7 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     // Una version nueva, generada tras el cierre vigente, si se puede marcar como lista, con las cifras de ahora.
     // (Que ademas se presenta lo comprueba b7-e2-cuentas-anuales, con un ejercicio ya terminado.)
     const nueva = await c.contable.post(`/fiscal-years/${fyId}/annual-accounts/generate`, { modelo: 'PYME' });
-    const lista = await c.admin.post(`/annual-accounts/${nueva.body.data.accountId}/forzar-lista`, { confirmo: true });
+    const lista = await c.admin.post(`/annual-accounts/${nueva.body.data.accountId}/forzar-lista`, { confirmo: true, motivo: MOTIVO_FORZAR });
     expect([lista.status, lista.body.data.status]).toEqual([200, 'READY']);
     expect((lista.body.data.dataJson as { estados: { pyg: { resultadoEjercicio: number } } }).estados.pyg.resultadoEjercicio).toBe(500);
   });

@@ -259,6 +259,8 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
 
   describe('cuentas anuales: lista, presentada y resolución del Registro', () => {
     const MEMORIA = 'La memoria tiene 1 dato(s) pendiente(s): número y valor nominal de las participaciones.';
+    // D36: con la memoria incompleta hay que decir por qué; sin motivo sería un 400 y no llegaría al rastro.
+    const MOTIVO_FORZAR = 'Sociedad sin participaciones propias: ese dato no aplica.';
     let id = '';
     const cuentas = () => prisma.annualAccounts.findUniqueOrThrow({ where: { id } });
 
@@ -274,7 +276,7 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
 
     it('si el rastro no se puede grabar, no quedan marcadas como listas', async () => {
       rastroCaido();
-      const r = await c.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true });
+      const r = await c.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true, motivo: MOTIVO_FORZAR });
       expect(r.status).toBeGreaterThanOrEqual(500);
       const fila = await cuentas();
       expect(fila.status).toBe('DRAFT');
@@ -282,15 +284,16 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
       expect(await rastro('FORCE_READY_ANNUAL_ACCOUNTS')).toHaveLength(0);
     }, 60_000);
 
-    it('con el rastro en pie quedan listas y hay una sola fila, con los bloqueos asumidos', async () => {
-      const r = await c.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true });
+    it('con el rastro en pie quedan listas y hay una sola fila, con los bloqueos asumidos y el motivo (D36)', async () => {
+      const r = await c.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true, motivo: MOTIVO_FORZAR });
       expect(r.status).toBe(200);
       expect(r.body.data.status).toBe('READY');
       expect((await cuentas()).status).toBe('READY');
       const filas = await rastro('FORCE_READY_ANNUAL_ACCOUNTS');
       expect(filas).toHaveLength(1);
       expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'ANNUAL_ACCOUNTS', resourceId: id });
-      expect(filas[0].meta).toEqual({ version: 1, bloqueosAsumidos: [MEMORIA] });
+      expect(filas[0].meta).toEqual({ version: 1, bloqueosAsumidos: [MEMORIA], motivo: MOTIVO_FORZAR });
+      expect(((await cuentas()).dataJson as { forzadaLista?: { motivo?: string } }).forzadaLista?.motivo).toBe(MOTIVO_FORZAR);
     }, 60_000);
 
     it('si el rastro no se puede grabar, no quedan como presentadas', async () => {

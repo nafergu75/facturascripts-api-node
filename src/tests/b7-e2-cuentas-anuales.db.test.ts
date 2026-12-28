@@ -40,6 +40,8 @@ const CONTRASENA = randomBytes(18).toString('base64url');
 const NIF_A = 'A58818501';
 const NIF_B = 'B12345674';
 const EJ = 2025;
+/** D36: por qué se da por buena la memoria incompleta al marcarla como lista. */
+const MOTIVO_FORZAR = 'Sociedad sin participaciones propias: ese dato no aplica.';
 /** Un ejercicio que siempre acaba en el futuro (para la fecha de presentacion). */
 const EJ_FUTURO = new Date().getUTCFullYear() + 1;
 
@@ -256,7 +258,12 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
     it('el administrador de la empresa la marca como lista y AuditLog guarda quién, cuándo y qué asumió', async () => {
       const antes = Date.now() - 1000;
       const hashBorrador = (await fila(v.memoria)).hash;
-      const r = await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true });
+      // D36: con la memoria incompleta, sin motivo no pasa (400 en el campo motivo) y no queda nada anotado.
+      const sinMotivo = await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true });
+      expect([sinMotivo.status, sinMotivo.body.details]).toEqual([400, { campo: 'motivo' }]);
+      expect((await fila(v.memoria)).status).toBe('DRAFT');
+      expect(await prisma.auditLog.count({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS' } })).toBe(0);
+      const r = await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true, motivo: MOTIVO_FORZAR });
       expect(r.status).toBe(200);
       expect(r.body.data.status).toBe('READY');
 
@@ -265,7 +272,7 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect(c.status).toBe('READY');
       // El PDF se rehace sin la portada «BORRADOR: NO PRESENTAR».
       expect(c.hash).not.toBe(hashBorrador);
-      expect(d.forzadaLista).toMatchObject({ userId: usuarios.admin, bloqueos: d.bloqueos });
+      expect(d.forzadaLista).toMatchObject({ userId: usuarios.admin, bloqueos: d.bloqueos, motivo: MOTIVO_FORZAR });
       expect(Date.parse(d.forzadaLista!.fecha)).toBeGreaterThanOrEqual(antes);
 
       const logs = await prisma.auditLog.findMany({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS', resourceId: v.memoria } });
@@ -273,8 +280,9 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect(logs[0].userId).toBe(usuarios.admin);
       expect(logs[0].resourceType).toBe('ANNUAL_ACCOUNTS');
       expect(logs[0].timestamp.getTime()).toBeGreaterThanOrEqual(antes);
-      const meta = (typeof logs[0].meta === 'string' ? JSON.parse(logs[0].meta) : logs[0].meta) as { version: number; bloqueosAsumidos: string[] };
+      const meta = (typeof logs[0].meta === 'string' ? JSON.parse(logs[0].meta) : logs[0].meta) as { version: number; bloqueosAsumidos: string[]; motivo?: string };
       expect(meta.version).toBe(2);
+      expect(meta.motivo).toBe(MOTIVO_FORZAR);
       expect(meta.bloqueosAsumidos).toEqual(d.bloqueos);
       expect(meta.bloqueosAsumidos[0]).toMatch(/^La memoria tiene/);
 

@@ -249,4 +249,28 @@ describe('generar cuentas anuales: borrador o lista para presentar', () => {
     expect(rastro).toHaveBeenCalledTimes(1);
     expect(rastro.mock.calls[0][0].data).toMatchObject({ userId: 'u-admin', companyId: 'c1', action: 'FORCE_READY_ANNUAL_ACCOUNTS', resourceId: 'aa1' });
   });
+
+  it('D36. Forzar con motivo: queda en forzadaLista y en el detalle del rastro; sin el parámetro (llamada interna) no se pide', async () => {
+    const creada = { id: 'aa1', companyId: 'c1', fiscalYearId: 'fy1', version: 1, isLatestVersion: true, status: 'DRAFT', filePath: 'c1/fy1/x.pdf', hash: 'h', dataJson: { bloqueos: ['La memoria tiene 1 dato(s) pendiente(s): plantilla media.'], bloqueosNoForzables: [] } };
+    (prisma.annualAccounts.findUnique as jest.Mock).mockResolvedValue(creada);
+    (prisma.annualAccounts.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    count.mockImplementation(async (q: { where: { createdAt?: unknown } }) => (q.where.createdAt ? 0 : 2));
+    const rastro = (prisma as unknown as { auditLog: { create: jest.Mock } }).auditLog.create;
+
+    await annualAccountsService.forzarLista('aa1', 'u-admin', 'La plantilla media no aplica: sin trabajadores.');
+    let upd = (prisma.annualAccounts.updateMany as jest.Mock).mock.calls.at(-1)[0];
+    expect(upd.data.dataJson.forzadaLista).toMatchObject({ userId: 'u-admin', motivo: 'La plantilla media no aplica: sin trabajadores.' });
+    expect(rastro.mock.calls.at(-1)[0].data.meta).toMatchObject({ version: 1, motivo: 'La plantilla media no aplica: sin trabajadores.' });
+
+    // Quien llama desde la ruta pasa siempre el texto: vacío o corto, con la memoria incompleta, se rechaza sin tocar nada.
+    const antes = (prisma.annualAccounts.updateMany as jest.Mock).mock.calls.length;
+    await expect(annualAccountsService.forzarLista('aa1', 'u-admin', '')).rejects.toMatchObject({ statusCode: 400, details: { campo: 'motivo' } });
+    await expect(annualAccountsService.forzarLista('aa1', 'u-admin', 'corto')).rejects.toMatchObject({ statusCode: 400, details: { campo: 'motivo' } });
+    expect((prisma.annualAccounts.updateMany as jest.Mock).mock.calls.length).toBe(antes);
+
+    await annualAccountsService.forzarLista('aa1', 'u-admin');
+    upd = (prisma.annualAccounts.updateMany as jest.Mock).mock.calls.at(-1)[0];
+    expect(upd.data.dataJson.forzadaLista).not.toHaveProperty('motivo');
+    expect(rastro.mock.calls.at(-1)[0].data.meta).not.toHaveProperty('motivo');
+  });
 });

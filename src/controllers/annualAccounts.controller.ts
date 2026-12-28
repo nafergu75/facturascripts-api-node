@@ -75,8 +75,9 @@ export const annualAccountsController = {
     sendOk(res, actualizado);
   }),
 
-  // POST /annual-accounts/:id/forzar-lista  body: { confirmo: true }  (admin:empresa)
+  // POST /annual-accounts/:id/forzar-lista  body: { confirmo: true, motivo: '...' }  (admin:empresa)
   // Marca como lista una version en borrador por la memoria incompleta; lo asume quien la marca.
+  // D36: con la memoria incompleta el motivo (10 a 500 caracteres) es obligatorio; lo comprueba el servicio.
   forzarLista: asyncHandler(async (req, res) => {
     const c = await annualAccountsService.obtener(req.params.id);
     assertAccesoEmpresa(req.user, c.companyId);
@@ -84,7 +85,8 @@ export const annualAccountsController = {
       throw badRequest('Confirma que revisas tú la memoria: la aplicación no comprueba que esté completa.', { campo: 'confirmo' });
     }
     // D37: el rastro (FORCE_READY_ANNUAL_ACCOUNTS) lo graba el servicio, en la misma transacción que el cambio.
-    const r = await annualAccountsService.forzarLista(c.id, req.user!.userId);
+    const motivo = (req.body as { motivo?: unknown }).motivo;
+    const r = await annualAccountsService.forzarLista(c.id, req.user!.userId, typeof motivo === 'string' ? motivo : '');
     sendOk(res, r.cuentas);
   }),
 
