@@ -263,10 +263,11 @@ export interface OpcionesSumas {
   /**
    * D22: funde las filas de varias subcuentas en una (cuentaAgregada: las 465 y
    * 460 de los trabajadores). La fila suma los saldos deudores y acreedores sin
-   * compensarlos, como los subtotales, para que los totales no cambien; y el
-   * filtro mira la cuenta fundida, asi que pedir la de un trabajador no da nada.
+   * compensarlos, como los subtotales, para que los totales no cambien.
    */
   agregar?: (cuenta: string) => string;
+  /** D22: con `agregar`, que cuentas entran en el filtro (cuentaAgregadaEnFiltro). */
+  enFiltro?: EnFiltro;
 }
 
 const sumarFilas = (filas: FilaSumasSaldos[]) =>
@@ -310,7 +311,8 @@ export function calcularSumasYSaldos(
   opciones: OpcionesSumas = {},
 ): SumasYSaldos {
   const agregar = opciones.agregar ?? ((cuenta: string) => cuenta);
-  const entra = (cuenta: string) => !opciones.filtro || cuentaEnFiltro(agregar(cuenta), opciones.filtro);
+  const enFiltro = opciones.enFiltro ?? cuentaEnFiltro;
+  const entra = (cuenta: string) => !opciones.filtro || enFiltro(cuenta, opciones.filtro);
   const clave = (cuenta: string) => (nivel === 'subcuenta' ? cuenta : cuenta.slice(0, nivel));
   const mapa = new Map<string, { inicial: number; debe: number; haber: number }>();
   const fila = (c: string) => {
@@ -375,6 +377,8 @@ export interface FiltroCuentas {
   lista?: string[];
 }
 
+export type EnFiltro = (cuenta: string, f: FiltroCuentas) => boolean;
+
 export function cuentaEnFiltro(cuenta: string, f: FiltroCuentas): boolean {
   if (f.lista) return f.lista.includes(cuenta);
   if (f.cuenta) return cuenta.startsWith(f.cuenta);
@@ -404,7 +408,7 @@ export interface CuentaMayor {
   saldoFinal: number;
 }
 
-export function calcularMayor(mov: MovimientosPeriodo, filtro: FiltroCuentas, nombre: (cuenta: string) => string): CuentaMayor[] {
+export function calcularMayor(mov: MovimientosPeriodo, filtro: FiltroCuentas, nombre: (cuenta: string) => string, enFiltro: EnFiltro = cuentaEnFiltro): CuentaMayor[] {
   const cuentas = new Map<string, CuentaMayor>();
   const cuentaMayor = (c: string) => {
     let m = cuentas.get(c);
@@ -412,11 +416,11 @@ export function calcularMayor(mov: MovimientosPeriodo, filtro: FiltroCuentas, no
     return m;
   };
   for (const [c, saldo] of mov.saldosIniciales) {
-    if (saldo && cuentaEnFiltro(c, filtro)) cuentaMayor(c).saldoInicial = saldo;
+    if (saldo && enFiltro(c, filtro)) cuentaMayor(c).saldoInicial = saldo;
   }
   for (const a of mov.asientos) {
     for (const l of a.lineas) {
-      if (!cuentaEnFiltro(l.cuenta, filtro)) continue;
+      if (!enFiltro(l.cuenta, filtro)) continue;
       cuentaMayor(l.cuenta).movimientos.push({
         fecha: a.fecha,
         asiento: a.numero,

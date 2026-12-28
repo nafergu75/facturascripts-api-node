@@ -208,6 +208,41 @@ describeBd('D22: informes contables sin permiso de Nóminas', () => {
     expect((await ver('contable', '/mayor?ejercicio=2026&cuenta=4650001')).cuentas).toHaveLength(1);
   });
 
+  it.each([
+    ['46500000', '57299999'],
+    ['46500000', '46599999'],
+    ['4650', '4659'],
+    ['46000000', '47999999'],
+    ['4600000', '4699999'],
+    ['465', '465'],
+    ['40000000', '49999999'],
+  ])('un rango de cuentas largo que cubre la 465 o la 460 enteras suma lo mismo que al contable (%s a %s)', async (desde, hasta) => {
+    const p = `ejercicio=2026&cuentaDesde=${desde}&cuentaHasta=${hasta}`;
+    const [sc, sl] = await losDos(`/sumas-saldos?${p}`);
+    expect(sc.totales.debe + sc.totales.haber).toBeGreaterThan(0);
+    expect(sl.totales).toEqual(sc.totales);
+    const [mc, ml] = await losDos(`/mayor?${p}`);
+    const total = (m: { cuentas: Array<Record<'totalDebe' | 'totalHaber' | 'saldoFinal', number>> }) =>
+      (['totalDebe', 'totalHaber', 'saldoFinal'] as const).map((k) => Math.round(m.cuentas.reduce((s, c) => s + c[k] * 100, 0)));
+    expect(total(ml)).toEqual(total(mc));
+    expect([...sl.tabla.notas, ...ml.tabla.notas].join(' ')).not.toContain('solo una parte');
+  });
+
+  it.each([
+    ['cuentaDesde=4650002&cuentaHasta=5729999', '465'],
+    ['cuentaDesde=4000000&cuentaHasta=4650002', '465'],
+    ['cuentaDesde=4650001&cuentaHasta=4650001', '465'],
+    ['cuenta=4600007', '460'],
+  ])('un filtro que solo coge una parte de esas cuentas no la enseña y lo dice (%s)', async (filtro, grupo) => {
+    for (const informe of ['/sumas-saldos', '/mayor']) {
+      const l = await ver('solo_lectura', `${informe}?ejercicio=2026&${filtro}`);
+      expect([informe, JSON.stringify(l.filas ?? l.cuentas).includes(`"cuenta":"${grupo}`)]).toEqual([informe, false]);
+      expect([informe, l.tabla.notas.join(' ')]).toEqual([informe, expect.stringContaining(`solo una parte de la cuenta ${grupo}`)]);
+      expect(l.tabla.notas.join(' ')).not.toContain('No hay movimientos en esas cuentas');
+      expect((await ver('contable', `${informe}?ejercicio=2026&${filtro}`)).tabla.notas.join(' ')).not.toContain('solo una parte');
+    }
+  });
+
   it('en un mes cortado no sale nada de sus nóminas, y las fechas de inicio no lo aíslan', async () => {
     const d = await ver('solo_lectura', '/diario?desde=2026-03-01&hasta=2026-03-20');
     expect(d.asientos.map((a: { concepto: string }) => a.concepto)).toEqual(['Compra de material']);

@@ -20,7 +20,7 @@
  */
 import { Prisma } from '@prisma/client';
 import { PGC_OFICIAL } from '../../domain/pgc-oficial';
-import type { AsientoInforme, LineaInforme } from '../informesContables.calculo';
+import { cuentaEnFiltro, type AsientoInforme, type FiltroCuentas, type LineaInforme } from '../informesContables.calculo';
 
 /** Quien lee la contabilidad. Sin lector (usos internos) no se agrupa. */
 export interface LectorContable {
@@ -45,6 +45,37 @@ const empiezaPor = (cuenta: string, prefijos: string[]) => prefijos.some((p) => 
 /** Las 465 y 460 de más de tres dígitos, en '465' y '460'; las demás cuentas no cambian. */
 export function cuentaAgregada(cuenta: string): string {
   return empiezaPor(cuenta, CUENTAS_POR_TRABAJADOR) ? cuenta.slice(0, 3) : cuenta;
+}
+
+/**
+ * Cuánto coge un filtro de cuentas de la 465 o la 460, contando todas sus
+ * subcuentas: de 46500000 a 46599999 (o de 4650 a 4659) es entera.
+ */
+function coberturaDelGrupo(grupo: string, f: FiltroCuentas): 'entera' | 'parte' | 'nada' {
+  if (f.cuenta) return grupo.startsWith(f.cuenta) ? 'entera' : f.cuenta.startsWith(grupo) ? 'parte' : 'nada';
+  const { desde = '', hasta = '' } = f;
+  if (grupo.slice(0, desde.length) < desde.slice(0, 3) || grupo.slice(0, hasta.length) > hasta.slice(0, 3)) return 'nada';
+  const cortada = (desde.startsWith(grupo) && /[^0]/.test(desde.slice(3))) || (hasta.startsWith(grupo) && /[^9]/.test(hasta.slice(3)));
+  return cortada ? 'parte' : 'entera';
+}
+
+/**
+ * cuentaEnFiltro para quien ve las 465 y 460 en una sola cuenta: entran si el
+ * filtro las coge enteras. Con una parte no: ni la de un trabajador ni un total
+ * que no es el de esas cuentas (lo dice notaDeCuentasCortadas).
+ */
+export function cuentaAgregadaEnFiltro(cuenta: string, f: FiltroCuentas): boolean {
+  if (f.lista || !empiezaPor(cuenta, CUENTAS_POR_TRABAJADOR)) return cuentaEnFiltro(cuenta, f);
+  return coberturaDelGrupo(cuenta.slice(0, 3), f) === 'entera';
+}
+
+/** Aviso si el filtro coge solo una parte de la 465 o la 460. Depende del filtro, no de si hay movimientos. */
+export function notaDeCuentasCortadas(f: FiltroCuentas | undefined): string | null {
+  if (!f || f.lista) return null;
+  const cortadas = CUENTAS_POR_TRABAJADOR.filter((g) => coberturaDelGrupo(g, f) === 'parte').sort();
+  if (!cortadas.length) return null;
+  const varias = cortadas.length > 1;
+  return `Lo pedido coge solo una parte de la cuenta ${cortadas.join(' y de la ')}, que sin el permiso de Nóminas se ${varias ? 'ven' : 've'} en un solo total: no ${varias ? 'están incluidas' : 'está incluida'}. Para ${varias ? 'verlas, pídelas enteras' : `verla, pide la ${cortadas[0]} entera`}.`;
 }
 
 /**

@@ -43,7 +43,7 @@ import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from 
 import { GASTO_VIGENTE, fechaContableGasto } from '../domain/factura-gasto.model';
 import { partidasPendientesA } from './arranque/partidas.service';
 import { ordenesDeAsientos } from './numeroAsiento.service';
-import { agruparNominasParaLector, cuentaAgregada, esAsientoDeNomina, NOTA_NOMINAS_AGRUPADAS, type LectorContable } from './nominas/lecturaAgrupada';
+import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, notaDeCuentasCortadas, NOTA_NOMINAS_AGRUPADAS, type LectorContable } from './nominas/lecturaAgrupada';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -452,8 +452,9 @@ export async function informeSumasYSaldos(companyId: string, periodo: Periodo, n
   const r = calcularSumasYSaldos(movimientosDelPeriodo(todos, periodo), nivel, nombre, {
     filtro: opciones.filtro,
     cuentasSinMovimiento: nivel === 'subcuenta' && !ocultar ? await subcuentasDelPlan(companyId) : undefined,
-    agregar: agrupa ? cuentaAgregada : undefined,
+    ...(agrupa ? { agregar: cuentaAgregada, enFiltro: cuentaAgregadaEnFiltro } : {}),
   });
+  const notaCortadas = agrupa ? notaDeCuentasCortadas(opciones.filtro) : null;
   const t = r.totales;
   // Tras las filas de cada cuenta de 3 digitos, su subtotal.
   const subtotal = new Map(r.subtotales.map((s) => [s.cuenta, s]));
@@ -490,6 +491,7 @@ export async function informeSumasYSaldos(companyId: string, periodo: Periodo, n
       'Saldo inicial: deudor en positivo y acreedor en negativo. Sin asientos de regularización ni de cierre.',
       // Con un filtro el debe y el haber no tienen por que cuadrar: solo se avisa con todas las cuentas.
       ...(r.cuadra || queCuentas ? [] : ['Atención: las sumas no cuadran. Revisa los asientos.']),
+      ...(notaCortadas ? [notaCortadas] : []),
       ...notasNominas,
     ],
     fichero: `sumas_y_saldos_${queCuentas ? `${queCuentas.replace(/\D+/g, '-')}_` : ''}${periodo.desde}_${periodo.hasta}`.replace(/-+_/g, '_'),
@@ -523,7 +525,9 @@ export async function informeMayor(companyId: string, periodo: Periodo, filtroCu
   const filtro: FiltroCuentas = tercero ? { lista: tercero.subcuentas } : filtroCuentas;
   const { asientos: todos, notas: notasNominas } = await cargarParaLector(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde), lector);
   const nombre = await nombrador(companyId, todos);
-  const cuentas = calcularMayor(movimientosDelPeriodo(todos, periodo), filtro, nombre);
+  const agrupa = lector?.verNominas === false;
+  const cuentas = calcularMayor(movimientosDelPeriodo(todos, periodo), filtro, nombre, agrupa ? cuentaAgregadaEnFiltro : undefined);
+  const notaCortadas = agrupa ? notaDeCuentasCortadas(filtro) : null;
 
   // Columnas: Fecha, Asiento, Concepto, Referencia, Debe, Haber y Saldo. Cada
   // cifra en la suya: el saldo inicial y el final en Saldo, las sumas en Debe y Haber.
@@ -576,7 +580,8 @@ export async function informeMayor(companyId: string, periodo: Periodo, filtroCu
     filas,
     notas: [
       'Saldo: deudor en positivo y acreedor en negativo; en cada fila, el saldo anterior más el Debe y menos el Haber. Movimientos por fecha de asiento. Sin asientos de regularización ni de cierre.',
-      ...(cuentas.length ? [] : [sinMovimientos]),
+      // Si el filtro corta la 465 o la 460, no se sabe si «no hay movimientos»: se dice que no están incluidas.
+      ...(notaCortadas ? [notaCortadas] : cuentas.length ? [] : [sinMovimientos]),
       ...(fueraDelMayor.length ? [notaFueraDelMayor(fueraDelMayor, await simboloCuenta(companyId))] : []),
       ...notasNominas,
     ],
