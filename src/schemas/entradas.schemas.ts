@@ -196,6 +196,12 @@ export const regenerarArchivoSchema = z.object({ anio: z.union([z.number().int()
 // Cobros y pagos de facturas
 // ---------------------------------------------------------------------------
 
+/**
+ * D18: clave de idempotencia de un cobro o pago. La genera la pantalla, una por cada
+ * apertura del dialogo: de 8 a 64 letras, cifras, guion o guion bajo (un UUID cabe).
+ */
+export const CLAVE_IDEMPOTENCIA = /^[A-Za-z0-9_-]{8,64}$/;
+
 /** POST /income-invoices/:id/cobros y /expense-invoices/:id/pagos. */
 export const cobroPagoSchema = z
   .object({
@@ -208,6 +214,7 @@ export const cobroPagoSchema = z
     cuentaBancariaId: id,
     caja: siNo,
     nota: texto(1000),
+    claveIdempotencia: z.string().regex(CLAVE_IDEMPOTENCIA).optional(),
   })
   .strict();
 

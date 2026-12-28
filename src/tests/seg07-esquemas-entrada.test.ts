@@ -242,6 +242,15 @@ describe('SEG-07 los cuerpos que manda la app pasan los esquemas', () => {
     expect(cobroPagoSchema.safeParse({ fecha: '2026-03-01', importeDoc: 100, importeRecibido: 92.5, comisionBancaria: 1.2, cuentaBancariaId: 'c' }).success).toBe(true);
   });
 
+  it('Cobros y pagos: la clave de idempotencia es opcional, de 8 a 64 letras, cifras, guion o guion bajo (D18)', () => {
+    const base = { fecha: '2026-03-01', importe: 121, cuentaBancariaId: 'c' };
+    expect(cobroPagoSchema.safeParse({ ...base, claveIdempotencia: '3f2b8c1e-5a7d-4e0b-9c6f-1d2a3b4c5d6e' }).success).toBe(true);
+    expect(cobroPagoSchema.safeParse({ ...base, claveIdempotencia: 'abcd_123' }).success).toBe(true);
+    for (const mala of ['corta', 'x'.repeat(65), 'con espacios dentro', 'con/barra-y-punto.', '', null, 12345678]) {
+      expect(cobroPagoSchema.safeParse({ ...base, claveIdempotencia: mala }).success).toBe(false);
+    }
+  });
+
   it('Asiento manual: alta y edicion con conceptos de linea', () => {
     expect(
       asientoManualSchema.safeParse({ fecha: '2026-03-01', descripcion: 'Ajuste', lineas: [{ cuenta: '572', debe: 10, haber: 0 }, { cuenta: '700', debe: 0, haber: 10, concepto: 'x' }] })

@@ -21,7 +21,8 @@ import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { hoyEspana } from '../../utils/fechas';
-import { conReintento } from '../../utils/reintento';
+import { conReintento, esClaveRepetida } from '../../utils/reintento';
+import { CLAVE_IDEMPOTENCIA } from '../../schemas/entradas.schemas';
 import { registrarAuditoria } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
@@ -541,6 +542,28 @@ export interface DatosLiquidacion {
   cuentaBancariaId?: unknown;
   caja?: unknown;
   nota?: unknown;
+  /** D18: clave de idempotencia (una por dialogo): repetir la peticion devuelve la liquidacion ya creada. */
+  claveIdempotencia?: unknown;
+}
+
+/** D18: la clave de la peticion, validada aqui (la ruta no valida el cuerpo). undefined si no viene. */
+function claveDe(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'string' || !CLAVE_IDEMPOTENCIA.test(v)) throw badRequest('La clave de la petición no es válida. Recarga la página y vuelve a intentarlo.', { campo: 'claveIdempotencia' });
+  return v;
+}
+
+/**
+ * D18: la liquidacion de la empresa que ya lleva esa clave (null si no hay). Si la clave es de
+ * otro documento (otra partida o una factura), 409: no se devuelve el cobro de otro.
+ */
+async function liquidacionConClave(db: Db, companyId: string, partidaId: string, clave: string): Promise<string | null> {
+  const ya = await db.invoicePayment.findFirst({ where: { companyId, claveIdempotencia: clave }, select: { id: true, invoiceType: true, invoiceId: true } });
+  if (!ya) return null;
+  if (ya.invoiceType !== 'PARTIDA' || ya.invoiceId !== partidaId) {
+    throw conflict('Esta petición ya se usó para otro cobro o pago. Recarga la página y vuelve a intentarlo.', { codigo: 'CLAVE_IDEMPOTENCIA_EN_OTRO_DOCUMENTO' });
+  }
+  return ya.id;
 }
 
 function numero(v: unknown, campo: string): number | null {
@@ -612,6 +635,9 @@ async function fechaApertura(companyId: string, cargaId: string): Promise<string
 /**
  * Cobra o paga (todo o parte) una partida. Opcionalmente desde un movimiento
  * del banco, que queda conciliado (referencia «partida:<id del cobro>»).
+ *
+ * D18: con `claveIdempotencia`, repetir la misma peticion devuelve la liquidacion ya creada
+ * (`repetido: true`), tal cual este (tambien anulada), sin crear nada ni escribir rastro.
  */
 export async function liquidarPartida(
   companyId: string,
@@ -619,10 +645,22 @@ export async function liquidarPartida(
   datos: DatosLiquidacion,
   userId: string,
   opciones: { tipos?: TipoPartida[]; movimientoId?: string } = {},
-): Promise<{ liquidacion: LiquidacionVista; partida: PartidaVista & { liquidaciones: LiquidacionVista[] } }> {
+): Promise<{ liquidacion: LiquidacionVista; partida: PartidaVista & { liquidaciones: LiquidacionVista[] }; repetido?: true }> {
   const f0 = await prisma.partidaPendiente.findFirst({ where: { id: partidaId, companyId } });
   const tipos = opciones.tipos ?? ['COBRO', 'PAGO'];
   if (!f0 || !tipos.includes(f0.tipo as TipoPartida)) throw notFound('Factura pendiente no encontrada.');
+  const clave = claveDe(datos.claveIdempotencia);
+  /** D18: la respuesta de una peticion repetida: la liquidacion que ya existe, sin tocar nada. */
+  const yaRegistrada = async (id: string) => {
+    const partida = await detallePartida(companyId, partidaId, tipos);
+    return { liquidacion: partida.liquidaciones.find((l) => l.id === id)!, partida, repetido: true as const };
+  };
+  // D18: antes de las comprobaciones de un cobro nuevo (la repeticion del cobro del total no debe
+  // chocar con «ya esta cobrada», ni con un mes que se bloqueo despues).
+  if (clave) {
+    const previo = await liquidacionConClave(prisma, companyId, partidaId, clave);
+    if (previo) return yaRegistrada(previo);
+  }
   const tipo = f0.tipo as TipoPartida;
   const t = TXT[tipo];
   if (f0.estado === 'ANULADA') throw conflict('Esta factura pendiente está anulada (la carga se repitió o se deshizo).');
@@ -642,12 +680,20 @@ export async function liquidarPartida(
   const tesoreria = await tesoreriaDe(prisma, companyId, datos, tipo);
   if (comision) await asegurarPlanContableEmpresa(companyId);
 
-  const pagoId = await conReintento(() =>
+  // conReintento repite la transaccion ante cualquier indice unico, tambien el de la clave (D18):
+  // en la repeticion, la relectura de la clave ya encuentra la liquidacion de la otra peticion.
+  const grabar = () => conReintento(() =>
     prisma.$transaction(async (tx) => {
       // B9-2-02-R3: la fecha se comprobo fuera de la transaccion. Otra vez aqui, con el ejercicio
       // y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
       await bloquearYComprobarFechaAbierta(tx, companyId, fecha, `apuntar el ${t.cobro}`);
       await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${partidaId} FOR UPDATE`;
+      // D18: con la partida bloqueada, la segunda de dos peticiones iguales a la vez ve aqui la
+      // liquidacion que acaba de confirmar la primera: la devuelve sin asiento ni cobro nuevos.
+      if (clave) {
+        const ya = await liquidacionConClave(tx, companyId, partidaId, clave);
+        if (ya) return { id: ya, repetido: true };
+      }
       const f = await tx.partidaPendiente.findUniqueOrThrow({ where: { id: partidaId } });
       if (f.estado === 'ANULADA') throw conflict('Esta factura pendiente está anulada.');
       const inicial = Number(f.importePendiente);
@@ -704,13 +750,27 @@ export async function liquidarPartida(
           nota: movimiento ? [nota, `Conciliado con el movimiento del banco: ${movimiento.concepto}`].filter(Boolean).join(' · ').slice(0, 1000) : nota,
           journalEntryId: asiento.id,
           createdBy: userId,
+          claveIdempotencia: clave ?? null,
         },
       });
       if (movimiento) await tx.bankMovement.update({ where: { id: movimiento.id }, data: { referencia: `partida:${pago.id}` } });
       await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(inicial, r2(liquidado + importe)) } });
-      return pago.id;
+      return { id: pago.id, repetido: false };
     }, AISLAMIENTO_PARTIDAS),
   );
+  let hecho: { id: string; repetido: boolean };
+  try {
+    hecho = await grabar();
+  } catch (e) {
+    // D18, ultima red: si aun asi salta el indice unico de la clave, la liquidacion existe (la
+    // creo otra peticion igual): se lee y se devuelve; nunca un 500 ni una segunda liquidacion.
+    if (!clave || !esClaveRepetida(e, ['claveIdempotencia'])) throw e;
+    const ya = await liquidacionConClave(prisma, companyId, partidaId, clave);
+    if (!ya) throw e;
+    hecho = { id: ya, repetido: true };
+  }
+  if (hecho.repetido) return yaRegistrada(hecho.id);
+  const pagoId = hecho.id;
   await registrarAuditoria({ userId, companyId, action: 'PARTIDA_LIQUIDADA', resourceType: 'PartidaPendiente', resourceId: partidaId, meta: { pagoId, movimientoId: opciones.movimientoId ?? null } });
   const partida = await detallePartida(companyId, partidaId, tipos);
   return { liquidacion: partida.liquidaciones.find((l) => l.id === pagoId)!, partida };

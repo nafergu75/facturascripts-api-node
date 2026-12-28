@@ -21,7 +21,7 @@ import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
 import { esTipoGasto, TIPO_GASTO_INFO } from '../domain/factura-gasto.model';
 import { subcuentaClienteParaApunte, subcuentaProveedorParaApunte } from './terceros/subcuentas';
 import { esSubcuentaGenerica } from './terceros/numeracion';
-import { conReintento } from '../utils/reintento';
+import { conReintento, esClaveRepetida } from '../utils/reintento';
 import { aFavorDeAbonos } from './rectificativasVenta.service';
 import { asegurarSubcuentaBancoEnPlan, exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.service';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
@@ -80,6 +80,11 @@ export interface DatosCobro {
   tipoCambio?: number | string;
   /** Solo en divisa: comision del banco en la moneda de cuenta (cuenta 626). */
   comisionBancaria?: number;
+  /**
+   * D18: clave de idempotencia (la genera la pantalla, una por dialogo). Si ya hay un cobro o
+   * pago de este documento con esa clave, se devuelve ese y no se crea otro. Sin clave, como siempre.
+   */
+  claveIdempotencia?: string;
 }
 
 export interface CobroResp {
@@ -726,8 +731,24 @@ async function tipoDelCobro(
 }
 
 /**
+ * D18: el cobro o pago de la empresa que ya lleva esa clave de idempotencia (null si no hay).
+ * Si es de OTRO documento, 409: una clave solo vale para un cobro, y no se devuelve el de otra factura.
+ */
+async function cobroConClave(db: Tx | typeof prisma, companyId: string, tipo: TipoDocumento, invoiceId: string, clave: string): Promise<string | null> {
+  const ya = await db.invoicePayment.findFirst({ where: { companyId, claveIdempotencia: clave }, select: { id: true, invoiceType: true, invoiceId: true } });
+  if (!ya) return null;
+  if (ya.invoiceType !== tipo || ya.invoiceId !== invoiceId) {
+    throw conflict('Esta petición ya se usó para otro cobro o pago. Recarga la página y vuelve a intentarlo.', { codigo: 'CLAVE_IDEMPOTENCIA_EN_OTRO_DOCUMENTO' });
+  }
+  return ya.id;
+}
+
+/**
  * Registra un cobro (venta) o pago (gasto) y su asiento. Sin importe, se cobra
  * todo lo pendiente.
+ *
+ * D18: con `claveIdempotencia`, repetir la misma peticion devuelve el cobro ya creado
+ * (`repetido: true`), tal cual este (tambien anulado), sin crear nada ni escribir rastro.
  *
  * Si falla la base de datos (tiempo agotado, sin conexion...), un 503 con la
  * causa en castellano y que hacer (errores-bd), nunca un 500 generico.
@@ -739,7 +760,7 @@ export async function registrarCobroFactura(
   datos: DatosCobro,
   /** Se ejecuta en la misma transaccion, con el cobro ya creado: si falla, no queda ni el cobro (conciliar un movimiento). */
   alGrabar?: (tx: Tx, cobroId: string) => Promise<void>,
-): Promise<{ cobro: CobroResp; resumen: ResumenCobros }> {
+): Promise<{ cobro: CobroResp; resumen: ResumenCobros; repetido?: true }> {
   const fase: FaseCobro = { t: TXT[tipo], grabado: false };
   try {
     return await registrarCobroEnBD(companyId, tipo, invoiceId, datos, fase, alGrabar);
@@ -755,8 +776,21 @@ async function registrarCobroEnBD(
   datos: DatosCobro,
   fase: FaseCobro,
   alGrabar?: (tx: Tx, cobroId: string) => Promise<void>,
-): Promise<{ cobro: CobroResp; resumen: ResumenCobros }> {
+): Promise<{ cobro: CobroResp; resumen: ResumenCobros; repetido?: true }> {
   const f = await cargarFactura(prisma, companyId, tipo, invoiceId);
+  const clave = datos.claveIdempotencia || undefined;
+  /** D18: la respuesta de una peticion repetida: el cobro que ya existe, sin tocar nada. */
+  const yaRegistrado = async (cobroId: string) => {
+    fase.grabado = true;
+    const resumen = await listarCobros(companyId, tipo, invoiceId);
+    return { cobro: resumen.cobros.find((c) => c.id === cobroId)!, resumen, repetido: true as const };
+  };
+  // D18: antes de las comprobaciones de un cobro nuevo. La repeticion de un cobro por el total
+  // no debe chocar con «ya esta cobrada», ni la de un cobro de un mes que se bloqueo despues.
+  if (clave) {
+    const previo = await cobroConClave(prisma, companyId, tipo, invoiceId, clave);
+    if (previo) return yaRegistrado(previo);
+  }
   // Abono (total < 0): lo que se registra es la devolucion (recibida del
   // proveedor en gastos; al cliente en ventas, hasta lo que queda a su favor).
   const esAbono = aCentimos(f.totalFactura) < 0;
@@ -819,12 +853,20 @@ async function registrarCobroEnBD(
   // 768, 668 y 626 en el plan de las empresas que ya existian.
   if (enDivisa) await asegurarPlanContableEmpresa(companyId);
 
-  const id = await conReintento(() =>
+  // conReintento repite la transaccion ante cualquier indice unico, tambien el de la clave (D18):
+  // en la repeticion, la relectura de la clave ya encuentra el cobro de la otra peticion.
+  const grabar = () => conReintento(() =>
     prisma.$transaction(async (tx) => {
       // B9-2-02: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
       // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
       await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
       await bloquearFactura(tx, tipo, invoiceId);
+      // D18: con la factura bloqueada, la segunda de dos peticiones iguales a la vez ve aqui el
+      // cobro que acaba de confirmar la primera: lo devuelve sin asiento, sin cobro y sin rastro.
+      if (clave) {
+        const ya = await cobroConClave(tx, companyId, tipo, invoiceId, clave);
+        if (ya) return { id: ya, repetido: true };
+      }
       const actual = await cargarFactura(tx, companyId, tipo, invoiceId);
       const propio = await sumaActivos(tx, companyId, tipo, invoiceId);
       // Rectificativa de venta por sustitucion: lo cobrado a su original cuenta como cobrado.
@@ -927,6 +969,7 @@ async function registrarCobroEnBD(
           nota,
           journalEntryId: asiento.id,
           createdBy: datos.userId ?? null,
+          claveIdempotencia: clave ?? null,
         },
       });
       // Una factura de venta "cobrada a mano" (legacy) no llega aqui: su pendiente es 0.
@@ -954,13 +997,25 @@ async function registrarCobroEnBD(
         });
       }
       await alGrabar?.(tx, pago.id);
-      return pago.id;
+      return { id: pago.id, repetido: false };
     }, AISLAMIENTO_COBROS),
   );
+  let hecho: { id: string; repetido: boolean };
+  try {
+    hecho = await grabar();
+  } catch (e) {
+    // D18, ultima red: si aun asi salta el indice unico de la clave, el cobro existe (lo creo
+    // otra peticion igual): se lee y se devuelve; nunca un 500 ni un segundo cobro.
+    if (!clave || !esClaveRepetida(e, ['claveIdempotencia'])) throw e;
+    const ya = await cobroConClave(prisma, companyId, tipo, invoiceId, clave);
+    if (!ya) throw e;
+    hecho = { id: ya, repetido: true };
+  }
+  if (hecho.repetido) return yaRegistrado(hecho.id);
   fase.grabado = true;
 
   const resumen = await listarCobros(companyId, tipo, invoiceId);
-  return { cobro: resumen.cobros.find((c) => c.id === id)!, resumen };
+  return { cobro: resumen.cobros.find((c) => c.id === hecho.id)!, resumen };
 }
 
 /**

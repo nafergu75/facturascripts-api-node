@@ -45,10 +45,13 @@ function controlador(tipo: TipoDocumento) {
         cuentaBancariaId: b.cuentaBancariaId || undefined,
         caja: b.caja === true || b.caja === 'true',
         nota: b.nota,
+        // D18: la clave de la pantalla; si la peticion se repite, se devuelve el cobro ya creado.
+        claveIdempotencia: typeof b.claveIdempotencia === 'string' ? b.claveIdempotencia : undefined,
         // D37a: con el usuario, el servicio graba el rastro en la misma transaccion que el cobro.
         userId: req.user?.userId || 'unknown',
       });
-      sendOk(res, r, undefined, 201);
+      // D18: 201 solo cuando se crea; la repeticion de una peticion ya atendida, 200.
+      sendOk(res, r, undefined, r.repetido ? 200 : 201);
     }),
 
     anular: asyncHandler(async (req, res) => {
