@@ -1011,8 +1011,15 @@ export async function contabilizarNominas(
       // B9-2-02-R3: la fecha se comprobo arriba, fuera de la transaccion. Otra vez aqui, con el
       // ejercicio y el mes bloqueados: si los cerraron o bloquearon entretanto, no se graba.
       for (const fecha of fechasDevengo) await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
-      // Las nominas pasan a CONTABILIZADA primero: si otro proceso las coge a la vez, uno de los dos para aqui.
       const ids = pendientes.map((n) => n.id);
+      // C1-01: los importes se leyeron arriba, sin bloqueo. Con las nominas bloqueadas (en orden de id)
+      // se comprueba que nadie las ha editado entretanto: si no, el asiento llevaria las cifras de antes.
+      const ahora = await tx.$queryRaw<Array<{ id: string; updatedAt: Date }>>`SELECT id, updatedAt FROM Nomina WHERE id IN (${Prisma.join(ids)}) AND companyId = ${companyId} ORDER BY id FOR UPDATE`;
+      const versiones = new Map(ahora.map((f) => [f.id, new Date(f.updatedAt).getTime()]));
+      if (pendientes.some((n) => versiones.get(n.id) !== n.updatedAt.getTime())) {
+        throw conflict('Alguna nómina ha cambiado mientras se contabilizaba: vuelve a cargar el mes.');
+      }
+      // Pasan a CONTABILIZADA primero: si otro proceso las coge a la vez, uno de los dos para aqui.
       const marcadas = await tx.nomina.updateMany({ where: { id: { in: ids }, estado: 'BORRADOR' }, data: { estado: 'CONTABILIZADA' } });
       if (marcadas.count !== ids.length) throw conflict('Alguna nómina ha cambiado de estado mientras tanto: vuelve a cargar el mes.');
 

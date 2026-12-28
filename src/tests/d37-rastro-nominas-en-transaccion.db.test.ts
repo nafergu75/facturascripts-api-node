@@ -408,4 +408,43 @@ describeBd('D37: el rastro de las nóminas va en la misma transacción', () => {
       expect(Object.fromEntries(Object.keys(ultimo).map((k) => [k, Number(guardada[k])]))).toEqual(ultimo);
     }
   }, 60_000);
+
+  // --- Contabilizar a la vez que se edita (C1-01) ---
+
+  it('contabilizar mientras una edición está a medias: 409, y el asiento nunca lleva las cifras de antes', async () => {
+    const id = await borrador(11);
+    const irpfDelAsiento = async () => {
+      const lineas = await prisma.journalEntryLine.findMany({ where: { companyId: E, accountCode: { startsWith: '4751' }, entry: { invoiceId: id } } });
+      return lineas.length ? lineas.reduce((a, l) => a + Number(l.haber), 0) : null;
+    };
+    const situacion = async (status: number) => {
+      const n = await nomina(id);
+      return { status, estado: n?.estado, irpfGuardado: Number(n?.irpf), irpfDelAsiento: await irpfDelAsiento() };
+    };
+    let bloqueada!: () => void;
+    let confirmar!: () => void;
+    const conBloqueo = new Promise<void>((r) => (bloqueada = r));
+    const alConfirmar = new Promise<void>((r) => (confirmar = r));
+    const edicion = prisma.$transaction(
+      async (tx) => {
+        await tx.nomina.update({ where: { id }, data: { irpf: 320, liquido: 1553 } });
+        bloqueada();
+        await alConfirmar;
+      },
+      { timeout: 20_000 },
+    );
+    await conBloqueo;
+    // Lee la nómina de antes (300) y se queda esperando el bloqueo.
+    const [r] = await Promise.all([
+      c.post(`${N}/periodos/2026/11/contabilizar`),
+      new Promise((listo) => setTimeout(listo, 1500)).then(confirmar),
+    ]);
+    await edicion;
+    expect(await situacion(r.status)).toEqual({ status: 409, estado: 'BORRADOR', irpfGuardado: 320, irpfDelAsiento: null });
+    expect(r.body.message).toMatch(/ha cambiado mientras se contabilizaba/);
+
+    // Al repetir, el asiento sale con lo guardado.
+    const otraVez = await c.post(`${N}/periodos/2026/11/contabilizar`);
+    expect(await situacion(otraVez.status)).toEqual({ status: 201, estado: 'CONTABILIZADA', irpfGuardado: 320, irpfDelAsiento: 320 });
+  }, 60_000);
 });
