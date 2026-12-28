@@ -11,7 +11,6 @@ import {
   listarUsuarios,
   quitarAcceso,
 } from '../services/admin.service';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { crearEmpresaPruebas } from '../services/verifactu/empresaPruebas.service';
 import { badRequest } from '../utils/http-errors';
 import type { Response } from 'express';
@@ -22,8 +21,7 @@ const sinCache = (res: Response) => res.setHeader('Cache-Control', 'no-store');
 /**
  * Panel de administracion de la plataforma. Cada cambio queda en la auditoria: D37, el
  * rastro lo graba el servicio dentro de la transaccion del cambio (aqui solo se le pasa
- * quien lo hace). Si el rastro no se puede grabar, el cambio no queda hecho. Unica
- * excepcion por ahora: el alta de empresa (ver crearEmpresa).
+ * quien lo hace). Si el rastro no se puede grabar, el cambio no queda hecho.
  */
 export const adminController = {
   listarEmpresas: asyncHandler(async (_req, res) => {
@@ -47,25 +45,8 @@ export const adminController = {
     // solo envie nombre y codigo; el panel los manda siempre.
     // `primerEjercicio`: año del ejercicio que se abre con la empresa (por defecto, el actual).
     const { nombre, codigo, datos, primerEjercicio } = req.body ?? {};
-    const empresa = await crearEmpresa({ nombre, codigo, datos, primerEjercicio }, req.user!.userId);
-    // D37, pendiente: el rastro del alta de empresa sigue aqui, despues de la transaccion y a
-    // mejor esfuerzo. El resto de cambios del panel ya lo graban dentro de la suya.
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: empresa.id,
-      action: 'CREATE_EMPRESA',
-      resourceType: 'EMPRESA',
-      resourceId: empresa.id,
-      after: {
-        nombre: empresa.nombre,
-        codigo: empresa.codigo,
-        denominacion: empresa.denominacion,
-        nif: empresa.nif,
-        pais: empresa.pais,
-        primerEjercicio: empresa.primerEjercicio,
-        pendientes: empresa.pendientes,
-      },
-    });
+    const actorId = req.user!.userId;
+    const empresa = await crearEmpresa({ nombre, codigo, datos, primerEjercicio }, actorId, undefined, actorId);
     sendOk(res, empresa, undefined, 201);
   }),
 

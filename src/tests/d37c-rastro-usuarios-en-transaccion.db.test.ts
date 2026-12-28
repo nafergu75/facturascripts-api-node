@@ -1,10 +1,10 @@
 /**
  * D37 (pieza de usuarios y empresas): el rastro de auditoría de dar de alta un usuario, darle
  * o quitarle una empresa, cambiarle el rol o los permisos, activarlo o desactivarlo,
- * restablecerle la contraseña y renombrar, activar o desactivar una empresa se graba
+ * restablecerle la contraseña y dar de alta, renombrar, activar o desactivar una empresa se graba
  * DENTRO de la transacción de la operación. Si el rastro no se puede grabar, la operación no
  * queda hecha; si se hace, deja exactamente una fila con la acción y el detalle de siempre,
- * y nunca la contraseña. (El alta de empresa todavía no: su rastro sigue en el controlador.)
+ * y nunca la contraseña.
  *
  * Antes el rastro lo escribía el controlador después de que el servicio ya había confirmado
  * el cambio, y un fallo al escribirlo se callaba: el cambio quedaba hecho sin rastro.
@@ -58,6 +58,8 @@ let g: Cliente;
 let a: Cliente;
 /** Contraseñas provisionales que han salido en las respuestas: ninguna puede estar en el rastro. */
 const provisionales: string[] = [];
+/** Contraseñas escritas por el administrador: tampoco. */
+const escritas: string[] = [];
 const empresasCreadas: string[] = [];
 
 /** El rastro dentro de la transacción no se puede grabar (la tabla de auditoría falla). */
@@ -279,6 +281,85 @@ describeBd('D37: el rastro de usuarios y empresas va dentro de la transacción d
       expect(filas[0]).toMatchObject({ companyId: E, resourceType: 'MEMBERSHIP', resourceId: U });
       expect(filas[0].meta).toEqual({ targetUserId: U, companyId: E, rolAnterior: 'contable', personalizadoAntes: true });
     }, 60_000);
+
+    const esGlobal = async (id: string) => (await prisma.user.findUniqueOrThrow({ where: { id }, select: { isGlobalAdmin: true } })).isGlobalAdmin;
+    /** Las filas UPDATE_USUARIO que añade `hacer` (las de antes no cuentan). */
+    const filasNuevas = async (hacer: () => Promise<void>) => {
+      const previas = new Set((await rastro(G, 'UPDATE_USUARIO')).map((f) => f.id));
+      await hacer();
+      return (await rastro(G, 'UPDATE_USUARIO')).filter((f) => !previas.has(f.id));
+    };
+
+    it('dar el modo administrador global: sin rastro no se da; con él, deja una sola fila', async () => {
+      const antes = await cuenta(U);
+      const sinRastro = await filasNuevas(async () => {
+        rastroCaido();
+        expect((await g.patch(`/admin/usuarios/${U}`, { esAdminGlobal: true })).status).toBeGreaterThanOrEqual(500);
+        jest.restoreAllMocks();
+      });
+      expect(sinRastro).toHaveLength(0);
+      expect(await esGlobal(U)).toBe(false);
+      expect(await cuenta(U)).toEqual(antes);
+
+      const filas = await filasNuevas(async () => {
+        const r = await g.patch(`/admin/usuarios/${U}`, { esAdminGlobal: true });
+        expect(r.status).toBe(200);
+        // AUT-02: dar el modo restablece la contraseña en el mismo acto.
+        expect(typeof r.body.data.contrasenaProvisional).toBe('string');
+        provisionales.push(r.body.data.contrasenaProvisional);
+      });
+      expect(await esGlobal(U)).toBe(true);
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ companyId: null, resourceType: 'USUARIO', resourceId: U });
+      expect(filas[0].meta).toEqual({
+        email: correo('u'),
+        esAdminGlobal: true,
+        contrasenaRestablecida: true,
+        contrasenaProvisional: true,
+        contrasenaGenerada: true,
+      });
+    }, 60_000);
+
+    it('quitar el modo administrador global: sin rastro no se quita; con él, deja una sola fila', async () => {
+      const sinRastro = await filasNuevas(async () => {
+        rastroCaido();
+        expect((await g.patch(`/admin/usuarios/${U}`, { esAdminGlobal: false })).status).toBeGreaterThanOrEqual(500);
+        jest.restoreAllMocks();
+      });
+      expect(sinRastro).toHaveLength(0);
+      expect(await esGlobal(U)).toBe(true);
+
+      const filas = await filasNuevas(async () => {
+        expect((await g.patch(`/admin/usuarios/${U}`, { esAdminGlobal: false })).status).toBe(200);
+      });
+      expect(await esGlobal(U)).toBe(false);
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ companyId: null, resourceType: 'USUARIO', resourceId: U });
+      expect(filas[0].meta).toEqual({ email: correo('u'), esAdminGlobal: false });
+    }, 60_000);
+
+    it('una contraseña escrita por el administrador no aparece en el detalle, ni al crear ni al cambiarla', async () => {
+      const alCrear = randomBytes(18).toString('base64url');
+      const alCambiar = randomBytes(18).toString('base64url');
+      escritas.push(alCrear, alCambiar);
+      const email = correo('escrita');
+
+      const alta = await g.post('/admin/usuarios', { email, password: alCrear });
+      expect(alta.status).toBe(201);
+      const id: string = alta.body.data.id;
+      const creada = (await rastro(G, 'CREATE_USUARIO')).filter((f) => f.resourceId === id);
+      expect(creada).toHaveLength(1);
+      expect(creada[0].meta).toEqual({ email, esAdminGlobal: false, contrasenaProvisional: true, contrasenaGenerada: false, empresas: [] });
+
+      const antes = await cuenta(id);
+      const filas = await filasNuevas(async () => {
+        expect((await g.patch(`/admin/usuarios/${id}`, { nuevaContrasena: alCambiar })).status).toBe(200);
+      });
+      expect((await cuenta(id)).passwordHash).not.toBe(antes.passwordHash);
+      expect(filas).toHaveLength(1);
+      expect(filas[0].meta).toEqual({ email, contrasenaRestablecida: true, contrasenaProvisional: true });
+      for (const c of escritas) expect(JSON.stringify([...creada, ...filas])).not.toContain(c);
+    }, 60_000);
   });
 
   describe('panel del administrador global: empresas', () => {
@@ -312,6 +393,78 @@ describeBd('D37: el rastro de usuarios y empresas va dentro de la transacción d
       expect(filas[0]).toMatchObject({ companyId: nueva, resourceType: 'EMPRESA', resourceId: nueva });
       expect(filas[0].meta).toEqual({ antes: { nombre: antes.name, activa: true }, despues: { nombre: antes.name, activa: false } });
     }, 60_000);
+
+    it('con el rastro en pie renombrar y reactivar dejan una fila cada uno', async () => {
+      const viejo = (await empresa(nueva)).name;
+      const nombre = `D37c N2 ${SUFIJO}`;
+      const previas = new Set((await rastro(G, 'UPDATE_EMPRESA')).map((f) => f.id));
+      const nuevas = async () => (await rastro(G, 'UPDATE_EMPRESA')).filter((f) => !previas.has(f.id));
+
+      expect((await g.patch(`/admin/empresas/${nueva}`, { nombre })).status).toBe(200);
+      const renombrada = await nuevas();
+      expect(renombrada).toHaveLength(1);
+      expect(renombrada[0]).toMatchObject({ companyId: nueva, resourceType: 'EMPRESA', resourceId: nueva });
+      expect(renombrada[0].meta).toEqual({ antes: { nombre: viejo, activa: false }, despues: { nombre, activa: false } });
+
+      expect((await g.patch(`/admin/empresas/${nueva}`, { activa: true })).status).toBe(200);
+      expect(await empresa(nueva)).toEqual({ name: nombre, isActive: true });
+      const reactivada = (await nuevas()).filter((f) => f.id !== renombrada[0].id);
+      expect(reactivada).toHaveLength(1);
+      expect(reactivada[0]).toMatchObject({ companyId: nueva, resourceType: 'EMPRESA', resourceId: nueva });
+      expect(reactivada[0].meta).toEqual({ antes: { nombre, activa: false }, despues: { nombre, activa: true } });
+    }, 60_000);
+
+    describe('alta de empresa', () => {
+      const nombre = `D37c Alta ${SUFIJO}`;
+      const nif = `ICE${String(Date.now()).padStart(15, '0')}`;
+      const pedido = {
+        nombre,
+        datos: {
+          denominacion: `D37c Alta SARL ${SUFIJO}`,
+          tipoSociedad: 'OTRA',
+          pais: 'MA',
+          nif,
+          domicilioSocial: 'Bd de Prueba 10',
+          codigoPostal: '20000',
+          municipio: 'Casablanca',
+        },
+      };
+      /** Las empresas con ese nombre; se apuntan para borrarlas aunque la prueba falle. */
+      const conEseNombre = async () => {
+        const ids = (await prisma.company.findMany({ where: { name: nombre }, select: { id: true } })).map((c) => c.id);
+        empresasCreadas.push(...ids);
+        return ids;
+      };
+
+      it('si el rastro no se puede grabar, la empresa no se crea ni quedan sus datos legales', async () => {
+        rastroCaido();
+        const r = await g.post('/admin/empresas', pedido);
+        expect(await conEseNombre()).toHaveLength(0);
+        expect(r.status).toBeGreaterThanOrEqual(500);
+        expect(await prisma.legalConfig.count({ where: { nif } })).toBe(0);
+        expect(await prisma.membership.count({ where: { userId: G } })).toBe(0);
+        expect(await rastro(G, 'CREATE_EMPRESA')).toHaveLength(0);
+      }, 60_000);
+
+      it('con el rastro en pie se crea y deja una sola fila, con el detalle de siempre', async () => {
+        const r = await g.post('/admin/empresas', pedido);
+        const ids = await conEseNombre();
+        expect(r.status).toBe(201);
+        expect(ids).toEqual([r.body.data.id]);
+        const filas = await rastro(G, 'CREATE_EMPRESA');
+        expect(filas).toHaveLength(1);
+        expect(filas[0]).toMatchObject({ companyId: ids[0], resourceType: 'EMPRESA', resourceId: ids[0] });
+        expect(filas[0].meta).toEqual({
+          nombre,
+          codigo: null,
+          denominacion: pedido.datos.denominacion,
+          nif,
+          pais: 'MA',
+          primerEjercicio: r.body.data.primerEjercicio,
+          pendientes: r.body.data.pendientes,
+        });
+      }, 60_000);
+    });
   });
 
   describe('Configuración > Usuarios, con el administrador de la empresa', () => {
@@ -435,7 +588,8 @@ describeBd('D37: el rastro de usuarios y empresas va dentro de la transacción d
     const filas = await prisma.auditLog.findMany({ where: { userId: { in: [G, A] } } });
     const todo = JSON.stringify(filas);
     expect(provisionales.filter((p) => typeof p === 'string').length).toBeGreaterThanOrEqual(6);
-    for (const p of provisionales) expect(todo).not.toContain(p);
+    expect(escritas).toHaveLength(2);
+    for (const p of [...provisionales, ...escritas]) expect(todo).not.toContain(p);
     expect(todo).not.toContain(CONTRASENA);
   }, 60_000);
 });

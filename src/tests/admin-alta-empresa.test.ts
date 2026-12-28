@@ -18,6 +18,8 @@ jest.mock('../config/database', () => {
     membership: { create: jest.fn(async () => ({})) },
     legalConfig: { create: jest.fn(async () => ({})) },
     fiscalYear: { create: jest.fn(async () => ({})) },
+    // D37: el rastro del alta se graba dentro de la transaccion.
+    auditLog: { create: jest.fn(async () => ({})) },
   };
   return {
     prisma: {
@@ -54,6 +56,7 @@ const bd = prisma as unknown as {
     membership: { create: Mock };
     legalConfig: { create: Mock };
     fiscalYear: { create: Mock };
+    auditLog: { create: Mock };
   };
 };
 const tx = bd.__tx;
@@ -255,6 +258,7 @@ describe('POST /admin/empresas con datos', () => {
       expect(bd.$transaction).toHaveBeenCalledTimes(2);
       expect(tx.company.create).toHaveBeenCalledTimes(1);
       expect(tx.membership.create).toHaveBeenCalledTimes(1);
+      expect(tx.auditLog.create).toHaveBeenCalledTimes(1);
     });
 
     it.each([['P2034', conflicto, 'P2034'], ['P2010 con 1213', directa, 'P2010']])('si sigue chocando (%s) tras seis intentos: 503 «vuelve a intentarlo» y nada creado', async (_n, error, codigoBD) => {

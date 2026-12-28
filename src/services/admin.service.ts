@@ -334,11 +334,15 @@ export async function listarEmpresas(): Promise<EmpresaAdmin[]> {
  * FacturaScripts) pero los datos ya viven en la BD propia: se guardan vacios.
  * Vacios no son ningun secreto, y si algo intentara hablar con FacturaScripts
  * para esta empresa fallaria al descifrar en vez de usar credenciales ajenas.
+ *
+ * D37: con `actorId`, el rastro (CREATE_EMPRESA) se graba en la misma transaccion que el
+ * alta: si no se puede grabar, la empresa no se crea.
  */
 export async function crearEmpresa(
   entrada: { nombre?: unknown; codigo?: unknown; datos?: unknown; primerEjercicio?: unknown },
   creadorId: string,
   ahora: Date = new Date(),
+  actorId?: string,
 ): Promise<EmpresaAdmin> {
   const primerEjercicio = conCampo('primerEjercicio', () => validarPrimerEjercicio(entrada.primerEjercicio, ahora));
   const datos = entrada.datos === undefined || entrada.datos === null ? null : validarDatosAltaEmpresa(entrada.datos);
@@ -350,6 +354,7 @@ export async function crearEmpresa(
   if (codigo && (await prisma.company.findUnique({ where: { codigo }, select: { id: true } }))) {
     throw conflict(`Ya existe una empresa con el código '${codigo}'.`, { campo: 'codigo' });
   }
+  const pendientes = camposPendientesEmpresa(datos as Record<string, unknown> | null);
   try {
     // Dos altas a la vez chocan aunque sus NIF sean distintos (ver comprobarNifLibre): la que pierde se repite sola.
     const { empresa: c, conCreador } = await conReintentoConflicto(() => prisma.$transaction(async (tx) => {
@@ -389,9 +394,26 @@ export async function crearEmpresa(
           estado: 'OPEN',
         },
       });
+      if (actorId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actorId,
+          companyId: empresa.id,
+          action: 'CREATE_EMPRESA',
+          resourceType: 'EMPRESA',
+          resourceId: empresa.id,
+          after: {
+            nombre: empresa.name,
+            codigo: empresa.codigo,
+            denominacion: datos?.denominacion ?? null,
+            nif: datos?.nif ?? null,
+            pais: datos?.pais ?? null,
+            primerEjercicio,
+            pendientes,
+          },
+        });
+      }
       return { empresa, conCreador: !!creador };
     }));
-    const pendientes = camposPendientesEmpresa(datos as Record<string, unknown> | null);
     return {
       id: c.id,
       codigo: c.codigo,
