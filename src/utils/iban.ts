@@ -37,3 +37,51 @@ const IBAN_EN_NOMBRE =
 export function enmascararIbanEnNombre(nombre: string | null | undefined): string {
   return String(nombre ?? '').replace(IBAN_EN_NOMBRE, (m) => enmascararIban(m));
 }
+
+/** D20: un IBAN ya tapado (lleva asteriscos): es lo que enseñan las pantallas, nunca lo que se guarda. */
+export function esIbanTapado(valor: unknown): boolean {
+  return typeof valor === 'string' && valor.includes('*');
+}
+
+/** IBAN sin blancos ni guiones y en mayúsculas; '' si no hay nada que tapar (vacío, corto o ya tapado). */
+function ibanCompacto(valor: unknown): string {
+  const limpio = String(valor ?? '').replace(/[\s-]+/g, '').toUpperCase();
+  return limpio.length >= 15 && !limpio.includes('*') ? limpio : '';
+}
+
+/**
+ * D20: copia de `valor` (objeto, lista o texto de una respuesta de pantalla) con los IBAN
+ * dados tapados allí donde aparezcan. Un texto que es el IBAN queda con la máscara de
+ * siempre («ES** **** **** 1332»); dentro de un texto más largo (la línea de ancho fijo de
+ * un fichero) se tapa sin cambiar la longitud («ES******************1332»). No toca el
+ * original: de él siguen saliendo el fichero oficial y lo que se guarda.
+ */
+export function taparIbanes<T>(valor: T, ibanes: ReadonlyArray<unknown>): T {
+  const lista = [...new Set(ibanes.map(ibanCompacto).filter(Boolean))];
+  if (!lista.length) return valor;
+  const enGrupos = (iban: string) => iban.replace(/(.{4})(?=.)/g, '$1 ');
+  const texto = (s: string): string => {
+    // Solo el IBAN, sin relleno: la mascara de siempre. Con relleno (campo de ancho fijo), se conserva la longitud.
+    if (s === s.trim() && lista.includes(ibanCompacto(s))) return enmascararIban(s);
+    let out = s;
+    for (const iban of lista) {
+      out = out.split(enGrupos(iban)).join(enmascararIban(iban));
+      out = out.split(iban).join(`${iban.slice(0, 2)}${'*'.repeat(iban.length - 6)}${iban.slice(-4)}`);
+    }
+    return out;
+  };
+  const recorrer = (v: unknown): unknown => {
+    if (typeof v === 'string') return texto(v);
+    if (Array.isArray(v)) return v.map(recorrer);
+    if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, recorrer(x)]));
+    }
+    return v;
+  };
+  return recorrer(valor) as T;
+}
+
+/** D20: las casillas guardadas de un modelo, para la pantalla: el IBAN de la empresa (config_iban), tapado. */
+export function casillasParaPantalla<T extends Record<string, unknown>>(casillas: T): T {
+  return taparIbanes(casillas, [casillas.config_iban]);
+}

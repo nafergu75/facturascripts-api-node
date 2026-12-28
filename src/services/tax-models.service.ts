@@ -11,6 +11,7 @@
  */
 
 import { badRequest, notFound } from '../utils/http-errors';
+import { casillasParaPantalla, taparIbanes } from '../utils/iban';
 import { prisma } from '../config/database';
 import { estadosEnRectificacion } from './declaracionesAeat/declaraciones.service';
 import { taxDocumentsService } from './tax-documents.service';
@@ -265,7 +266,8 @@ export class TaxModelsService {
       resultado: oficiales['71'] ?? 0,
       estado,
       origen: modelo?.origen ?? null,
-      casillas: estado === 'presentado' && modelo?.casillas ? (modelo.casillas as CasillasGuardadas) : casillas,
+      // D20: el IBAN de la empresa (config_iban) sale tapado; el fichero lo lee de lo guardado, entero.
+      casillas: casillasParaPantalla(estado === 'presentado' && modelo?.casillas ? (modelo.casillas as CasillasGuardadas) : casillas),
       rectificativa: borrador.rectificativa,
       casillas303: casillasPantalla303({ casillas: oficiales, periodo: borrador.periodo }),
       diseno303: borrador.diseno,
@@ -598,7 +600,7 @@ export class TaxModelsService {
       );
     }
 
-    return modelo;
+    return filaModeloParaPantalla(modelo, await ibanesDeLaEmpresa(companyId));
   }
 
   /**
@@ -614,11 +616,32 @@ export class TaxModelsService {
     if (codigo) where.codigo = codigo;
     if (ejercicio) where.ejercicio = ejercicio;
 
-    return await prisma.modeloImpuesto.findMany({
+    const filas = await prisma.modeloImpuesto.findMany({
       where,
       orderBy: [{ ejercicio: 'desc' }, { periodo: 'desc' }],
     });
+    const ibanes = filas.length ? await ibanesDeLaEmpresa(companyId) : [];
+    return filas.map((f) => filaModeloParaPantalla(f, ibanes));
   }
+}
+
+/** Los IBAN de las cuentas bancarias de la empresa (los que pueden ir en un modelo). */
+async function ibanesDeLaEmpresa(companyId: string): Promise<string[]> {
+  const cuentas = await prisma.bankAccount.findMany({ where: { companyId }, select: { iban: true } });
+  return cuentas.map((c) => c.iban).filter((x): x is string => !!x);
+}
+
+/**
+ * D20: la fila guardada de un modelo tal como se devuelve por la API: sin el IBAN entero
+ * en ningún sitio (casillas, datos de lo presentado, pantalla y fichero congelados). Se
+ * tapan el de sus casillas (config_iban), el presentado (303) y el de la entrada (202), y
+ * los de las cuentas de la empresa. Lo guardado no se toca: los ficheros oficiales salen de ahí.
+ */
+export function filaModeloParaPantalla<T extends { casillas?: unknown; datos?: unknown }>(fila: T, ibanesEmpresa: ReadonlyArray<string> = []): T {
+  const casillas = (fila.casillas ?? {}) as Record<string, unknown>;
+  const datos = (fila.datos ?? {}) as { ibanPresentado?: unknown; entrada?: { iban?: unknown } | null };
+  const ibanes = [casillas.config_iban, datos.ibanPresentado, datos.entrada?.iban, ...ibanesEmpresa];
+  return { ...fila, casillas: taparIbanes(fila.casillas, ibanes), datos: taparIbanes(fila.datos, ibanes) };
 }
 
 export const taxModelsService = new TaxModelsService();

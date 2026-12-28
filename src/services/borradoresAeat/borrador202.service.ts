@@ -29,6 +29,7 @@
  * Sin CNAE o sin la cifra de negocios del año anterior no hay fichero: son
  * errores, porque de ellos dependen el tipo y las marcas.
  */
+import { taparIbanes } from '../../utils/iban';
 import { prisma } from '../../config/database';
 import { importeTexto } from '../../utils/money';
 import { badRequest } from '../../utils/http-errors';
@@ -241,6 +242,15 @@ export async function calcularBorrador202(companyId: string, ejercicio: number, 
     avisos,
     pantalla,
   };
+}
+
+/**
+ * D20: el borrador tal como se ENSEÑA: el IBAN de la domiciliación, tapado en la entrada y
+ * en el campo de la página 2. Solo para las respuestas de pantalla: el fichero y lo que se
+ * guarda al presentar salen de calcularBorrador202, con el IBAN entero.
+ */
+export function borrador202ParaPantalla<B extends { entrada: { iban?: string | null } }>(b: B): B {
+  return taparIbanes(b, [b.entrada.iban]);
 }
 
 /** Fichero del 202. 400 con la lista de lo que falta. */

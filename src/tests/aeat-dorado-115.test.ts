@@ -92,7 +92,9 @@ describe('115: alquileres del trimestre (caso real)', () => {
       ['04', 0],
       ['05', 990],
     ]);
-    expect(form.liquidacion).toMatchObject({ tipoDeclaracion: 'U', iban: 'ES9121000418450200051332' });
+    // D20: en la pantalla el IBAN va tapado; el fichero (arriba) lo lleva entero y la declaración no cambia.
+    expect(form.liquidacion).toMatchObject({ tipoDeclaracion: 'U', iban: 'ES** **** **** 1332' });
+    expect(decl.iban).toBe('ES9121000418450200051332');
   });
 
   it('complementaria: X en la 192, justificante en la 193 y [05] = [03] - [04]', () => {

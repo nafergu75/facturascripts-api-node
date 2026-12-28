@@ -188,6 +188,13 @@ describe('303 presentado: el fichero sale de las casillas guardadas', () => {
     compras = [{ base: 200, cuota: 42 }, { base: 500, cuota: 105 }];
     const pantalla = await taxModelsService.generarModelo303('e1', 2026, 2);
     expect(pantalla.estado).toBe('presentado');
+    // D20: la pantalla no lleva el IBAN entero en ningún sitio (las casillas guardadas lo llevan en config_iban).
+    expect((fila.casillas as Record<string, unknown>).config_iban).toBeTruthy();
+    expect((pantalla.casillas as Record<string, unknown>).config_iban).toBe('ES** **** **** 1332');
+    expect(JSON.stringify(pantalla).replace(/\s/g, '')).not.toContain('ES9121000418450200051332');
+    // El fichero oficial sigue con el IBAN entero en la página DID.
+    const oficial = (await generarTxt303Trimestre('e1', 2026, 2)).contenido;
+    expect(oficial.slice(oficial.indexOf('<T303DID00>')).slice(22, 46)).toBe('ES9121000418450200051332');
     expect(pantalla.resultado).toBe(168); // no 63, el de las facturas de hoy
     expect(pantalla.tipoDeclaracion).toBe('U');
     expect(pantalla.aCompensar).toMatchObject({ origen: 'presentado' });
