@@ -22,15 +22,8 @@ export const fiscalYearsController = {
 
   /** POST /companies/:id/fiscal-years/:fyId/reabrir (admin:empresa): solo los CERRADO_SIN_ASIENTOS. */
   reabrir: asyncHandler(async (req, res) => {
-    const fy = await fiscalYearsService.reabrirSinAsientos(req.companyId!, req.params.fyId);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'REOPEN_FISCAL_YEAR_SIN_ASIENTOS',
-      resourceType: 'FISCAL_YEAR',
-      resourceId: fy.id,
-      meta: { ejercicio: fy.label, librosPendientesBorrados: fy.librosPendientesBorrados },
-    });
+    // D37: el rastro (REOPEN_FISCAL_YEAR_SIN_ASIENTOS) lo graba el servicio dentro de su transacción.
+    const fy = await fiscalYearsService.reabrirSinAsientos(req.companyId!, req.params.fyId, req.user!.userId);
     sendOk(res, fy);
   }),
 

@@ -298,4 +298,34 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
       expect(filas[0].meta).toEqual({ status: 'APROBADO' });
     }, 60_000);
   });
+
+  describe('reabrir un ejercicio cerrado sin asientos de cierre', () => {
+    let fyId = '';
+    const ejercicio = () => prisma.fiscalYear.findUniqueOrThrow({ where: { id: fyId } });
+    const reabrir = () => c.post(`${R}/fiscal-years/${fyId}/reabrir`);
+
+    beforeAll(async () => {
+      // 2026 quedó abierto al deshacer el cierre: se marca cerrado a mano, como hacía el botón antiguo.
+      fyId = (await prisma.fiscalYear.findFirstOrThrow({ where: { companyId: E, label: '2026' } })).id;
+      await prisma.fiscalYear.update({ where: { id: fyId }, data: { estado: 'CLOSED', closingDate: '2026-12-31', asientosBloqueados: true } });
+    }, 120_000);
+
+    it('si el rastro no se puede grabar, el ejercicio sigue cerrado', async () => {
+      rastroCaido();
+      const r = await reabrir();
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect(await ejercicio()).toMatchObject({ estado: 'CLOSED', closingDate: '2026-12-31', asientosBloqueados: true });
+      expect(await rastro('REOPEN_FISCAL_YEAR_SIN_ASIENTOS')).toHaveLength(0);
+    }, 60_000);
+
+    it('con el rastro en pie se reabre y deja una sola fila', async () => {
+      const r = await reabrir();
+      expect(r.status).toBe(200);
+      expect(await ejercicio()).toMatchObject({ estado: 'OPEN', closingDate: null, asientosBloqueados: false });
+      const filas = await rastro('REOPEN_FISCAL_YEAR_SIN_ASIENTOS');
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'FISCAL_YEAR', resourceId: fyId });
+      expect(filas[0].meta).toEqual({ ejercicio: '2026', librosPendientesBorrados: r.body.data.librosPendientesBorrados });
+    }, 60_000);
+  });
 });
