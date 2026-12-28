@@ -4,16 +4,20 @@
  * «Calcular» seguidos creaban cada uno su asiento del mes (B9-2-03): aprobarlo contaba
  * el gasto dos veces. Los que sí pertenecen a un cálculo en vigor se aprueban como siempre.
  *
+ * El suelto tiene salida: se anula desde el propio asiento (G3-1). Sin ella quedaba
+ * atascado para siempre y además impedía cerrar el ejercicio.
+ *
  * Por la ruta HTTP real (la única que aprueba asientos; no hay aprobación en lote).
  * Necesita MySQL.
  */
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
 import { prisma } from '../config/database';
+import * as auditoria from '../services/auditoria.service';
 import { BD_DE_PRUEBAS, empresaDePrueba, type EmpresaDePrueba, type Respuesta } from './b9-ayuda-ventas';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
 
-const TEXTO = 'Este asiento de amortización ya no pertenece a ningún cálculo en vigor: no se puede aprobar. Anúlalo o vuelve a calcular la amortización.';
+const TEXTO = 'Este asiento de amortización ya no pertenece a ningún cálculo en vigor: no se puede aprobar. Anúlalo con el botón «Anular» de este mismo asiento.';
 
 let e: EmpresaDePrueba;
 let bienId: string;
@@ -100,6 +104,61 @@ describeBd('D13: aprobar un borrador de amortización', () => {
     const r = await aprobar(id);
     expect(r.status).toBe(200);
     expect(await estado(id)).toBe('POSTED');
+  });
+
+  describe('la salida que indica el mensaje: anular ese borrador', () => {
+    const anular = (id: string): Promise<Respuesta> => e.pide('post', `/accounting/journal-entries/${id}/anular`, { motivo: 'Repetido' });
+    const detalle = async (id: string) => (await e.pide('get', `/accounting/journal-entries/${id}`)).body;
+    const rastros = (id: string) => prisma.auditLog.findMany({ where: { companyId: e.id, resourceId: id, action: 'ANULAR_AMORTIZACION_SUELTA' } });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('se anula, deja un solo rastro y ya no impide cerrar el ejercicio', async () => {
+      await prisma.journalEntry.updateMany({ where: { companyId: e.id, estado: 'DRAFT' }, data: { estado: 'REVERSED' } });
+      const id = await borradorAmortizacion('07');
+      await noSeAprueba(id);
+      expect((await e.pide('get', '/periodos/cierre?ejercicio=2026')).body.data.borradores.total).toBe(1);
+      expect(await detalle(id)).toMatchObject({ permitidoAnular: true, permitidoEditar: false });
+
+      const r = await anular(id);
+      expect(r.status).toBe(200);
+      expect(r.body).toEqual({ revertido: `D13-${n}`, contraasiento: null });
+      expect(await estado(id)).toBe('REVERSED');
+      expect((await e.pide('get', '/periodos/cierre?ejercicio=2026')).body.data.borradores.total).toBe(0);
+      const f = await rastros(id);
+      expect(f).toHaveLength(1);
+      expect(f[0]).toMatchObject({ resourceType: 'JournalEntry', meta: { numeroAsiento: `D13-${n}`, estadoAnterior: 'DRAFT', motivo: 'Repetido' } });
+
+      expect((await anular(id)).status).toBe(409);
+      expect(await rastros(id)).toHaveLength(1);
+    });
+
+    it('si el rastro no se puede grabar, sigue en borrador', async () => {
+      const id = await borradorAmortizacion('08');
+      const espia = jest.spyOn(auditoria, 'registrarAuditoriaEnTransaccion').mockRejectedValue(new Error('corte al grabar el rastro'));
+      const r = await anular(id);
+      expect(espia).toHaveBeenCalled();
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect(await estado(id)).toBe('DRAFT');
+    });
+
+    it('el borrador de un cálculo en vigor no se anula por aquí: se anula su mes en Inmovilizado', async () => {
+      const id = await borradorAmortizacion('09');
+      await dotacion(id, '2026-09');
+      expect(await detalle(id)).toMatchObject({ permitidoAnular: false });
+      expect((await anular(id)).status).toBe(409);
+      expect(await estado(id)).toBe('DRAFT');
+    });
+
+    it('uno suelto ya aprobado tampoco se anula por aquí', async () => {
+      const id = await borradorAmortizacion('10');
+      await prisma.journalEntry.update({ where: { id }, data: { estado: 'POSTED' } });
+      expect(await detalle(id)).toMatchObject({ permitidoAnular: false });
+      expect((await anular(id)).status).toBe(409);
+      expect(await estado(id)).toBe('POSTED');
+    });
   });
 
   it('un borrador de otro origen no se ve afectado', async () => {

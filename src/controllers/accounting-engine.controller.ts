@@ -15,6 +15,7 @@ import type { PaginationParams } from '../utils/pagination';
 import { diaCompleto, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
 import { registrarAuditoriaEnTransaccion } from '../services/auditoria.service';
+import { esAmortizacionSuelta } from '../services/asientosManuales.service';
 import { accountingEngineService, desgloseIvaPorTipo } from '../services/accounting-engine.service';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { nombresDeCuentas } from '../services/cuentasLinea.service';
@@ -608,13 +609,10 @@ export class AccountingEngineController {
       // D13: el borrador de amortización tiene que seguir siendo el de un cálculo en vigor de esta
       // empresa. Uno suelto (de cuando dos cálculos seguidos creaban cada uno el suyo, B9-2-03) no
       // se aprueba: contaría el gasto dos veces.
-      if (asiento.origen === 'AMORTIZACION') {
-        const enVigor = await prisma.dotacionAmortizacion.findFirst({ where: { companyId, journalEntryId, anulada: false }, select: { id: true } });
-        if (!enVigor) {
-          throw conflict('Este asiento de amortización ya no pertenece a ningún cálculo en vigor: no se puede aprobar. Anúlalo o vuelve a calcular la amortización.', {
-            codigo: 'AMORTIZACION_SIN_CALCULO',
-          });
-        }
+      if (await esAmortizacionSuelta(companyId, asiento)) {
+        throw conflict('Este asiento de amortización ya no pertenece a ningún cálculo en vigor: no se puede aprobar. Anúlalo con el botón «Anular» de este mismo asiento.', {
+          codigo: 'AMORTIZACION_SIN_CALCULO',
+        });
       }
 
       // Un borrador (p. ej. del lector) no pasa a definitivo en un mes bloqueado
@@ -879,6 +877,7 @@ export class AccountingEngineController {
 
       // Asiento manual (MC-01): se corrige mientras es borrador y se anula (borrador o contabilizado).
       const esManual = esAsientoManual(asiento);
+      const enBorrador = ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado);
       const anuladoPor =
         asiento.invoiceType === TIPO_MANUAL_ANULADO
           ? await prisma.journalEntry.findFirst({
@@ -898,7 +897,8 @@ export class AccountingEngineController {
         },
         esManual,
         permitidoEditar: esManual && ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
-        permitidoAnular: esManual && ['DRAFT', 'PENDING_REVIEW', 'POSTED'].includes(asiento.estado),
+        // D13: también el borrador de amortización suelto, que no tiene otra salida.
+        permitidoAnular: esManual ? enBorrador || asiento.estado === 'POSTED' : enBorrador && (await esAmortizacionSuelta(companyId, asiento)),
         ...(anuladoPor !== undefined ? { anuladoPor } : {}),
         // Lo mismo que acepta aprobarAsiento.
         permitidoAprobar: ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),

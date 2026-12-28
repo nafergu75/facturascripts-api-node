@@ -177,7 +177,44 @@ export async function editarAsientoManual(
 }
 
 /**
- * Anula un asiento manual. Borrador: REVERSED (no cuenta en nada). Contabilizado
+ * D13: true si es un asiento de amortización que no pertenece a ningún cálculo en vigor de esta
+ * empresa (de cuando dos cálculos seguidos creaban cada uno el suyo, B9-2-03).
+ */
+export async function esAmortizacionSuelta(companyId: string, asiento: { id: string; origen: string }): Promise<boolean> {
+  if (asiento.origen !== 'AMORTIZACION') return false;
+  return !(await prisma.dotacionAmortizacion.findFirst({ where: { companyId, journalEntryId: asiento.id, anulada: false }, select: { id: true } }));
+}
+
+/**
+ * D13: el borrador de amortización suelto no se puede aprobar ni lo alcanza «Anular ese mes» de
+ * Inmovilizado, así que se anula desde el propio asiento (si no, impediría cerrar el ejercicio).
+ */
+async function anularAmortizacionSuelta(
+  companyId: string,
+  asiento: { id: string; numeroAsiento: string; estado: string },
+  motivo: string | undefined,
+  userId: string,
+): Promise<{ revertido: string; contraasiento: null }> {
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.journalEntry.updateMany({
+      where: { id: asiento.id, companyId, origen: 'AMORTIZACION', estado: { in: EN_BORRADOR } },
+      data: { estado: 'REVERSED' },
+    });
+    if (count !== 1) throw conflict('El asiento ha cambiado mientras tanto: vuelve a cargarlo.');
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId,
+      companyId,
+      action: 'ANULAR_AMORTIZACION_SUELTA',
+      resourceType: 'JournalEntry',
+      resourceId: asiento.id,
+      meta: { numeroAsiento: asiento.numeroAsiento, estadoAnterior: asiento.estado, motivo },
+    });
+  }, OPCIONES_TX);
+  return { revertido: asiento.numeroAsiento, contraasiento: null };
+}
+
+/**
+ * Anula un asiento manual (o un borrador de amortización suelto, D13). Borrador: REVERSED (no cuenta en nada). Contabilizado
  * con el periodo abierto: REVERSED. Con el periodo cerrado o bloqueado:
  * contraasiento con la fecha indicada (o hoy), que tiene que estar abierta; el
  * original sigue POSTED marcado como anulado.
@@ -194,6 +231,9 @@ export async function anularAsientoManual(
   if (asiento.estado === 'SUSTITUIDO') throw conflict(TEXTO_SUSTITUIDO, { estado: asiento.estado });
   if (asiento.invoiceType === TIPO_MANUAL_ANULADO || asiento.estado === 'REVERSED') throw conflict('El asiento ya está anulado.');
   if (asiento.invoiceType === TIPO_MANUAL_ANULACION) throw conflict('Este asiento es la anulación de otro: no se anula.');
+  if (EN_BORRADOR.includes(asiento.estado) && (await esAmortizacionSuelta(companyId, asiento))) {
+    return anularAmortizacionSuelta(companyId, asiento, datosAnulacion.motivo, userId);
+  }
   if (!esAsientoManual(asiento)) throw conflict('Este asiento no es manual: se anula desde su documento (factura, cobro, nómina...).');
 
   type Resultado = { revertido: string | null; contraasiento: { id: string; numero: string } | null };
