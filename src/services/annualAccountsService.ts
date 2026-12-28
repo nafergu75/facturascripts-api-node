@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { prisma } from '../config/database';
 import { Prisma } from '@prisma/client';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
@@ -83,12 +84,13 @@ export function filasPortadaBorrador(bloqueos: string[]): FilaPdf[] {
 
 /**
  * Rehace el PDF de una versión con lo guardado al generarla (cifras y memoria de esa versión) y lo
- * guarda con su mismo nombre. Con `bloqueosPortada` empieza por «BORRADOR: NO PRESENTAR» (versión
+ * guarda en su mismo fichero (si es solo suyo: las más antiguas compartían uno por ejercicio, que no
+ * se pisa). Con `bloqueosPortada` empieza por «BORRADOR: NO PRESENTAR» (versión
  * retirada al deshacer el cierre, B8-CIE-04); sin ellos sale limpio (al marcarla como lista).
  * Devuelve null si la versión no guarda lo necesario (las de antes de guardar estados y memoria).
  */
 export async function rehacerPdfCuentas(
-  c: { companyId: string; fiscalYearId: string; version: number; modelo: string; dataJson: unknown },
+  c: { companyId: string; fiscalYearId: string; version: number; modelo: string; dataJson: unknown; filePath: string },
   bloqueosPortada: string[],
 ): Promise<{ filePath: string; hash: string } | null> {
   const d = (c.dataJson ?? {}) as { estados?: Parameters<typeof filasCuentasAnuales>[0]; memoria?: Parameters<typeof filasMemoria>[0]; ejercicio?: number };
@@ -98,7 +100,8 @@ export async function rehacerPdfCuentas(
     ...filasCuentasAnuales(d.estados, c.modelo as ModeloCuentas),
     ...filasMemoria(d.memoria, d.ejercicio),
   ]);
-  return { filePath: await guardarArtefacto(c.companyId, c.fiscalYearId, `cuentas-anuales-${d.ejercicio}-v${c.version}.pdf`, pdf), hash: sha256(pdf) };
+  const nombre = /cuentas-anuales-\d+-v\d+(?:-[\w-]+)?\.pdf$/.exec(c.filePath)?.[0] ?? `cuentas-anuales-${d.ejercicio}-v${c.version}.pdf`;
+  return { filePath: await guardarArtefacto(c.companyId, c.fiscalYearId, nombre, pdf), hash: sha256(pdf) };
 }
 
 /** D36: longitud del motivo al marcar como lista unas cuentas con la memoria incompleta (tras recortar espacios). */
@@ -200,7 +203,9 @@ export const annualAccountsService = {
     // PDF de las versiones anteriores (incluso de una ya presentada).
     const anterior = await prisma.annualAccounts.findFirst({ where: { fiscalYearId: fyId }, orderBy: { version: 'desc' } });
     const version = (anterior?.version ?? 0) + 1;
-    const filePath = await guardarArtefacto(fy.companyId, fyId, `cuentas-anuales-${ejercicio}-v${version}.pdf`, pdf);
+    // Dos a la vez pueden sacar el mismo número de versión: el nombre es único, para que la que se
+    // deshace borre solo su PDF y no el de la otra (ACE-1).
+    const filePath = await guardarArtefacto(fy.companyId, fyId, `cuentas-anuales-${ejercicio}-v${version}-${randomUUID()}.pdf`, pdf);
     const guardar = () =>
       prisma.$transaction(async (tx) => {
         await tx.annualAccounts.updateMany({ where: { fiscalYearId: fyId, isLatestVersion: true }, data: { isLatestVersion: false } });

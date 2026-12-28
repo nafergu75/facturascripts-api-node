@@ -11,6 +11,7 @@ import { authService } from '../services/auth.service';
 import * as auditoria from '../services/auditoria.service';
 import { hashPassword } from '../utils/password';
 import { controlCif } from '../utils/nif';
+import * as almacen from '../utils/storage';
 import { listObjects } from '../utils/storage';
 import { borrarEmpresas } from './b7-c1-limpieza';
 import { como } from './b7-e1-ayuda';
@@ -27,6 +28,54 @@ export const BD_DE_PRUEBAS = process.env.CI === 'true' || ['127.0.0.1', 'localho
 /** El rastro dentro de la transacción no se puede grabar (la tabla de auditoría falla). */
 export function rastroCaido() {
   return jest.spyOn(auditoria, 'registrarAuditoriaEnTransaccion').mockRejectedValue(new Error('rastro caído') as never);
+}
+
+/**
+ * Doble clic durante un fallo de la base: la primera operación se queda dentro de su transacción
+ * hasta que la segunda ya ha subido su fichero, y entonces su rastro falla; la segunda no confirma
+ * hasta que la primera ha terminado de deshacerse. Las esperas tienen tope: con una sola conexión
+ * la segunda no puede avanzar mientras la primera no suelta la suya, y entonces van una tras otra.
+ */
+export async function dobleClicConLaPrimeraCaida<T>(operacion: () => PromiseLike<T>): Promise<[T, T]> {
+  const senal = () => {
+    let dar = () => {};
+    const hecha = new Promise<void>((r) => (dar = r));
+    return { dar, hecha };
+  };
+  const dentro = senal();
+  const segundaSubida = senal();
+  const primeraDeshecha = senal();
+  const conTope = async (p: Promise<void>, ms: number) => {
+    let reloj: NodeJS.Timeout | undefined;
+    await Promise.race([p, new Promise<void>((r) => (reloj = setTimeout(r, ms)))]);
+    clearTimeout(reloj);
+  };
+  const subir = almacen.putObject;
+  let subidas = 0;
+  const espiaSubida = jest.spyOn(almacen, 'putObject').mockImplementation(async (...a) => {
+    const ref = await subir(...a);
+    if (++subidas === 2) segundaSubida.dar();
+    return ref;
+  });
+  const grabar = auditoria.registrarAuditoriaEnTransaccion;
+  let rastros = 0;
+  const espiaRastro = jest.spyOn(auditoria, 'registrarAuditoriaEnTransaccion').mockImplementation(async (tx, linea) => {
+    if (++rastros === 1) {
+      dentro.dar();
+      await conTope(segundaSubida.hecha, 6_000);
+      throw new Error('rastro caído');
+    }
+    await conTope(primeraDeshecha.hecha, 3_000);
+    return grabar(tx, linea);
+  });
+  try {
+    const primera = Promise.resolve(operacion()).finally(primeraDeshecha.dar);
+    await conTope(dentro.hecha, 30_000);
+    return await Promise.all([primera, Promise.resolve(operacion())]);
+  } finally {
+    espiaSubida.mockRestore();
+    espiaRastro.mockRestore();
+  }
 }
 
 export interface Entorno {

@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
 import { prisma } from '../config/database';
 import { leerArtefacto } from '../services/registroMercantil.helpers';
-import { BD_DE_PRUEBAS, prepararEntorno, rastroCaido, type Entorno } from './d37k-ayuda';
+import { BD_DE_PRUEBAS, dobleClicConLaPrimeraCaida, prepararEntorno, rastroCaido, type Entorno } from './d37k-ayuda';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
 
@@ -150,6 +150,22 @@ describeBd('D37: el rastro de los libros y del expediente va dentro de la transa
       expect(await diario()).toBe('FILED');
       expect(await x.ficheros()).toEqual(antes);
       expect(await x.rastro('UPLOAD_DILIGENCE')).toHaveLength(0);
+    }, 60_000);
+
+    it('doble clic y la primera se deshace: el expediente aceptado conserva la diligencia', async () => {
+      const otro = await crearEjercicio(2022);
+      const { id } = await prisma.legalizationPackage.create({ data: { companyId: x.E, fiscalYearId: otro, zipPath: 'inventado.zip', hash: 'x', size: 1, status: 'FILED' } });
+      const antes = await x.ficheros();
+      const [primera, segunda] = await dobleClicConLaPrimeraCaida(() => x.c.post(`/legalization-packages/${id}/diligence`, { contenidoBase64: Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64') }));
+      expect(primera.status).toBeGreaterThanOrEqual(500);
+      expect(segunda.status).toBe(200);
+      const p = await prisma.legalizationPackage.findUniqueOrThrow({ where: { id } });
+      expect(p.status).toBe('ACCEPTED');
+      // Solo se ha añadido la diligencia guardada, y se puede leer.
+      expect((await x.ficheros()).filter((f) => !antes.includes(f)).map((f) => `storage/${f}`)).toEqual([p.diligencePath]);
+      expect((await leerArtefacto(p.diligencePath!)).toString('latin1')).toContain('%PDF-1.4');
+      // Fuera, para que los casos de abajo cuenten solo sus filas.
+      await prisma.auditLog.deleteMany({ where: { companyId: x.E, action: 'UPLOAD_DILIGENCE', resourceId: id } });
     }, 60_000);
 
     it('con el rastro en pie queda legalizado y deja una sola fila', async () => {

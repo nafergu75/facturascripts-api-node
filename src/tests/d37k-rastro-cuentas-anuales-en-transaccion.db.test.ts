@@ -8,7 +8,10 @@
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
 import { prisma } from '../config/database';
-import { BD_DE_PRUEBAS, prepararEntorno, rastroCaido, type Entorno } from './d37k-ayuda';
+import { rehacerPdfCuentas } from '../services/annualAccountsService';
+import { leerArtefacto } from '../services/registroMercantil.helpers';
+import { sha256 } from '../utils/zip';
+import { BD_DE_PRUEBAS, dobleClicConLaPrimeraCaida, prepararEntorno, rastroCaido, type Entorno } from './d37k-ayuda';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
 
@@ -69,9 +72,8 @@ describeBd('D37: el rastro de las cuentas anuales va dentro de la transacción',
       rastroCaido();
       expect((await generar()).status).toBeGreaterThanOrEqual(500);
       expect(await versiones()).toEqual([expect.objectContaining({ version: 1, isLatestVersion: true })]);
-      const ficheros = await x.ficheros();
-      expect(ficheros).toHaveLength(1);
-      expect(ficheros[0]).toMatch(/cuentas-anuales-2024-v1\.pdf$/);
+      const v1 = await prisma.annualAccounts.findFirstOrThrow({ where: { fiscalYearId: fyId, version: 1 } });
+      expect((await x.ficheros()).map((f) => `storage/${f}`)).toEqual([v1.filePath]);
       expect(await x.rastro('GENERATE_ANNUAL_ACCOUNTS')).toHaveLength(1);
     }, 60_000);
 
@@ -87,6 +89,35 @@ describeBd('D37: el rastro de las cuentas anuales va dentro de la transacción',
       expect(rs.map((r) => r.status)).toEqual([201, 201, 201, 201]);
       expect(await prisma.annualAccounts.count({ where: { fiscalYearId: otro } })).toBe(4);
       expect(await x.rastro('GENERATE_ANNUAL_ACCOUNTS')).toHaveLength(6);
+    }, 60_000);
+
+    it('doble clic y la primera se deshace: la versión que queda conserva su PDF', async () => {
+      const otro = (await prisma.fiscalYear.create({ data: { companyId: x.E, label: '2022', fechaInicio: '2022-01-01', fechaFin: '2022-12-31', estado: 'OPEN' } })).id;
+      const antes = await x.ficheros();
+      const [primera, segunda] = await dobleClicConLaPrimeraCaida(() => x.c.post(`/fiscal-years/${otro}/annual-accounts/generate`, { modelo: 'PYME' }));
+      expect(primera.status).toBeGreaterThanOrEqual(500);
+      expect(segunda.status).toBe(201);
+      const [c, ...otras] = await prisma.annualAccounts.findMany({ where: { fiscalYearId: otro } });
+      expect(otras).toEqual([]);
+      // Solo se ha añadido el PDF de la versión guardada, y es el suyo (misma huella).
+      expect((await x.ficheros()).filter((f) => !antes.includes(f)).map((f) => `storage/${f}`)).toEqual([c.filePath]);
+      expect(sha256(await leerArtefacto(c.filePath))).toBe(c.hash);
+    }, 60_000);
+
+    it('rehacer el PDF de una versión lo guarda en su mismo fichero, sin dejar otro suelto', async () => {
+      const c = await prisma.annualAccounts.findFirstOrThrow({ where: { fiscalYearId: fyId, version: 2 } });
+      const antes = await x.ficheros();
+      const nuevo = await rehacerPdfCuentas(c, []);
+      expect(nuevo?.filePath).toBe(c.filePath);
+      expect(await x.ficheros()).toEqual(antes);
+      expect(sha256(await leerArtefacto(c.filePath))).toBe(nuevo?.hash);
+    }, 60_000);
+
+    it('una versión antigua con el PDF compartido por todo el ejercicio se rehace en uno propio, sin pisar el compartido', async () => {
+      const v2 = await prisma.annualAccounts.findFirstOrThrow({ where: { fiscalYearId: fyId, version: 2 } });
+      const antigua = { ...v2, filePath: `storage/registro-mercantil/${x.E}/${fyId}/cuentas-anuales-2024.pdf` };
+      const nuevo = await rehacerPdfCuentas(antigua, []);
+      expect(nuevo?.filePath).toBe(`storage/registro-mercantil/${x.E}/${fyId}/cuentas-anuales-2024-v2.pdf`);
     }, 60_000);
   });
 

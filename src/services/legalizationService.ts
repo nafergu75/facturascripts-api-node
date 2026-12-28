@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { prisma } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { crearZip, sha256, ZipEntry } from '../utils/zip';
@@ -168,14 +169,15 @@ export const legalizationService = {
   /**
    * Sube el PDF de la diligencia emitida por el Registro y marca el expediente ACCEPTED.
    * D37: el cambio, el estado de los libros y el rastro (UPLOAD_DILIGENCE) van en una transacción,
-   * con el PDF ya subido; si no se guarda, el PDF se borra.
+   * con el PDF ya subido; si no se guarda, el PDF se borra. Cada subida tiene su propio nombre: así
+   * la que se deshace no borra el PDF de otra que entra a la vez (ACE-1).
    */
   async guardarDiligencia(packageId: string, pdf: Buffer, userId?: string) {
     const p = await this.obtener(packageId);
     if (!puedeTransicionarPaquete(p.status as EstadoPaquete, 'ACCEPTED')) {
       throw badRequest(`No se puede aceptar el expediente desde el estado ${p.status} (debe estar FILED).`);
     }
-    const diligencePath = await guardarArtefacto(p.companyId, p.fiscalYearId, `diligencia-${packageId}.pdf`, pdf);
+    const diligencePath = await guardarArtefacto(p.companyId, p.fiscalYearId, `diligencia-${packageId}-${randomUUID()}.pdf`, pdf);
     try {
       return await prisma.$transaction(async (tx) => {
         const actualizado = await tx.legalizationPackage.update({
