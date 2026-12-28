@@ -2,7 +2,6 @@ import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { cambiarLongitudSubcuentas, estadoLongitudSubcuentas, obtenerReglas, guardarReglas } from '../services/reglasContables.service';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { z } from 'zod';
 import type { ReglasContablesEmpresa } from '../domain/reglas-contables.model';
 import type { CuentasNominas } from '../domain/nominas.model';
@@ -56,14 +55,8 @@ export const reglasContablesController = {
     }
     const valido = esquemaReglas.safeParse(req.body);
     if (!valido.success) throw errorDeValidacion(valido.error, mensajesReglas);
-    const reglas = await guardarReglas(req.companyId!, valido.data as Partial<ReglasContablesEmpresa>);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_REGLAS',
-      resourceType: 'REGLAS_CONTABLES',
-      after: reglas,
-    });
+    // D37: el rastro (UPDATE_REGLAS) lo graba el servicio, en su transacción.
+    const reglas = await guardarReglas(req.companyId!, valido.data as Partial<ReglasContablesEmpresa>, req.user!.userId);
     sendOk(res, reglas);
   }),
 
@@ -74,16 +67,8 @@ export const reglasContablesController = {
 
   // PUT /companies/:companyId/reglas-contables/longitud-subcuentas  { longitud }
   putLongitudSubcuentas: asyncHandler(async (req, res) => {
-    const antes = await estadoLongitudSubcuentas(req.companyId!);
-    const estado = await cambiarLongitudSubcuentas(req.companyId!, (req.body ?? {}).longitud);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_LONGITUD_SUBCUENTAS',
-      resourceType: 'REGLAS_CONTABLES',
-      before: { longitud: antes.longitud },
-      after: { longitud: estado.longitud },
-    });
+    // D37: el rastro (UPDATE_LONGITUD_SUBCUENTAS, con la longitud de antes y la nueva) lo graba el servicio, en su transacción.
+    const estado = await cambiarLongitudSubcuentas(req.companyId!, (req.body ?? {}).longitud, req.user!.userId);
     sendOk(res, estado);
   }),
 };

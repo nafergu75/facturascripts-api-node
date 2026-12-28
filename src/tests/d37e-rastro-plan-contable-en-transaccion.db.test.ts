@@ -151,4 +151,24 @@ describeBd('D37: el rastro del plan contable va en la transacción de la operaci
     expect(r.status).toBe(201);
     await unaFila('CREATE_SUBCUENTA', r.body.data.id, { resourceType: 'SUBCUENTA', meta: comoJson(r.body.data) });
   });
+
+  describe('reglas contables (/reglas-contables)', () => {
+    it('cambiar las reglas', async () => {
+      const cambio = { cuentaVentasPorDefecto: '705' };
+      await seDeshace(() => e.pide('put', '/reglas-contables', cambio));
+      const r = await e.pide('put', '/reglas-contables', cambio);
+      expect(r.status).toBe(200);
+      await unaFila('UPDATE_REGLAS', undefined, { resourceType: 'REGLAS_CONTABLES', meta: comoJson(r.body.data) });
+    });
+
+    it('cambiar la longitud de las subcuentas', async () => {
+      const antes = (await e.pide('get', '/reglas-contables/longitud-subcuentas')).body.data.longitud;
+      const nueva = antes === 9 ? 10 : 9;
+      await seDeshace(() => e.pide('put', '/reglas-contables/longitud-subcuentas', { longitud: nueva }));
+      const r = await e.pide('put', '/reglas-contables/longitud-subcuentas', { longitud: nueva });
+      expect(r.status).toBe(200);
+      expect(r.body.data.longitud).toBe(nueva);
+      await unaFila('UPDATE_LONGITUD_SUBCUENTAS', undefined, { resourceType: 'REGLAS_CONTABLES', meta: { antes: { longitud: antes }, despues: { longitud: nueva } } });
+    });
+  });
 });

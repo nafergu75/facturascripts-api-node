@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { ReglasContablesEmpresa, reglasPorDefecto } from '../domain/reglas-contables.model';
 import { badRequest, conflict } from '../utils/http-errors';
 import { esLongitudSubcuentasValida, LONGITUD_SUBCUENTAS_MAX, LONGITUD_SUBCUENTAS_MIN } from './terceros/numeracion';
@@ -22,10 +23,27 @@ export async function obtenerReglas(companyId: string): Promise<ReglasContablesE
   }
 }
 
-/** Crea o actualiza (merge) las reglas contables de una empresa. */
+/**
+ * Crea o actualiza (merge) las reglas contables de una empresa.
+ * userId (D37): quien las cambia. Con él, el rastro (UPDATE_REGLAS) va en la misma transacción.
+ */
 export async function guardarReglas(
   companyId: string,
   reglas: Partial<ReglasContablesEmpresa>,
+  userId?: string,
+): Promise<ReglasContablesEmpresa> {
+  return escribirReglas(
+    companyId,
+    reglas,
+    userId ? (tx, guardadas) => registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'UPDATE_REGLAS', resourceType: 'REGLAS_CONTABLES', after: guardadas }) : undefined,
+  );
+}
+
+/** La escritura de las reglas. Con `rastro`, las dos cosas en una transacción: o todo o nada (D37). */
+async function escribirReglas(
+  companyId: string,
+  reglas: Partial<ReglasContablesEmpresa>,
+  rastro?: (tx: TransaccionBD, guardadas: ReglasContablesEmpresa) => Promise<void>,
 ): Promise<ReglasContablesEmpresa> {
   // La longitud de las subcuentas pasa por su comprobacion (7-10 y sin subcuentas
   // asignadas) y se guarda como NUMERO: en texto ("9") se leeria como no guardada.
@@ -35,11 +53,19 @@ export async function guardarReglas(
   const actuales = await obtenerReglas(companyId);
   const merged: ReglasContablesEmpresa = { ...actuales, ...reglas };
 
-  await prisma.reglasContables.upsert({
-    where: { companyId },
-    update: { data: merged as unknown as Prisma.InputJsonValue },
-    create: { companyId, data: merged as unknown as Prisma.InputJsonValue },
-  });
+  const guardar = (db: typeof prisma | TransaccionBD) =>
+    db.reglasContables.upsert({
+      where: { companyId },
+      update: { data: merged as unknown as Prisma.InputJsonValue },
+      create: { companyId, data: merged as unknown as Prisma.InputJsonValue },
+    });
+  if (!rastro) await guardar(prisma);
+  else {
+    await prisma.$transaction(async (tx) => {
+      await guardar(tx);
+      await rastro(tx, merged);
+    });
+  }
 
   return merged;
 }
@@ -95,8 +121,24 @@ async function comprobarCambioLongitud(companyId: string, valor: unknown): Promi
 }
 
 /** Fija la longitud de las subcuentas de clientes y proveedores (Configuracion). */
-export async function cambiarLongitudSubcuentas(companyId: string, valor: unknown): Promise<EstadoLongitudSubcuentas> {
+export async function cambiarLongitudSubcuentas(companyId: string, valor: unknown, userId?: string): Promise<EstadoLongitudSubcuentas> {
   const n = await comprobarCambioLongitud(companyId, valor);
-  await guardarReglas(companyId, { longitudSubcuentas: n });
+  // D37: con quien lo cambia, el rastro (UPDATE_LONGITUD_SUBCUENTAS, con la longitud de antes) va en la misma transacción.
+  const antes = userId ? await longitudSubcuentasEmpresa(companyId) : null;
+  await escribirReglas(
+    companyId,
+    { longitudSubcuentas: n },
+    userId
+      ? (tx) =>
+          registrarAuditoriaEnTransaccion(tx, {
+            userId,
+            companyId,
+            action: 'UPDATE_LONGITUD_SUBCUENTAS',
+            resourceType: 'REGLAS_CONTABLES',
+            before: { longitud: antes },
+            after: { longitud: n },
+          })
+      : undefined,
+  );
   return estadoLongitudSubcuentas(companyId);
 }
