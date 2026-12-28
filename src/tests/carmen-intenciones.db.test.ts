@@ -24,6 +24,7 @@ import { describe, it, expect, beforeAll } from '@jest/globals';
 import { prisma } from '../config/database';
 import { construirContexto } from '../services/carmen/contexto';
 import { INTENCIONES, intencionPorId } from '../services/carmen/intenciones/catalogo';
+import { NOTA_NOMINAS_AGRUPADAS } from '../services/nominas/lecturaAgrupada';
 import { olvidarIndices } from '../services/carmen/terceros';
 import { resolverCodigoPeriodo } from '../services/carmen/huecos/periodo';
 import { informeDetalleTercero, pendientesSegunFacturas, informePerdidasGanancias } from '../services/informesContables.service';
@@ -378,7 +379,7 @@ describe('cifras exactas con BD', () => {
     // como en Pérdidas y ganancias (esta empresa no tiene nóminas de un único trabajador).
     const lectura = cifras(await ejecutar('INT-18', {}, ['solo_lectura'], EMPRESA_PYG));
     expect(lectura.tabla?.filas.map((f) => f.celdas[0])).toContain('6. Gastos de personal');
-    expect(lectura.avisos).toEqual(['Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.']);
+    expect(lectura.avisos).toEqual(['Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.', NOTA_NOMINAS_AGRUPADAS]);
     expect(lectura.kpis?.[1].valor).toBe('5.000,00 €');
   });
 
@@ -493,6 +494,49 @@ describe('cifras exactas con BD', () => {
     // El historial se lo oculta si pierde el acceso a nóminas.
     expect(contable.permisoRequerido).toBe('contabilidad:read;nominas:read');
     expect((await preguntar('INT-39', ['contable'])).kpis).toContainEqual({ etiqueta: 'Asientos sin aprobar', valor: '3' });
+  });
+
+  // Empresa con dos nóminas de septiembre completas y, en octubre (HOY es el 7), una suelta de una persona.
+  async function empresaConUnaNominaEsteMes(clave: string) {
+    const id = `carmen-d22${clave}-${SUF}`;
+    await prisma.company.create({ data: { id, name: id, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
+    const apunte = (fecha: string, descripcion: string, lineas: Array<[string, number, number]>, origen = 'NOMINA') =>
+      prisma.journalEntry.create({
+        data: {
+          companyId: id,
+          fecha: new Date(`${fecha}T00:00:00Z`),
+          numeroAsiento: `D22-${fecha}-${descripcion}`,
+          descripcion,
+          origen,
+          estado: 'POSTED',
+          lineas: { create: lineas.map(([accountCode, debe, haber]) => ({ accountCode, accountName: accountCode, debe, haber, companyId: id })) },
+        },
+      });
+    const preguntar = async (intencion: string, roles: string[], h: HuecosResueltos = {}) => {
+      const user: AuthUser = { userId: `u-${SUF}`, roles, rolesPorEmpresa: { [id]: roles }, companies: [id] };
+      return cifras(await intencionPorId(intencion)!.ejecutar(construirContexto(user, id, HOY), h));
+    };
+    return { id, apunte, preguntar };
+  }
+
+  it('D22: sin acceso a nóminas, INT-18 da el mismo resultado que el informe para ese lector', async () => {
+    const { id, apunte, preguntar } = await empresaConUnaNominaEsteMes('pyg');
+    await apunte('2026-02-01', 'Ventas', [['430', 10000, 0], ['700', 0, 10000]], 'AJUSTE_MANUAL');
+    await apunte('2026-09-30', 'Nómina 09/2026 - trabajador 4650001', [['640', 2000, 0], ['4650001', 0, 2000]]);
+    await apunte('2026-09-30', 'Nómina 09/2026 - trabajador 4650002', [['640', 1000, 0], ['4650002', 0, 1000]]);
+    await apunte('2026-10-05', 'Finiquito - trabajador 4650001', [['640', 1873.45, 0], ['4650001', 0, 1873.45]]);
+
+    // Con el finiquito dentro, lo sacaría restando el resultado del informe: 7.000,00 - 5.126,55.
+    const suyo = await informePerdidasGanancias(id, { desde: '2026-01-01', hasta: HOY, ejercicio: 2026 }, { verNominas: false });
+    expect(suyo.actual.resultadoEjercicio).toBe(7000);
+    const lectura = await preguntar('INT-18', ['solo_lectura']);
+    expect(lectura.kpis?.[1].valor).toBe('7.000,00 €');
+    expect(lectura.tabla?.filas).toEqual(suyo.tabla.filas);
+    expect(lectura.avisos).toEqual([NOTA_NOMINAS_AGRUPADAS]);
+
+    const contable = await preguntar('INT-18', ['contable']);
+    expect(contable.kpis?.[1].valor).toBe('5.126,55 €');
+    expect(contable.avisos).toBeUndefined();
   });
 
   it('INT-28: el 303 guardado manda; si no hay, calcularModelo303 del trimestre', async () => {

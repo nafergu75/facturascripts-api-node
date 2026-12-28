@@ -14,6 +14,7 @@
  */
 import { prisma } from '../../../config/database';
 import { informePerdidasGanancias } from '../../informesContables.service';
+import { NOTA_NOMINAS_AGRUPADAS } from '../../nominas/lecturaAgrupada';
 import { algunMesConUnSoloTrabajador } from '../../panel.service';
 import { PERMISO_NOMINAS, tiene } from '../contexto';
 import { botonIntencion, eur, fechaES, plural, tabla } from '../plantillas';
@@ -52,7 +53,7 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
   const hasta = hastaHoy(periodo, ctx.hoy);
   const ejercicio = periodo.ejercicios[0];
   const [inf, sinAprobar] = await Promise.all([
-    informePerdidasGanancias(ctx.companyId, { desde: periodo.desde, hasta, ejercicio }),
+    informePerdidasGanancias(ctx.companyId, { desde: periodo.desde, hasta, ejercicio }, { verNominas: ctx.puedeNominas }),
     prisma.journalEntry.count({
       where: { companyId: ctx.companyId, estado: { in: ['DRAFT', 'PENDING_REVIEW'] }, fecha: { gte: new Date(`${periodo.desde}T00:00:00Z`), lt: diaSiguiente(hasta) } },
     }),
@@ -70,6 +71,8 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
   const avisos: string[] = [];
   if (sinAprobar === 1) avisos.push('Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.');
   else if (sinAprobar) avisos.push(`Hay ${plural(sinAprobar, 'asiento')} sin aprobar con fecha en ese periodo: no cuentan hasta que los apruebes.`);
+  // D22: el mismo lector que en el informe; si las nóminas van agrupadas, la cifra puede no llevar las de este mes.
+  if (inf.tabla.notas?.includes(NOTA_NOMINAS_AGRUPADAS)) avisos.push(NOTA_NOMINAS_AGRUPADAS);
   // D26: sin acceso a nóminas, la fila de gastos de personal solo se quita si en algún mes hay un único trabajador.
   const meses = { mesDesde: Number(periodo.desde.slice(5, 7)), mesHasta: Number(hasta.slice(5, 7)) };
   // T-04: solo cuentan las nóminas devengadas en las fechas de la cifra (la de este mes se asienta el último día).

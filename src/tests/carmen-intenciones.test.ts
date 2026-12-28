@@ -631,7 +631,7 @@ describe('contrato de cifras', () => {
   it('INT-18: el resultado es el de informePerdidasGanancias, hasta hoy, con el aviso de los asientos sin aprobar', async () => {
     const r = await ejecutar('INT-18', 'contable');
     if (!conCifras(r) || r.sinPermiso) throw new Error('sin cifras');
-    expect(mockPyG).toHaveBeenCalledWith('E1', { desde: '2026-01-01', hasta: HOY, ejercicio: 2026 });
+    expect(mockPyG).toHaveBeenCalledWith('E1', { desde: '2026-01-01', hasta: HOY, ejercicio: 2026 }, { verNominas: true });
     expect(r.kpis).toEqual([
       { etiqueta: 'Cifra de negocios', valor: '50.000,00 €' },
       { etiqueta: 'Resultado', valor: '15.000,00 €', detalle: '01/01/2026 a 07/10/2026' },
