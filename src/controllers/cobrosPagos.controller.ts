@@ -1,6 +1,5 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { leerImporte } from '../services/extractoBancario.service';
 import {
   anularCobroFactura,
@@ -20,8 +19,6 @@ const ES_IMPORTE_A_LA_ESPANOLA = /,|^\s*[+-]?[1-9]\d{0,2}(\.\d{3})+\s*$/;
  * de gasto (/expense-invoices/:id/pagos). Misma logica, distinto lado.
  */
 function controlador(tipo: TipoDocumento) {
-  const recurso = tipo === 'INGRESO' ? 'INCOME_INVOICE' : 'EXPENSE_INVOICE';
-  const accion = tipo === 'INGRESO' ? 'COBRO' : 'PAGO';
   return {
     listar: asyncHandler(async (req, res) => {
       sendOk(res, await listarCobros(req.companyId!, tipo, req.params.id));
@@ -48,38 +45,16 @@ function controlador(tipo: TipoDocumento) {
         cuentaBancariaId: b.cuentaBancariaId || undefined,
         caja: b.caja === true || b.caja === 'true',
         nota: b.nota,
-        userId: req.user?.userId,
-      });
-      await registrarAuditoria({
+        // D37a: con el usuario, el servicio graba el rastro en la misma transaccion que el cobro.
         userId: req.user?.userId || 'unknown',
-        companyId: req.companyId,
-        action: `REGISTRAR_${accion}_FACTURA`,
-        resourceType: recurso,
-        resourceId: req.params.id,
-        meta: {
-          cobroId: r.cobro.id,
-          importe: r.cobro.importe,
-          moneda: r.cobro.moneda,
-          importeDoc: r.cobro.importeDoc,
-          tipoCambio: r.cobro.tipoCambio,
-          fuente: r.cobro.fuenteTipoCambio,
-          diferenciaCambio: r.cobro.diferenciaCambio,
-          fecha: r.cobro.fecha,
-          asiento: r.cobro.asientoNumero,
-        },
       });
       sendOk(res, r, undefined, 201);
     }),
 
     anular: asyncHandler(async (req, res) => {
-      const r = await anularCobroFactura(req.companyId!, tipo, req.params.id, req.params.cobroId, { fecha: req.body?.fecha });
-      await registrarAuditoria({
+      const r = await anularCobroFactura(req.companyId!, tipo, req.params.id, req.params.cobroId, {
+        fecha: req.body?.fecha,
         userId: req.user?.userId || 'unknown',
-        companyId: req.companyId,
-        action: `ANULAR_${accion}_FACTURA`,
-        resourceType: recurso,
-        resourceId: req.params.id,
-        meta: { cobroId: req.params.cobroId, contraasiento: r.contraasiento },
       });
       sendOk(res, r);
     }),

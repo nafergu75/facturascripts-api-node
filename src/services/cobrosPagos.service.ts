@@ -25,6 +25,7 @@ import { conReintento } from '../utils/reintento';
 import { aFavorDeAbonos } from './rectificativasVenta.service';
 import { asegurarSubcuentaBancoEnPlan, exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.service';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 
 /**
  * Cobros de facturas de venta y pagos de facturas de gasto, con su asiento.
@@ -930,6 +931,28 @@ async function registrarCobroEnBD(
       });
       // Una factura de venta "cobrada a mano" (legacy) no llega aqui: su pendiente es 0.
       await actualizarEstadoFactura(tx, actual, tipo);
+      // D37a: el rastro va en esta misma transaccion: si no se puede escribir, no queda el cobro
+      // ni su asiento. Solo con usuario (las llamadas internas sin usuario no dejan fila).
+      if (datos.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: datos.userId,
+          companyId,
+          action: tipo === 'INGRESO' ? 'REGISTRAR_COBRO_FACTURA' : 'REGISTRAR_PAGO_FACTURA',
+          resourceType: tipo === 'INGRESO' ? 'INCOME_INVOICE' : 'EXPENSE_INVOICE',
+          resourceId: invoiceId,
+          meta: {
+            cobroId: pago.id,
+            importe: pago.importe,
+            moneda: pago.moneda,
+            importeDoc: pago.importeDoc ?? pago.importe,
+            tipoCambio: pago.tipoCambio,
+            fuente: pago.fuenteTipoCambio,
+            diferenciaCambio: pago.diferenciaCambio,
+            fecha: pago.fecha,
+            asiento: asiento.numeroAsiento,
+          },
+        });
+      }
       await alGrabar?.(tx, pago.id);
       return pago.id;
     }, AISLAMIENTO_COBROS),
@@ -952,7 +975,8 @@ export async function anularCobroFactura(
   tipo: TipoDocumento,
   invoiceId: string,
   cobroId: string,
-  opciones: { fecha?: string } = {},
+  /** `userId`: quien anula; con el, el rastro se graba en la misma transaccion (D37a). */
+  opciones: { fecha?: string; userId?: string } = {},
 ): Promise<{ resumen: ResumenCobros; contraasiento: boolean }> {
   const fase: FaseCobro = { t: TXT[tipo], grabado: false };
   try {
@@ -997,7 +1021,7 @@ async function anularCobroEnBD(
   tipo: TipoDocumento,
   invoiceId: string,
   cobroId: string,
-  opciones: { fecha?: string },
+  opciones: { fecha?: string; userId?: string },
   fase: FaseCobro,
 ): Promise<{ resumen: ResumenCobros; contraasiento: boolean }> {
   const pago = await prisma.invoicePayment.findFirst({ where: { id: cobroId, companyId, invoiceType: tipo, invoiceId } });
@@ -1050,6 +1074,17 @@ async function anularCobroEnBD(
       }
       await soltarMovimientosDelCobro(tx, companyId, pago);
       await actualizarEstadoFactura(tx, f, tipo);
+      // D37a: el rastro, en la misma transaccion que la anulacion.
+      if (opciones.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId,
+          companyId,
+          action: tipo === 'INGRESO' ? 'ANULAR_COBRO_FACTURA' : 'ANULAR_PAGO_FACTURA',
+          resourceType: tipo === 'INGRESO' ? 'INCOME_INVOICE' : 'EXPENSE_INVOICE',
+          resourceId: invoiceId,
+          meta: { cobroId: pago.id, contraasiento: !periodoAbierto },
+        });
+      }
     }, AISLAMIENTO_COBROS),
   );
   fase.grabado = true;
