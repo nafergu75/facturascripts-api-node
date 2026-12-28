@@ -349,7 +349,10 @@ export function calcularSumasYSaldos(
   if (opciones.agregar) {
     const grupos = new Map<string, FilaSumasSaldos[]>();
     for (const f of filas) grupos.set(agregar(f.cuenta), [...(grupos.get(agregar(f.cuenta)) ?? []), f]);
-    filas = [...grupos].map(([cuenta, fs]) => ({ cuenta, nombre: nombre(cuenta), ...sumarFilas(fs) }));
+    // Fuera las que al fundirlas quedan a cero (una nomina y el contraasiento de otra igual), como en el mayor.
+    filas = [...grupos]
+      .map(([cuenta, fs]) => ({ cuenta, nombre: nombre(cuenta), ...sumarFilas(fs) }))
+      .filter((f) => f.saldoInicial || f.debe || f.haber || f.saldoDeudor || f.saldoAcreedor);
   }
   if (nivel === 'subcuenta') {
     const ya = new Set(filas.map((f) => f.cuenta));
@@ -642,8 +645,6 @@ export interface MovimientoTercero {
   debe: number;
   haber: number;
   saldo: number;
-  /** D22: el importe lleva restado un contraasiento de nomina (AsientoInforme.compensadas). */
-  compensado?: true;
 }
 
 export interface SaldoTercero {
@@ -656,6 +657,8 @@ export interface SaldoTercero {
   haber: number;
   saldoFinal: number;
   movimientos: MovimientoTercero[];
+  /** D22: en el periodo se ha restado un contraasiento de nomina en una cuenta suya (AsientoInforme.compensadas). */
+  compensado?: true;
 }
 
 /**
@@ -704,8 +707,11 @@ export function calcularMayorTerceros(
         debe: round2(l.debe),
         haber: round2(l.haber),
         saldo: 0,
-        ...(a.compensadas?.includes(l.cuenta) ? { compensado: true as const } : {}),
       });
+    }
+    // Tambien las cuentas que han quedado a cero, que no llevan linea.
+    for (const cuenta of a.fecha < periodo.desde ? [] : (a.compensadas ?? [])) {
+      if (esCuentaDeTercero(ctx.tipo, cuenta)) tercero(resolvedor.clave(a, { cuenta, nombre: '', debe: 0, haber: 0, referencia: null })).compensado = true;
     }
   }
 

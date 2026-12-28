@@ -7,6 +7,7 @@ import {
   agruparNominasParaLector,
   cuentaAgregada,
   esAsientoDeNomina,
+  grupoVacio,
   leerIdAgrupado,
   mesesCompletos,
   whereNoAsientoDeNomina,
@@ -148,6 +149,18 @@ describe('contraasientos de nómina', () => {
     expect(deCuenta(m, '640')).toEqual([[2644.55, 0]]);
     const c = agruparNominasParaLector([...JUNIO, contra(NOMINAS[1], '2026-06-10')], { hasta: '2026-06-30', conservarCuentas: true });
     expect(deCuenta(c, '640')).toEqual([[1326.65, 0]]);
+  });
+
+  // FUS-4
+  it('las cuentas que quedan a cero no salen; si quedan todas, el asiento va sin líneas y se puede quitar', () => {
+    const otra = { ...NOMINAS[0], id: 'j2', fecha: '2026-06-30' };
+    const [vacio] = agruparNominasParaLector([otra, contra(NOMINAS[0], '2026-06-10')], { hasta: '2026-06-30' });
+    expect([vacio.lineas, grupoVacio(vacio), vacio.compensadas?.length]).toEqual([[], true, 5]);
+    const [parte] = agruparNominasParaLector([{ ...otra, lineas: [...otra.lineas, l('649000', 9, 0), l('5720001', 0, 9)] }, contra(NOMINAS[0], '2026-06-10')], { hasta: '2026-06-30' });
+    expect([parte.lineas.map((x) => x.cuenta), grupoVacio(parte)]).toEqual([['649000', '5720001'], false]);
+    // Sin contraasientos no se quita nada.
+    const [sin] = agruparNominasParaLector([FINIQUITO], { hasta: '2026-03-31' });
+    expect([sin.lineas.length, grupoVacio(sin)]).toEqual([5, false]);
   });
 
   it('no se compensa nada más: ni un ajuste a mano, aunque su referencia empiece por REV, ni lo que no es de nómina', () => {

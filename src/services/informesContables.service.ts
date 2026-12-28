@@ -43,7 +43,7 @@ import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from 
 import { GASTO_VIGENTE, fechaContableGasto } from '../domain/factura-gasto.model';
 import { partidasPendientesA } from './arranque/partidas.service';
 import { ordenesDeAsientos } from './numeroAsiento.service';
-import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, esAsientoMixto, notaDeAnuladas, notaDeCuentasCortadas, NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, type LectorContable } from './nominas/lecturaAgrupada';
+import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, esAsientoMixto, grupoVacio, notaDeAnuladas, notaDeCuentasCortadas, NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, type LectorContable } from './nominas/lecturaAgrupada';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -595,7 +595,7 @@ export async function informeDiario(companyId: string, periodo: Periodo, incluir
   const nombre = await nombrador(companyId, todos);
   const { asientos } = movimientosDelPeriodo(todos, periodo, { incluirCierre });
   // MC-06: el Nº es el del ejercicio completo, aunque se pida un periodo.
-  const diario = calcularDiario(asientos, nombre, await ordenesDeAsientos(companyId, [periodo.ejercicio]));
+  const diario = calcularDiario(asientos.filter((a) => !grupoVacio(a)), nombre, await ordenesDeAsientos(companyId, [periodo.ejercicio]));
 
   const filas: FilaInforme[] = [];
   for (const a of diario.asientos) {
@@ -876,7 +876,7 @@ export async function informeMayorTerceros(companyId: string, tipo: TipoTercero,
         ? 'Pendiente s/ facturas: importe de las facturas emitidas menos sus cobros registrados, para cruzarlo con el saldo contable. De un año que llevó la gestoría cuentan las facturas que dejó pendientes de cobro.'
         : 'Pendiente s/ facturas: importe de las facturas recibidas menos sus pagos y abonos aplicados, para cruzarlo con el saldo contable. De un año que llevó la gestoría cuentan las facturas que dejó pendientes de pago.',
       ...calculados.notasMixtos,
-      ...(terceros.some((t) => t.movimientos.some((m) => m.compensado)) ? [NOTA_NOMINAS_ANULADAS] : []),
+      ...(terceros.some((t) => t.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
     ],
     fichero: `${TITULO_TERCEROS[tipo].toLowerCase()}_${periodo.desde}_${periodo.hasta}`,
   };
@@ -1004,7 +1004,7 @@ export async function informeDetalleTercero(companyId: string, tipo: TipoTercero
       : 'Saldo positivo: lo que le debemos. En cada fila, el saldo anterior más el Haber y menos el Debe.',
     ...(t.cuentas.length ? [`Cuentas: ${t.cuentas.join(', ')}.`] : t.subcuentas.length ? [`Subcuenta: ${t.subcuentas.join(', ')} (sin movimientos).`] : []),
     ...notasMixtos,
-    ...(t.movimientos.some((m) => m.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
+    ...(t.compensado ? [NOTA_NOMINAS_ANULADAS] : []),
   ];
   if (t.id !== SIN_IDENTIFICAR && !t.id.startsWith('subcuenta:')) {
     const de = tipo === 'clientes' ? 'cobro' : 'pago';

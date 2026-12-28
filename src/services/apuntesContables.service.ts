@@ -434,9 +434,9 @@ export interface Apunte {
   tercero: TerceroApunte | null;
 }
 
-/** Apunte de las nominas agrupadas; `compensado`, si lleva restado un contraasiento (para la nota de la descarga). */
-interface ApunteDeNominas {
-  apunte: Apunte;
+/** Los apuntes de las nominas agrupadas; `compensado`, si en las cuentas del filtro se ha restado un contraasiento (para la nota de la descarga). */
+interface ApuntesDeNominas {
+  apuntes: Apunte[];
   compensado: boolean;
 }
 
@@ -614,9 +614,9 @@ const paraBuscar = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLo
  * de agrupar. Un mes sale entero o no sale (mesesCompletos), empiece donde
  * empiece el periodo.
  */
-async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<ApunteDeNominas[]> {
+async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<ApuntesDeNominas> {
   const meses = f.verNominas === false ? mesesCompletos(f.periodo.desde, f.periodo.hasta) : null;
-  if (!meses) return [];
+  if (!meses) return { apuntes: [], compensado: false };
   const asientos = await prisma.journalEntry.findMany({
     where: {
       AND: [{ companyId, fecha: { gte: inicioDia(meses.desde), lt: diaSiguiente(meses.hasta) } }, whereParaAgrupar(ESTADOS[f.estado])],
@@ -624,40 +624,40 @@ async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<Ap
     include: { lineas: true },
   });
   const buscado = f.texto && paraBuscar(f.texto);
-  return agruparNominasParaLector(asientos.map((e) => ({ ...aAsientoInforme(e), estado: e.estado })), { hasta: f.periodo.hasta })
-    .filter((a) => leerIdAgrupado(a.id) && (!buscado || paraBuscar(`${a.concepto}\n${a.numero}`).includes(buscado)))
-    .flatMap((a) =>
-      a.lineas
-        .filter((l) => {
-          const importe = Math.max(Math.abs(l.debe), Math.abs(l.haber));
-          return (!f.cuenta || l.cuenta.startsWith(f.cuenta))
-            && (!f.tercero || f.tercero.subcuentas.includes(l.cuenta))
-            && (f.importeMin === undefined || importe >= f.importeMin)
-            && (f.importeMax === undefined || importe <= f.importeMax);
-        })
-        .map((l): ApunteDeNominas => ({
-          compensado: a.compensadas?.includes(l.cuenta) ?? false,
-          apunte: {
-            id: `${a.id}:${l.cuenta}`,
-            fecha: a.fecha,
-            asientoId: a.id,
-            asiento: a.numero,
-            estado: a.estado === 'POSTED' ? 'APROBADO' : 'BORRADOR',
-            tipoAsiento: a.tipo,
-            enlaceAsiento: `/dashboard/motor-contable/${a.id}`,
-            cuenta: l.cuenta,
-            nombreCuenta: l.nombre,
-            concepto: a.concepto,
-            referencia: null,
-            debe: l.debe,
-            haber: l.haber,
-            documento: a.invoiceType === 'NOMINA_PAGO'
-              ? { tipo: 'PAGO_NOMINAS', texto: 'Pago de nóminas del mes (agrupado)', enlace: null }
-              : { tipo: 'NOMINA', texto: 'Nóminas del mes (agrupadas)', enlace: null },
-            tercero: null,
-          },
-        })),
-    );
+  const entra = (l: { cuenta: string; debe: number; haber: number }): boolean => {
+    const importe = Math.max(Math.abs(l.debe), Math.abs(l.haber));
+    return (!f.cuenta || l.cuenta.startsWith(f.cuenta))
+      && (!f.tercero || f.tercero.subcuentas.includes(l.cuenta))
+      && (f.importeMin === undefined || importe >= f.importeMin)
+      && (f.importeMax === undefined || importe <= f.importeMax);
+  };
+  const grupos = agruparNominasParaLector(asientos.map((e) => ({ ...aAsientoInforme(e), estado: e.estado })), { hasta: f.periodo.hasta })
+    .filter((a) => leerIdAgrupado(a.id) && (!buscado || paraBuscar(`${a.concepto}\n${a.numero}`).includes(buscado)));
+  return {
+    // Una cuenta que ha quedado a cero no lleva apunte, pero cuenta para la nota.
+    compensado: grupos.some((a) => a.compensadas?.some((cuenta) => entra(a.lineas.find((l) => l.cuenta === cuenta) ?? { cuenta, debe: 0, haber: 0 }))),
+    apuntes: grupos.flatMap((a) =>
+      a.lineas.filter(entra).map((l): Apunte => ({
+        id: `${a.id}:${l.cuenta}`,
+        fecha: a.fecha,
+        asientoId: a.id,
+        asiento: a.numero,
+        estado: a.estado === 'POSTED' ? 'APROBADO' : 'BORRADOR',
+        tipoAsiento: a.tipo,
+        enlaceAsiento: `/dashboard/motor-contable/${a.id}`,
+        cuenta: l.cuenta,
+        nombreCuenta: l.nombre,
+        concepto: a.concepto,
+        referencia: null,
+        debe: l.debe,
+        haber: l.haber,
+        documento: a.invoiceType === 'NOMINA_PAGO'
+          ? { tipo: 'PAGO_NOMINAS', texto: 'Pago de nóminas del mes (agrupado)', enlace: null }
+          : { tipo: 'NOMINA', texto: 'Nóminas del mes (agrupadas)', enlace: null },
+        tercero: null,
+      })),
+    ),
+  };
 }
 
 /** Los totales de la base mas los de las nominas agrupadas. */
@@ -700,14 +700,13 @@ export async function listarApuntes(companyId: string, f: FiltroApuntes, opcione
   const porPagina = Math.min(Math.max(1, opciones.porPagina ?? POR_PAGINA), MAX_POR_PAGINA);
   const pagina = Math.max(1, opciones.pagina ?? 1);
   const saltar = (pagina - 1) * porPagina;
-  const [enBase, filas, agrupadas, movimientosAntiguos] = await Promise.all([
+  const [enBase, filas, { apuntes: nominas }, movimientosAntiguos] = await Promise.all([
     totalesSql(companyId, f),
     filasSql(companyId, f, porPagina, saltar),
     apuntesDeNominas(companyId, f),
     // Si la empresa tiene movimientos anotados a mano (tabla Movement), la pantalla enseña el enlace a «Movimientos antiguos».
     prisma.movement.count({ where: { companyId } }),
   ]);
-  const nominas = agrupadas.map((x) => x.apunte);
   const totales = sumarNominas(enBase, nominas);
   // Las nominas agrupadas van detras del ultimo apunte de la base: completan la pagina en la que se acaban.
   const deNominas = nominas.slice(Math.max(0, saltar - enBase.apuntes), Math.max(0, saltar + porPagina - enBase.apuntes));
@@ -800,8 +799,7 @@ async function hayAsientosMixtos(companyId: string, f: FiltroApuntes): Promise<b
 
 /** Todos los apuntes del filtro como TablaInforme (Fecha, Asiento, Cuenta, Nombre de la cuenta, Concepto, Debe y Haber, y el total). */
 export async function informeApuntes(companyId: string, f: FiltroApuntes, formato: FormatoDescarga = 'xlsx') {
-  const [enBase, agrupadas] = await Promise.all([totalesSql(companyId, f), apuntesDeNominas(companyId, f)]);
-  const nominas = agrupadas.map((x) => x.apunte);
+  const [enBase, { apuntes: nominas, compensado }] = await Promise.all([totalesSql(companyId, f), apuntesDeNominas(companyId, f)]);
   const totales = sumarNominas(enBase, nominas);
   if (totales.apuntes > MAX_DESCARGA[formato]) throw demasiados(totales.apuntes, formato);
   const apuntes = [...(await completar(companyId, enBase.apuntes ? await filasSql(companyId, f, MAX_DESCARGA[formato], 0) : [])), ...nominas];
@@ -835,7 +833,7 @@ export async function informeApuntes(companyId: string, f: FiltroApuntes, format
     ...(f.verNominas === false ? [`${NOTA_NOMINAS_AGRUPADAS} Van al final de la lista.`] : []),
     ...(f.verNominas === false && (await hayAsientosMixtos(companyId, f)) ? [NOTA_ASIENTOS_MIXTOS] : []),
     ...(notaCortadas ? [notaCortadas] : []),
-    ...(agrupadas.some((x) => x.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
+    ...(compensado ? [NOTA_NOMINAS_ANULADAS] : []),
     ...(f.tercero ? [`De ${f.tercero.nombre} salen los apuntes de su cuenta${f.tercero.subcuentas.length ? ` (${f.tercero.subcuentas.join(' y ')})` : ''}: sus facturas y lo cobrado o pagado. Las líneas de ventas, compras o IVA de sus facturas no salen.`] : []),
     ...(!apuntes.length ? ['No hay apuntes con este filtro.'] : []),
   ];

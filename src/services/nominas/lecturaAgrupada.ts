@@ -245,6 +245,12 @@ export function fundirFilas<T extends object>(filas: T[], campos: { cuenta: keyo
   });
 }
 
+/**
+ * Un asiento agrupado en el que los contraasientos lo han dejado todo a cero: no lleva líneas y no se
+ * enseña. agruparNominasParaLector lo devuelve igual para que los informes puedan avisar (notaDeAnuladas).
+ */
+export const grupoVacio = (a: AsientoInforme): boolean => !!a.compensadas && !a.lineas.length;
+
 /** Asiento con su estado, donde se mezclan varios (apuntes y listado de asientos): sale un grupo por estado. */
 export type AsientoConEstado = AsientoInforme & { estado?: string };
 
@@ -258,6 +264,9 @@ export type AsientoConEstado = AsientoInforme & { estado?: string };
  * Si hay una apertura a mitad de mes, lo anterior a ella va en un asiento aparte
  * con la fecha del día antes («...-hasta-AAAA-MM-DD»): los informes parten de la
  * apertura y no suman lo anterior.
+ *
+ * En un grupo con contraasientos no salen las cuentas que quedan a cero; si quedan
+ * todas, el asiento va sin líneas y quien lista asientos lo quita (grupoVacio).
  */
 export function agruparNominasParaLector(asientos: AsientoConEstado[], opciones: OpcionesAgrupar): AsientoConEstado[] {
   const clave = opciones.conservarCuentas ? (c: string) => c : cuentaAgregada;
@@ -282,6 +291,7 @@ export function agruparNominasParaLector(asientos: AsientoConEstado[], opciones:
     const [anio, m] = mes.split('-');
     const pago = tipo === 'NOMINA_PAGO';
     const anulaciones = reales.filter(esContraasiento);
+    const lineas = sumarPorCuenta(reales.flatMap((a) => (anulaciones.includes(a) ? enSuColumna(a.lineas) : a.lineas)), clave);
     salida.push({
       id,
       fecha: corte ?? finDeMes(mes),
@@ -293,7 +303,7 @@ export function agruparNominasParaLector(asientos: AsientoConEstado[], opciones:
       origen: tipo,
       ...(estado ? { estado } : {}),
       // Primero el Debe y después por cuenta, como un asiento cualquiera.
-      lineas: sumarPorCuenta(reales.flatMap((a) => (anulaciones.includes(a) ? enSuColumna(a.lineas) : a.lineas)), clave).sort((a, b) => Number(!a.debe) - Number(!b.debe) || a.cuenta.localeCompare(b.cuenta)),
+      lineas: (anulaciones.length ? lineas.filter((l) => l.debe || l.haber) : lineas).sort((a, b) => Number(!a.debe) - Number(!b.debe) || a.cuenta.localeCompare(b.cuenta)),
       ...(anulaciones.length ? { compensadas: [...new Set(anulaciones.flatMap((a) => a.lineas.map((l) => clave(l.cuenta))))] } : {}),
     });
   }

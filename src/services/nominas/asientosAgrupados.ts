@@ -8,7 +8,7 @@ import { prisma } from '../../config/database';
 import { ESTADO_SUSTITUIDO } from '../../domain/asientosCierre';
 import { cuadraEnCentimos } from '../../utils/money';
 import { aAsientoInforme, type AsientoPrisma, type LineaInforme } from '../informesContables.calculo';
-import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, whereParaAgrupar, type AsientoConEstado } from './lecturaAgrupada';
+import { agruparNominasParaLector, grupoVacio, leerIdAgrupado, mesesCompletos, whereParaAgrupar, type AsientoConEstado } from './lecturaAgrupada';
 
 const DIA = 86_400_000;
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -76,7 +76,7 @@ export async function asientosDeNominaAgrupados(companyId: string, f: FiltrosAgr
     include: { lineas: true },
   });
   return agruparNominasParaLector(filas.map((a) => ({ ...aAsientoInforme(a), estado: a.estado })), { hasta: rango.hasta })
-    .filter((a) => leerIdAgrupado(a.id) && (!f.origen || a.origen === f.origen))
+    .filter((a) => leerIdAgrupado(a.id) && !grupoVacio(a) && (!f.origen || a.origen === f.origen))
     .map((a) => comoAsiento(companyId, a))
     .sort((a, b) => a.estado.localeCompare(b.estado) || b.fecha.getTime() - a.fecha.getTime() || b.id.localeCompare(a.id));
 }
