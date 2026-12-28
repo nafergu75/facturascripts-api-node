@@ -7,6 +7,8 @@ jest.mock('../config/database', () => ({
 import * as autorizacion from '../middleware/authorize.middleware';
 import { authorize } from '../middleware/authorize.middleware';
 import { companyScope } from '../middleware/companyScope.middleware';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import type { AuthUser } from '../types/express';
 
 function correr(mw: ReturnType<typeof authorize> | typeof companyScope, user: AuthUser | undefined, params: Record<string, string> = {}) {
@@ -119,8 +121,32 @@ describe('Empresa desactivada - authorize corta las escrituras', () => {
   it('con la empresa activa nada cambia', () => {
     for (const metodo of ['POST', 'PUT', 'PATCH', 'DELETE']) expect(pasar(authorize('ventas:write'), metodo, {})).toBeUndefined();
   });
-  it('las rutas de plataforma (sin empresa) no llevan la marca: admin:global pasa', () => {
-    expect(pasar(authorize('admin:global'), 'PATCH', { companyId: undefined })).toBeUndefined();
+  // Las rutas de plataforma (/admin) no pasan por companyScope ni por el cargador del Registro
+  // Mercantil: su peticion llega SIN la marca y por eso se puede reactivar la empresa. Lo que
+  // las deja escribir es que no llevan la marca, no el permiso 'admin:global': con la marca,
+  // authorize cortaria igual. (Ojo: el tercer argumento de pasar() SUSTITUYE al valor por
+  // defecto, asi que aqui la marca se pone o se quita a proposito en cada llamada.)
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('rutas de plataforma (sin empresa), %s: sin la marca admin:global escribe; con la marca se cortaria', (metodo) => {
+    // Sin la marca (ausente, undefined o false): pasa. Falla si authorize cortase por metodo o por permiso sin mirarla.
+    for (const sinMarca of [{}, { empresaDesactivada: undefined }, { empresaDesactivada: false }]) {
+      expect(pasar(authorize('admin:global'), metodo, { companyId: undefined, ...sinMarca })).toBeUndefined();
+      expect(pasar(authorize('admin:global'), metodo, sinMarca)).toBeUndefined();
+    }
+    // Con la marca y un permiso que no es de lectura: 409, tambien con 'admin:global' y sin empresa en la peticion.
+    for (const extra of [{ empresaDesactivada: true }, { empresaDesactivada: true, companyId: undefined }]) {
+      const err = pasar(authorize('admin:global'), metodo, extra);
+      expect(`${err?.statusCode} ${err?.details?.codigo}`).toBe('409 EMPRESA_DESACTIVADA');
+    }
+  });
+  it('las rutas de plataforma (/admin) se montan antes de companyScope y no usan ni companyScope ni el cargador del Registro Mercantil', () => {
+    const leer = (ruta: string) => readFileSync(join(__dirname, '..', 'routes', ruta), 'utf-8');
+    const indice = leer('index.ts');
+    const montajeAdmin = indice.indexOf("router.use('/admin', adminRoutes);");
+    const montajeScope = indice.indexOf('scoped.use(companyScope);');
+    expect(montajeAdmin).toBeGreaterThan(-1);
+    expect(montajeScope).toBeGreaterThan(montajeAdmin);
+    // La marca solo se pone en dos sitios: companyScope y el cargador del Registro Mercantil.
+    expect(leer('admin.routes.ts')).not.toMatch(/companyScope|empresaDelRecurso|empresaDesactivada/);
   });
   it('soloConsultaSiDesactivada (rutas sin authorize, como Carmen): 409 al escribir, y deja consultar', () => {
     expect(typeof soloConsultaSiDesactivada).toBe('function');
