@@ -177,12 +177,21 @@ export async function editarAsientoManual(
 }
 
 /**
- * D13: true si es un asiento de amortización que no pertenece a ningún cálculo en vigor de esta
- * empresa (de cuando dos cálculos seguidos creaban cada uno el suyo, B9-2-03).
+ * D13: de estos asientos, los ids de los de amortización que no pertenecen a ningún cálculo en vigor
+ * de esta empresa (de cuando dos cálculos seguidos creaban cada uno el suyo, B9-2-03). Una consulta
+ * para todos.
  */
+export async function amortizacionesSueltas(companyId: string, asientos: Array<{ id: string; origen: string }>): Promise<Set<string>> {
+  const ids = asientos.filter((a) => a.origen === 'AMORTIZACION').map((a) => a.id);
+  if (!ids.length) return new Set();
+  const enVigor = await prisma.dotacionAmortizacion.findMany({ where: { companyId, journalEntryId: { in: ids }, anulada: false }, select: { journalEntryId: true } });
+  const conCalculo = new Set(enVigor.map((d) => d.journalEntryId));
+  return new Set(ids.filter((id) => !conCalculo.has(id)));
+}
+
+/** D13: true si este asiento es una amortización suelta (ver amortizacionesSueltas). */
 export async function esAmortizacionSuelta(companyId: string, asiento: { id: string; origen: string }): Promise<boolean> {
-  if (asiento.origen !== 'AMORTIZACION') return false;
-  return !(await prisma.dotacionAmortizacion.findFirst({ where: { companyId, journalEntryId: asiento.id, anulada: false }, select: { id: true } }));
+  return (await amortizacionesSueltas(companyId, [asiento])).has(asiento.id);
 }
 
 /**

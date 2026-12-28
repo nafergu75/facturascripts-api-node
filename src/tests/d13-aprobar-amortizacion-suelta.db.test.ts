@@ -10,7 +10,7 @@
  * Por la ruta HTTP real (la única que aprueba asientos; no hay aprobación en lote).
  * Necesita MySQL.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, jest } from '@jest/globals';
 import { prisma } from '../config/database';
 import * as auditoria from '../services/auditoria.service';
 import { BD_DE_PRUEBAS, empresaDePrueba, type EmpresaDePrueba, type Respuesta } from './b9-ayuda-ventas';
@@ -168,6 +168,58 @@ describeBd('D13: aprobar un borrador de amortización', () => {
       expect(await detalle(id)).toMatchObject({ permitidoAnular: false });
       expect((await anular(id)).status).toBe(409);
       expect(await estado(id)).toBe('POSTED');
+    });
+  });
+
+  describe('el motivo que bloquea el cierre dice la salida de cada borrador (RC-01)', () => {
+    const DE_SIEMPRE =
+      ' Apruébalos en el Motor contable antes de cerrar; si alguno no debe contar, anúlalo: el asiento manual, desde el propio asiento; el que sale de una factura o de una amortización, anulando esa factura o amortización.';
+    const motivo = async (): Promise<string> => {
+      const r = await e.pide('get', '/periodos/cierre?ejercicio=2026');
+      expect(r.status).toBe(200);
+      return (r.body.data.motivosBloqueo as string[]).find((m) => m.includes('asiento(s) en borrador')) ?? '';
+    };
+    /** Crea el borrador y devuelve su id y su número. */
+    const borrador = async (mes: string) => ({ id: await borradorAmortizacion(mes), numero: `D13-${n}` });
+
+    beforeEach(async () => {
+      await prisma.journalEntry.updateMany({ where: { companyId: e.id, estado: 'DRAFT' }, data: { estado: 'REVERSED' } });
+    });
+
+    it('el suelto, con el asiento bueno del mes ya aprobado: se anula desde el propio asiento', async () => {
+      const bueno = await borrador('01');
+      await dotacion(bueno.id, '2026-01');
+      expect((await aprobar(bueno.id)).status).toBe(200);
+      const suelto = await borrador('01');
+
+      const m = await motivo();
+      expect(m).toContain(`Hay 1 asiento(s) en borrador con fecha de 2026 (${suelto.numero})`);
+      expect(m).toContain(`De un cálculo de amortización que ya no está en vigor (${suelto.numero}): no se puede aprobar; anúlalo con el botón «Anular» del propio asiento.`);
+      expect(m).not.toContain('Apruébalos');
+      expect(m).not.toContain('anulando esa factura o amortización');
+    });
+
+    it('el de un cálculo en vigor: el texto de siempre', async () => {
+      const enVigor = await borrador('02');
+      await dotacion(enVigor.id, '2026-02');
+      const m = await motivo();
+      expect(m).toContain(`(${enVigor.numero})`);
+      expect(m.endsWith(DE_SIEMPRE)).toBe(true);
+      expect(m).not.toContain('ya no está en vigor');
+    });
+
+    it('de los dos: cada uno con lo suyo, y una sola consulta para todos', async () => {
+      const enVigor = await borrador('06');
+      await dotacion(enVigor.id, '2026-06');
+      const s1 = await borrador('07');
+      const s2 = await borrador('08');
+      const espia = jest.spyOn(prisma.dotacionAmortizacion, 'findMany');
+      const m = await motivo();
+      expect(espia).toHaveBeenCalledTimes(1);
+      espia.mockRestore();
+      expect(m).toContain(`De un cálculo de amortización que ya no está en vigor (${s1.numero}, ${s2.numero}): no se pueden aprobar; anúlalos con el botón «Anular» de cada asiento.`);
+      expect(m).toContain(' Los demás, apruébalos en el Motor contable antes de cerrar;');
+      expect(m).toContain('anulando esa factura o amortización.');
     });
   });
 

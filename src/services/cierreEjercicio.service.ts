@@ -30,6 +30,7 @@ import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.servi
 import { rehacerPdfCuentas } from './annualAccountsService';
 import { logger } from '../config/logger';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { amortizacionesSueltas } from './asientosManuales.service';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -192,18 +193,29 @@ const ENLACE_VENTAS = '/dashboard/facturas';
 /** Año natural, como rangoEjercicio y el resto del cierre (los ejercicios no naturales quedan fuera). */
 const fechasEjercicio = (ejercicio: number) => ({ desde: `${ejercicio}-01-01`, hasta: `${ejercicio}-12-31` });
 
-/** Asientos en borrador (DRAFT o PENDING_REVIEW) con fecha del ejercicio: no entran en el cierre y despues ya no se pueden aprobar. */
-async function borradoresDelEjercicio(companyId: string, ejercicio: number): Promise<{ numeros: string[]; efectoResultado: number }> {
+/** Hasta diez números de asiento y cuántos más hay. */
+const listaDiez = (numeros: string[]) => (numeros.length > 10 ? `${numeros.slice(0, 10).join(', ')} y ${numeros.length - 10} más` : numeros.join(', '));
+
+/**
+ * Asientos en borrador (DRAFT o PENDING_REVIEW) con fecha del ejercicio: no entran en el cierre y despues ya no se pueden aprobar.
+ * sueltos: los de amortización que ningún cálculo en vigor tiene (D13), que no se aprueban y se anulan desde el propio asiento.
+ */
+async function borradoresDelEjercicio(companyId: string, ejercicio: number): Promise<{ numeros: string[]; sueltos: string[]; efectoResultado: number }> {
   const borradores = await prisma.journalEntry.findMany({
     where: { companyId, estado: { in: ESTADOS_BORRADOR }, fecha: rangoEjercicio(ejercicio) },
-    select: { numeroAsiento: true, lineas: { select: { accountCode: true, debe: true, haber: true } } },
+    select: { id: true, origen: true, numeroAsiento: true, lineas: { select: { accountCode: true, debe: true, haber: true } } },
     orderBy: [{ fecha: 'asc' }, { numeroAsiento: 'asc' }],
   });
   let centimos = 0;
   for (const b of borradores)
     for (const l of b.lineas)
       if (/^[67]/.test(l.accountCode)) centimos += aCentimos(Number(l.haber)) - aCentimos(Number(l.debe));
-  return { numeros: borradores.map((b) => b.numeroAsiento), efectoResultado: centimos / 100 };
+  const sueltas = await amortizacionesSueltas(companyId, borradores);
+  return {
+    numeros: borradores.map((b) => b.numeroAsiento),
+    sueltos: borradores.filter((b) => sueltas.has(b.id)).map((b) => b.numeroAsiento),
+    efectoResultado: centimos / 100,
+  };
 }
 
 async function estadoSiguiente(companyId: string, ejercicio: number) {
@@ -264,7 +276,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
   }
 
   let calculo: CalculoCierre | null = null;
-  let borradores = { numeros: [] as string[], efectoResultado: 0 };
+  let borradores = { numeros: [] as string[], sueltos: [] as string[], efectoResultado: 0 };
   let sinAsiento = { total: 0, importe: 0 };
   const asientos: AsientoCierrePrevisto[] = [];
   if (cerrado) {
@@ -294,13 +306,23 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
     borradores = await borradoresDelEjercicio(companyId, ejercicio);
     if (borradores.numeros.length) {
       const n = borradores.numeros.length;
-      const lista = n > 10 ? `${borradores.numeros.slice(0, 10).join(', ')} y ${n - 10} más` : borradores.numeros.join(', ');
       const efecto =
         aCentimos(borradores.efectoResultado) !== 0
           ? ` Con ellos el resultado sería ${((aCentimos(calculo.resultado) + aCentimos(borradores.efectoResultado)) / 100).toFixed(2)} € en lugar de ${calculo.resultado.toFixed(2)} €.`
           : '';
+      // El de amortización suelto no se aprueba, y anular la amortización de su mes anularía el asiento bueno (RC-01).
+      const { sueltos } = borradores;
+      const salidaSueltos = !sueltos.length
+        ? ''
+        : ` De un cálculo de amortización que ya no está en vigor (${listaDiez(sueltos)}): ${
+            sueltos.length === 1 ? 'no se puede aprobar; anúlalo con el botón «Anular» del propio asiento.' : 'no se pueden aprobar; anúlalos con el botón «Anular» de cada asiento.'
+          }`;
+      const salidaResto =
+        sueltos.length === n
+          ? ''
+          : ` ${sueltos.length ? 'Los demás, apruébalos' : 'Apruébalos'} en el Motor contable antes de cerrar; si alguno no debe contar, anúlalo: el asiento manual, desde el propio asiento; el que sale de una factura o de una amortización, anulando esa factura o amortización.`;
       motivos.push(
-        `Hay ${n} asiento(s) en borrador con fecha de ${ejercicio} (${lista}): no entran en el cierre y después ya no se podrán aprobar.${efecto} Apruébalos en el Motor contable antes de cerrar; si alguno no debe contar, anúlalo: el asiento manual, desde el propio asiento; el que sale de una factura o de una amortización, anulando esa factura o amortización.`,
+        `Hay ${n} asiento(s) en borrador con fecha de ${ejercicio} (${listaDiez(borradores.numeros)}): no entran en el cierre y después ya no se podrán aprobar.${efecto}${salidaSueltos}${salidaResto}`,
       );
     }
     // Ventas emitidas sin asiento (CAL-02): cuentan en el IVA, no en el diario, y después del cierre ya no se pueden contabilizar.
