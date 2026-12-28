@@ -23,6 +23,7 @@ import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { crearAsientoConApuntes } from '../asientos.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { comprobarFechaAbierta } from '../cobrosPagos.service';
 import { bloquearYComprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { NOMBRES_CUENTAS, fmtEuros, ultimoDiaMes } from './calculo';
@@ -252,8 +253,26 @@ export interface DatosSegurosSociales {
   observaciones?: string | null;
 }
 
-/** Guarda el RLC real, la IT compensada o la fecha de cargo de un mes pendiente. */
-export async function guardarSegurosSociales(companyId: string, ejercicio: number, mes: number, datos: DatosSegurosSociales): Promise<SegurosSocialesMes> {
+/** D40: lo que queda en el rastro de una fila de seguros sociales (importes de la empresa y fecha de cargo). */
+const importesRastro = (f: { totalRlc: unknown; compensacionIt: unknown; fechaCargoPrevista: string }) => ({
+  totalRlc: f.totalRlc === null || f.totalRlc === undefined ? null : Number(f.totalRlc),
+  compensacionIt: Number(f.compensacionIt ?? 0),
+  fechaCargoPrevista: f.fechaCargoPrevista,
+});
+
+/**
+ * Guarda el RLC real, la IT compensada o la fecha de cargo de un mes pendiente.
+ * D40: con `actor`, deja rastro (GUARDAR_SEGUROS_SOCIALES, con los importes de antes y
+ * de despues) dentro de la misma transaccion: si el rastro no se graba, no se guarda.
+ * De las observaciones (texto libre) solo consta que se han escrito.
+ */
+export async function guardarSegurosSociales(
+  companyId: string,
+  ejercicio: number,
+  mes: number,
+  datos: DatosSegurosSociales,
+  actor?: { userId?: string },
+): Promise<SegurosSocialesMes> {
   const tipo = tipoValido(datos.tipo);
   const clave = { companyId_ejercicio_mes_tipo: { companyId, ejercicio, mes, tipo } };
   const actual = await prisma.liquidacionSS.findUnique({ where: clave });
@@ -264,10 +283,31 @@ export async function guardarSegurosSociales(companyId: string, ejercicio: numbe
     ...(datos.fechaCargoPrevista !== undefined ? { fechaCargoPrevista: validarFecha(datos.fechaCargoPrevista) } : {}),
     ...(datos.observaciones !== undefined ? { observaciones: datos.observaciones } : {}),
   };
-  await prisma.liquidacionSS.upsert({
-    where: clave,
-    update: cambios,
-    create: { companyId, ejercicio, mes, tipo, fechaCargoPrevista: fechaCargoPorDefecto(ejercicio, mes), ...cambios },
+  await prisma.$transaction(async (tx) => {
+    const antes = await tx.liquidacionSS.findUnique({ where: clave });
+    // Pagada entretanto (entre la lectura de arriba y esta transaccion): no se toca.
+    if (antes?.estado === 'PAGADA') throw conflict(`Los seguros sociales de ${periodoTexto(ejercicio, mes)} ya están pagados: anula el pago para cambiarlos.`);
+    const despues = await tx.liquidacionSS.upsert({
+      where: clave,
+      update: cambios,
+      create: { companyId, ejercicio, mes, tipo, fechaCargoPrevista: fechaCargoPorDefecto(ejercicio, mes), ...cambios },
+    });
+    if (actor?.userId) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: actor.userId,
+        companyId,
+        action: 'GUARDAR_SEGUROS_SOCIALES',
+        resourceType: 'NOMINA',
+        resourceId: `${ejercicio}-${mm(mes)}`,
+        // La complementaria comparte mes con la normal: por eso va el tipo.
+        meta: {
+          tipo,
+          antes: antes ? importesRastro(antes) : null,
+          despues: importesRastro(despues),
+          ...(datos.observaciones !== undefined ? { camposSinDetalle: ['observaciones'] } : {}),
+        },
+      });
+    }
   });
   return obtenerSegurosSociales(companyId, ejercicio, mes, tipo);
 }

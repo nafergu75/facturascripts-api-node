@@ -106,9 +106,9 @@ export const nominasConexionesController = {
     sendOk(res, await obtenerSegurosSociales(req.companyId!, ejercicioDe(req), mesDe(req), texto(req.query.tipo)));
   }),
 
-  /** PUT /seguros-sociales/:ejercicio/:mes — RLC real, IT compensada, fecha de cargo. */
+  /** PUT /seguros-sociales/:ejercicio/:mes — RLC real, IT compensada, fecha de cargo. D40: el rastro lo escribe el servicio, dentro de su transaccion. */
   guardarSegurosSociales: asyncHandler(async (req, res) => {
-    sendOk(res, await guardarSegurosSociales(req.companyId!, ejercicioDe(req), mesDe(req), parsear(segurosSocialesSchema, req.body)));
+    sendOk(res, await guardarSegurosSociales(req.companyId!, ejercicioDe(req), mesDe(req), parsear(segurosSocialesSchema, req.body), { userId: req.user!.userId }));
   }),
 
   /** POST /seguros-sociales/:ejercicio/:mes/pago — 476 (y ajustes a 642/471) contra 572/570. */
