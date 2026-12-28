@@ -77,10 +77,11 @@ function planSinTrabajadores(plan: VistaCarga['plan']): VistaCarga['plan'] {
   };
 }
 
-/** Las comprobaciones de la carga para ese lector, sin el saldo de cada trabajador. */
-export function comprobacionesParaLector<C extends { puntos: PuntoComprobacion[] } | null>(c: C, lector: LectorContable): C {
+/** Las comprobaciones de la carga para ese lector, sin el saldo de cada trabajador. El mensaje copia los textos de los puntos. */
+export function comprobacionesParaLector<C extends { puntos: PuntoComprobacion[]; mensaje?: string } | null>(c: C, lector: LectorContable): C {
   if (!c || lector.verNominas) return c;
-  return { ...c, puntos: c.puntos.map((p) => ({ ...p, texto: sinLaCelda(p.texto), ...(p.detalle ? { detalle: sinTrabajadores(p.detalle) } : {}) })) };
+  const puntos = c.puntos.map((p) => ({ ...p, texto: sinLaCelda(p.texto), ...(p.detalle ? { detalle: sinTrabajadores(p.detalle) } : {}) }));
+  return { ...c, ...(c.mensaje ? { mensaje: sinLaCelda(c.mensaje) } : {}), puntos };
 }
 
 type Repeticion = NonNullable<VistaCarga['repeticion']>;

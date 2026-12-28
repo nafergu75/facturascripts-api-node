@@ -5,6 +5,7 @@
 import { clasificarHoja } from '../services/arranque/clasificador';
 import { extraerHoja } from '../services/arranque/extractores';
 import { vistaDe, type AnalisisCarga, type VistaCarga } from '../services/arranque/analisis.service';
+import { nivelDe } from '../services/arranque/comprobaciones';
 import { comprobacionesParaLector, vistaParaLector } from '../services/arranque/paraLector';
 
 const SIN = { verNominas: false };
@@ -141,6 +142,17 @@ describe('D22: las primeras filas de los ficheros sin el permiso de Nominas', ()
     expect(JSON.stringify(vista)).not.toMatch(RASTRO);
     expect(vista.hojas[0].error!.mensaje).toMatch(/fila 4: importe ambiguo: «0000\.00» lleva el punto/);
     expect(vista.comprobaciones.puntos[0].texto).toMatch(/^sumas y saldos\.xlsx › Hoja1: .*fila 4: importe ambiguo: «0000\.00»/);
+  });
+
+  it('el mensaje de las comprobaciones, que copia ese error, tampoco da el importe', () => {
+    const texto = 'sumas y saldos.xlsx › Hoja1: no se han podido leer los importes (fila 4: importe ambiguo: «1200.40» lleva el punto como separador)';
+    const puntos = [{ clave: 'hoja:sumas y saldos.xlsx:Hoja1', nivel: 'ERROR' as const, texto }];
+    const c = { ...nivelDe(puntos, 2026), puntos };
+    expect(c.mensaje).toContain('«1200.40»');
+    const vista = comprobacionesParaLector(c, SIN);
+    expect(JSON.stringify(vista)).not.toContain('1200.40');
+    expect(vista.mensaje).toBe(c.mensaje.replace('1200.40', '0000.00'));
+    expect(comprobacionesParaLector(c, CON)).toEqual(c);
   });
 
   it('con Nominas sale todo igual', () => {
