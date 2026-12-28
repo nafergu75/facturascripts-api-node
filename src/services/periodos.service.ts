@@ -1,6 +1,7 @@
 import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, HttpError } from '../utils/http-errors';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { EstadoPeriodo, PeriodoContable } from '../domain/periodos.model';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 import {
@@ -465,7 +466,7 @@ export async function cambiarBloqueoMes(
   ejercicio: number,
   mes: number,
   estado: EstadoMesManual,
-  opciones: { confirmar?: boolean } = {},
+  opciones: { confirmar?: boolean; userId?: string } = {},
 ): Promise<ResultadoCambioMes> {
   const periodos = await listarPeriodos(companyId, ejercicio);
   const actual = periodos.find((p) => p.mes === mes);
@@ -498,8 +499,35 @@ export async function cambiarBloqueoMes(
         { aviso: 'modelo_presentado', modelosPresentados: presentados },
       );
     }
-    const p = await cambiarEstadoPeriodo(companyId, ejercicio, mes, 'abierto');
+    const p = await cambiarEstadoMesConRastro(companyId, ejercicio, mes, 'abierto', opciones.userId, presentados);
     return presentados.length ? { ...p, aviso: 'modelo_presentado', modelosPresentados: presentados } : p;
   }
-  return cambiarEstadoPeriodo(companyId, ejercicio, mes, estado);
+  return cambiarEstadoMesConRastro(companyId, ejercicio, mes, estado, opciones.userId, []);
+}
+
+/**
+ * D37: el cambio del mes y su rastro (BLOQUEAR_MES / DESBLOQUEAR_MES) en una transacción: si el
+ * rastro no se puede grabar, el mes se queda como estaba. La fila del mes ya existe (quien llama
+ * ha leído los doce con listarPeriodos).
+ */
+async function cambiarEstadoMesConRastro(
+  companyId: string,
+  ejercicio: number,
+  mes: number,
+  estado: EstadoMesManual,
+  userId: string | undefined,
+  modelosPresentados: string[],
+): Promise<PeriodoContable> {
+  return prisma.$transaction(async (tx) => {
+    const p = await tx.periodo.update({ where: { companyId_ejercicio_mes: { companyId, ejercicio, mes } }, data: { estado } });
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: userId ?? 'SYSTEM',
+      companyId,
+      action: estado === 'bloqueado' ? 'BLOQUEAR_MES' : 'DESBLOQUEAR_MES',
+      resourceType: 'PERIODO',
+      resourceId: `${ejercicio}-${String(mes).padStart(2, '0')}`,
+      meta: modelosPresentados.length ? { modelosPresentados } : undefined,
+    });
+    return aDom(p);
+  });
 }

@@ -92,4 +92,58 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
       await prisma.companyCierreConfig.update({ where: { companyId: E }, data: { toleranciaCuadre: 0.01 } });
     }, 60_000);
   });
+
+  describe('bloquear y desbloquear un mes', () => {
+    const mes3 = async () => (await prisma.periodo.findUnique({ where: { companyId_ejercicio_mes: { companyId: E, ejercicio: 2025, mes: 3 } } }))?.estado;
+    const cambiar = (estado: string) => c.put(`${R}/periodos/3/estado?ejercicio=2025`, { estado });
+
+    it('si el rastro no se puede grabar, el mes no se bloquea', async () => {
+      // Leer los meses los crea: el mes 3 de 2025 parte abierto.
+      expect((await c.get(`${R}/periodos?ejercicio=2025`)).status).toBe(200);
+      rastroCaido();
+      const r = await cambiar('bloqueado');
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect(await mes3()).toBe('abierto');
+      expect(await rastro('BLOQUEAR_MES')).toHaveLength(0);
+    }, 60_000);
+
+    it('con el rastro en pie se bloquea y deja una sola fila', async () => {
+      const r = await cambiar('bloqueado');
+      expect(r.status).toBe(200);
+      expect(r.body.data).toMatchObject({ mes: 3, estado: 'bloqueado' });
+      expect(await mes3()).toBe('bloqueado');
+      const filas = await rastro('BLOQUEAR_MES');
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'PERIODO', resourceId: '2025-03', meta: null });
+    }, 60_000);
+
+    it('si el rastro no se puede grabar, el mes no se desbloquea', async () => {
+      rastroCaido();
+      const r = await cambiar('abierto');
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect(await mes3()).toBe('bloqueado');
+      expect(await rastro('DESBLOQUEAR_MES')).toHaveLength(0);
+    }, 60_000);
+
+    it('con el rastro en pie se desbloquea y deja una sola fila', async () => {
+      const r = await cambiar('abierto');
+      expect(r.status).toBe(200);
+      expect(await mes3()).toBe('abierto');
+      const filas = await rastro('DESBLOQUEAR_MES');
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'PERIODO', resourceId: '2025-03' });
+      expect(await rastro('BLOQUEAR_MES')).toHaveLength(1);
+    }, 60_000);
+
+    it('desbloquear con un modelo presentado y confirmación: el rastro lleva los modelos', async () => {
+      await prisma.modeloImpuesto.create({ data: { companyId: E, codigo: '303', ejercicio: 2025, periodo: '2T', estado: 'presentado' } });
+      expect((await c.put(`${R}/periodos/5/estado?ejercicio=2025`, { estado: 'bloqueado' })).status).toBe(200);
+      const r = await c.put(`${R}/periodos/5/estado?ejercicio=2025`, { estado: 'abierto', confirmar: true });
+      expect(r.status).toBe(200);
+      expect(r.body.data).toMatchObject({ estado: 'abierto', aviso: 'modelo_presentado', modelosPresentados: ['303 2T'] });
+      const filas = (await rastro('DESBLOQUEAR_MES')).filter((f) => f.resourceId === '2025-05');
+      expect(filas).toHaveLength(1);
+      expect(filas[0].meta).toEqual({ modelosPresentados: ['303 2T'] });
+    }, 60_000);
+  });
 });

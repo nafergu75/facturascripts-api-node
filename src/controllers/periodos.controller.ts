@@ -56,15 +56,8 @@ export const periodosController = {
       });
     }
     const confirmar = req.body?.confirmar === true;
-    const r = await cambiarBloqueoMes(req.companyId!, ejercicio, mes, estado, { confirmar });
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: estado === 'bloqueado' ? 'BLOQUEAR_MES' : 'DESBLOQUEAR_MES',
-      resourceType: 'PERIODO',
-      resourceId: `${ejercicio}-${String(mes).padStart(2, '0')}`,
-      meta: r.modelosPresentados ? { modelosPresentados: r.modelosPresentados } : undefined,
-    });
+    // D37: el rastro (BLOQUEAR_MES / DESBLOQUEAR_MES) lo graba el servicio, en la misma transacción que el cambio.
+    const r = await cambiarBloqueoMes(req.companyId!, ejercicio, mes, estado, { confirmar, userId: req.user!.userId });
     // Al bloquear: aviso (sin frenar) si falta amortización por apuntar hasta ese mes.
     const avisoAmortizacion = estado === 'bloqueado' ? await avisoAmortizacionPendiente(req.companyId!, `${ejercicio}-${String(mes).padStart(2, '0')}`) : null;
     sendOk(res, avisoAmortizacion ? { ...r, avisoAmortizacion } : r);
