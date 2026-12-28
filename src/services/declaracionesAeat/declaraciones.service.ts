@@ -19,13 +19,16 @@
  * instantánea y los importes. Solo escriben las funciones que llaman las rutas
  * con permiso de escritura; las de lectura (contextoDeclaracion, historial)
  * no escriben nunca.
+ *
+ * D37: el rastro de quién hizo cada operación se graba en su misma transacción: si no se
+ * puede grabar, la operación no queda hecha.
  */
 import { fechaTexto, hoyEspana } from '../../utils/fechas';
 import { rangoPeriodo } from '../../domain/calendarioFiscal';
 import { Prisma, type DeclaracionAeat } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 
 export type CodigoAeat = '303' | '111' | '115' | '202' | '390' | '200' | '347' | '349' | '180' | '190';
 export type TipoDeclaracionAeat = 'N' | 'C' | 'S';
@@ -372,11 +375,11 @@ async function siguienteSecuencia(tx: Tx, companyId: string, codigo: string, eje
 export async function asignarNumero(companyId: string, userId: string, codigo: string, ejercicio: number, periodo: string): Promise<FilaDeclaracion> {
   const config = configModelo(codigo);
   if (!config.numero) throw badRequest(`El ${codigo} no lleva número identificativo: el justificante lo da la sede al presentarlo.`);
-  const fila = await conReintento(() =>
+  return conReintento(() =>
     prisma.$transaction(async (tx) => {
       const vivas = await tx.declaracionAeat.findMany({ where: { ...delPeriodo(companyId, codigo, ejercicio, periodo), estado: { not: 'anulada' } }, orderBy: { secuencia: 'asc' } });
       const enCurso = vivas.find((d) => d.estado === 'preparada');
-      if (enCurso?.numero) return { fila: enCurso, nueva: false };
+      if (enCurso?.numero) return enCurso;
       if (!enCurso && vivas.some((d) => d.estado === 'presentada')) {
         throw conflict(`El ${codigo} ya está presentado: para cambiarlo, prepara una complementaria o una sustitutiva.`);
       }
@@ -384,18 +387,15 @@ export async function asignarNumero(companyId: string, userId: string, codigo: s
         throw conflict(`El ${codigo} ya está marcado como presentado: para cambiarlo, prepara una complementaria o una sustitutiva.`);
       }
       const numero = await siguienteNumero(tx, companyId, codigo, ejercicio);
-      if (enCurso) return { fila: await tx.declaracionAeat.update({ where: { id: enCurso.id }, data: { numero } }), nueva: true };
-      const secuencia = await siguienteSecuencia(tx, companyId, codigo, ejercicio, periodo);
-      return {
-        fila: await tx.declaracionAeat.create({ data: { ...delPeriodo(companyId, codigo, ejercicio, periodo), secuencia, tipo: 'N', estado: 'preparada', numero, creadoPor: userId } }),
-        nueva: true,
-      };
+      const fila = enCurso
+        ? await tx.declaracionAeat.update({ where: { id: enCurso.id }, data: { numero } })
+        : await tx.declaracionAeat.create({
+            data: { ...delPeriodo(companyId, codigo, ejercicio, periodo), secuencia: await siguienteSecuencia(tx, companyId, codigo, ejercicio, periodo), tipo: 'N', estado: 'preparada', numero, creadoPor: userId },
+          });
+      await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: `NUMERO_${codigo}`, resourceType: 'modelo_fiscal', resourceId: `${codigo}-${ejercicio}-${periodo}`, meta: { numero: fila.numero } });
+      return fila;
     }),
   );
-  if (fila.nueva) {
-    await registrarAuditoria({ userId, companyId, action: `NUMERO_${codigo}`, resourceType: 'modelo_fiscal', resourceId: `${codigo}-${ejercicio}-${periodo}`, meta: { numero: fila.fila.numero } });
-  }
-  return fila.fila;
 }
 
 // ---------------------------------------------------------------------------
@@ -475,7 +475,7 @@ export async function registrarPresentacion(
     tipoDeclaracion: inst.tipoDeclaracion ?? null,
     iban: inst.iban ?? null,
   };
-  const fila = await conReintento(() =>
+  return conReintento(() =>
     prisma.$transaction(async (tx) => {
       const vivas = await tx.declaracionAeat.findMany({ where: { ...delPeriodo(companyId, codigo, ejercicio, periodo), estado: { not: 'anulada' } }, orderBy: { secuencia: 'asc' } });
       const enCurso = vivas.find((d) => d.estado === 'preparada');
@@ -510,18 +510,17 @@ export async function registrarPresentacion(
         create: { ...delPeriodo(companyId, codigo, ejercicio, periodo), estado: 'presentado', casillas: inst.fila.casillas as Prisma.InputJsonValue, datos: datosFila as unknown as Prisma.InputJsonValue, origen: 'autorrelleno' },
         update: { estado: 'presentado', casillas: inst.fila.casillas as Prisma.InputJsonValue, datos: datosFila as unknown as Prisma.InputJsonValue },
       });
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: `MARCAR_${codigo}_PRESENTADO`,
+        resourceType: 'modelo_fiscal',
+        resourceId: `${codigo}-${ejercicio}-${periodo}`,
+        meta: { secuencia: guardada.secuencia, tipo: guardada.tipo, numero: guardada.numero, justificante: guardada.justificante },
+      });
       return guardada;
     }),
   );
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: `MARCAR_${codigo}_PRESENTADO`,
-    resourceType: 'modelo_fiscal',
-    resourceId: `${codigo}-${ejercicio}-${periodo}`,
-    meta: { secuencia: fila.secuencia, tipo: fila.tipo, numero: fila.numero, justificante: fila.justificante },
-  });
-  return fila;
 }
 
 // ---------------------------------------------------------------------------
@@ -589,7 +588,7 @@ export async function prepararRectificacion(
   const config = configModelo(codigo);
   if (!config.rectificaciones.includes(e.tipo)) throw badRequest(`El ${codigo} no admite una ${config.nombres[e.tipo]}.`);
   const actuales = e.tipo === 'C' && calculo.registrosActuales ? await calculo.registrosActuales() : null;
-  const fila = await conReintento(() =>
+  return conReintento(() =>
     prisma.$transaction(async (tx) => {
       let vivas = await tx.declaracionAeat.findMany({ where: { ...delPeriodo(companyId, codigo, ejercicio, periodo), estado: { not: 'anulada' } }, orderBy: { secuencia: 'asc' } });
       if (vivas.some((d) => d.estado === 'preparada')) throw conflict(`Ya se está preparando otra declaración del ${codigo}: termínala o cancélala antes.`);
@@ -658,18 +657,17 @@ export async function prepararRectificacion(
       });
       // La fila de trabajo vuelve a vigente: se recalcula. Lo presentado queda en el historial.
       await tx.modeloImpuesto.updateMany({ where: delPeriodo(companyId, codigo, ejercicio, periodo), data: { estado: 'vigente', origen: 'autorrelleno' } });
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: `RECTIFICACION_${codigo}`,
+        resourceType: 'modelo_fiscal',
+        resourceId: `${codigo}-${ejercicio}-${periodo}`,
+        meta: { tipo: creada.tipo, secuencia: creada.secuencia, numero: creada.numero, anterior: creada.justificanteAnterior },
+      });
       return creada;
     }),
   );
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: `RECTIFICACION_${codigo}`,
-    resourceType: 'modelo_fiscal',
-    resourceId: `${codigo}-${ejercicio}-${periodo}`,
-    meta: { tipo: fila.tipo, secuencia: fila.secuencia, numero: fila.numero, anterior: fila.justificanteAnterior },
-  });
-  return fila;
 }
 
 /**
@@ -717,8 +715,8 @@ export async function cancelarRectificacion(companyId: string, userId: string, c
         data: { estado: 'presentado', casillas: (f.casillas ?? {}) as Prisma.InputJsonValue, datos: (f.datos ?? {}) as Prisma.InputJsonValue },
       });
     }
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: `CANCELAR_RECTIFICACION_${codigo}`, resourceType: 'modelo_fiscal', resourceId: `${codigo}-${ejercicio}-${periodo}` });
   });
-  await registrarAuditoria({ userId, companyId, action: `CANCELAR_RECTIFICACION_${codigo}`, resourceType: 'modelo_fiscal', resourceId: `${codigo}-${ejercicio}-${periodo}` });
 }
 
 /**
@@ -740,8 +738,8 @@ export async function anularUltimaPresentacion(companyId: string, userId: string
         ? { estado: 'presentado', casillas: (f.casillas ?? {}) as Prisma.InputJsonValue, datos: (f.datos ?? {}) as Prisma.InputJsonValue }
         : { estado: 'vigente' },
     });
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: `NO_PRESENTADO_${codigo}`, resourceType: 'modelo_fiscal', resourceId: `${codigo}-${ejercicio}-${periodo}` });
   });
-  await registrarAuditoria({ userId, companyId, action: `NO_PRESENTADO_${codigo}`, resourceType: 'modelo_fiscal', resourceId: `${codigo}-${ejercicio}-${periodo}` });
 }
 
 /** Historial para la pantalla. */
