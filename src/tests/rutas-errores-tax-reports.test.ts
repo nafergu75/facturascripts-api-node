@@ -7,16 +7,13 @@
 import express, { Express } from 'express';
 import request from 'supertest';
 
-jest.mock('../services/tax-documents.service', () => ({
-  taxDocumentsService: {
-    obtenerLibroIVAEmitidas: jest.fn(),
-    obtenerLibroIVARecibidas: jest.fn(),
-    obtenerResumen303: jest.fn(),
-    obtenerResumen190: jest.fn(),
-    exportarModelo303: jest.fn(),
-  },
+jest.mock('../services/impuestosModulo.service', () => ({
+  generarTxt303: jest.fn(),
+  opcionesBorrador303DeQuery: jest.fn(() => ({})),
 }));
+jest.mock('../services/auditoria.service', () => ({ auditarDescarga: jest.fn(async () => undefined) }));
 
+import { generarTxt303 } from '../services/impuestosModulo.service';
 import { taxDocumentsService } from '../services/tax-documents.service';
 import { taxRoutes } from '../routes/tax.routes';
 import { errorMiddleware } from '../middleware/error.middleware';
@@ -44,7 +41,7 @@ beforeEach(() => jest.resetAllMocks());
 
 describe('CAL-11: /tax deja los errores al middleware global', () => {
   const casosTax: Array<[string, unknown]> = [
-    ['/tax/export/modelo-303?period=Q1-2026&format=json', taxDocumentsService.exportarModelo303],
+    ['/tax/export/modelo-303?period=Q1-2026&format=txt', generarTxt303],
   ];
 
   it.each(casosTax)('%s: un fallo imprevisto sale como 500 sin el texto interno', async (ruta, fn) => {
@@ -60,5 +57,27 @@ describe('CAL-11: /tax deja los errores al middleware global', () => {
     const r = await request(app()).get(`/companies/${EMPRESA}${ruta}`);
     expect(r.status).toBe(400);
     expect(r.body.message).toBe('Periodo no valido');
+  });
+});
+
+describe('D21: el resumen simple del 303 esta retirado, queda solo el fichero oficial', () => {
+  it.each(['&format=json', '', '&format=xml'])('period=Q1-2026%s: 400 que manda al fichero oficial', async (resto) => {
+    const r = await request(app()).get(`/companies/${EMPRESA}/tax/export/modelo-303?period=Q1-2026${resto}`);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/fichero oficial.*format=txt/);
+    expect(generarTxt303).not.toHaveBeenCalled();
+  });
+
+  it('format=txt sigue descargando el fichero oficial', async () => {
+    (generarTxt303 as jest.Mock).mockResolvedValue({ nombre: '303_2026_1T.txt', contenido: '<T3030>' });
+    const r = await request(app()).get(`/companies/${EMPRESA}/tax/export/modelo-303?period=Q1-2026&format=txt`);
+    expect(r.status).toBe(200);
+    expect(r.text).toBe('<T3030>');
+    expect(generarTxt303).toHaveBeenCalledWith(EMPRESA, 2026, '1T', undefined);
+  });
+
+  it('el servicio ya no tiene el resumen que restaba todo el IVA soportado', () => {
+    expect(taxDocumentsService).not.toHaveProperty('obtenerResumen303');
+    expect(taxDocumentsService).not.toHaveProperty('exportarModelo303');
   });
 });

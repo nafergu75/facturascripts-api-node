@@ -12,11 +12,9 @@ import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 // El cliente de la app (importes Decimal leidos como number), no uno propio.
 import { prisma } from '../config/database';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
-import { TaxDocumentsService } from '../services/tax-documents.service';
 import { inicializarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 
 const accountingEngine = new AccountingEngineController();
-const taxService = new TaxDocumentsService();
 
 describe('Motor Contable - Casos Realistas', () => {
   let companyId: string;
@@ -327,47 +325,6 @@ describe('Motor Contable - Casos Realistas', () => {
       } catch (err) {
         expect(err).toBeDefined();
       }
-    });
-  });
-
-  describe('Documentos Hacienda', () => {
-    it('debería generar resumen 303', async () => {
-      const periodo = 'Q1-2026';
-      const resultado = await taxService.obtenerResumen303(
-        companyId,
-        periodo
-      );
-
-      expect(resultado).toBeDefined();
-      expect(resultado.periodo).toBe(periodo);
-      expect(resultado.emitidas).toBeDefined();
-      expect(resultado.recibidas).toBeDefined();
-      expect(typeof resultado.cuotaAIngresar).toBe('number');
-    });
-
-    it('debería exportar modelo 303 en TXT', async () => {
-      const periodo = 'Q1-2026';
-      const resultado = await taxService.exportarModelo303(
-        companyId,
-        periodo,
-        'txt'
-      );
-
-      expect(typeof resultado).toBe('string');
-      expect(resultado).toContain('MODELO 303');
-      expect(resultado).toContain(periodo);
-    });
-
-    it('debería exportar modelo 303 en JSON', async () => {
-      const periodo = 'Q1-2026';
-      const resultado = await taxService.exportarModelo303(
-        companyId,
-        periodo,
-        'json'
-      );
-
-      expect(resultado).toBeDefined();
-      expect(resultado.periodo).toBe(periodo);
     });
   });
 });
