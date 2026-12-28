@@ -430,7 +430,7 @@ describe('contrato de cifras', () => {
       { etiqueta: 'Pendiente según facturas', valor: '1.331,00 €', detalle: '2 facturas' },
     ]);
     expect(r.tabla?.filas.map((f) => f.celdas[5])).toEqual([1210, 1331]);
-    expect(r.permisoRequerido).toBe('contabilidad:read');
+    expect(r.permisoRequerido).toBe('contabilidad:read;nominas:read');
     expect(r.enlaces?.map((e) => e.href)).toEqual(['/dashboard/informes?tipo=mayor&tercero=c1&tipoTercero=cliente', '/dashboard/mayor-terceros?tipo=cliente&tercero=c1']);
     expect(r.descargas?.[0].ruta).toBe('/informes-contables/mayor?ejercicio=2026&hasta=2026-10-07&tercero=c1&tipoTercero=cliente&formato=pdf');
   });

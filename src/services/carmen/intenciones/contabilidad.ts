@@ -9,7 +9,7 @@
  */
 import { informeDetalleTercero } from '../../informesContables.service';
 import type { ColumnaInforme } from '../../informesContables.documentos';
-import { tiene } from '../contexto';
+import { PERMISO_NOMINAS, tiene } from '../contexto';
 import { botonIntencion, eur, fechaES, plural, tabla } from '../plantillas';
 import { indiceTerceros } from '../terceros';
 import type { CarmenCtx, HuecosResueltos, RespuestaDatos } from '../tipos';
@@ -79,7 +79,8 @@ export const saldoContableTercero: Ejecutor = async (ctx, h) => {
   return {
     entendido,
     texto: `${fraseSaldo(rol, t.nombre, saldo, hoy)} ${textoSubcuenta}. ${CRITERIO}`,
-    permisoRequerido: 'contabilidad:read',
+    // Con acceso a nóminas, un movimiento puede ser de la nómina de una persona: el historial pide también ese permiso.
+    permisoRequerido: ctx.puedeNominas ? `contabilidad:read;${PERMISO_NOMINAS}` : 'contabilidad:read',
     kpis: [
       { etiqueta: 'Saldo contable', valor: eur(saldo), detalle: subcuentas.join(' · ') },
       {
