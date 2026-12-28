@@ -67,9 +67,11 @@ export const periodosController = {
     try {
       const reemplazarApertura = ['1', 'true'].includes(String(req.body?.reemplazarApertura ?? req.query.reemplazarApertura ?? ''));
       // D37: el rastro del cierre hecho (CIERRE_EJERCICIO) lo graba el servicio dentro de su transacción.
-      // D10: si el cierre lleva avisos que confirmar, solo pasa con `confirmoAvisos: true` en el cuerpo (ni 'true' ni 1).
-      const confirmoAvisos = req.body?.confirmoAvisos === true;
-      const resultado = await ejecutarCierreEjercicio(req.companyId!, ejercicio, { reemplazarApertura, userId: req.user!.userId, confirmoAvisos });
+      // D10: si el cierre lleva avisos que confirmar, solo pasa con `confirmoAvisos: true` en el cuerpo (ni 'true' ni 1)
+      // y con los avisos que se vieron en `avisosConfirmados`: el servicio los compara con los del momento.
+      const { confirmoAvisos, avisosConfirmados: enviados } = (req.body ?? {}) as { confirmoAvisos?: unknown; avisosConfirmados?: unknown };
+      const avisosConfirmados = confirmoAvisos === true && Array.isArray(enviados) ? enviados.filter((a): a is string => typeof a === 'string') : [];
+      const resultado = await ejecutarCierreEjercicio(req.companyId!, ejercicio, { reemplazarApertura, userId: req.user!.userId, avisosConfirmados });
       sendOk(res, resultado);
     } catch (err) {
       // Auditar intento de cierre bloqueado/fallido (cuadre de bancos, periodos, etc.). Va fuera

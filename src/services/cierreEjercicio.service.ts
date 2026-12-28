@@ -422,15 +422,16 @@ const huellaLineas = (lineas: LineaCierre[] = []) => lineas.map((l) => `${l.cuen
  * hacerlo a mano mes a mes). Rechaza un segundo cierre del mismo ejercicio.
  * D37: el rastro (CIERRE_EJERCICIO, con `opciones.userId`) se graba dentro de la transaccion
  * del cierre: si no se puede grabar, el ejercicio no queda cerrado.
- * D10: si la vista trae avisos que hay que confirmar (`avisosAConfirmar`) y `confirmoAvisos` es
- * false, no se cierra (400, CIERRE_AVISOS_SIN_CONFIRMAR). La ruta lo pasa SIEMPRE (true solo
- * si el cuerpo trae `confirmoAvisos: true`); sin el parámetro (llamadas internas) no se pide.
- * Con `confirmoAvisos: true`, los avisos asumidos quedan en el detalle del rastro.
+ * D10: `avisosConfirmados` son los avisos que el administrador vio y asumió. Si la vista trae
+ * alguno que hay que confirmar (`avisosAConfirmar`) y no está entre ellos, no se cierra (400,
+ * CIERRE_AVISOS_SIN_CONFIRMAR, con la lista actual): puede haber salido después de abrir la
+ * pantalla. La ruta lo pasa SIEMPRE (lista vacía si no se confirma nada); sin el parámetro
+ * (llamadas internas) no se pide. Los asumidos que siguen en pie quedan en el detalle del rastro.
  */
 export async function ejecutarCierreEjercicio(
   companyId: string,
   ejercicio: number,
-  opciones: { reemplazarApertura?: boolean; userId?: string; confirmoAvisos?: boolean } = {},
+  opciones: { reemplazarApertura?: boolean; userId?: string; avisosConfirmados?: string[] } = {},
 ): Promise<ResultadoCierre> {
   const yaCerrado = await asientosDeCierre(companyId, ejercicio);
   if (yaCerrado.length) {
@@ -444,15 +445,16 @@ export async function ejecutarCierreEjercicio(
     throw badRequest(vista.motivosBloqueo.join(' '));
   }
   // D10: antes de bloquear ningún mes. Un cierre rechazado por esto no deja nada tocado.
-  if (vista.avisosAConfirmar.length && opciones.confirmoAvisos === false) {
+  const vistos = opciones.avisosConfirmados;
+  if (vistos && vista.avisosAConfirmar.some((a) => !vistos.includes(a))) {
     const uno = vista.avisosAConfirmar.length === 1;
     throw badRequest(
       `Antes de cerrar, confirma que has visto ${uno ? 'este aviso' : 'estos avisos'} y que cierras igualmente: ${vista.avisosAConfirmar.join(' ')}`,
       { codigo: 'CIERRE_AVISOS_SIN_CONFIRMAR', campo: 'confirmoAvisos', avisos: vista.avisosAConfirmar },
     );
   }
-  // Lo que se da por visto: los avisos de la vista con la que se cierra (no los de la pantalla).
-  const avisosConfirmados = opciones.confirmoAvisos === true ? vista.avisosAConfirmar : [];
+  // Lo que se da por visto: los avisos con los que se cierra, todos ellos confirmados (arriba).
+  const avisosConfirmados = vistos ? vista.avisosAConfirmar : [];
 
   for (const p of await listarPeriodos(companyId, ejercicio)) {
     if (p.estado === 'abierto') await cambiarEstadoPeriodo(companyId, ejercicio, p.mes, 'bloqueado');

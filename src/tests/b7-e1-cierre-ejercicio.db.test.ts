@@ -68,7 +68,9 @@ const ejercicio = async (label: string) => prisma.fiscalYear.findFirst({ where: 
 /** D36: marcar como lista con la memoria incompleta pide el motivo. */
 const MOTIVO_FORZAR = 'Sociedad sin participaciones propias: ese dato no aplica.';
 // D10: con la confirmación de los avisos (año sin terminar, IVA, Impuesto sobre Sociedades); sin ella el cierre da 400.
-const cerrar = (perfil: Perfil = 'admin') => c[perfil].post(`${R}/periodos/cierre?ejercicio=2026`, { confirmoAvisos: true });
+const avisosVistos = async (): Promise<string[]> => (await vista()).avisosAConfirmar;
+const cerrar = async (perfil: Perfil = 'admin', avisos?: string[]) =>
+  c[perfil].post(`${R}/periodos/cierre?ejercicio=2026`, { confirmoAvisos: true, avisosConfirmados: avisos ?? (await avisosVistos()) });
 const deshacer = (perfil: Perfil = 'admin') => c[perfil].delete(`${R}/periodos/cierre?ejercicio=2026`);
 const vista = async (perfil: Perfil = 'admin') => (await c[perfil].get(`${R}/periodos/cierre?ejercicio=2026`)).body.data;
 
@@ -243,7 +245,8 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
   });
 
   it('dos cierres a la vez: se hace uno solo (un juego de asientos, una apertura)', async () => {
-    const respuestas = await Promise.all([cerrar(), cerrar()]);
+    const avisos = await avisosVistos();
+    const respuestas = await Promise.all([cerrar('admin', avisos), cerrar('admin', avisos)]);
     expect(respuestas.filter((r) => r.status === 200)).toHaveLength(1);
     const asientos = await delCierre('POSTED');
     expect(asientos.map((a) => a.origen)).toEqual(['APERTURA', 'CIERRE', 'REGULARIZACION']);
@@ -262,7 +265,8 @@ describeBd('cierre del ejercicio con la app real (bloque 7, tanda E, E1)', () =>
     const mensajes: string[] = [];
     for (let vuelta = 0; vuelta < 3; vuelta += 1) {
       expect((await deshacer()).status).toBe(200);
-      const respuestas = await Promise.all([cerrar(), cerrar()]);
+      const avisos = await avisosVistos();
+      const respuestas = await Promise.all([cerrar('admin', avisos), cerrar('admin', avisos)]);
       estados.push(...respuestas.map((r) => r.status).sort());
       mensajes.push(...respuestas.filter((r) => r.status !== 200).map((r) => r.body.message as string));
       expect((await delCierre('POSTED')).map((a) => a.origen)).toEqual(['APERTURA', 'CIERRE', 'REGULARIZACION']);

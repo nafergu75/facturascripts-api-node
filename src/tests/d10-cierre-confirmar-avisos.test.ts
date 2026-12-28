@@ -1,7 +1,7 @@
 /**
  * D10: cuando la vista del cierre trae alguno de estos avisos —año sin terminar, Impuesto sobre
  * Sociedades sin apuntar, IVA sin liquidar o la 129 con el resultado del año anterior—, cerrar
- * exige la confirmación expresa «lo sé, cierro igualmente» (confirmoAvisos === true).
+ * exige la confirmación expresa «lo sé, cierro igualmente» de esos avisos (avisosConfirmados).
  *  - La vista dice cuáles son en `avisosAConfirmar` (los demás avisos, como «meses abiertos»,
  *    no piden casilla).
  *  - Sin la confirmación: 400 con código CIERRE_AVISOS_SIN_CONFIRMAR y la lista, ANTES de
@@ -128,7 +128,7 @@ describe('D10: cerrar con avisos pide la confirmación expresa', () => {
   describe('cerrar', () => {
     it('con un aviso y sin confirmarlo: 400 con su código y la lista, sin bloquear meses ni abrir la transacción', async () => {
       el('2026-12-26T10:00:00Z');
-      await expect(ejecutarCierreEjercicio('c1', 2026, { confirmoAvisos: false })).rejects.toMatchObject({
+      await expect(ejecutarCierreEjercicio('c1', 2026, { avisosConfirmados: [] })).rejects.toMatchObject({
         statusCode: 400,
         details: { codigo: 'CIERRE_AVISOS_SIN_CONFIRMAR', campo: 'confirmoAvisos', avisos: [ANIO_SIN_TERMINAR] },
       });
@@ -139,7 +139,7 @@ describe('D10: cerrar con avisos pide la confirmación expresa', () => {
     it('el mensaje del 400 dice qué hay que confirmar', async () => {
       el('2027-01-02T10:00:00Z');
       sinLiquidar.mockResolvedValue(['1T', '2T']);
-      const error = await ejecutarCierreEjercicio('c1', 2026, { confirmoAvisos: false }).catch((e: Error) => e);
+      const error = await ejecutarCierreEjercicio('c1', 2026, { avisosConfirmados: [] }).catch((e: Error) => e);
       expect((error as Error).message).toBe(
         'Antes de cerrar, confirma que has visto este aviso y que cierras igualmente: IVA sin liquidar: 1T, 2T. Apunta la liquidación desde la pantalla del modelo 303.',
       );
@@ -147,14 +147,14 @@ describe('D10: cerrar con avisos pide la confirmación expresa', () => {
 
     it('con el aviso confirmado, el cierre sigue adelante (bloquea el mes abierto y llega a la transacción)', async () => {
       el('2026-12-26T10:00:00Z');
-      await expect(ejecutarCierreEjercicio('c1', 2026, { confirmoAvisos: true })).rejects.toBe(LLEGA);
+      await expect(ejecutarCierreEjercicio('c1', 2026, { avisosConfirmados: [ANIO_SIN_TERMINAR] })).rejects.toBe(LLEGA);
       expect(bloquearMes).toHaveBeenCalledWith('c1', 2026, 12, 'bloqueado');
       expect(transaccion).toHaveBeenCalledTimes(1);
     });
 
     it('sin avisos de esos no se pide confirmación', async () => {
       el('2027-01-02T10:00:00Z');
-      await expect(ejecutarCierreEjercicio('c1', 2026, { confirmoAvisos: false })).rejects.toBe(LLEGA);
+      await expect(ejecutarCierreEjercicio('c1', 2026, { avisosConfirmados: [] })).rejects.toBe(LLEGA);
       expect(transaccion).toHaveBeenCalledTimes(1);
     });
   });

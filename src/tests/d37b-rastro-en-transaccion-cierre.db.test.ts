@@ -151,8 +151,8 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
     const delCierre = (estado: string) => prisma.journalEntry.count({ where: { companyId: E, estado, origen: { in: ['REGULARIZACION', 'CIERRE', 'APERTURA'] } } });
     const ejercicio = (label: string) => prisma.fiscalYear.findFirst({ where: { companyId: E, label } });
     // D10: este ejercicio lleva avisos que confirmar (IVA en la 472/477 e Impuesto sobre Sociedades sin apuntar, sea cual sea la fecha).
-    const cerrar = (cuerpo: object = { confirmoAvisos: true }) => c.post(`${R}/periodos/cierre?ejercicio=2026`, cuerpo);
     const aConfirmar = async (): Promise<string[]> => (await c.get(`${R}/periodos/cierre?ejercicio=2026`)).body.data.avisosAConfirmar;
+    const cerrar = async (cuerpo?: object) => c.post(`${R}/periodos/cierre?ejercicio=2026`, cuerpo ?? { confirmoAvisos: true, avisosConfirmados: await aConfirmar() });
     const mesesBloqueados = () => prisma.periodo.count({ where: { companyId: E, ejercicio: 2026, estado: { not: 'abierto' } } });
     const deshacer = () => c.delete(`${R}/periodos/cierre?ejercicio=2026`);
 

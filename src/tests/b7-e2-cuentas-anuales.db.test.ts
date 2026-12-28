@@ -173,7 +173,8 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       // La ruta antigua del Registro Mercantil ya no cierra.
       expect((await como('admin').post(`/fiscal-years/${fyA}/close`)).status).toBe(409);
       // D10: este ejercicio lleva avisos (IVA en la 477, Impuesto sobre Sociedades): se cierra confirmándolos.
-      const c = await como('admin').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`, { confirmoAvisos: true });
+      const avisosConfirmados = (await como('admin').get(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`)).body.data.avisosAConfirmar;
+      const c = await como('admin').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`, { confirmoAvisos: true, avisosConfirmados });
       expect(c.status).toBe(200);
       expect(c.body.data.resultadoEjercicio).toBe(800);
     });
@@ -476,7 +477,8 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect((await como('contable').post(`/annual-accounts/${v.lista}/filing`, {})).status).toBe(409);
       await asiento(A, `${EJ}-12-20`, [['628', 100, 0], ['410', 0, 100]]);
       // D10: este ejercicio lleva avisos (IVA en la 477, Impuesto sobre Sociedades): se cierra confirmándolos.
-      const c = await como('admin').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`, { confirmoAvisos: true });
+      const avisosConfirmados = (await como('admin').get(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`)).body.data.avisosAConfirmar;
+      const c = await como('admin').post(`/companies/${A}/periodos/cierre?ejercicio=${EJ}`, { confirmoAvisos: true, avisosConfirmados });
       expect(c.status).toBe(200);
       expect(c.body.data.resultadoEjercicio).toBe(700);
       // B7-E1-02: al deshacer el cierre volvió a borrador (antes seguía READY y como última).
