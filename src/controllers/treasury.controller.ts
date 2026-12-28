@@ -6,28 +6,7 @@ import { badRequest } from '../utils/http-errors';
 import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { autorizado } from '../services/rbac.service';
 import { enmascararIban } from '../utils/iban';
-import { registrarAuditoria } from '../services/auditoria.service';
 import type { Request } from 'express';
-
-/**
- * B9-5-10: rastro de una importacion de movimientos del banco (CSV pegado o fichero) ya
- * guardada: quien, en que cuenta y cuantos entraron. Solo la usa ya la ruta de bancos
- * (…/bancos/cuentas/:id/importar-csv); en Tesoreria lo graba el servicio dentro de su transaccion (D37).
- */
-export async function auditarImportacionExtracto(
-  req: { user?: { userId: string }; companyId?: string },
-  cuentaId: string,
-  meta: Record<string, unknown>,
-): Promise<void> {
-  await registrarAuditoria({
-    userId: req.user?.userId || 'unknown',
-    companyId: req.companyId,
-    action: 'IMPORTAR_EXTRACTO',
-    resourceType: 'BankAccount',
-    resourceId: cuentaId,
-    meta,
-  });
-}
 
 /** D23: sin permiso de Nominas, el texto de los movimientos que son pago de nominas sale tapado. */
 const puedeNominas = (req: Request) => !!req.user && autorizado(req.user, req.companyId, ['nominas:read']);
