@@ -1038,6 +1038,8 @@ export async function guardarModeloManual(
     }
     const { config_iban: _tapado, ...sinIban } = casillasParciales;
     void _tapado;
+    // G2-04: si no llega nada más, no hay nada que cambiar: el modelo no pasa a editado a mano.
+    if (!Object.keys(sinIban).length) return obtenerDetalleModelo(companyId, fila.id);
     casillasParciales = sinIban;
   }
   fila.casillas = { ...(fila.casillas ?? {}), ...casillasParciales };

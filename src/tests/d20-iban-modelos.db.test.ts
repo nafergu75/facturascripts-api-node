@@ -99,6 +99,22 @@ describeBd('D20: el IBAN de la empresa va tapado en las pantallas de los modelos
     expect((await guardado()).config_iban).toBe(IBAN);
   }, 60_000);
 
+  it('guardar solo el IBAN tapado, que es el guardado: no cambia nada y el modelo sigue sin ser editado a mano (G2-04)', async () => {
+    const fila = () => prisma.modeloImpuesto.findUniqueOrThrow({ where: { id }, select: { origen: true, casillas: true } });
+    const antes = await fila();
+    expect(antes.origen).toBe('autorrelleno');
+    const r = await pide('put', `/impuestos/modelos/${id}`, { casillas: { config_iban: TAPADO } });
+    expect(r.status).toBe(200);
+    expect(r.body.data.origen).toBe('autorrelleno');
+    expect(await fila()).toEqual(antes);
+
+    // Con una casilla de importe al lado, sí es una edición a mano; recalcular la deja como estaba.
+    const conImporte = await pide('put', `/impuestos/modelos/${id}`, { casillas: { config_iban: TAPADO, '02_percepciones_trabajo': 10 } });
+    expect(conImporte.body.data.origen).toBe('manual-mixto');
+    expect((await pide('post', `/impuestos/modelos/${id}/recalcular`, {})).status).toBe(200);
+    expect((await fila()).origen).toBe('autorrelleno');
+  }, 60_000);
+
   it('guardar con el IBAN tapado que devolvió la pantalla: se conserva el guardado, entero', async () => {
     const r = await pide('put', `/impuestos/modelos/${id}`, { casillas: { config_iban: TAPADO, opc_forma_pago: 'U' } });
     expect(r.status).toBe(200);
