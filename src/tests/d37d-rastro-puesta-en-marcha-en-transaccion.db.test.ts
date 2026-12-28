@@ -8,7 +8,8 @@
  *  A) si el rastro no se puede grabar, la operación se deshace entera;
  *  B) en el caso normal queda UNA sola fila por operación, con la acción y el detalle de siempre.
  *
- * El comparativo (IMPORTAR_COMPARATIVO, BORRAR_COMPARATIVO) no entra: no toca el diario.
+ * El comparativo también va en su transacción, con sus propias pruebas: IMPORTAR_COMPARATIVO en
+ * d37n-rastro-comparativo y BORRAR_COMPARATIVO en d37j-rastro-alta-y-comparativo.
  *
  * Por las rutas reales de /puesta-en-marcha. Necesita MySQL.
  */

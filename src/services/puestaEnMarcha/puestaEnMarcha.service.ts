@@ -690,15 +690,29 @@ export async function guardarSaldosComparativo(companyId: string, ejercicio: num
   return db.priorYearData.create({ data: { companyId, ejercicio, ...datos } });
 }
 
+/** Guarda los saldos de un ejercicio anterior. D37: con `userId`, su rastro (IMPORTAR_COMPARATIVO) va en la misma transacción. */
 export async function confirmarComparativo(
   companyId: string,
   entrada: { lectura?: LecturaBalance; cuentas?: CuentaSaldo[] },
   opciones: { ejercicio?: unknown; parte?: ParteComparativo },
+  userId?: string,
 ): Promise<VistaComparativo> {
   const vista = await previsualizarComparativo(companyId, entrada, opciones);
   if (vista.errores.length) throw badRequest(vista.errores[0], { errores: vista.errores });
   if (await comparativoDeCarga(companyId, vista.ejercicio)) throw conflict(textoComparativoDeCarga(vista.ejercicio), { enlace: ENLACE_ARRANQUE });
-  await guardarSaldosComparativo(companyId, vista.ejercicio, vista.cuentas, vista.parte, 'Importado');
+  await prisma.$transaction(async (tx) => {
+    await guardarSaldosComparativo(companyId, vista.ejercicio, vista.cuentas, vista.parte, 'Importado', tx);
+    if (userId) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: 'IMPORTAR_COMPARATIVO',
+        resourceType: 'PriorYearData',
+        resourceId: String(vista.ejercicio),
+        meta: { ejercicio: vista.ejercicio, parte: vista.parte, cuentas: vista.cuentas.length },
+      });
+    }
+  }, OPCIONES_TX);
   return vista;
 }
 
