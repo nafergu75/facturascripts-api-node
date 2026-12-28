@@ -31,7 +31,7 @@ import { tipoAsiento, type TipoAsiento } from './contabilidadDatos.service';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { datosEmpresa, terceroParaMayor, type TerceroDelMayor } from './informesContables.service';
 import { aAsientoInforme } from './informesContables.calculo';
-import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, notaDeCuentasCortadas, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, sqlAsientoDeNomina, sqlEsCuentaDeSueldos, sqlNombreDeSueldos, whereParaAgrupar } from './nominas/lecturaAgrupada';
+import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, notaDeCuentasCortadas, NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, sqlAsientoDeNomina, sqlEsCuentaDeSueldos, sqlNombreDeSueldos, whereAsientoMixto, whereParaAgrupar } from './nominas/lecturaAgrupada';
 import { MAX_DESCARGA, miles, type FormatoDescarga } from './topesDescarga';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -791,6 +791,13 @@ async function simboloCuenta(companyId: string): Promise<string> {
   return moneda === 'EUR' ? '€' : moneda;
 }
 
+/** D22: ¿hay en el periodo algun asiento que junte nominas con otros movimientos? (tambien en un mes que no sale). */
+async function hayAsientosMixtos(companyId: string, f: FiltroApuntes): Promise<boolean> {
+  const { desde, hasta } = f.periodo;
+  const where = { AND: [{ companyId, estado: { in: ESTADOS[f.estado] }, fecha: { gte: inicioDia(desde), lt: diaSiguiente(hasta) } }, whereAsientoMixto()] };
+  return !!(await prisma.journalEntry.findFirst({ where, select: { id: true } }));
+}
+
 /** Todos los apuntes del filtro como TablaInforme (Fecha, Asiento, Cuenta, Nombre de la cuenta, Concepto, Debe y Haber, y el total). */
 export async function informeApuntes(companyId: string, f: FiltroApuntes, formato: FormatoDescarga = 'xlsx') {
   const [enBase, agrupadas] = await Promise.all([totalesSql(companyId, f), apuntesDeNominas(companyId, f)]);
@@ -826,6 +833,7 @@ export async function informeApuntes(companyId: string, f: FiltroApuntes, format
       ? [`${totales.enBorrador === 1 ? 'Un apunte es' : `${totales.enBorrador} apuntes son`} de asientos en borrador, marcados con «(borrador)»: todavía no cuentan en el mayor ni en los informes hasta aprobarlos en el Motor contable.`]
       : []),
     ...(f.verNominas === false ? [`${NOTA_NOMINAS_AGRUPADAS} Van al final de la lista.`] : []),
+    ...(f.verNominas === false && (await hayAsientosMixtos(companyId, f)) ? [NOTA_ASIENTOS_MIXTOS] : []),
     ...(notaCortadas ? [notaCortadas] : []),
     ...(agrupadas.some((x) => x.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
     ...(f.tercero ? [`De ${f.tercero.nombre} salen los apuntes de su cuenta${f.tercero.subcuentas.length ? ` (${f.tercero.subcuentas.join(' y ')})` : ''}: sus facturas y lo cobrado o pagado. Las líneas de ventas, compras o IVA de sus facturas no salen.`] : []),

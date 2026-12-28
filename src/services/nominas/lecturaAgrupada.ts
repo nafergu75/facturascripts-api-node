@@ -45,6 +45,10 @@ export const NOTA_NOMINAS_ANULADAS =
 export const notaDeAnuladas = (asientos: AsientoInforme[], entra: (cuenta: string) => boolean = () => true): string[] =>
   asientos.some((a) => a.compensadas?.some(entra)) ? [NOTA_NOMINAS_ANULADAS] : [];
 
+/** Aviso cuando un asiento de los que se agrupan lleva también cosas que no son de nómina (esAsientoMixto). */
+export const NOTA_ASIENTOS_MIXTOS =
+  'Hay asientos que juntan nóminas con otros movimientos (ventas, clientes, proveedores, IVA, capital...) y van enteros en el grupo de nóminas de su mes: si el periodo no incluye ese mes hasta su último día, esos otros movimientos también faltan aquí.';
+
 export const TIPOS_ASIENTO_NOMINA = ['NOMINA', 'NOMINA_PAGO'] as const;
 export type TipoAsientoNomina = (typeof TIPOS_ASIENTO_NOMINA)[number];
 
@@ -105,6 +109,17 @@ export function esAsientoDeNomina(a: Pick<AsientoInforme, 'invoiceType' | 'orige
   if (tipoPropio(a)) return true;
   return a.tipo === 'NORMAL' && a.lineas.some((l) => empiezaPor(l.cuenta, CUENTAS_DE_SUELDOS));
 }
+
+/** Cuentas que no lleva una nómina ni su pago: capital, inmovilizado, existencias, proveedores, clientes, IVA, compras y ventas. */
+const CUENTAS_AJENAS = ['1', '2', '3', '40', '41', '43', '472', '477', '60', '70'];
+
+/**
+ * Un asiento normal que junta una cuenta de sueldos con algo ajeno a las nóminas. Pasa al importar
+ * un diario sin número de asiento: todos los apuntes de un día van en uno. Se agrupa entero (sacar
+ * solo lo ajeno dejaría ver los sueldos por diferencia) y se avisa: NOTA_ASIENTOS_MIXTOS.
+ */
+export const esAsientoMixto = (a: Pick<AsientoInforme, 'invoiceType' | 'origen' | 'tipo' | 'lineas'>): boolean =>
+  !tipoPropio(a) && esAsientoDeNomina(a) && a.lineas.some((l) => empiezaPor(l.cuenta, CUENTAS_AJENAS));
 
 const tipoPropio = (a: Pick<AsientoInforme, 'invoiceType' | 'origen'>): TipoAsientoNomina | undefined =>
   TIPOS_ASIENTO_NOMINA.find((t) => a.invoiceType === t) ?? TIPOS_ASIENTO_NOMINA.find((t) => a.origen === t);
@@ -310,7 +325,8 @@ const CONCEPTOS_ESPECIALES = ['apertura ejercicio', 'regularizacion ejercicio', 
 
 const TIPOS = [...TIPOS_ASIENTO_NOMINA] as string[];
 
-const lineaDeSueldosWhere = (): Prisma.JournalEntryLineWhereInput => ({ OR: CUENTAS_DE_SUELDOS.map((c) => ({ accountCode: { startsWith: c } })) });
+const lineaDe = (cuentas: string[]): Prisma.JournalEntryLineWhereInput => ({ OR: cuentas.map((c) => ({ accountCode: { startsWith: c } })) });
+const lineaDeSueldosWhere = () => lineaDe(CUENTAS_DE_SUELDOS);
 
 function especialWhere(): Prisma.JournalEntryWhereInput {
   // En TiDB la comparación distingue mayúsculas: el concepto, en minúsculas y con la inicial mayúscula.
@@ -326,6 +342,19 @@ function especialWhere(): Prisma.JournalEntryWhereInput {
 /** Condición de Prisma sobre JournalEntry: los asientos de nómina. */
 export function whereAsientoDeNomina(): Prisma.JournalEntryWhereInput {
   return { OR: [{ invoiceType: { in: TIPOS } }, { origen: { in: TIPOS } }, { AND: [{ NOT: especialWhere() }, { lineas: { some: lineaDeSueldosWhere() } }] }] };
+}
+
+/** Condición de Prisma sobre JournalEntry: esAsientoMixto(). */
+export function whereAsientoMixto(): Prisma.JournalEntryWhereInput {
+  return {
+    AND: [
+      { OR: [{ invoiceType: null }, { invoiceType: { notIn: TIPOS } }] },
+      { origen: { notIn: TIPOS } },
+      { NOT: especialWhere() },
+      { lineas: { some: lineaDeSueldosWhere() } },
+      { lineas: { some: lineaDe(CUENTAS_AJENAS) } },
+    ],
+  };
 }
 
 /**

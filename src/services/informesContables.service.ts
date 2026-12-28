@@ -43,7 +43,7 @@ import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from 
 import { GASTO_VIGENTE, fechaContableGasto } from '../domain/factura-gasto.model';
 import { partidasPendientesA } from './arranque/partidas.service';
 import { ordenesDeAsientos } from './numeroAsiento.service';
-import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, notaDeAnuladas, notaDeCuentasCortadas, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, type LectorContable } from './nominas/lecturaAgrupada';
+import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, esAsientoMixto, notaDeAnuladas, notaDeCuentasCortadas, NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, type LectorContable } from './nominas/lecturaAgrupada';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -78,14 +78,8 @@ async function simboloCuenta(companyId: string): Promise<string> {
  * D22: con un `lector` sin permiso de Nominas, los asientos de nomina salen
  * agrupados por mes (nominas/lecturaAgrupada). El lector es opcional y sin el NO
  * se agrupa (usos internos): toda RUTA que enseñe un informe tiene que pasarlo.
- */
-export async function cargarAsientos(companyId: string, hasta: string, desde?: string | null, lector?: LectorContable): Promise<AsientoInforme[]> {
-  return (await cargarParaLector(companyId, hasta, desde, lector)).asientos;
-}
-
-/**
- * cargarAsientos y, si a este lector se le agrupan las nominas, la nota que lo
- * dice. `soloTotales`: informes que no enseñan cuentas (balance y PyG).
+ * Si se agrupan, devuelve tambien las notas que lo dicen. `soloTotales`: informes
+ * que no enseñan cuentas (balance y PyG).
  */
 async function cargarParaLector(
   companyId: string,
@@ -99,7 +93,7 @@ async function cargarParaLector(
   return {
     // El estado va en el id del asiento agrupado: el mismo que en el listado de asientos.
     asientos: agruparNominasParaLector(asientos.map((a) => ({ ...a, estado: 'POSTED' })), { hasta, conservarCuentas: soloTotales }),
-    notas: asientos.some(esAsientoDeNomina) ? [NOTA_NOMINAS_AGRUPADAS] : [],
+    notas: [...(asientos.some(esAsientoDeNomina) ? [NOTA_NOMINAS_AGRUPADAS] : []), ...(asientos.some(esAsientoMixto) ? [NOTA_ASIENTOS_MIXTOS] : [])],
   };
 }
 
@@ -663,7 +657,7 @@ async function inicioTercerosTrasGestoria(companyId: string, hasta: string, todo
 }
 
 async function calcularTerceros(companyId: string, tipo: TipoTercero, periodo: Periodo, lector?: LectorContable) {
-  const todos = await cargarAsientos(companyId, periodo.hasta, null, lector);
+  const { asientos: todos, notas } = await cargarParaLector(companyId, periodo.hasta, null, lector);
   const inicio = await inicioTercerosTrasGestoria(companyId, periodo.hasta, todos);
   const nombre = await nombrador(companyId, todos);
   const [facturas, fichas] =
@@ -698,7 +692,11 @@ async function calcularTerceros(companyId: string, tipo: TipoTercero, periodo: P
   );
   // Subcuentas propias de cada ficha (para la columna Subcuenta y las fichas sin movimientos).
   const subcuentas = new Map(fichas.map((f) => [f.id, f.subcuentas]));
-  return terceros.map((t) => ({ ...t, subcuentas: subcuentas.get(t.id) ?? (t.id.startsWith('subcuenta:') ? [t.id.slice('subcuenta:'.length)] : []) }));
+  return {
+    terceros: terceros.map((t) => ({ ...t, subcuentas: subcuentas.get(t.id) ?? (t.id.startsWith('subcuenta:') ? [t.id.slice('subcuenta:'.length)] : []) })),
+    // La de las nominas agrupadas no: en un mayor de clientes o proveedores no salen.
+    notasMixtos: notas.filter((n) => n === NOTA_ASIENTOS_MIXTOS),
+  };
 }
 
 /**
@@ -820,7 +818,8 @@ export interface FiltroTerceros {
 }
 
 export async function informeMayorTerceros(companyId: string, tipo: TipoTercero, periodo: Periodo, filtro: FiltroTerceros = {}, lector?: LectorContable) {
-  let terceros = await calcularTerceros(companyId, tipo, periodo, lector);
+  const calculados = await calcularTerceros(companyId, tipo, periodo, lector);
+  let { terceros } = calculados;
   if (filtro.soloConSaldo) terceros = terceros.filter((t) => t.saldoFinal !== 0);
   if (filtro.q?.trim()) {
     const q = sinTildes(filtro.q.trim());
@@ -876,6 +875,7 @@ export async function informeMayorTerceros(companyId: string, tipo: TipoTercero,
       tipo === 'clientes'
         ? 'Pendiente s/ facturas: importe de las facturas emitidas menos sus cobros registrados, para cruzarlo con el saldo contable. De un año que llevó la gestoría cuentan las facturas que dejó pendientes de cobro.'
         : 'Pendiente s/ facturas: importe de las facturas recibidas menos sus pagos y abonos aplicados, para cruzarlo con el saldo contable. De un año que llevó la gestoría cuentan las facturas que dejó pendientes de pago.',
+      ...calculados.notasMixtos,
       ...(terceros.some((t) => t.movimientos.some((m) => m.compensado)) ? [NOTA_NOMINAS_ANULADAS] : []),
     ],
     fichero: `${TITULO_TERCEROS[tipo].toLowerCase()}_${periodo.desde}_${periodo.hasta}`,
@@ -979,7 +979,7 @@ function notaFueraDelMayor(fuera: FacturaFueraDelMayor[], simbolo: string): stri
 }
 
 export async function informeDetalleTercero(companyId: string, tipo: TipoTercero, periodo: Periodo, terceroId: string, lector?: LectorContable) {
-  const terceros = await calcularTerceros(companyId, tipo, periodo, lector);
+  const { terceros, notasMixtos } = await calcularTerceros(companyId, tipo, periodo, lector);
   let t: (SaldoTercero & { subcuentas: string[] }) | undefined = terceros.find((x) => x.id === terceroId);
   if (!t) {
     // Un tercero que existe pero no tiene movimientos: ficha con todo a cero, con sus subcuentas.
@@ -1003,6 +1003,7 @@ export async function informeDetalleTercero(companyId: string, tipo: TipoTercero
       ? 'Saldo positivo: lo que nos debe. En cada fila, el saldo anterior más el Debe y menos el Haber.'
       : 'Saldo positivo: lo que le debemos. En cada fila, el saldo anterior más el Haber y menos el Debe.',
     ...(t.cuentas.length ? [`Cuentas: ${t.cuentas.join(', ')}.`] : t.subcuentas.length ? [`Subcuenta: ${t.subcuentas.join(', ')} (sin movimientos).`] : []),
+    ...notasMixtos,
     ...(t.movimientos.some((m) => m.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
   ];
   if (t.id !== SIN_IDENTIFICAR && !t.id.startsWith('subcuenta:')) {

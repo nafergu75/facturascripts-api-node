@@ -12,7 +12,7 @@
  */
 import { prisma } from '../../../config/database';
 import { informePerdidasGanancias } from '../../informesContables.service';
-import { NOTA_NOMINAS_AGRUPADAS } from '../../nominas/lecturaAgrupada';
+import { NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS } from '../../nominas/lecturaAgrupada';
 import { PERMISO_NOMINAS, tiene } from '../contexto';
 import { botonIntencion, eur, fechaES, plural, tabla } from '../plantillas';
 import { hastaHoy, resolverCodigoPeriodo } from '../huecos/periodo';
@@ -66,7 +66,7 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
   if (sinAprobar === 1) avisos.push('Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.');
   else if (sinAprobar) avisos.push(`Hay ${plural(sinAprobar, 'asiento')} sin aprobar con fecha en ese periodo: no cuentan hasta que los apruebes.`);
   // D22: el mismo lector que en el informe; si las nóminas van agrupadas, la cifra puede no llevar las de este mes.
-  if (inf.tabla.notas?.includes(NOTA_NOMINAS_AGRUPADAS)) avisos.push(NOTA_NOMINAS_AGRUPADAS);
+  avisos.push(...[NOTA_NOMINAS_AGRUPADAS, NOTA_ASIENTOS_MIXTOS].filter((n) => inf.tabla.notas?.includes(n)));
   // Quien tiene acceso a nóminas las ve sin agrupar (también un mes a medias, con un finiquito suelto): el
   // historial se lo oculta si lo pierde. A los demás les basta Contabilidad para lo que ven.
   const permisoRequerido = ctx.puedeNominas ? `contabilidad:read;${PERMISO_NOMINAS}` : 'contabilidad:read';
