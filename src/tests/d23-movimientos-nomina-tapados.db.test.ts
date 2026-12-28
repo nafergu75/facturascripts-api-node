@@ -31,6 +31,9 @@ const TAPADO = 'Pago de nóminas';
 /** Apellidos inventados que van en el texto del banco de los pagos de nómina. */
 const NOMBRES = ['GARCIA', 'PEREZ', 'MARTINEZ', 'DOMINGUEZ', 'TORRES'];
 
+/** T-02: la referencia que trae el extracto (4.ª columna del CSV) también puede llevar el nombre. */
+const REFERENCIA_BANCO = 'NOMINA MARTINEZ SOLER EVA';
+
 let e: EmpresaDePrueba;
 let bancoId = '';
 let tkTesorero = '';
@@ -92,8 +95,8 @@ describeBd('D23: el texto de los pagos de nómina no sale sin permiso de Nómina
 
     m.pago = await movimiento('2026-02-28', -1500, 'TRANSF NOMINA GARCIA LOPEZ ANA', { conciliado: true, referencia: 'nominas-pago:un-asiento' });
     m.asiento = await movimiento('2026-03-31', -1400, 'TRANSF PEREZ RUIZ LUIS', { conciliado: true, referencia: `asiento:${String(pago.asiento.idasiento)}` });
-    m.luz = await movimiento('2026-03-05', -80, 'RECIBO LUZ');
-    m.categoria = await movimiento('2026-04-30', -1300, 'TRANSFERENCIA MARTINEZ SOLER EVA', { categoriaId: nominas!.id });
+    m.luz = await movimiento('2026-03-05', -80, 'RECIBO LUZ', { referencia: 'RECIBO-77' });
+    m.categoria = await movimiento('2026-04-30', -1300, 'TRANSFERENCIA MARTINEZ SOLER EVA', { categoriaId: nominas!.id, referencia: REFERENCIA_BANCO });
     m.cuenta = await movimiento('2026-04-15', -200, 'ANTICIPO DOMINGUEZ', { conciliado: true, referencia: 'subcuenta:640' });
     m.desglose = await movimiento('2026-05-31', -900, 'REMESA VARIOS TORRES');
     await prisma.bankMovementSplit.createMany({
@@ -158,6 +161,19 @@ describeBd('D23: el texto de los pagos de nómina no sale sin permiso de Nómina
       expect(r.body.data.total).toBe(6);
       expect(conceptos(r.body.data.items)).toEqual(TAPADOS());
       sinNombres(r.text);
+    }, 60_000);
+
+    it('T-02: la referencia del banco no sale; las internas de la conciliación, sí', async () => {
+      const REFERENCIAS = { [m.pago]: 'nominas-pago:un-asiento', [m.asiento]: expect.stringMatching(/^asiento:/), [m.cuenta]: 'subcuenta:640', [m.categoria]: undefined, [m.desglose]: undefined, [m.luz]: 'RECIBO-77' };
+      const referencias = (lista: Array<{ id: string; referencia?: string | null }>) => Object.fromEntries(lista.map((x) => [x.id, x.referencia ?? undefined]));
+      expect(referencias((await pide(tkTesorero, 'get', `/treasury/bank-accounts/${bancoId}/movements`)).body.data)).toEqual(REFERENCIAS);
+      expect(referencias((await pide(tkLector, 'get', '/bancos/movimientos')).body.data)).toEqual(REFERENCIAS);
+      const ext = await pide(tkTesorero, 'get', `/extractos/cuentas/${bancoId}/extracto`);
+      const delExtracto = (ext.body.data.lineas as Array<{ referencia?: string | null }>).map((l) => l.referencia ?? '');
+      expect(delExtracto.filter((x) => x === '')).toHaveLength(2);
+      expect(ext.text).toContain('subcuenta:640');
+      expect(ext.text).toContain('RECIBO-77');
+      expect(ext.text).not.toContain(REFERENCIA_BANCO);
     }, 60_000);
 
     it.each([
@@ -225,6 +241,7 @@ describeBd('D23: el texto de los pagos de nómina no sale sin permiso de Nómina
       expect((ext.body.data.lineas as Array<{ concepto: string }>).map((l) => l.concepto).sort()).toEqual(Object.values(ENTEROS()).sort());
       expect(conceptos((await e.pide('get', `/treasury/bank-accounts/${bancoId}/movements`)).body.data)).toEqual(ENTEROS());
       expect(conceptos((await e.pide('get', '/bancos/movimientos')).body.data)).toEqual(ENTEROS());
+      expect(JSON.stringify(ext.body)).toContain(REFERENCIA_BANCO);
       const lista = await e.pide('get', '/treasury/movimientos');
       expect(conceptos(lista.body.data.items)).toEqual(ENTEROS());
       const desglosado = (lista.body.data.items as Array<{ id: string; partes: Array<{ concepto: string | null }> }>).find((x) => x.id === m.desglose)!;

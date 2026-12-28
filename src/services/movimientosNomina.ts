@@ -100,12 +100,23 @@ export async function idsMovimientosDeNomina(companyId: string, filtro: Prisma.B
   return ids;
 }
 
-/** El movimiento con «Pago de nóminas» en vez del texto del banco, y sus partes sin texto. */
-export function movimientoTapado<T extends { concepto: string }>(m: T): T {
+/** Referencias que pone la app al conciliar (`asiento:<id>`, `subcuenta:640`…): no llevan texto del banco. */
+const REF_INTERNA = /^(asiento|subcuenta|cobro|factura|partida|nominas-pago|ss-pago|modelo111-pago):\S+$/;
+
+/**
+ * La referencia de un pago de nóminas tapado. La interna se conserva (la pantalla de
+ * conciliación la usa); la que trae el extracto del banco puede llevar el nombre: no sale.
+ */
+export const referenciaTapada = (referencia: string | null | undefined): string | undefined =>
+  referencia && REF_INTERNA.test(referencia) ? referencia : undefined;
+
+/** El movimiento con «Pago de nóminas» en vez del texto del banco, sin la referencia del banco, y sus partes sin texto. */
+export function movimientoTapado<T extends { concepto: string; referencia?: string | null }>(m: T): T {
   const partes = (m as { partes?: unknown }).partes;
   return {
     ...m,
     concepto: TEXTO_PAGO_NOMINAS,
+    referencia: referenciaTapada(m.referencia),
     ...(Array.isArray(partes) && { partes: partes.map((p: object) => ({ ...p, concepto: null })) }),
   };
 }
@@ -115,7 +126,7 @@ export function movimientoTapado<T extends { concepto: string }>(m: T): T {
  * tiene permiso de Nóminas. Con permiso no consulta nada y los devuelve tal cual.
  * `filtro`: dónde buscar los de nómina (por defecto, entre los propios movimientos).
  */
-export async function taparMovimientosDeNomina<T extends { id: string; concepto: string }>(
+export async function taparMovimientosDeNomina<T extends { id: string; concepto: string; referencia?: string | null }>(
   companyId: string,
   movimientos: T[],
   puedeNominas: boolean,

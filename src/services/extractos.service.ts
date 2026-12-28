@@ -4,7 +4,7 @@ import { ExtractoBancario, LineaExtracto, RevisionExtractoContable } from '../do
 import { notFound } from '../utils/http-errors';
 import { prisma } from '../config/database';
 import { celdaCsv } from '../utils/csv';
-import { idsMovimientosDeNomina, TEXTO_PAGO_NOMINAS } from './movimientosNomina';
+import { idsMovimientosDeNomina, referenciaTapada, TEXTO_PAGO_NOMINAS } from './movimientosNomina';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -26,7 +26,7 @@ async function obtenerCuenta(companyId: string, cuentaBancariaId: string) {
  * por fecha, calcula cargos/abonos y el saldo acumulado partiendo de saldoInicial.
  *
  * D23: con `puedeNominas: false` (quien lo pide no tiene permiso de Nominas), el texto de
- * los pagos de nomina sale como «Pago de nóminas». Sin la opcion no se tapa nada.
+ * los pagos de nomina sale como «Pago de nóminas» y sin la referencia del banco. Sin la opcion no se tapa nada.
  */
 export async function generarExtractoBancario(
   companyId: string,
@@ -60,7 +60,7 @@ export async function generarExtractoBancario(
     return {
       fecha: m.fecha,
       concepto: deNomina.has(m.id) ? TEXTO_PAGO_NOMINAS : m.concepto,
-      referencia: m.referencia,
+      referencia: deNomina.has(m.id) ? referenciaTapada(m.referencia) : m.referencia,
       cargo: importe < 0 ? round2(-importe) : 0,
       abono: importe > 0 ? importe : 0,
       importe,
