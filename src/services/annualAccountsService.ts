@@ -229,6 +229,9 @@ export const annualAccountsService = {
     // Retirada al deshacer el cierre (B7-E1-02): su XBRL lleva las cifras del cierre anterior
     // y es el fichero que se importa en D2 para presentar.
     if (cierreDeshecho(c.dataJson)) throw conflict('Esta versión dejó de valer al deshacerse el cierre: genera una versión nueva.');
+    // D11: de ningún borrador. Es el fichero que se importa en el programa del Registro: con cifras
+    // provisionales no debe poder acabar presentado. El PDF del borrador sí se descarga (lleva su portada).
+    if (c.status === 'DRAFT') throw conflict('Estas cuentas están en borrador: el fichero XBRL se descarga cuando estén listas para presentar.');
     const datos = (c.dataJson ?? {}) as { xbrl?: string | null; ejercicio?: number; xbrlNoGenerado?: string | null };
     if (datos.xbrlNoGenerado) throw conflict(`No se generó el XBRL de esta versión: ${datos.xbrlNoGenerado}`);
     if (!datos.xbrl) {

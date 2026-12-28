@@ -219,43 +219,18 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
     });
   });
 
-  describe('e) XBRL', () => {
-    it('es XML bien formado, con el NIF y las fechas del ejercicio, y sus importes son los del balance', async () => {
-      const r = await como('lectura').get(`/annual-accounts/${v.memoria}/xbrl`);
-      expect(r.status).toBe(200);
-      expect(r.headers['content-type']).toMatch(/application\/xml/);
-      expect(XMLValidator.validate(r.text)).toBe(true);
-      const raiz = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@' }).parse(r.text)['xbrli:xbrl'];
-      const ctx: Record<string, Record<string, any>> = Object.fromEntries((raiz['xbrli:context'] as Array<Record<string, any>>).map((c) => [c['@id'], c]));
-      expect(Object.keys(ctx).sort()).toEqual([`Y${EJ - 1}_Balance`, `Y${EJ - 1}_PYG`, `Y${EJ}_Balance`, `Y${EJ}_PYG`]);
-      for (const c of Object.values(ctx)) expect(c['xbrli:entity']['xbrli:identifier']['#text']).toBe(NIF_A);
-      expect(ctx[`Y${EJ}_Balance`]['xbrli:period']).toEqual({ 'xbrli:instant': `${EJ}-12-31` });
-      expect(ctx[`Y${EJ}_PYG`]['xbrli:period']).toEqual({ 'xbrli:startDate': `${EJ}-01-01`, 'xbrli:endDate': `${EJ}-12-31` });
-      expect(ctx[`Y${EJ - 1}_Balance`]['xbrli:period']).toEqual({ 'xbrli:instant': `${EJ - 1}-12-31` });
-
-      const hecho = (el: string, c: string) => {
-        const h = raiz[`pgc-07-c-bs:${el}`];
-        return Number((Array.isArray(h) ? h : [h]).find((x: Record<string, unknown>) => x['@contextRef'] === c)['#text']);
-      };
-      const e = (await datosDe(v.memoria)).estados;
-      expect(hecho('TotalActivo', `Y${EJ}_Balance`)).toBe(e.balance.totalActivo);
-      expect(hecho('PatrimonioNetoPasivoTotal', `Y${EJ}_Balance`)).toBe(e.balance.totalPatrimonioNetoYPasivo);
-      expect(hecho('ActivoCorrienteEfectivoOtrosActivosLiquidosEquivalentes', `Y${EJ}_Balance`)).toBe(3605);
-      expect(hecho('PatrimonioNetoFondosPropiosCapital', `Y${EJ}_Balance`)).toBe(3000);
-      expect(hecho('PerdidasGananciasOperacionesContinuadasImporteNetoCifraNegocios', `Y${EJ}_PYG`)).toBe(1000);
-      expect(hecho('PerdidasGananciasResultadoEjercicio', `Y${EJ}_PYG`)).toBe(800);
-      expect(hecho('BalanceSituacionVariable', `Y${EJ}_Balance`)).toBe(0);
-      expect(hecho('TotalActivo', `Y${EJ - 1}_Balance`)).toBe(0);
-
-      // Ni el NIF, ni el id, ni las cifras de la otra sociedad.
-      expect(r.text).not.toContain(NIF_B);
-      expect(r.text).not.toContain(B);
-      expect(r.text).not.toContain('7777');
-    });
-
-    it('quien no tiene Contabilidad no lo descarga', async () => {
-      expect((await como('ventas').get(`/annual-accounts/${v.memoria}/xbrl`)).status).toBe(403);
-      expect((await como('ventas').get(`/annual-accounts/${v.memoria}/download`)).status).toBe(403);
+  describe('e) XBRL de un borrador (D11)', () => {
+    it('de un borrador no se descarga: 409 con su mensaje y sin rastro de descarga; el PDF sí', async () => {
+      expect((await fila(v.memoria)).status).toBe('DRAFT');
+      expect((await datosDe(v.memoria)).xbrl).toEqual(expect.stringContaining('<xbrli:xbrl'));
+      for (const quien of ['lectura', 'contable', 'admin']) {
+        const r = await como(quien).get(`/annual-accounts/${v.memoria}/xbrl`);
+        expect(r.status).toBe(409);
+        expect(r.body.message).toBe('Estas cuentas están en borrador: el fichero XBRL se descarga cuando estén listas para presentar.');
+        expect(r.text).not.toContain('xbrli');
+      }
+      expect(await prisma.auditLog.count({ where: { companyId: A, action: 'DOWNLOAD_ANNUAL_ACCOUNTS_XBRL' } })).toBe(0);
+      expect((await como('lectura').get(`/annual-accounts/${v.memoria}/download`)).status).toBe(200);
     });
   });
 
@@ -306,6 +281,46 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       // Ya no está en borrador: no se fuerza dos veces ni se apunta otra vez en la auditoría.
       expect((await como('admin').post(`/annual-accounts/${v.memoria}/forzar-lista`, { confirmo: true })).status).toBe(409);
       expect(await prisma.auditLog.count({ where: { companyId: A, action: 'FORCE_READY_ANNUAL_ACCOUNTS' } })).toBe(1);
+    });
+  });
+
+  describe('e) XBRL, ya marcada como lista (D11: de un borrador no se descarga)', () => {
+    it('es XML bien formado, con el NIF y las fechas del ejercicio, y sus importes son los del balance', async () => {
+      const r = await como('lectura').get(`/annual-accounts/${v.memoria}/xbrl`);
+      expect(r.status).toBe(200);
+      expect(r.headers['content-type']).toMatch(/application\/xml/);
+      expect(XMLValidator.validate(r.text)).toBe(true);
+      const raiz = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@' }).parse(r.text)['xbrli:xbrl'];
+      const ctx: Record<string, Record<string, any>> = Object.fromEntries((raiz['xbrli:context'] as Array<Record<string, any>>).map((c) => [c['@id'], c]));
+      expect(Object.keys(ctx).sort()).toEqual([`Y${EJ - 1}_Balance`, `Y${EJ - 1}_PYG`, `Y${EJ}_Balance`, `Y${EJ}_PYG`]);
+      for (const c of Object.values(ctx)) expect(c['xbrli:entity']['xbrli:identifier']['#text']).toBe(NIF_A);
+      expect(ctx[`Y${EJ}_Balance`]['xbrli:period']).toEqual({ 'xbrli:instant': `${EJ}-12-31` });
+      expect(ctx[`Y${EJ}_PYG`]['xbrli:period']).toEqual({ 'xbrli:startDate': `${EJ}-01-01`, 'xbrli:endDate': `${EJ}-12-31` });
+      expect(ctx[`Y${EJ - 1}_Balance`]['xbrli:period']).toEqual({ 'xbrli:instant': `${EJ - 1}-12-31` });
+
+      const hecho = (el: string, c: string) => {
+        const h = raiz[`pgc-07-c-bs:${el}`];
+        return Number((Array.isArray(h) ? h : [h]).find((x: Record<string, unknown>) => x['@contextRef'] === c)['#text']);
+      };
+      const e = (await datosDe(v.memoria)).estados;
+      expect(hecho('TotalActivo', `Y${EJ}_Balance`)).toBe(e.balance.totalActivo);
+      expect(hecho('PatrimonioNetoPasivoTotal', `Y${EJ}_Balance`)).toBe(e.balance.totalPatrimonioNetoYPasivo);
+      expect(hecho('ActivoCorrienteEfectivoOtrosActivosLiquidosEquivalentes', `Y${EJ}_Balance`)).toBe(3605);
+      expect(hecho('PatrimonioNetoFondosPropiosCapital', `Y${EJ}_Balance`)).toBe(3000);
+      expect(hecho('PerdidasGananciasOperacionesContinuadasImporteNetoCifraNegocios', `Y${EJ}_PYG`)).toBe(1000);
+      expect(hecho('PerdidasGananciasResultadoEjercicio', `Y${EJ}_PYG`)).toBe(800);
+      expect(hecho('BalanceSituacionVariable', `Y${EJ}_Balance`)).toBe(0);
+      expect(hecho('TotalActivo', `Y${EJ - 1}_Balance`)).toBe(0);
+
+      // Ni el NIF, ni el id, ni las cifras de la otra sociedad.
+      expect(r.text).not.toContain(NIF_B);
+      expect(r.text).not.toContain(B);
+      expect(r.text).not.toContain('7777');
+    });
+
+    it('quien no tiene Contabilidad no lo descarga', async () => {
+      expect((await como('ventas').get(`/annual-accounts/${v.memoria}/xbrl`)).status).toBe(403);
+      expect((await como('ventas').get(`/annual-accounts/${v.memoria}/download`)).status).toBe(403);
     });
   });
 
