@@ -11,6 +11,8 @@ import { reensamblarSubida, borrarSubida } from '../services/puestaEnMarcha/subi
 import { aplicarFase, confirmarCarga, NOMBRE_FASE } from '../services/arranque/aplicar.service';
 import { avisoArranque } from '../services/arranque/aviso.service';
 import { deshacerCarga } from '../services/arranque/deshacer.service';
+import { lectorDe } from '../services/nominas/lectorDe';
+import { vistaParaLector } from '../services/arranque/paraLector';
 import { estadoArranque, quitarFichero, reanalizar, subirYAnalizar, validarEjercicio } from '../services/arranque/cargas.service';
 import {
   aceptarAviso,
@@ -59,7 +61,9 @@ export const arranqueController = {
 
   /** GET /:ejercicio — carga vigente, borrador, la que se importa y versiones. */
   estado: asyncHandler(async (req, res) => {
-    sendOk(res, { ...(await estadoArranque(req.companyId!, req.params.ejercicio)), fases: NOMBRE_FASE });
+    const estado = await estadoArranque(req.companyId!, req.params.ejercicio);
+    const borrador = estado.borrador && { ...estado.borrador, vista: vistaParaLector(estado.borrador.vista, lectorDe(req)) };
+    sendOk(res, { ...estado, borrador, fases: NOMBRE_FASE });
   }),
 
   /** POST /:ejercicio/cargas — sube ficheros (multipart «archivos» o «subidaIds») al borrador y lo analiza. */
@@ -74,13 +78,14 @@ export const arranqueController = {
     const r = await subirYAnalizar(req.companyId!, req.params.ejercicio, req.user!.userId, nuevos, json(body.ajustes, 'ajustes'), permisosAlta(req));
     // Los ficheros ya estan guardados en la carpeta de la carga: los trozos sobran.
     for (const id of subidas) await borrarSubida(req.companyId!, id);
-    sendOk(res, r, undefined, 201);
+    sendOk(res, { ...r, vista: vistaParaLector(r.vista, lectorDe(req)) }, undefined, 201);
   }),
 
   /** POST /:ejercicio/cargas/:cargaId/analizar — repite el analisis con ajustes. */
   analizar: asyncHandler(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    sendOk(res, await reanalizar(req.companyId!, req.params.ejercicio, req.params.cargaId, req.user!.userId, json(body.ajustes, 'ajustes'), permisosAlta(req)));
+    const r = await reanalizar(req.companyId!, req.params.ejercicio, req.params.cargaId, req.user!.userId, json(body.ajustes, 'ajustes'), permisosAlta(req));
+    sendOk(res, { ...r, vista: vistaParaLector(r.vista, lectorDe(req)) });
   }),
 
   /** DELETE /:ejercicio/cargas/:cargaId/ficheros/:sha — quita un fichero del borrador. */
