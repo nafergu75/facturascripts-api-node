@@ -7,6 +7,7 @@
  * (IBAN tapados). Todo en la misma transaccion: sin rastro no hay cambio.
  */
 
+import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { notFound, badRequest } from '../../utils/http-errors';
 import { enmascararIban } from '../../utils/iban';
@@ -63,6 +64,14 @@ async function rastroCuenta(
   });
 }
 
+/** Con la fila bloqueada, cada lectura ve lo ultimo confirmado tambien en TiDB (como AISLAMIENTO_COBROS). */
+const AISLAMIENTO_CUENTAS = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
+/** Bloquea el proveedor hasta el final de la transaccion: dos cambios a la vez van uno detras de otro y el «IBAN anterior» es el de verdad (G1-01). */
+async function bloquearProveedor(tx: TransaccionBD, supplierId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM Supplier WHERE id = ${supplierId} FOR UPDATE`;
+}
+
 /** Las cuentas principales del proveedor que no son `cuentaId`. Deberia haber una como mucho, pero puede haber datos antiguos con dos (G1-04). */
 const otrasPrincipales = (supplierId: string, cuentaId?: string) => ({ supplierId, esPrincipal: true, ...(cuentaId ? { id: { not: cuentaId } } : {}) });
 
@@ -117,6 +126,7 @@ export async function createBankAccount(supplierId: string, data: SupplierBankAc
   if (exists) throw badRequest('Este IBAN ya existe para este proveedor.');
 
   const account = await prisma.$transaction(async (tx) => {
+    await bloquearProveedor(tx, String(supplierId));
     // Si es principal, desmarca otros
     const principalAnterior = data.esPrincipal ? await desmarcarPrincipal(tx, String(supplierId)) : null;
     const nueva = await tx.supplierBankAccount.create({
@@ -143,7 +153,7 @@ export async function createBankAccount(supplierId: string, data: SupplierBankAc
       if (data.esPrincipal) await rastroCuenta(tx, actor, String(supplierId), 'CUENTA_PRINCIPAL_PROVEEDOR', { cuentaId: nueva.id, ibanAnterior: principalAnterior, ibanNuevo: nueva.iban });
     }
     return nueva;
-  });
+  }, AISLAMIENTO_CUENTAS);
 
   return formatBankAccount(account);
 }
@@ -152,13 +162,13 @@ export async function createBankAccount(supplierId: string, data: SupplierBankAc
  * Actualizar una cuenta bancaria.
  */
 export async function updateBankAccount(supplierId: string, accountId: string, data: SupplierBankAccountInput, actor?: ActorCuenta): Promise<SupplierBankAccountOutput> {
-  const account = await prisma.supplierBankAccount.findFirst({
+  const cuentaVista = await prisma.supplierBankAccount.findFirst({
     where: { id: String(accountId), supplierId: String(supplierId) },
   });
-  if (!account) throw notFound('Cuenta bancaria no encontrada.');
+  if (!cuentaVista) throw notFound('Cuenta bancaria no encontrada.');
 
   // Si se actualiza IBAN, validar formato y unicidad
-  if (data.iban && data.iban !== account.iban) {
+  if (data.iban && data.iban !== cuentaVista.iban) {
     const ibanValidation = validarIBAN(data.iban);
     if (!ibanValidation.valid) {
       throw badRequest(`IBAN inválido: ${ibanValidation.error || 'formato incorrecto'}`);
@@ -174,6 +184,11 @@ export async function updateBankAccount(supplierId: string, accountId: string, d
   }
 
   const updated = await prisma.$transaction(async (tx) => {
+    await bloquearProveedor(tx, String(supplierId));
+    // Como esta ahora, ya bloqueada: de aqui sale el «IBAN anterior».
+    const account = await tx.supplierBankAccount.findFirst({ where: { id: String(accountId), supplierId: String(supplierId) } });
+    if (!account) throw notFound('Cuenta bancaria no encontrada.');
+
     // Si ahora es principal, desmarca otros (también si ya lo era y había otra marcada)
     const pasaAPrincipal =
       !!data.esPrincipal && (!account.esPrincipal || (await tx.supplierBankAccount.count({ where: otrasPrincipales(account.supplierId, account.id) })) > 0);
@@ -210,7 +225,7 @@ export async function updateBankAccount(supplierId: string, accountId: string, d
       await logBankAccountChange(proveedor, 'update', { iban: cuenta.iban, descripcion: `Cuenta bancaria ${cuenta.iban} actualizada` }, actor.usuarioEmail, tx);
     }
     return cuenta;
-  });
+  }, AISLAMIENTO_CUENTAS);
 
   return formatBankAccount(updated);
 }
@@ -261,12 +276,10 @@ export async function getBankAccount(supplierId: string, accountId: string): Pro
  * Marcar una cuenta como principal (desmarca otras).
  */
 export async function setBankAccountPrincipal(supplierId: string, accountId: string, actor?: ActorCuenta): Promise<SupplierBankAccountOutput> {
-  const account = await prisma.supplierBankAccount.findFirst({
-    where: { id: String(accountId), supplierId: String(supplierId) },
-  });
-  if (!account) throw notFound('Cuenta bancaria no encontrada.');
-
   const updated = await prisma.$transaction(async (tx) => {
+    await bloquearProveedor(tx, String(supplierId));
+    const account = await tx.supplierBankAccount.findFirst({ where: { id: String(accountId), supplierId: String(supplierId) } });
+    if (!account) throw notFound('Cuenta bancaria no encontrada.');
     // Ya lo es, y es la única: no cambia nada (ni se anota un cambio).
     if (account.esPrincipal && !(await tx.supplierBankAccount.count({ where: otrasPrincipales(account.supplierId, account.id) }))) return account;
     // Desmarca todas las demás y marca esta como principal
@@ -277,7 +290,7 @@ export async function setBankAccountPrincipal(supplierId: string, accountId: str
     });
     if (actor) await anotarPrincipal(tx, actor, String(supplierId), cuenta, principalAnterior);
     return cuenta;
-  });
+  }, AISLAMIENTO_CUENTAS);
 
   return formatBankAccount(updated);
 }

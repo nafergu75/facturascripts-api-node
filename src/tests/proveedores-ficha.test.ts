@@ -32,7 +32,8 @@ jest.mock('../config/database', () => {
     supplierAudit: delegado(),
     expenseInvoice: delegado(),
     auditLog: delegado(),
-    // Las cuentas se cambian en una transaccion (D38): aqui, el mismo doble.
+    // Las cuentas se cambian en una transaccion (D38) con el proveedor bloqueado (G1-01): aqui, el mismo doble.
+    $queryRaw: async () => [],
     $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
   };
   return { prisma };
@@ -315,7 +316,7 @@ describe('Proveedores Routes', () => {
   // D38: el IBAN anterior, entero en el historial del proveedor y tapado en el rastro general.
   it('PUT /bank-accounts/:accountId guarda el IBAN anterior', async () => {
     const cuenta = { id: 'acc-1', supplierId: 'supplier-123', iban: 'ES9121000418450200051332', esPrincipal: false };
-    (prisma.supplierBankAccount.findFirst as jest.Mock).mockResolvedValueOnce(cuenta).mockResolvedValueOnce(null);
+    (prisma.supplierBankAccount.findFirst as jest.Mock).mockResolvedValueOnce(cuenta).mockResolvedValueOnce(null).mockResolvedValueOnce(cuenta);
     (prisma.supplierBankAccount.update as jest.Mock).mockResolvedValue({ ...cuenta, iban: 'ES7921000813610123456789' });
     (prisma.supplierAudit.create as jest.Mock).mockResolvedValue({});
     const res = await request(app).put('/api/companies/1/proveedores/supplier-123/bank-accounts/acc-1').send({ iban: 'ES7921000813610123456789' });

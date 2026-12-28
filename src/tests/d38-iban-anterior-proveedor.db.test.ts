@@ -166,6 +166,42 @@ describeBd('D38: el IBAN anterior del proveedor y su historial', () => {
     }
   }, 60_000);
 
+  describe('G1-01: con dos cambios a la vez, el IBAN anterior de cada uno es el que había de verdad', () => {
+    /** Las filas de ese cambio van encadenadas desde la 1 (cada una parte de donde acabó la otra). Devuelve el IBAN en que acaban. */
+    const encadenadas = async (sup: string, action: string) => {
+      const metas = (await rastro(sup, action)).map((f) => f.meta as { ibanAnterior: string | null; ibanNuevo: string }).filter((m) => m.ibanAnterior);
+      expect(metas).toHaveLength(2);
+      const primera = metas.find((m) => m.ibanAnterior === TAPADO[IBAN_1]);
+      const segunda = metas.find((m) => m !== primera);
+      expect(segunda?.ibanAnterior).toBe(primera?.ibanNuevo);
+      return segunda?.ibanNuevo;
+    };
+    const tapados = (cs: Array<{ iban: string }>) => cs.map((c) => TAPADO[c.iban as keyof typeof TAPADO]);
+
+    it('dos cuentas marcadas como principales', async () => {
+      for (let i = 0; i < 4; i++) {
+        const sup = await proveedor();
+        await cuenta(sup, IBAN_1, true);
+        const ids = [await cuenta(sup, IBAN_2), await cuenta(sup, IBAN_3)];
+        const rs = await Promise.all(ids.map((id) => e.pide('put', `/proveedores/${sup}/bank-accounts/${id}/set-principal`, {})));
+        expect(rs.map((r) => r.status)).toEqual([200, 200]);
+        const ultima = await encadenadas(sup, 'CUENTA_PRINCIPAL_PROVEEDOR');
+        expect(tapados((await cuentasDe(sup)).filter((c) => c.esPrincipal))).toEqual([ultima]);
+      }
+    }, 60_000);
+
+    it('dos cambios de IBAN de la misma cuenta', async () => {
+      for (let i = 0; i < 4; i++) {
+        const sup = await proveedor();
+        const id = await cuenta(sup, IBAN_1);
+        const rs = await Promise.all([IBAN_2, IBAN_3].map((iban) => e.pide('put', `/proveedores/${sup}/bank-accounts/${id}`, { iban })));
+        expect(rs.map((r) => r.status)).toEqual([200, 200]);
+        const ultimo = await encadenadas(sup, 'CAMBIAR_IBAN_PROVEEDOR');
+        expect(tapados(await cuentasDe(sup))).toEqual([ultimo]);
+      }
+    }, 60_000);
+  });
+
   it('B: el IBAN y la principal a la vez dejan una fila de cada; y quitar la principal también queda', async () => {
     const sup = await proveedor();
     await cuenta(sup, IBAN_1, true);
