@@ -6,7 +6,7 @@
  * iguales son dos cobros legítimos.
  * App REAL para las rutas. Necesita MySQL.
  */
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { randomBytes, randomUUID } from 'crypto';
 import request from 'supertest';
 import { createApp } from '../app';
@@ -64,6 +64,36 @@ const cobrosDe = (invoiceId: string) => prisma.invoicePayment.findMany({ where: 
 const asientosDe = (invoiceId: string) => prisma.journalEntry.count({ where: { origen: 'TESORERIA', invoiceId } });
 const partida = (doc: string) => prisma.partidaPendiente.findFirstOrThrow({ where: { companyId: EP, numeroDocumento: doc, estado: { not: 'ANULADA' } } });
 const liquidacion = (extra: object): DatosLiquidacion => ({ fecha: '2027-01-20', caja: true, ...extra }) as DatosLiquidacion;
+
+/**
+ * B-2: ejecuta `fn` haciendo que la transacción que graba el cobro choque SIEMPRE con el índice
+ * único de la clave, como si otra petición igual confirmara su cobro justo después de cada
+ * relectura (lo que puede pasar en una base que no bloquee como MariaDB). En el primer intento se
+ * crea de verdad esa otra fila y se guarda el error real de la base de datos al duplicarla: ese
+ * es el que sale las cuatro veces (el intento y los tres reintentos de conReintento). Solo se
+ * toca la transacción de grabar (la única con aislamiento ReadCommitted); las demás pasan.
+ */
+async function conChoqueDeClave<T>(fila: Parameters<typeof prisma.invoicePayment.create>[0]['data'], fn: () => Promise<T>): Promise<{ r: T; intentos: number; choque: unknown }> {
+  const abrir = prisma.$transaction.bind(prisma) as (...args: unknown[]) => Promise<unknown>;
+  let intentos = 0;
+  let choque: unknown;
+  const espia = jest.spyOn(prisma, '$transaction').mockImplementation((async (...args: unknown[]) => {
+    const deGrabar = typeof args[0] === 'function' && (args[1] as { isolationLevel?: string } | undefined)?.isolationLevel === 'ReadCommitted';
+    if (!deGrabar) return abrir(...args);
+    intentos += 1;
+    if (intentos === 1) {
+      await prisma.invoicePayment.create({ data: fila });
+      choque = await prisma.invoicePayment.create({ data: fila }).catch((x: unknown) => x);
+    }
+    throw choque;
+  }) as never);
+  try {
+    return { r: await fn(), intentos, choque };
+  } finally {
+    espia.mockRestore();
+  }
+}
+
 
 describeBd('D18: idempotencia de cobros y pagos', () => {
   beforeAll(async () => {
@@ -324,5 +354,56 @@ describeBd('D18: idempotencia de cobros y pagos', () => {
       details: { campo: 'claveIdempotencia' },
     });
     expect(await prisma.invoicePayment.count({ where: { companyId: EP, invoiceType: 'PARTIDA', invoiceId: p.id } })).toBe(antes);
+  }, 60_000);
+
+  // B-2: la «última red». Agotados los reintentos con el índice de la clave, no sale un 500:
+  // se relee y se devuelve el cobro que ya existe.
+  it('última red (cobros): si la transacción choca las cuatro veces con el índice de la clave, se devuelve el cobro que ya existe', async () => {
+    const id = await venta();
+    const k = clave();
+    const fila = { companyId: e.id, invoiceType: 'INGRESO', invoiceId: id, fecha: '2026-12-05', importe: 30, cuentaTesoreria: BANCO, claveIdempotencia: k };
+    const { r, intentos, choque } = await conChoqueDeClave(fila, () => registrarCobroFactura(e.id, 'INGRESO', id, cobro({ importe: 30, claveIdempotencia: k })));
+
+    expect(esClaveRepetida(choque, ['claveIdempotencia'])).toBe(true);
+    expect(intentos).toBe(4);
+    const filas = await cobrosDe(id);
+    expect(filas).toHaveLength(1);
+    expect((r as Repetible).repetido).toBe(true);
+    expect(r.cobro.id).toBe(filas[0].id);
+    expect(await asientosDe(id)).toBe(0);
+  }, 60_000);
+
+  it('última red (cobros): si la clave que choca es de otra factura, 409 y no un 500', async () => {
+    const una = await venta();
+    const otra = await venta();
+    const k = clave();
+    const fila = { companyId: e.id, invoiceType: 'INGRESO', invoiceId: una, fecha: '2026-12-05', importe: 30, cuentaTesoreria: BANCO, claveIdempotencia: k };
+    const mal = await conChoqueDeClave(fila, () => registrarCobroFactura(e.id, 'INGRESO', otra, cobro({ importe: 30, claveIdempotencia: k })).catch((x: unknown) => x));
+    expect(mal.intentos).toBe(4);
+    expect(mal.r).toMatchObject({ statusCode: 409, details: { codigo: 'CLAVE_IDEMPOTENCIA_EN_OTRO_DOCUMENTO' } });
+    expect(await cobrosDe(otra)).toHaveLength(0);
+  }, 60_000);
+
+  it('última red (partidas de 2026): si la transacción choca las cuatro veces con el índice de la clave, se devuelve la liquidación que ya existe', async () => {
+    const p = await partida('A-2026-002');
+    const k = clave();
+    const donde = { companyId: EP, invoiceType: 'PARTIDA', invoiceId: p.id };
+    const antes = await prisma.invoicePayment.count({ where: donde });
+    const asientosAntes = await prisma.journalEntry.count({ where: donde });
+    const fila = { ...donde, fecha: '2027-01-23', importe: 1, cuentaTesoreria: '570', claveIdempotencia: k };
+    try {
+      const { r, intentos, choque } = await conChoqueDeClave(fila, () => liquidarPartida(EP, p.id, liquidacion({ fecha: '2027-01-23', importe: 1, claveIdempotencia: k }), usuarioPartidas));
+
+      expect(esClaveRepetida(choque, ['claveIdempotencia'])).toBe(true);
+      expect(intentos).toBe(4);
+      const existente = await prisma.invoicePayment.findFirstOrThrow({ where: { companyId: EP, claveIdempotencia: k } });
+      expect((r as Repetible).repetido).toBe(true);
+      expect(r.liquidacion.id).toBe(existente.id);
+      expect(await prisma.invoicePayment.count({ where: donde })).toBe(antes + 1);
+      expect(await prisma.journalEntry.count({ where: donde })).toBe(asientosAntes);
+    } finally {
+      // La fila puesta a mano no tiene asiento: fuera, para no descuadrar la partida.
+      await prisma.invoicePayment.deleteMany({ where: { companyId: EP, claveIdempotencia: k } });
+    }
   }, 60_000);
 });
