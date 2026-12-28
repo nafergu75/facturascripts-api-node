@@ -10,7 +10,7 @@
  */
 import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { aCentimos } from '../../utils/money';
 import type { SaldosEjercicio } from '../contabilidadDatos.service';
 import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo, type Tx } from './asientosEnBloque';
@@ -706,11 +706,15 @@ export async function confirmarComparativo(
 export async function borrarComparativo(companyId: string, ejercicio: number, userId = 'desconocido'): Promise<{ borrado: boolean }> {
   if (await comparativoDeCarga(companyId, ejercicio)) throw conflict(textoComparativoDeCarga(ejercicio), { enlace: ENLACE_ARRANQUE });
   const previo = await prisma.priorYearData.findFirst({ where: { companyId, ejercicio }, select: { id: true, observaciones: true } });
-  const r = await prisma.priorYearData.deleteMany({ where: { companyId, ejercicio } });
-  if (r.count) {
-    await registrarAuditoria({ userId, companyId, action: 'BORRAR_COMPARATIVO', resourceType: 'PriorYearData', resourceId: previo?.id, meta: { ejercicio, observaciones: previo?.observaciones ?? null } });
-  }
-  return { borrado: r.count > 0 };
+  const borradas = await prisma.$transaction(async (tx) => {
+    const r = await tx.priorYearData.deleteMany({ where: { companyId, ejercicio } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, el comparativo no se borra.
+    if (r.count) {
+      await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'BORRAR_COMPARATIVO', resourceType: 'PriorYearData', resourceId: previo?.id, meta: { ejercicio, observaciones: previo?.observaciones ?? null } });
+    }
+    return r.count;
+  }, OPCIONES_TX);
+  return { borrado: borradas > 0 };
 }
 
 /**
