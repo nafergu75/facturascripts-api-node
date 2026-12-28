@@ -9,24 +9,6 @@ import { enmascararIban, enmascararIbanEnNombre } from '../utils/iban';
 import { registrarAuditoria } from '../services/auditoria.service';
 
 /**
- * B9-5-05: rastro del alta (o de la reactivacion) de una cuenta bancaria de la empresa,
- * con el IBAN tapado. Lo usan las dos rutas que dan de alta (tesoreria y bancos).
- */
-export async function auditarAltaCuentaBancaria(
-  req: { user?: { userId: string }; companyId?: string },
-  cuenta: { id: string; iban: string; subcuentaCodigo?: string | null; bancoNombre?: string | null; reactivada?: boolean },
-): Promise<void> {
-  await registrarAuditoria({
-    userId: req.user?.userId || 'unknown',
-    companyId: req.companyId,
-    action: cuenta.reactivada ? 'CUENTA_BANCARIA_REACTIVADA' : 'CUENTA_BANCARIA_ALTA',
-    resourceType: 'BankAccount',
-    resourceId: cuenta.id,
-    meta: { iban: enmascararIban(cuenta.iban), subcuentaCodigo: cuenta.subcuentaCodigo ?? null, bancoNombre: cuenta.bancoNombre ?? null },
-  });
-}
-
-/**
  * B9-5-10: rastro de una importacion de movimientos del banco (CSV pegado o fichero) ya
  * guardada: quien, en que cuenta y cuantos entraron. La vista previa no pasa por aqui.
  */
@@ -65,8 +47,8 @@ export const treasuryController = {
   }),
 
   crearCuenta: asyncHandler(async (req, res) => {
-    const cuenta = await treasuryService.crearCuentaBancaria(req.companyId!, req.body ?? {});
-    await auditarAltaCuentaBancaria(req, cuenta);
+    // D37: el rastro del alta (o de la reactivacion) lo graba el servicio dentro de su transaccion.
+    const cuenta = await treasuryService.crearCuentaBancaria(req.companyId!, req.body ?? {}, { userId: req.user?.userId || 'unknown' });
     sendOk(res, cuenta, undefined, 201);
   }),
 

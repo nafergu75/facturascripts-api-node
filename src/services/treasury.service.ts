@@ -4,8 +4,9 @@ import { avisoMonedaCuentaBancaria, importeConMoneda, monedaOpcional } from '../
 import { aCentimos } from '../utils/money';
 import { esClaveRepetida, esConflictoEscritura } from '../utils/reintento';
 import { isValidIban } from '../utils/validateIban';
+import { enmascararIban } from '../utils/iban';
 import { TOPE_MOVIMIENTOS } from '../utils/skipTake';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { importarMovimientosDesdeCSV } from './bancos.service';
 import { conciliarMovimientoConAsiento, propuestasDeMovimiento, soltarMovimientoDeAsiento } from './conciliacionAsiento.service';
 import { conciliarMovimientoConCuenta, conciliarMovimientoConFactura, desconciliarMovimientoConCuenta } from './conciliacionConfirmar.service';
@@ -125,10 +126,14 @@ async function cuentaDeEmpresa(companyId: string, accountId: string) {
  * Si ese IBAN es de una cuenta desactivada, se vuelve a activar tal como estaba
  * (con su subcuenta y su saldo inicial) en vez de dar un error sin salida: la
  * app no tiene otra forma de reactivarla. La respuesta lleva `reactivada`.
+ *
+ * D37: con `actor`, el rastro del alta o de la reactivacion (IBAN tapado) se graba en la
+ * misma transaccion: si no se puede grabar, la cuenta no queda dada de alta ni reactivada.
  */
 export async function crearCuentaBancaria(
   companyId: string,
   datos: { iban?: string; bic?: string; bancoNombre?: string; subcuentaCodigo?: string; saldoInicial?: number; moneda?: string | null },
+  actor?: { userId: string },
 ) {
   const iban = normalizarIban(String(datos.iban ?? ''));
   if (!iban) throw badRequest('Escribe el IBAN de la cuenta.', { campo: 'iban' });
@@ -162,6 +167,17 @@ export async function crearCuentaBancaria(
   };
   const escrita = String(datos.subcuentaCodigo ?? '').trim();
   const nombre = nombreSubcuentaBanco(bancoNombre, iban);
+  const rastro = async (tx: TransaccionBD, c: { id: string; iban: string; subcuentaCodigo: string; bancoNombre: string | null }, reactivada: boolean) => {
+    if (!actor) return;
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: actor.userId,
+      companyId,
+      action: reactivada ? 'CUENTA_BANCARIA_REACTIVADA' : 'CUENTA_BANCARIA_ALTA',
+      resourceType: 'BankAccount',
+      resourceId: c.id,
+      meta: { iban: enmascararIban(c.iban), subcuentaCodigo: c.subcuentaCodigo ?? null, bancoNombre: c.bancoNombre ?? null },
+    });
+  };
   return conReintentoDeAltas(() =>
     prisma.$transaction(async (tx) => {
       // El IBAN repetido se mira dentro de la transaccion y con bloqueo: dos altas
@@ -171,10 +187,13 @@ export async function crearCuentaBancaria(
       if (existe?.activa) throw badRequest(`Ya tienes dada de alta una cuenta con el IBAN ${iban}.`, { campo: 'iban' });
       if (existe) {
         const reactivada = await tx.bankAccount.update({ where: { id: existe.id }, data: { activa: true } });
+        await rastro(tx, reactivada, true);
         return conAvisos({ ...aCuenta(reactivada), reactivada: true });
       }
       const subcuentaCodigo = escrita ? await usarSubcuentaBanco(tx, companyId, escrita, nombre) : await asignarSubcuentaBanco(tx, companyId, nombre);
-      return conAvisos(aCuenta(await tx.bankAccount.create({ data: { ...datosCuenta, subcuentaCodigo } })));
+      const creada = await tx.bankAccount.create({ data: { ...datosCuenta, subcuentaCodigo } });
+      await rastro(tx, creada, false);
+      return conAvisos(aCuenta(creada));
     }),
   );
 }
@@ -230,17 +249,19 @@ export async function cambiarSubcuentaCuentaBancaria(companyId: string, accountI
         );
       }
       const subcuentaCodigo = await usarSubcuentaBanco(tx, companyId, escrita, nombreSubcuentaBanco(cuenta.bancoNombre, cuenta.iban), { cuentaId: cuenta.id });
-      return tx.bankAccount.update({ where: { id: cuenta.id }, data: { subcuentaCodigo } });
+      const cambiada = await tx.bankAccount.update({ where: { id: cuenta.id }, data: { subcuentaCodigo } });
+      // D37: el rastro, en la misma transaccion; si no se puede grabar, la subcuenta no cambia.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: 'CUENTA_BANCARIA_SUBCUENTA',
+        resourceType: 'BankAccount',
+        resourceId: cuenta.id,
+        meta: { antes, despues: cambiada.subcuentaCodigo },
+      });
+      return cambiada;
     }),
   );
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'CUENTA_BANCARIA_SUBCUENTA',
-    resourceType: 'BankAccount',
-    resourceId: cuenta.id,
-    meta: { antes, despues: actualizada.subcuentaCodigo },
-  });
   return aCuenta(actualizada);
 }
 

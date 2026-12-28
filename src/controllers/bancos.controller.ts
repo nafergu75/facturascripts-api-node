@@ -7,7 +7,7 @@ import { autorizado } from '../services/rbac.service';
 import { esSubcuentaDeBanco } from '../services/subcuentaBanco.service';
 import { enmascararIban } from '../utils/iban';
 import { treasuryService } from '../services/treasury.service';
-import { auditarAltaCuentaBancaria, auditarImportacionExtracto } from './treasury.controller';
+import { auditarImportacionExtracto } from './treasury.controller';
 import {
   conciliarMovimientoConFactura,
   conciliarMovimientoConCuenta,
@@ -38,8 +38,8 @@ export const bancosController = {
   // comprobado, sin repetidos y con su subcuenta 572 (la indicada o la siguiente libre).
   crearCuenta: asyncHandler(async (req, res) => {
     const { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial, moneda } = req.body ?? {};
-    const cuenta = await treasuryService.crearCuentaBancaria(req.companyId!, { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial, moneda });
-    await auditarAltaCuentaBancaria(req, cuenta);
+    // D37: el rastro del alta (o de la reactivacion) lo graba el servicio dentro de su transaccion.
+    const cuenta = await treasuryService.crearCuentaBancaria(req.companyId!, { iban, bancoNombre, bic, subcuentaCodigo, saldoInicial, moneda }, { userId: req.user?.userId || 'unknown' });
     sendOk(res, cuenta, undefined, 201);
   }),
   importarCsv: asyncHandler(async (req, res) => {
