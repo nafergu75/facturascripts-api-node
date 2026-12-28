@@ -864,7 +864,9 @@ export async function asignarRol(
   const provisional = puedeHacerFalta ? generarContrasenaProvisional() : null;
   const hashProvisional = provisional ? await hashPassword(provisional) : null;
 
-  return prisma.$transaction(async (tx) => {
+  // ACE-2: se bloquea la cuenta y, al rebajar a un administrador, a todos los de la empresa. Dos
+  // ediciones a la vez pueden cruzarse ahi: la base deshace una entera y esa se repite.
+  return conReintentoConflicto(() => prisma.$transaction(async (tx) => {
     // Con `vigilar`, primero se bloquea la fila de la cuenta: «nueva contraseña provisional»
     // (actualizarUsuario) bloquea la misma, y las dos operaciones van una detras de otra. Con
     // datos personales, igual: siempre la cuenta antes que el acceso, para no cruzar bloqueos.
@@ -940,7 +942,7 @@ export async function asignarRol(
       if (datosCuenta) await rastroCambioUsuario(tx, opciones.actorId, userId, datosCuenta.email, datosCuenta.cambios, companyId);
     }
     return resultado;
-  }, vigilar || personales ? AISLAMIENTO_CUENTA : undefined);
+  }, vigilar || personales ? AISLAMIENTO_CUENTA : undefined));
 }
 
 /**
