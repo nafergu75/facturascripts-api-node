@@ -1411,7 +1411,7 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   const grabada = resultado;
   const proveedorCreado = !prov.existente;
   if (proveedorCreado) {
-    await logCreate(grabada.supplierId, opciones.usuarioEmail, 'Proveedor creado al registrar una factura de gasto').catch((e: unknown) => {
+    await logCreate({ supplierId: grabada.supplierId, companyId }, opciones.usuarioEmail, 'Proveedor creado al registrar una factura de gasto').catch((e: unknown) => {
       logger.warn('No se ha podido anotar el alta del proveedor en su historial', { supplierId: grabada.supplierId, error: e instanceof Error ? e.message : String(e) });
     });
   }
@@ -1760,7 +1760,7 @@ export async function editarGasto(
     throw e;
   }
 
-  if (!prov.existente) await logCreate(r.supplierId, ctx.usuarioEmail, 'Proveedor creado al modificar una factura de gasto');
+  if (!prov.existente) await logCreate({ supplierId: r.supplierId, companyId }, ctx.usuarioEmail, 'Proveedor creado al modificar una factura de gasto');
   const detalle = await obtenerDetalle(companyId, id);
   const avisos = [
     ...(rect?.avisos ?? v.avisos ?? []),

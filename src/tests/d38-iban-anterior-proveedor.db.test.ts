@@ -1,0 +1,240 @@
+/**
+ * D38: el cambio de cuenta de pago de un proveedor es lo que se mira en un fraude.
+ *
+ *  A) su historial guarda también el IBAN ANTERIOR, entero, y distingue cambiar el IBAN de
+ *     marcar otra cuenta como principal (antes, dos filas iguales con solo el nuevo);
+ *  B) los dos cambios quedan además en el rastro general de la empresa (AuditLog), con los
+ *     IBAN TAPADOS, en la misma transacción: si no se puede grabar, la cuenta no cambia;
+ *  C) el historial guarda la empresa y se puede consultar aunque se borre el proveedor, sin
+ *     que otra empresa lo vea. Las filas antiguas (sin empresa) solo salen si el proveedor
+ *     existe y es de la empresa.
+ *
+ * Por la ruta HTTP real. Necesita MySQL.
+ */
+import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
+import { prisma } from '../config/database';
+import * as auditoria from '../services/auditoria.service';
+import { historialParaLector } from '../services/suppliers/ibanProveedor';
+import { controlCif } from '../utils/nif';
+import { BD_DE_PRUEBAS, empresaDePrueba, type EmpresaDePrueba } from './b9-ayuda-ventas';
+
+const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
+
+const IBAN_1 = 'ES9121000418450200051332';
+const IBAN_2 = 'ES7921000813610123456789';
+const IBAN_3 = 'ES4814650100722030876293';
+const TAPADO = { [IBAN_1]: 'ES** **** **** 1332', [IBAN_2]: 'ES** **** **** 6789', [IBAN_3]: 'ES** **** **** 6293' };
+
+let e: EmpresaDePrueba;
+let otra: EmpresaDePrueba;
+let userId: string;
+let email: string;
+const proveedores: string[] = [];
+let siete = 4000000 + (Date.now() % 5000000);
+
+async function proveedor(): Promise<string> {
+  const n = String(++siete);
+  const r = await e.pide('post', '/proveedores', { nombreFiscal: `Proveedor D38 ${n} SL`, nifCif: `B${n}${controlCif(n).cifra}` });
+  expect(r.status).toBe(201);
+  proveedores.push(r.body.data.id);
+  return r.body.data.id;
+}
+async function cuenta(sup: string, iban: string, esPrincipal = false): Promise<string> {
+  const r = await e.pide('post', `/proveedores/${sup}/bank-accounts`, { iban, esPrincipal });
+  expect(r.status).toBe(201);
+  return r.body.data.id;
+}
+const historial = (sup: string) => prisma.supplierAudit.findMany({ where: { supplierId: sup, campo: 'cuenta_bancaria' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+const rastro = (sup: string, action?: string) => prisma.auditLog.findMany({ where: { companyId: e.id, resourceType: 'PROVEEDOR', resourceId: sup, ...(action ? { action } : {}) } });
+const cuentasDe = async (sup: string) =>
+  (await prisma.supplierBankAccount.findMany({ where: { supplierId: sup }, orderBy: { iban: 'asc' } })).map((c) => ({ iban: c.iban, esPrincipal: c.esPrincipal }));
+const sinIban = (v: unknown) => {
+  for (const iban of [IBAN_1, IBAN_2, IBAN_3]) expect(JSON.stringify(v)).not.toContain(iban);
+};
+
+describeBd('D38: el IBAN anterior del proveedor y su historial', () => {
+  beforeAll(async () => {
+    e = await empresaDePrueba('d38');
+    otra = await empresaDePrueba('d38-otra');
+    const m = await prisma.membership.findFirstOrThrow({ where: { companyId: e.id }, select: { userId: true, user: { select: { email: true } } } });
+    userId = m.userId;
+    email = m.user.email;
+  }, 120_000);
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await prisma.supplierAudit.deleteMany({ where: { supplierId: { in: proveedores } } });
+    await e.limpiar();
+    await otra.limpiar();
+  }, 120_000);
+
+  it('A y B: cambiar el IBAN guarda el anterior entero en el historial y tapado en el rastro general', async () => {
+    const sup = await proveedor();
+    const id = await cuenta(sup, IBAN_1);
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${id}`, { iban: 'ES79 2100 0813 6101 2345 6789' })).status).toBe(200);
+
+    const [alta, cambio, ...mas] = await historial(sup);
+    expect(mas).toHaveLength(0);
+    expect(alta).toMatchObject({ tipoAccion: 'create', valorAnterior: null, valorNuevo: IBAN_1, companyId: e.id });
+    expect(cambio).toMatchObject({
+      tipoAccion: 'update',
+      valorAnterior: IBAN_1,
+      valorNuevo: IBAN_2,
+      descripcion: `IBAN de la cuenta cambiado de ${IBAN_1} a ${IBAN_2}`,
+      usuarioEmail: email,
+      companyId: e.id,
+    });
+    // A quien solo lee le siguen llegando tapados los dos.
+    sinIban(historialParaLector([alta, cambio], false));
+
+    const filas = await rastro(sup);
+    expect(filas).toHaveLength(1);
+    expect(filas[0]).toMatchObject({ action: 'CAMBIAR_IBAN_PROVEEDOR', userId, companyId: e.id });
+    expect(filas[0].meta).toEqual({ cuentaId: id, ibanAnterior: TAPADO[IBAN_1], ibanNuevo: TAPADO[IBAN_2] });
+    sinIban(filas);
+  }, 60_000);
+
+  it('cambiar solo otro dato de la cuenta no se anota como cambio de IBAN', async () => {
+    const sup = await proveedor();
+    const id = await cuenta(sup, IBAN_1);
+    // El mismo IBAN escrito con espacios tampoco es un cambio.
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${id}`, { iban: 'ES91 2100 0418 4502 0005 1332', alias: 'Otra' })).status).toBe(200);
+    expect((await historial(sup))[1]).toMatchObject({ tipoAccion: 'update', valorAnterior: null, valorNuevo: IBAN_1, descripcion: `Cuenta bancaria ${IBAN_1} actualizada` });
+    expect(await rastro(sup)).toHaveLength(0);
+  }, 60_000);
+
+  it('A y B: la cuenta principal nueva se distingue del cambio de IBAN, por cualquiera de los tres caminos', async () => {
+    const sup = await proveedor();
+    const uno = await cuenta(sup, IBAN_1, true); // alta como principal: no había otra
+    const dos = await cuenta(sup, IBAN_2);
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${dos}/set-principal`, {})).status).toBe(200);
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${uno}`, { esPrincipal: true })).status).toBe(200);
+    const tres = await cuenta(sup, IBAN_3, true);
+
+    const filas = (await historial(sup)).map((f) => [f.tipoAccion, f.valorAnterior, f.valorNuevo, f.descripcion]);
+    expect(filas).toEqual([
+      ['create', null, IBAN_1, `Cuenta bancaria ${IBAN_1} creada como principal`],
+      ['create', null, IBAN_2, `Cuenta bancaria ${IBAN_2} creada`],
+      ['update', IBAN_1, IBAN_2, `Cuenta bancaria ${IBAN_2} marcada como principal (antes, ${IBAN_1})`],
+      ['update', IBAN_2, IBAN_1, `Cuenta bancaria ${IBAN_1} marcada como principal (antes, ${IBAN_2})`],
+      ['create', IBAN_1, IBAN_3, `Cuenta bancaria ${IBAN_3} creada como principal (antes, ${IBAN_1})`],
+    ]);
+    const principal = await rastro(sup, 'CUENTA_PRINCIPAL_PROVEEDOR');
+    expect(await rastro(sup)).toHaveLength(4);
+    const metas = principal.map((f) => f.meta);
+    expect(metas).toHaveLength(4);
+    expect(metas).toEqual(
+      expect.arrayContaining([
+        { cuentaId: uno, ibanAnterior: null, ibanNuevo: TAPADO[IBAN_1] },
+        { cuentaId: dos, ibanAnterior: TAPADO[IBAN_1], ibanNuevo: TAPADO[IBAN_2] },
+        { cuentaId: uno, ibanAnterior: TAPADO[IBAN_2], ibanNuevo: TAPADO[IBAN_1] },
+        { cuentaId: tres, ibanAnterior: TAPADO[IBAN_1], ibanNuevo: TAPADO[IBAN_3] },
+      ]),
+    );
+    sinIban(principal);
+    // Marcar la que ya es la principal no es un cambio.
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${tres}/set-principal`, {})).status).toBe(200);
+    expect(await rastro(sup)).toHaveLength(4);
+  }, 60_000);
+
+  it('B: el IBAN y la principal a la vez dejan una fila de cada; y quitar la principal también queda', async () => {
+    const sup = await proveedor();
+    await cuenta(sup, IBAN_1, true);
+    const dos = await cuenta(sup, IBAN_2);
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${dos}`, { iban: IBAN_3, esPrincipal: true })).status).toBe(200);
+    expect((await rastro(sup, 'CAMBIAR_IBAN_PROVEEDOR')).map((f) => f.meta)).toEqual([{ cuentaId: dos, ibanAnterior: TAPADO[IBAN_2], ibanNuevo: TAPADO[IBAN_3] }]);
+    expect((await rastro(sup, 'CUENTA_PRINCIPAL_PROVEEDOR')).map((f) => f.meta)).toContainEqual({ cuentaId: dos, ibanAnterior: TAPADO[IBAN_1], ibanNuevo: TAPADO[IBAN_3] });
+
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${dos}`, { esPrincipal: false })).status).toBe(200);
+    expect((await rastro(sup, 'CUENTA_PRINCIPAL_PROVEEDOR')).map((f) => f.meta)).toContainEqual({ cuentaId: dos, ibanAnterior: TAPADO[IBAN_3], ibanNuevo: null });
+    expect((await historial(sup)).at(-1)).toMatchObject({ valorAnterior: IBAN_3, valorNuevo: null, descripcion: `Cuenta bancaria ${IBAN_3} deja de ser la principal` });
+  }, 60_000);
+
+  it('B: si el rastro no se puede grabar, la cuenta no cambia ni queda en el historial', async () => {
+    const sup = await proveedor();
+    const uno = await cuenta(sup, IBAN_1, true);
+    const dos = await cuenta(sup, IBAN_2);
+    const antes = { cuentas: await cuentasDe(sup), historial: (await historial(sup)).length, rastro: (await rastro(sup)).length };
+    const cortes = jest.spyOn(auditoria, 'registrarAuditoriaEnTransaccion').mockRejectedValue(new Error('corte al grabar el rastro'));
+
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${uno}`, { iban: IBAN_3 })).status).toBe(500);
+    expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${dos}/set-principal`, {})).status).toBe(500);
+    expect((await e.pide('post', `/proveedores/${sup}/bank-accounts`, { iban: IBAN_3, esPrincipal: true })).status).toBe(500);
+    expect(cortes).toHaveBeenCalledTimes(3);
+    expect({ cuentas: await cuentasDe(sup), historial: (await historial(sup)).length, rastro: (await rastro(sup)).length }).toEqual(antes);
+  }, 60_000);
+
+  it('C: el historial de un proveedor borrado se puede consultar, y otra empresa no lo ve', async () => {
+    const sup = await proveedor();
+    const id = await cuenta(sup, IBAN_1);
+    await e.pide('put', `/proveedores/${sup}/bank-accounts/${id}`, { iban: IBAN_2 });
+    await e.pide('post', `/proveedores/${sup}/contacts`, { nombre: 'Marta' });
+    await e.pide('put', `/proveedores/${sup}`, { telefono: '600111222' });
+    expect((await otra.pide('get', `/proveedores/${sup}/audit-trail`)).status).toBe(404);
+    expect((await e.pide('delete', `/proveedores/${sup}`)).status).toBe(200);
+
+    const r = await e.pide('get', `/proveedores/${sup}/audit-trail`);
+    expect(r.status).toBe(200);
+    const filas = r.body.data as Array<Record<string, unknown>>;
+    // El alta del proveedor, la de la cuenta, el cambio de IBAN, el contacto, el teléfono y el borrado: todas.
+    expect(filas).toHaveLength(6);
+    expect(filas).toContainEqual(expect.objectContaining({ campo: 'cuenta_bancaria', tipoAccion: 'update', valorAnterior: IBAN_1, valorNuevo: IBAN_2 }));
+    expect(filas).toContainEqual(expect.objectContaining({ tipoAccion: 'delete' }));
+    // El filtro por acción también, aunque no haya ninguna de ese tipo en la respuesta.
+    expect((await e.pide('get', `/proveedores/${sup}/audit-trail?tipoAccion=delete`)).body.data).toHaveLength(1);
+    // Todas llevan la empresa y otra empresa sigue sin verlo.
+    expect(await prisma.supplierAudit.count({ where: { supplierId: sup, companyId: e.id } })).toBe(6);
+    expect((await otra.pide('get', `/proveedores/${sup}/audit-trail`)).status).toBe(404);
+    // El resto de la ficha del borrado sigue sin existir.
+    expect((await e.pide('get', `/proveedores/${sup}/bank-accounts`)).status).toBe(404);
+  }, 60_000);
+
+  it('C: las filas antiguas sin empresa salen si el proveedor existe y es de la empresa; borrado, no', async () => {
+    const sup = await proveedor();
+    await prisma.supplierAudit.updateMany({ where: { supplierId: sup }, data: { companyId: null } });
+    const vivo = await e.pide('get', `/proveedores/${sup}/audit-trail`);
+    expect(vivo.status).toBe(200);
+    expect(vivo.body.data).toHaveLength(1);
+    expect((await otra.pide('get', `/proveedores/${sup}/audit-trail`)).status).toBe(404);
+
+    // Borrado con su historial todo antiguo (como antes de este cambio): no hay forma de saber de quién era.
+    await prisma.supplier.delete({ where: { id: sup } });
+    expect((await e.pide('get', `/proveedores/${sup}/audit-trail`)).status).toBe(404);
+    // Con alguna fila de la empresa, salen solo esas.
+    await prisma.supplierAudit.create({ data: { supplierId: sup, companyId: e.id, tipoAccion: 'delete', descripcion: 'x' } });
+    const borrado = await e.pide('get', `/proveedores/${sup}/audit-trail`);
+    expect(borrado.status).toBe(200);
+    expect(borrado.body.data.map((f: { tipoAccion: string }) => f.tipoAccion)).toEqual(['delete']);
+  }, 60_000);
+
+  it('C: el borrado y su fila del historial van juntos: sin la fila, el proveedor no se borra', async () => {
+    const sup = await proveedor();
+    const real = prisma.$transaction.bind(prisma) as (fn: (tx: any) => Promise<unknown>, o?: unknown) => Promise<unknown>;
+    // La fila «delete» del historial falla, dentro o fuera de la transacción.
+    const fallo = () => Promise.reject(new Error('corte al grabar el historial'));
+    jest.spyOn(prisma.supplierAudit, 'create').mockImplementation(fallo as never);
+    jest.spyOn(prisma, '$transaction').mockImplementation(((fn: (tx: any) => Promise<unknown>, o?: unknown) =>
+      real((tx) => fn(new Proxy(tx, { get: (t, k) => (k === 'supplierAudit' ? { create: fallo } : t[k]) })), o)) as never);
+    expect((await e.pide('delete', `/proveedores/${sup}`)).status).toBe(500);
+    jest.restoreAllMocks();
+    expect(await prisma.supplier.count({ where: { id: sup } })).toBe(1);
+  }, 60_000);
+
+  it('C: el proveedor creado al registrar una factura de gasto también lleva la empresa en su historial', async () => {
+    const n = String(++siete);
+    const r = await e.pide('post', '/expense-invoices', {
+      proveedor: { nuevo: { nombreFiscal: 'Nuevo Con Factura SL', nifCif: `B${n}${controlCif(n).cifra}` } },
+      numeroFacturaProveedor: 'D38-1',
+      fechaEmision: '2026-03-04',
+      tipoGasto: 'COMPRA',
+      lineas: [{ descripcion: 'Género', cantidad: 1, precioUnitario: 100, tipoIva: 21 }],
+    });
+    expect(r.status).toBe(201);
+    const sup = r.body.data.supplier.id as string;
+    proveedores.push(sup);
+    expect(await prisma.supplierAudit.findMany({ where: { supplierId: sup }, select: { tipoAccion: true, companyId: true } })).toEqual([{ tipoAccion: 'create', companyId: e.id }]);
+  }, 60_000);
+});
