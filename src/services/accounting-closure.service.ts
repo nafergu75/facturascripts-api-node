@@ -8,6 +8,8 @@ import { getObject, putObject } from '../utils/storage';
 export { nombreSeguro } from '../utils/nombre-seguro';
 import { nombreSeguro } from '../utils/nombre-seguro';
 import { MIME_XLSX, tipoPermitido } from '../utils/archivo-subido';
+import { fundirFilas, type LectorContable } from './nominas/lecturaAgrupada';
+import { leerDatosComparativo } from './puestaEnMarcha/puestaEnMarcha.service';
 
 /** Tipos que admite un archivo de cierre (comprobados por el contenido). */
 const TIPOS_CIERRE = ['application/pdf', MIME_XLSX, 'text/plain'];
@@ -267,17 +269,32 @@ export function camposEjercicioAnterior(datos: unknown): CamposEjercicioAnterior
 }
 
 /**
+ * D22: la fila tal y como la ve el `lector`. Los saldos guardados llevan una 465
+ * por trabajador, con el nombre que traía el fichero: sin permiso de Nóminas van
+ * en una sola. Un datosJSON que no tiene la forma de la app no se puede fundir y
+ * no sale. Sin lector (usos internos) no cambia: el CONTROLADOR lo pasa siempre.
+ */
+function paraLector<T extends { datosJSON: string | null }>(fila: T, lector?: LectorContable): T {
+  if (lector?.verNominas !== false || !fila.datosJSON) return fila;
+  const datos = leerDatosComparativo(fila.datosJSON);
+  if (!datos) return { ...fila, datosJSON: null };
+  const cuentas = fundirFilas(datos.cuentas, { cuenta: 'codigo', nombre: 'nombre', importes: ['saldo'] });
+  return { ...fila, datosJSON: JSON.stringify({ formato: datos.formato, cuentas }) };
+}
+
+/**
  * Crear o actualizar datos de ejercicio anterior. La empresa y el ejercicio
  * salen de la ruta, nunca de `datos`.
  */
-export async function guardarDatosEjercicioAnterior(companyId: string, ejercicio: number, datos: unknown) {
+export async function guardarDatosEjercicioAnterior(companyId: string, ejercicio: number, datos: unknown, lector?: LectorContable) {
   const campos = camposEjercicioAnterior(datos);
   // upsert por la clave unica (empresa, ejercicio): dos peticiones a la vez no chocan.
-  return prisma.priorYearData.upsert({
+  const fila = await prisma.priorYearData.upsert({
     where: { companyId_ejercicio: { companyId, ejercicio } },
     update: campos,
     create: { ...campos, estado: campos.estado ?? 'BORRADOR', companyId, ejercicio },
   });
+  return paraLector(fila, lector);
 }
 
 /**
@@ -286,13 +303,14 @@ export async function guardarDatosEjercicioAnterior(companyId: string, ejercicio
 export async function obtenerDatosEjercicioAnterior(
   companyId: string,
   ejercicio: number,
+  lector?: LectorContable,
 ): Promise<any> {
   const datos = await prisma.priorYearData.findFirst({
     where: { companyId, ejercicio },
   });
 
   if (!datos) throw notFound(`Datos del ejercicio ${ejercicio} no encontrados.`);
-  return datos;
+  return paraLector(datos, lector);
 }
 
 /**
@@ -301,6 +319,7 @@ export async function obtenerDatosEjercicioAnterior(
 export async function listarEjerciciosAnteriores(
   companyId: string,
   filtros?: { desde?: number; hasta?: number },
+  lector?: LectorContable,
 ): Promise<any> {
   const where: any = { companyId };
 
@@ -315,7 +334,7 @@ export async function listarEjerciciosAnteriores(
     orderBy: { ejercicio: 'desc' },
   });
 
-  return ejercicios;
+  return ejercicios.map((e) => paraLector(e, lector));
 }
 
 /**
@@ -325,9 +344,10 @@ export async function obtenerComparativa(
   companyId: string,
   ejercicio1: number,
   ejercicio2: number,
+  lector?: LectorContable,
 ): Promise<any> {
-  const datos1 = await obtenerDatosEjercicioAnterior(companyId, ejercicio1);
-  const datos2 = await obtenerDatosEjercicioAnterior(companyId, ejercicio2);
+  const datos1 = await obtenerDatosEjercicioAnterior(companyId, ejercicio1, lector);
+  const datos2 = await obtenerDatosEjercicioAnterior(companyId, ejercicio2, lector);
 
   return {
     ejercicio1: datos1,

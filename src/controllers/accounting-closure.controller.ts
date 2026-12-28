@@ -5,6 +5,7 @@ import { enlaceCierre } from '../services/fiscalYears.service';
 import { accountingClosureService } from '../services/accounting-closure.service';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
+import { lectorDe } from '../services/nominas/lectorDe';
 
 export const MENSAJE_ASIENTO_CIERRE_EN_OTRA_PANTALLA =
   'El asiento de cierre ya no se genera desde aquí. Cierra el ejercicio en Contabilidad > Cierre y traspaso de saldos: allí se hacen la regularización, el cierre y la apertura del año siguiente, y se puede deshacer.';
@@ -188,6 +189,7 @@ export const accountingClosureController = {
       req.companyId!,
       ejercicio,
       datos,
+      lectorDe(req),
     );
 
     await registrarAuditoria({
@@ -210,6 +212,7 @@ export const accountingClosureController = {
     const datos = await accountingClosureService.obtenerDatosEjercicioAnterior(
       req.companyId!,
       validarEjercicio(req.params.ejercicio),
+      lectorDe(req),
     );
 
     sendOk(res, { datos });
@@ -226,6 +229,7 @@ export const accountingClosureController = {
     const ejercicios = await accountingClosureService.listarEjerciciosAnteriores(
       req.companyId!,
       { desde, hasta },
+      lectorDe(req),
     );
 
     sendOk(res, { ejercicios, cantidad: ejercicios.length });
@@ -240,6 +244,7 @@ export const accountingClosureController = {
       req.companyId!,
       Number(req.params.ej1),
       Number(req.params.ej2),
+      lectorDe(req),
     );
 
     sendOk(res, { comparativa });

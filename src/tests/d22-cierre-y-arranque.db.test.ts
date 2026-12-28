@@ -11,6 +11,7 @@ import { app } from '../app';
 import { prisma } from '../config/database';
 import { authService } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
+import { guardarSaldosComparativo } from '../services/puestaEnMarcha/puestaEnMarcha.service';
 
 function hostDeLaBd(): string {
   try {
@@ -71,6 +72,7 @@ describeBd('D22: cierre, ejercicios anteriores y arranque sin permiso de Nómina
     await prisma.user.deleteMany({ where: { id: { in: usuarios } } });
     await prisma.journalEntry.deleteMany({ where: { companyId: E } });
     await prisma.chartOfAccounts.deleteMany({ where: { companyId: E } });
+    await prisma.priorYearData.deleteMany({ where: { companyId: E } });
     await prisma.fiscalYear.deleteMany({ where: { companyId: E } });
     await prisma.company.deleteMany({ where: { id: E } });
   });
@@ -101,5 +103,38 @@ describeBd('D22: cierre, ejercicios anteriores y arranque sin permiso de Nómina
     const resto = (v: Vista) => ({ ...v, asientos: v.asientos.map((a) => ({ ...a, lineas: a.lineas.filter((x) => !/^46[05]/.test(x.cuenta)) })) });
     expect(resto(l)).toEqual(resto(c));
     expect(deTrabajadores(c, 'APERTURA')).toHaveLength(5);
+  });
+
+  it('los ejercicios anteriores y la comparativa funden las 465 y 460 de los saldos guardados', async () => {
+    const cuentas = [
+      { codigo: '100000', nombre: 'Capital social', saldo: -3000 },
+      { codigo: '4600007', nombre: 'Anticipo Fulano', saldo: 100.1 },
+      { codigo: '4600008', nombre: 'Anticipo Fulano Dos', saldo: 200.2 },
+      { codigo: '4650001', nombre: 'Fulano Uno', saldo: -1873.45 },
+      { codigo: '4650002', nombre: 'Fulano Dos', saldo: -987.65 },
+      { codigo: '5720001', nombre: 'Banco', saldo: 5560.8 },
+    ];
+    await guardarSaldosComparativo(E, 2024, cuentas, 'todo', 'Importado');
+    await guardarSaldosComparativo(E, 2025, cuentas, 'todo', 'Importado');
+    const leer = (json: string) => JSON.parse(json).cuentas;
+    const fundidas = [
+      cuentas[0],
+      { codigo: '460', nombre: 'Anticipos de remuneraciones', saldo: 300.3 },
+      { codigo: '465', nombre: 'Remuneraciones pendientes de pago', saldo: -2861.1 },
+      cuentas[5],
+    ];
+    const todas = async (perfil: Perfil): Promise<Array<{ datosJSON: string }>> => {
+      const c = (await ver(perfil, '/accounting/closures/comparativas/2024/2025')).comparativa;
+      return [...(await ver(perfil, '/accounting/closures/prior-years')).ejercicios, (await ver(perfil, '/accounting/closures/prior-years/2025')).datos, c.ejercicio1, c.ejercicio2];
+    };
+    const l = await todas('solo_lectura');
+    expect(l).toHaveLength(5);
+    expect(rastrosEn(l)).toEqual([]);
+    for (const d of l) expect(leer(d.datosJSON)).toEqual(fundidas);
+    for (const d of await todas('contable')) expect(leer(d.datosJSON)).toEqual(cuentas);
+    // Un texto libre que no son los saldos de la app no se puede fundir: no sale.
+    await prisma.priorYearData.update({ where: { companyId_ejercicio: { companyId: E, ejercicio: 2025 } }, data: { datosJSON: 'Fulano Uno 4650001: 1873,45' } });
+    expect((await ver('solo_lectura', '/accounting/closures/prior-years/2025')).datos.datosJSON).toBeNull();
+    expect((await ver('contable', '/accounting/closures/prior-years/2025')).datos.datosJSON).toContain('4650001');
   });
 });
