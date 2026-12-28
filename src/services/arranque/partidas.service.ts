@@ -22,7 +22,7 @@ import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { hoyEspana } from '../../utils/fechas';
 import { conReintento, esClaveRepetida } from '../../utils/reintento';
-import { CLAVE_IDEMPOTENCIA } from '../../schemas/entradas.schemas';
+import { CLAVE_IDEMPOTENCIA, CLAVE_IDEMPOTENCIA_NO_VALIDA } from '../../schemas/entradas.schemas';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
@@ -549,7 +549,7 @@ export interface DatosLiquidacion {
 /** D18: la clave de la peticion, validada aqui (la ruta no valida el cuerpo). undefined si no viene. */
 function claveDe(v: unknown): string | undefined {
   if (v === undefined || v === null || v === '') return undefined;
-  if (typeof v !== 'string' || !CLAVE_IDEMPOTENCIA.test(v)) throw badRequest('La clave de la petición no es válida. Recarga la página y vuelve a intentarlo.', { campo: 'claveIdempotencia' });
+  if (typeof v !== 'string' || !CLAVE_IDEMPOTENCIA.test(v)) throw badRequest(CLAVE_IDEMPOTENCIA_NO_VALIDA, { campo: 'claveIdempotencia' });
   return v;
 }
 

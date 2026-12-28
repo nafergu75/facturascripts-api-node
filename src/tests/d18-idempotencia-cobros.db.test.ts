@@ -283,4 +283,46 @@ describeBd('D18: idempotencia de cobros y pagos', () => {
     expect(b.liquidacion.id).not.toBe(a.cobro.id);
     expect(await prisma.invoicePayment.count({ where: { claveIdempotencia: k } })).toBe(2);
   }, 60_000);
+
+  // B-1: la columna compara sin distinguir mayúsculas (colación _ci), y en otra base puede no ser
+  // así. Solo se admiten minúsculas: el resultado no depende de la colación.
+  it('una clave con mayúsculas se rechaza con 400 y un mensaje claro; la misma en minúsculas cobra (cobros y pagos)', async () => {
+    const id = await venta();
+    const k = clave();
+    for (const mala of ['ABCDEFGH', k.toUpperCase(), `A${k.slice(1)}`]) {
+      const r = await e.pide('post', `/income-invoices/${id}/cobros`, { fecha: '2026-12-05', importe: 30, cuentaBancariaId: bancoId, claveIdempotencia: mala });
+      expect(r.status).toBe(400);
+      expect(JSON.stringify(r.body)).toContain('claveIdempotencia');
+    }
+    expect(await cobrosDe(id)).toHaveLength(0);
+
+    // Sin pasar por la ruta, el servicio tampoco la admite: nunca llega a compararse con otra.
+    await expect(registrarCobroFactura(e.id, 'INGRESO', id, cobro({ importe: 30, claveIdempotencia: k.toUpperCase() }))).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringContaining('minúsculas'),
+      details: { campo: 'claveIdempotencia' },
+    });
+    expect(await cobrosDe(id)).toHaveLength(0);
+    expect(await asientosDe(id)).toBe(0);
+
+    const bien = await e.pide('post', `/income-invoices/${id}/cobros`, { fecha: '2026-12-05', importe: 30, cuentaBancariaId: bancoId, claveIdempotencia: k });
+    expect(bien.status).toBe(201);
+    expect(await cobrosDe(id)).toHaveLength(1);
+  }, 60_000);
+
+  it('partida de 2026: una clave con mayúsculas se rechaza con 400 y un mensaje claro, y no liquida nada', async () => {
+    const p = await partida('A-2026-001');
+    const k = clave();
+    const antes = await prisma.invoicePayment.count({ where: { companyId: EP, invoiceType: 'PARTIDA', invoiceId: p.id } });
+    for (const mala of ['ABCDEFGH', k.toUpperCase()]) {
+      const r = await pidePartidas(`/arranque/partidas/${p.id}/liquidar`, { fecha: '2027-01-22', importe: 1, caja: true, claveIdempotencia: mala });
+      expect(r.status).toBe(400);
+      expect(JSON.stringify(r.body)).toContain('minúsculas');
+    }
+    await expect(liquidarPartida(EP, p.id, liquidacion({ importe: 1, claveIdempotencia: k.toUpperCase() }), usuarioPartidas)).rejects.toMatchObject({
+      statusCode: 400,
+      details: { campo: 'claveIdempotencia' },
+    });
+    expect(await prisma.invoicePayment.count({ where: { companyId: EP, invoiceType: 'PARTIDA', invoiceId: p.id } })).toBe(antes);
+  }, 60_000);
 });

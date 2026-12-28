@@ -22,6 +22,7 @@ import { esTipoGasto, TIPO_GASTO_INFO } from '../domain/factura-gasto.model';
 import { subcuentaClienteParaApunte, subcuentaProveedorParaApunte } from './terceros/subcuentas';
 import { esSubcuentaGenerica } from './terceros/numeracion';
 import { conReintento, esClaveRepetida } from '../utils/reintento';
+import { CLAVE_IDEMPOTENCIA, CLAVE_IDEMPOTENCIA_NO_VALIDA } from '../schemas/entradas.schemas';
 import { aFavorDeAbonos } from './rectificativasVenta.service';
 import { asegurarSubcuentaBancoEnPlan, exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.service';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
@@ -779,6 +780,9 @@ async function registrarCobroEnBD(
 ): Promise<{ cobro: CobroResp; resumen: ResumenCobros; repetido?: true }> {
   const f = await cargarFactura(prisma, companyId, tipo, invoiceId);
   const clave = datos.claveIdempotencia || undefined;
+  // D18: el formato tambien aqui, no solo en la ruta: una clave con mayusculas se confundiria con
+  // la misma en minusculas (la columna no las distingue) y un cobro legitimo no se apuntaria.
+  if (clave && !CLAVE_IDEMPOTENCIA.test(clave)) throw badRequest(CLAVE_IDEMPOTENCIA_NO_VALIDA, { campo: 'claveIdempotencia' });
   /** D18: la respuesta de una peticion repetida: el cobro que ya existe, sin tocar nada. */
   const yaRegistrado = async (cobroId: string) => {
     fase.grabado = true;
