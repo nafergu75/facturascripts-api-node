@@ -1224,6 +1224,12 @@ export interface OpcionesAlta {
    * del alta, despues de la del alta (p. ej. LECTOR_NO_ES_RECTIFICATIVA del lector).
    */
   rastroExtra?: Array<{ action: string; meta?: Record<string, unknown> }>;
+  /**
+   * D5: comprobacion de la factura parecida (mismo proveedor, importe y fecha con otro numero)
+   * con lo que de verdad se va a guardar. Solo la pasa el lector, que decide si esta confirmada
+   * y lanza el 400 si no. Llega desde el controlador para no importar aqui el modulo de lecturas.
+   */
+  comprobarRepetida?: (supplierId: string, datos: { numero: string; fecha: string; total: number }) => Promise<void>;
 }
 
 export interface ResultadoAlta {
@@ -1275,6 +1281,14 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   if (prov.existente) {
     await comprobarDuplicado(companyId, prov.existente.id, numeroActivo, totalFactura);
     await comprobarPartidaGestoria(companyId, prov.existente.id, v.numeroFacturaProveedor, v.fechaEmision);
+    // D5: la parecida se mira otra vez aqui, con la fecha y el total que se guardan.
+    if (opciones.comprobarRepetida) {
+      await opciones.comprobarRepetida(prov.existente.id, {
+        numero: v.numeroFacturaProveedor,
+        fecha: resolverFechasGasto({ fechaEmision: v.fechaEmision, fechaVencimiento: v.fechaVencimiento }).fechaEmision,
+        total: totalFactura,
+      });
+    }
   }
 
   const fechaContable = v.fechaRegistro ?? v.fechaEmision;

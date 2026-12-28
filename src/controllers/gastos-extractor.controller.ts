@@ -18,9 +18,9 @@ import { empresaConNominas, expenseInvoicesService } from '../services/expense-i
 import { limpiarNif } from '../domain/tipo-operacion.model';
 import { normalizarNif } from '../utils/nif';
 import { CODIGO_FALLO_BD, errorFalloBD, QUE_HACER_REGISTRAR } from '../utils/errores-bd';
-import { comprobarLecturaParaConfirmar, esLecturaRectificativa, prefijoObservaciones, vincularLectura } from '../services/lectura/confirmar';
+import { comprobarLecturaParaConfirmar, esLecturaRectificativa, MENSAJE_FALTA_REVISION, prefijoObservaciones, vincularLectura } from '../services/lectura/confirmar';
 import { exigirProveedorDadoDeAlta } from '../services/lectura/terceros-lector';
-import { repeticionGasto } from '../services/lectura/contexto';
+import { gastoPosibleRepetida, repeticionGasto } from '../services/lectura/contexto';
 
 /** Tamano maximo del archivo: el cuerpo de una funcion de Vercel no pasa de 4,5 MB. */
 export const MAX_ARCHIVO_LECTOR = 4 * 1024 * 1024;
@@ -138,7 +138,23 @@ export const gastosExtractorController = {
       : pct !== null
         ? `Leída con el lector de gastos (confianza ${pct} %).`
         : 'Leída con el lector de gastos.';
-    const { cuentaContableBase: _antigua, lecturaId: _lectura, revisado: _revisado, noEsRectificativa: _noEs, ...resto } = cuerpo;
+    const { cuentaContableBase: _antigua, lecturaId: _lectura, revisado: _revisado, noEsRectificativa: _noEs, repetidaVista: _vista, ...resto } = cuerpo;
+    // D5: al guardar se mira otra vez si hay una factura parecida ya grabada, con la fecha y el total
+    // que se guardan. Vale la confirmacion de ESA factura (`repetidaVista` con su id) o el «He revisado»
+    // de una lectura que ya aviso de ella (se vio en el panel). Un «He revisado» por otro motivo, no.
+    const avisos = lectura && Array.isArray(lectura.validaciones) ? (lectura.validaciones as Array<{ codigo?: unknown; mensaje?: unknown }>) : [];
+    const comprobarRepetida = async (supplierId: string, datos: { numero: string; fecha: string; total: number }): Promise<void> => {
+      const p = await gastoPosibleRepetida(companyId, supplierId, datos);
+      if (!p) return;
+      if (cuerpo.repetidaVista === p.facturaId) return;
+      if (cuerpo.revisado === true && avisos.some((a) => a.codigo === 'POSIBLE_REPETIDA' && a.mensaje === p.mensaje)) return;
+      throw badRequest(MENSAJE_FALTA_REVISION, {
+        codigo: 'FALTA_REVISION',
+        motivo: 'POSIBLE_REPETIDA',
+        posibleRepetida: p,
+        validaciones: [{ codigo: 'POSIBLE_REPETIDA', nivel: 'revisar', campos: [], mensaje: p.mensaje }],
+      });
+    };
     // Factura y asiento van en la misma transaccion: si la base de datos falla,
     // no queda nada registrado y se dice asi, en castellano (no el texto de Prisma).
     // Si falla justo despues de grabarla, registrarGasto ya dice que si esta
@@ -156,6 +172,7 @@ export const gastosExtractorController = {
           prefijoObservaciones: prefijo,
           usuarioEmail: req.user?.email,
           userId: req.user?.userId,
+          comprobarRepetida,
           ...(noEsRectificativa && lectura ? { rastroExtra: [{ action: 'LECTOR_NO_ES_RECTIFICATIVA', meta: { lecturaId: lectura.id } }] } : {}),
         },
       )

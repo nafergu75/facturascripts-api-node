@@ -441,6 +441,19 @@ describe('aislamiento', () => {
   });
 });
 
+/**
+ * D5: las pruebas de este fichero registran varias facturas del mismo proveedor, fecha e importe.
+ * Al guardar hay que confirmar la parecida mas reciente: su id, para mandarlo en `repetidaVista`.
+ */
+const parecida = async (): Promise<string> =>
+  (
+    await prisma.expenseInvoice.findFirstOrThrow({
+      where: { companyId: E, supplierId: supId, fechaEmision: '2026-03-04', totalFactura: 242, estado: { not: 'ANULADA' }, anuladaEn: null },
+      orderBy: [{ createdAt: 'desc' }, { numero: 'desc' }],
+      select: { id: true },
+    })
+  ).id;
+
 describe('confirmar con lecturaId', () => {
   const cuerpo = (lecturaId: string, extra: Record<string, unknown> = {}) => ({
     proveedor: { id: supId },
@@ -548,7 +561,7 @@ describe('confirmar con lecturaId', () => {
   it('una lectura de rectificativa marcada como «no es una rectificativa» se registra como factura y queda en AuditLog', async () => {
     crear.mockResolvedValueOnce(fixtureClaude('complemento-rectificativa'));
     const { id } = await leerConAzure('resultado-rectificativa');
-    const r = await request(app()).post('/gastos-extractor/confirmar').send(cuerpo(id, { revisado: true, numeroFacturaProveedor: 'R-3B', noEsRectificativa: true }));
+    const r = await request(app()).post('/gastos-extractor/confirmar').send(cuerpo(id, { revisado: true, numeroFacturaProveedor: 'R-3B', noEsRectificativa: true, repetidaVista: await parecida() }));
     expect(r.status).toBe(201);
     expect(r.body.data.factura).toMatchObject({ esRectificativa: false, totalFactura: 242 });
     expect(await prisma.auditLog.count({ where: { companyId: E, action: 'LECTOR_NO_ES_RECTIFICATIVA', resourceId: r.body.data.factura.id } })).toBe(1);
@@ -570,6 +583,7 @@ describe('confirmar con lecturaId', () => {
 
   it('si la base de datos falla justo después de grabarla: dice que sí está registrada (no lo contrario) y la lectura queda enlazada con su original', async () => {
     const { id } = await leerConAzure('resultado-simple');
+    const repetidaVista = await parecida();
     // La ficha que se lee al final, ya grabadas la factura y su asiento (con sus líneas y el proveedor): la base de datos no responde.
     const real = prisma.expenseInvoice.findFirst.bind(prisma.expenseInvoice);
     let caidas = 0;
@@ -581,7 +595,7 @@ describe('confirmar con lecturaId', () => {
       }
       return real(args as never);
     }) as never);
-    const r = await request(app()).post('/gastos-extractor/confirmar').send(cuerpo(id, { revisado: true, numeroFacturaProveedor: 'TRAS-GRABAR-1' }));
+    const r = await request(app()).post('/gastos-extractor/confirmar').send(cuerpo(id, { revisado: true, numeroFacturaProveedor: 'TRAS-GRABAR-1', repetidaVista }));
     espia.mockRestore();
     expect(caidas).toBe(1);
     expect(r.status).toBe(503);
@@ -611,7 +625,7 @@ describe('confirmar con lecturaId', () => {
   });
 
   it('sin lecturaId: como hoy', async () => {
-    const { lecturaId: _x, ...hoy } = cuerpo('x', { numeroFacturaProveedor: 'HOY-1', confianza: 0.82 });
+    const { lecturaId: _x, ...hoy } = cuerpo('x', { numeroFacturaProveedor: 'HOY-1', confianza: 0.82, repetidaVista: await parecida() });
     const r = await request(app()).post('/gastos-extractor/confirmar').send(hoy);
     expect(r.status).toBe(201);
     expect(r.body.data.factura.observaciones).toBe('Leída con el lector de gastos (confianza 82 %).');
@@ -818,7 +832,7 @@ describe('lector editable: lo corregido en el formulario ya no bloquea', () => {
 
   it('con la fecha y los importes corregidos y «He revisado»: 201', async () => {
     const id = await leerConErrores();
-    const r = await request(app()).post('/gastos-extractor/confirmar').send(cuerpo(id));
+    const r = await request(app()).post('/gastos-extractor/confirmar').send(cuerpo(id, { repetidaVista: await parecida() }));
     expect(r.status).toBe(201);
     expect(r.body.data.factura).toMatchObject({ fechaEmision: '2026-03-04', totalFactura: 242 });
   });

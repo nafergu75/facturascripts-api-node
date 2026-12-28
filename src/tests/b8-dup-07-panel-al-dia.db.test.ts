@@ -7,8 +7,9 @@
  *
  * Ahora, si la lectura avisaba de una repetida y ya no lo es (o es otra), el
  * panel, los avisos, el estado y lo guardado se ponen al día en la consulta.
- * Lo que NO cambia (partes b y c, pendientes de decisión): una coincidencia que
- * aparece después de leer no añade la exigencia de «He revisado».
+ * Las partes b y c (una coincidencia que aparece después de leer, o por una
+ * corrección en el formulario) se resolvieron con D5: se mira otra vez al guardar
+ * y se pide confirmar esa factura (src/tests/d5-repetida-al-guardar.db.test.ts).
  *
  * Sobre BD real y sin llamar a Azure ni a Anthropic. Fixture resultado-simple:
  * F2026/0012, 04-03-2026, 242,00 €.

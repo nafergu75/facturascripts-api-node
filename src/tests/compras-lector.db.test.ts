@@ -191,7 +191,7 @@ describe('confirmar', () => {
   });
 
   it('sin la confianza de la lectura: la observacion lo dice sin porcentaje', async () => {
-    const r = await request(app()).post('/gastos-extractor/confirmar').send(confirmar({ numeroFacturaProveedor: 'N-2', confianza: undefined }));
+    const r = await request(app()).post('/gastos-extractor/confirmar').send(confirmar({ numeroFacturaProveedor: 'N-2', confianza: undefined, repetidaVista: facturaId }));
     expect(r.status).toBe(201);
     expect(r.body.data.proveedorCreado).toBe(false);
     expect(r.body.data.factura.observaciones).toBe('Leída con el lector de gastos.');
