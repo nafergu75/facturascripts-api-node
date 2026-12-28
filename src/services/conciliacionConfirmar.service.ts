@@ -9,7 +9,7 @@ import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.s
 import { prisma } from '../config/database';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, type Reversion } from './nominas/tesoreria';
 import { asegurarCuentas } from './nominas/plan';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
 
 /** invoiceType del asiento de una conciliacion contra cuenta (invoiceId = id del movimiento). */
@@ -194,19 +194,21 @@ export async function conciliarMovimientoConCuenta(
         invoiceType: TIPO_CONCILIACION_CUENTA,
         invoiceId: movimientoId,
       });
-      return creado.asiento;
+      const asiento = creado.asiento;
+      // B7-C2-02: crea un asiento, asi que queda anotado quien lo hizo y con que cuenta
+      // (como enlazar con un asiento y como los dos «deshacer»).
+      // D37: en la misma transaccion; si el rastro no se puede grabar, no queda ni el asiento ni la conciliacion.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: userId || 'unknown',
+        companyId,
+        action: 'CONCILIAR_CON_CUENTA',
+        resourceType: 'BankMovement',
+        resourceId: movimientoId,
+        meta: { subcuenta: codigo, importe: mov.importe, asiento: (asiento as { numeroAsiento?: string; numero?: string } | null)?.numeroAsiento ?? (asiento as { numero?: string } | null)?.numero ?? null },
+      });
+      return asiento;
     }, OPCIONES_TX),
   );
-  // B7-C2-02: crea un asiento, asi que queda anotado quien lo hizo y con que cuenta
-  // (como enlazar con un asiento y como los dos «deshacer»).
-  await registrarAuditoria({
-    userId: userId || 'unknown',
-    companyId,
-    action: 'CONCILIAR_CON_CUENTA',
-    resourceType: 'BankMovement',
-    resourceId: movimientoId,
-    meta: { subcuenta: codigo, importe: mov.importe, asiento: (asiento as { numeroAsiento?: string; numero?: string } | null)?.numeroAsiento ?? (asiento as { numero?: string } | null)?.numero ?? null },
-  });
   return { asiento, movimientoConciliado: true };
 }
 
@@ -264,16 +266,17 @@ export async function desconciliarMovimientoConCuenta(
       if (!rev.revertido && !rev.contraasiento) throw conflict('La conciliación se ha deshecho mientras tanto: vuelve a cargar el movimiento.');
       // Con contraasiento el original sigue POSTED: deja de contar como la conciliacion del movimiento.
       if (rev.contraasiento) await tx.journalEntry.update({ where: { id: original.id }, data: { invoiceType: TIPO_CONCILIACION_CUENTA_ANULADA } });
+      // D37: el rastro, en la misma transaccion; si no se puede grabar, la conciliacion no se deshace.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: 'DESHACER_CONCILIACION_CUENTA',
+        resourceType: 'BankMovement',
+        resourceId: movimientoId,
+        meta: { referencia, asiento: original.numeroAsiento, asientoRevertido: rev.revertido, contraasiento: rev.contraasiento?.numero ?? null, fechaAnulacion: fechaAnulacion || null },
+      });
       return rev;
     }, OPCIONES_TX),
   );
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'DESHACER_CONCILIACION_CUENTA',
-    resourceType: 'BankMovement',
-    resourceId: movimientoId,
-    meta: { referencia, asiento: original.numeroAsiento, asientoRevertido: r.revertido, contraasiento: r.contraasiento?.numero ?? null, fechaAnulacion: fechaAnulacion || null },
-  });
   return { movimientoConciliado: false, asientoRevertido: r.revertido, contraasiento: r.contraasiento };
 }
