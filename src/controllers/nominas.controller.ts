@@ -2,7 +2,6 @@ import type { Request } from 'express';
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { badRequest, HttpError } from '../utils/http-errors';
-import { registrarAuditoria } from '../services/auditoria.service';
 import {
   actualizarNomina,
   anularNominas,
@@ -23,62 +22,9 @@ import { ETIQUETAS_CAMPOS, filasDesdeJson, leerNominas, type BrutoConEspecie, ty
 import { ejercicio as esquemaEjercicio, mes as esquemaMes, parsear, seleccionSchema } from '../services/nominas/esquemas';
 import { ESTADOS_NOMINA } from '../domain/nominas.model';
 import { borrarSubida, limpiarSubidasCaducadas, reensamblarSubida, recibirTrozo } from '../services/puestaEnMarcha/subidasTrozos';
-import type { NominaDTO } from '../domain/nominas.model';
 
-/**
- * Campos de una nomina cuyo cambio queda en la auditoria (importes y lo que decide el 111 y el 190).
- *
- * Se guardan CON SU VALOR (alta) y con antes y despues (edicion), a proposito: la finalidad es fiscal,
- * poder reconstruir lo que entro en el modelo 111 y en el 190 de cada periodo. Quitar solo el
- * porcentaje no protegeria nada (con el bruto y la retencion se calcula) y quitar los importes
- * dejaria sin rastro los cambios que mueven esos modelos. Decision del propietario (27-12-2026).
- *
- * No confundir con la ficha del trabajador (empleados.service.ts, SIN_DETALLE): alli el % de IRPF,
- * la situacion familiar y la discapacidad quedan solo por nombre de campo, porque un cambio en
- * ellos revela algo de la persona.
- *
- * Proteccion: estas filas no salen por la API (la consulta del administrador, GET /auditoria, exige
- * admin:empresa y devuelve las filas SIN el meta) y no hay exportacion del meta. Si algun dia se
- * anade una, tiene que seguir restringida por rol.
- *
- * Plazo de conservacion (criterio del propietario, pendiente de validar con la asesoria): cuatro
- * anos desde el fin del plazo de declaracion de cada ejercicio (el de prescripcion tributaria);
- * despues, borrado o anonimizacion del meta. Hoy NO hay ninguna tarea que lo haga: es un pendiente,
- * y cuando se haga sera un script que el propietario lanza en produccion, no algo automatico.
- */
-const CAMPOS_AUDITADOS = [
-  'ejercicio',
-  'mes',
-  'tipo',
-  'ejercicioDevengo',
-  'fechaPago',
-  'brutoDinerario',
-  'dietasExentas',
-  'especieValoracion',
-  'ingresoACuenta',
-  'ingresoACuentaRepercutido',
-  'indemnizacionExenta',
-  'indemnizacionSujeta',
-  'ssTrabajador',
-  'irpf',
-  'porcentajeIrpf',
-  'anticipos',
-  'embargos',
-  'otrasDeducciones',
-  'liquido',
-  'ssEmpresa',
-] as const;
-
-/** Lo que cambia entre dos versiones de una nomina: { campo: { antes, despues } }. */
-export function cambiosNomina(antes: Partial<NominaDTO>, despues: Partial<NominaDTO>): Record<string, { antes: unknown; despues: unknown }> {
-  const out: Record<string, { antes: unknown; despues: unknown }> = {};
-  for (const k of CAMPOS_AUDITADOS) {
-    const a = antes[k] ?? null;
-    const d = despues[k] ?? null;
-    if (a !== d) out[k] = { antes: a, despues: d };
-  }
-  return out;
-}
+// D37: lo usa el servicio, que escribe el rastro dentro de su transaccion.
+export { cambiosNomina } from '../services/nominas.service';
 
 type ConFichero = Request & { file?: { buffer: Buffer; originalname: string } };
 
@@ -138,6 +84,8 @@ function seleccion(req: Request) {
   return parsear(seleccionSchema, body);
 }
 
+// D37: el rastro de crear, editar, borrar, importar, contabilizar y anular lo escribe el
+// servicio, dentro de la transaccion de cada operacion.
 export const nominasController = {
   listar: asyncHandler(async (req, res) => {
     const q = req.query as Record<string, unknown>;
@@ -160,36 +108,18 @@ export const nominasController = {
 
   /** POST / — alta a mano (queda en la auditoria: entra en el 111 y el 190 aunque este en borrador). */
   crear: asyncHandler(async (req, res) => {
-    const n = await crearNomina(req.companyId!, req.body);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'CREAR_NOMINA',
-      resourceType: 'NOMINA',
-      resourceId: n.id,
-      meta: { empleadoId: n.empleadoId, ...Object.fromEntries(CAMPOS_AUDITADOS.map((k) => [k, n[k] ?? null])) },
-    });
+    const n = await crearNomina(req.companyId!, req.body, { userId: req.user!.userId });
     sendOk(res, n, undefined, 201);
   }),
 
   /** PUT /:id — con los campos que cambian (antes y despues) en la auditoria. */
   actualizar: asyncHandler(async (req, res) => {
-    const antes = await obtenerNomina(req.companyId!, req.params.id);
-    const n = await actualizarNomina(req.companyId!, req.params.id, req.body);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'EDITAR_NOMINA',
-      resourceType: 'NOMINA',
-      resourceId: n.id,
-      meta: { empleadoId: n.empleadoId, cambios: cambiosNomina(antes, n) },
-    });
+    const n = await actualizarNomina(req.companyId!, req.params.id, req.body, { userId: req.user!.userId });
     sendOk(res, n);
   }),
 
   borrar: asyncHandler(async (req, res) => {
-    await borrarNomina(req.companyId!, req.params.id);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'BORRAR_NOMINA', resourceType: 'NOMINA', resourceId: req.params.id });
+    await borrarNomina(req.companyId!, req.params.id, { userId: req.user!.userId });
     sendOk(res, { borrada: true });
   }),
 
@@ -251,23 +181,9 @@ export const nominasController = {
   importar: asyncHandler(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const entrada = await entradaImportacion(req as ConFichero);
-    const r = await confirmarImportacion(req.companyId!, entrada, { contabilizar: si(body.contabilizar) });
+    const r = await confirmarImportacion(req.companyId!, entrada, { contabilizar: si(body.contabilizar) }, { userId: req.user!.userId });
     if (!(req as ConFichero).file && body.subidaId) await borrarSubida(req.companyId!, body.subidaId);
     await limpiarSubidasCaducadas();
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'IMPORTAR_NOMINAS',
-      resourceType: 'NOMINA',
-      resourceId: r.loteImportacionId,
-      meta: {
-        nominasCreadas: r.nominasCreadas,
-        nominasSustituidas: r.nominasSustituidas,
-        empleadosCreados: r.empleadosCreados,
-        periodos: r.periodos,
-        contabilizadas: r.contabilizacion?.reduce((a, c) => a + c.contabilizadas, 0) ?? 0,
-      },
-    });
     sendOk(res, r, undefined, 201);
   }),
 
@@ -287,15 +203,7 @@ export const nominasController = {
     const ejercicio = entero(req.params.ejercicio, esquemaEjercicio, 'ejercicio');
     const mes = entero(req.params.mes, esquemaMes, 'mes');
     const s = seleccion(req);
-    const r = await contabilizarNominas(req.companyId!, ejercicio, mes, s.nominaIds);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'CONTABILIZAR_NOMINAS',
-      resourceType: 'NOMINA',
-      resourceId: `${ejercicio}-${String(mes).padStart(2, '0')}`,
-      meta: { asientos: r.asientos.map((a) => a.numero), subcuentasCreadas: r.subcuentasCreadas },
-    });
+    const r = await contabilizarNominas(req.companyId!, ejercicio, mes, s.nominaIds, { userId: req.user!.userId });
     sendOk(res, r, undefined, 201);
   }),
 
@@ -303,14 +211,12 @@ export const nominasController = {
     const ejercicio = entero(req.params.ejercicio, esquemaEjercicio, 'ejercicio');
     const mes = entero(req.params.mes, esquemaMes, 'mes');
     const s = seleccion(req);
-    const r = await anularNominas(req.companyId!, ejercicio, mes, { nominaIds: s.nominaIds, fecha: s.fecha, dejarAnuladas: s.dejarAnuladas });
-    await registrarAuditoria({
+    const r = await anularNominas(req.companyId!, ejercicio, mes, {
+      nominaIds: s.nominaIds,
+      fecha: s.fecha,
+      dejarAnuladas: s.dejarAnuladas,
       userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'ANULAR_NOMINAS',
-      resourceType: 'NOMINA',
-      resourceId: `${ejercicio}-${String(mes).padStart(2, '0')}`,
-      meta: { motivo: s.motivo ?? null, anuladas: r.anuladas, estadoFinal: r.estadoFinal, revertidos: r.asientosRevertidos, contraasientos: r.contraasientos.map((c) => c.numero) },
+      motivo: s.motivo,
     });
     sendOk(res, r);
   }),

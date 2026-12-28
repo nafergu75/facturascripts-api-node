@@ -37,6 +37,7 @@ import {
   type NominaResumen,
 } from '../domain/nominas.model';
 import { crearAsientoConApuntes } from './asientos.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { comprobarFechaAbierta } from './cobrosPagos.service';
 import { bloquearYComprobarFechaAbierta, estadoPeriodoEnFecha, fechaAbierta, prepararBloqueoFecha } from './periodos.service';
 import { nombreCompleto } from './empleados.service';
@@ -86,6 +87,73 @@ async function conReintento<T>(fn: () => Promise<T>): Promise<T> {
       if (!repetido || intento >= 3) throw e;
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Rastro (auditoria)
+// ---------------------------------------------------------------------------
+
+/**
+ * D37: quien hace la operacion. Con `userId`, el rastro se escribe DENTRO de la transaccion de la
+ * operacion: si no se puede grabar, no queda hecha. Sin el (llamadas internas), no hay fila.
+ */
+export interface ActorNominas {
+  userId?: string;
+}
+
+/**
+ * Campos de una nomina cuyo cambio queda en la auditoria (importes y lo que decide el 111 y el 190).
+ *
+ * Se guardan CON SU VALOR (alta) y con antes y despues (edicion), a proposito: la finalidad es fiscal,
+ * poder reconstruir lo que entro en el modelo 111 y en el 190 de cada periodo. Quitar solo el
+ * porcentaje no protegeria nada (con el bruto y la retencion se calcula) y quitar los importes
+ * dejaria sin rastro los cambios que mueven esos modelos. Decision del propietario (27-12-2026).
+ *
+ * No confundir con la ficha del trabajador (empleados.service.ts, SIN_DETALLE): alli el % de IRPF,
+ * la situacion familiar y la discapacidad quedan solo por nombre de campo, porque un cambio en
+ * ellos revela algo de la persona.
+ *
+ * Proteccion: estas filas no salen por la API (la consulta del administrador, GET /auditoria, exige
+ * admin:empresa y devuelve las filas SIN el meta) y no hay exportacion del meta. Si algun dia se
+ * anade una, tiene que seguir restringida por rol.
+ *
+ * Plazo de conservacion (criterio del propietario, pendiente de validar con la asesoria): cuatro
+ * anos desde el fin del plazo de declaracion de cada ejercicio (el de prescripcion tributaria);
+ * despues, borrado o anonimizacion del meta. Hoy NO hay ninguna tarea que lo haga: es un pendiente,
+ * y cuando se haga sera un script que el propietario lanza en produccion, no algo automatico.
+ */
+const CAMPOS_AUDITADOS = [
+  'ejercicio',
+  'mes',
+  'tipo',
+  'ejercicioDevengo',
+  'fechaPago',
+  'brutoDinerario',
+  'dietasExentas',
+  'especieValoracion',
+  'ingresoACuenta',
+  'ingresoACuentaRepercutido',
+  'indemnizacionExenta',
+  'indemnizacionSujeta',
+  'ssTrabajador',
+  'irpf',
+  'porcentajeIrpf',
+  'anticipos',
+  'embargos',
+  'otrasDeducciones',
+  'liquido',
+  'ssEmpresa',
+] as const;
+
+/** Lo que cambia entre dos versiones de una nomina: { campo: { antes, despues } }. */
+export function cambiosNomina(antes: Partial<NominaDTO>, despues: Partial<NominaDTO>): Record<string, { antes: unknown; despues: unknown }> {
+  const out: Record<string, { antes: unknown; despues: unknown }> = {};
+  for (const k of CAMPOS_AUDITADOS) {
+    const a = antes[k] ?? null;
+    const d = despues[k] ?? null;
+    if (a !== d) out[k] = { antes: a, despues: d };
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -306,7 +374,7 @@ async function avisoTrimestreCerrado(companyId: string, fechaPago: string): Prom
   return `El 111 del ${textoTrimestre(e)} ya está ${e.motivo} y esta nómina (pago el ${fechaPago}) cambia sus retenciones: presenta una complementaria o, si se pagó en otra fecha, pon la fecha de pago real.`;
 }
 
-export async function crearNomina(companyId: string, body: unknown): Promise<NominaDTO & { avisos: string[] }> {
+export async function crearNomina(companyId: string, body: unknown, actor?: ActorNominas): Promise<NominaDTO & { avisos: string[] }> {
   const d = parsear(nominaCrearSchema, body);
   const empleado = await prisma.empleado.findFirst({ where: { id: d.empleadoId, companyId } });
   if (!empleado) throw badRequest('El trabajador no existe en esta empresa.');
@@ -318,22 +386,36 @@ export async function crearNomina(companyId: string, body: unknown): Promise<Nom
   comprobarEjercicioDevengo(d.ejercicioDevengo, d.ejercicio);
   const avisoCerrado = await avisoTrimestreCerrado(companyId, fechaPago);
   try {
-    const n = await prisma.nomina.create({
-      data: {
-        companyId,
-        empleadoId: empleado.id,
-        ejercicio: d.ejercicio,
-        mes: d.mes,
-        tipo,
-        ejercicioDevengo: d.ejercicioDevengo ?? null,
-        fechaDevengo,
-        fechaPago,
-        ...importes,
-        porcentajeIrpf: d.porcentajeIrpf ?? null,
-        origen: 'manual',
-        observaciones: d.observaciones ?? null,
-      },
-    });
+    const n = await prisma.$transaction(async (tx) => {
+      const creada = await tx.nomina.create({
+        data: {
+          companyId,
+          empleadoId: empleado.id,
+          ejercicio: d.ejercicio,
+          mes: d.mes,
+          tipo,
+          ejercicioDevengo: d.ejercicioDevengo ?? null,
+          fechaDevengo,
+          fechaPago,
+          ...importes,
+          porcentajeIrpf: d.porcentajeIrpf ?? null,
+          origen: 'manual',
+          observaciones: d.observaciones ?? null,
+        },
+      });
+      if (actor?.userId) {
+        const dto = aNominaDTO(creada);
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'CREAR_NOMINA',
+          resourceType: 'NOMINA',
+          resourceId: creada.id,
+          meta: { empleadoId: creada.empleadoId, ...Object.fromEntries(CAMPOS_AUDITADOS.map((k) => [k, dto[k] ?? null])) },
+        });
+      }
+      return creada;
+    }, OPCIONES_TX);
     const avisos = avisosNomina({ ejercicio: d.ejercicio, mes: d.mes, fechaPago, fechaDevengo, tipo, ejercicioDevengo: d.ejercicioDevengo }, empleado);
     if (avisoCerrado) avisos.push(avisoCerrado);
     return { ...aNominaDTO(n, empleado, null), avisos };
@@ -351,10 +433,10 @@ function soloBorrador(n: { estado: string }, accion: string): void {
   if (n.estado !== 'BORRADOR') throw conflict(`La nómina está ${n.estado.toLowerCase()}: solo se puede ${accion} una nómina en borrador.`);
 }
 
-export async function actualizarNomina(companyId: string, id: string, body: unknown): Promise<NominaDTO & { avisos: string[] }> {
-  const d: NominaActualizar = parsear(nominaActualizarSchema, body);
+export async function actualizarNomina(companyId: string, id: string, body: unknown, actor?: ActorNominas): Promise<NominaDTO & { avisos: string[] }> {
   const actual = await prisma.nomina.findFirst({ where: { id, companyId }, include: { empleado: true } });
   if (!actual) throw notFound('Nómina no encontrada.');
+  const d: NominaActualizar = parsear(nominaActualizarSchema, body);
   soloBorrador(actual, 'modificarla');
   const importes = importesCompletos(d, importesDe(actual as unknown as Record<string, unknown>));
   exigirCuadre(importes);
@@ -367,21 +449,34 @@ export async function actualizarNomina(companyId: string, id: string, body: unkn
   // Un borrador ya cuenta en el 111 de su fecha de pago (con aviso).
   await comprobarCambioTrimestre(companyId, actual.fechaPago, fechaPago);
   try {
-    const r = await prisma.nomina.updateMany({
-      where: { id: actual.id, estado: 'BORRADOR' },
-      data: {
-        ejercicio,
-        mes,
-        tipo: d.tipo ?? actual.tipo,
-        ...(d.ejercicioDevengo !== undefined ? { ejercicioDevengo: d.ejercicioDevengo } : {}),
-        fechaDevengo,
-        fechaPago,
-        ...importes,
-        ...(d.porcentajeIrpf !== undefined ? { porcentajeIrpf: d.porcentajeIrpf } : {}),
-        ...(d.observaciones !== undefined ? { observaciones: d.observaciones } : {}),
-      },
-    });
-    if (r.count !== 1) throw conflict('La nómina ha cambiado de estado mientras se editaba: vuelve a cargarla.');
+    await prisma.$transaction(async (tx) => {
+      const r = await tx.nomina.updateMany({
+        where: { id: actual.id, estado: 'BORRADOR' },
+        data: {
+          ejercicio,
+          mes,
+          tipo: d.tipo ?? actual.tipo,
+          ...(d.ejercicioDevengo !== undefined ? { ejercicioDevengo: d.ejercicioDevengo } : {}),
+          fechaDevengo,
+          fechaPago,
+          ...importes,
+          ...(d.porcentajeIrpf !== undefined ? { porcentajeIrpf: d.porcentajeIrpf } : {}),
+          ...(d.observaciones !== undefined ? { observaciones: d.observaciones } : {}),
+        },
+      });
+      if (r.count !== 1) throw conflict('La nómina ha cambiado de estado mientras se editaba: vuelve a cargarla.');
+      if (actor?.userId) {
+        const nueva = await tx.nomina.findUniqueOrThrow({ where: { id: actual.id } });
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'EDITAR_NOMINA',
+          resourceType: 'NOMINA',
+          resourceId: actual.id,
+          meta: { empleadoId: actual.empleadoId, cambios: cambiosNomina(aNominaDTO(actual), aNominaDTO(nueva)) },
+        });
+      }
+    }, OPCIONES_TX);
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
       throw conflict(`${nombreCompleto(actual.empleado)} ya tiene una nómina ${textoTipo(d.tipo ?? actual.tipo)} de ${periodoTexto(ejercicio, mes)}.`);
@@ -396,13 +491,18 @@ export async function actualizarNomina(companyId: string, id: string, body: unkn
 }
 
 /** Borra una nomina en borrador o anulada (las contabilizadas hay que anularlas antes). */
-export async function borrarNomina(companyId: string, id: string): Promise<void> {
+export async function borrarNomina(companyId: string, id: string, actor?: ActorNominas): Promise<void> {
   const actual = await prisma.nomina.findFirst({ where: { id, companyId } });
   if (!actual) throw notFound('Nómina no encontrada.');
   if (actual.estado === 'PAGADA') throw conflict('La nómina está pagada: anula antes el pago y después la contabilización.');
   if (actual.estado === 'CONTABILIZADA') throw conflict('La nómina está contabilizada: anúlala antes de borrarla.');
-  const r = await prisma.nomina.deleteMany({ where: { id: actual.id, estado: { in: ['BORRADOR', 'ANULADA'] } } });
-  if (r.count !== 1) throw conflict('La nómina ha cambiado de estado: vuelve a cargarla.');
+  await prisma.$transaction(async (tx) => {
+    const r = await tx.nomina.deleteMany({ where: { id: actual.id, estado: { in: ['BORRADOR', 'ANULADA'] } } });
+    if (r.count !== 1) throw conflict('La nómina ha cambiado de estado: vuelve a cargarla.');
+    if (actor?.userId) {
+      await registrarAuditoriaEnTransaccion(tx, { userId: actor.userId, companyId, action: 'BORRAR_NOMINA', resourceType: 'NOMINA', resourceId: actual.id });
+    }
+  }, OPCIONES_TX);
 }
 
 // ---------------------------------------------------------------------------
@@ -559,11 +659,16 @@ export interface ResultadoImportacion {
  * Confirma una importacion: vuelve a validarlo todo y, si no hay errores, da de
  * alta los trabajadores nuevos y crea (o sustituye) las nominas en BORRADOR.
  * Con `contabilizar`, a continuacion contabiliza los meses importados.
+ *
+ * D37: la importacion y la contabilizacion de cada mes son transacciones distintas y cada una deja
+ * su propio rastro (IMPORTAR_NOMINAS y un CONTABILIZAR_NOMINAS por mes). Si la contabilizacion
+ * falla, las nominas quedan en borrador y la importacion consta.
  */
 export async function confirmarImportacion(
   companyId: string,
   entrada: EntradaImportacion,
   opciones: { contabilizar?: boolean } = {},
+  actor?: ActorNominas,
 ): Promise<ResultadoImportacion> {
   const vista = await previsualizarImportacion(companyId, entrada);
   if (!vista.puedeConfirmar) {
@@ -658,6 +763,24 @@ export async function confirmarImportacion(
         }
       }
       if (crear.length) await tx.nomina.createMany({ data: crear });
+      if (actor?.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'IMPORTAR_NOMINAS',
+          resourceType: 'NOMINA',
+          resourceId: loteImportacionId,
+          meta: {
+            nominasCreadas: crear.length,
+            nominasSustituidas: sustituidas,
+            empleadosCreados: nuevos.length,
+            periodos,
+            // Al importar aun no hay ninguna contabilizada: lo que se contabilice despues consta en CONTABILIZAR_NOMINAS.
+            contabilizadas: 0,
+            ...(opciones.contabilizar ? { contabilizar: true } : {}),
+          },
+        });
+      }
       return { creadas: crear.length, sustituidas, empleadosCreados: nuevos.length, ids };
     }, OPCIONES_TX),
   );
@@ -681,7 +804,7 @@ export async function confirmarImportacion(
     resultado.contabilizacion = [];
     for (const p of periodos) {
       const idsDelMes = r.ids.filter((_, i) => filas[i].ejercicio === p.ejercicio && filas[i].mes === p.mes);
-      resultado.contabilizacion.push(await contabilizarNominas(companyId, p.ejercicio, p.mes, idsDelMes));
+      resultado.contabilizacion.push(await contabilizarNominas(companyId, p.ejercicio, p.mes, idsDelMes, actor));
     }
   }
   return resultado;
@@ -813,7 +936,13 @@ export interface ResultadoContabilizacion {
  * Contabiliza las nominas en borrador de un mes (o las indicadas): un asiento
  * por nomina, con la subcuenta 465 del trabajador. Todo o nada.
  */
-export async function contabilizarNominas(companyId: string, ejercicio: number, mes: number, nominaIds?: string[]): Promise<ResultadoContabilizacion> {
+export async function contabilizarNominas(
+  companyId: string,
+  ejercicio: number,
+  mes: number,
+  nominaIds?: string[],
+  actor?: ActorNominas,
+): Promise<ResultadoContabilizacion> {
   const filtroIds = nominaIds?.length ? { id: { in: nominaIds } } : {};
   const nominas = await prisma.nomina.findMany({
     where: { companyId, ejercicio, mes, ...filtroIds },
@@ -922,6 +1051,16 @@ export async function contabilizarNominas(companyId: string, ejercicio: number, 
           importe: asiento.debeTotal,
         });
       }
+      if (actor?.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'CONTABILIZAR_NOMINAS',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${mm(mes)}`,
+          meta: { asientos: asientos.map((a) => a.numero), subcuentasCreadas },
+        });
+      }
       return { ejercicio, mes, contabilizadas: asientos.length, asientos, subcuentasCreadas, avisos };
     }, OPCIONES_TX),
   );
@@ -931,12 +1070,14 @@ export async function contabilizarNominas(companyId: string, ejercicio: number, 
 // Anulacion
 // ---------------------------------------------------------------------------
 
-export interface OpcionesAnulacion {
+export interface OpcionesAnulacion extends ActorNominas {
   nominaIds?: string[];
   /** Fecha del contraasiento si el periodo del asiento esta cerrado (por defecto, hoy). */
   fecha?: string;
   /** true: las nominas quedan ANULADAS; si no, vuelven a BORRADOR para corregirlas. */
   dejarAnuladas?: boolean;
+  /** Motivo de la anulacion (queda en el rastro). */
+  motivo?: string | null;
 }
 
 export interface ResultadoAnulacion {
@@ -1053,6 +1194,22 @@ export async function anularNominas(companyId: string, ejercicio: number, mes: n
       }
       if (borradores.length) {
         await tx.nomina.updateMany({ where: { id: { in: borradores.map((b) => b.id) }, estado: 'BORRADOR' }, data: { estado: 'ANULADA', anuladaEn: new Date() } });
+      }
+      if (opciones.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId,
+          companyId,
+          action: 'ANULAR_NOMINAS',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${mm(mes)}`,
+          meta: {
+            motivo: opciones.motivo ?? null,
+            anuladas: contabilizadas.length + borradores.length,
+            estadoFinal,
+            revertidos: asientosRevertidos,
+            contraasientos: contraasientos.map((c) => c.numero),
+          },
+        });
       }
       return {
         ejercicio,

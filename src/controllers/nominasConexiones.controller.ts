@@ -69,6 +69,8 @@ function auditar(req: Request, action: string, resourceId: string, meta?: Record
   return registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action, resourceType: 'NOMINA', resourceId, meta });
 }
 
+// D37: el rastro de los pagos y de sus anulaciones lo escribe el servicio, dentro de su
+// transaccion. `auditar` queda para las descargas y los documentos.
 export const nominasConexionesController = {
   // --- Pago de los liquidos ---
 
@@ -76,8 +78,7 @@ export const nominasConexionesController = {
   pagar: asyncHandler(async (req, res) => {
     const ejercicio = ejercicioDe(req);
     const mes = mesDe(req);
-    const r = await pagarNominas(req.companyId!, ejercicio, mes, parsear(pagoNominasSchema, req.body));
-    await auditar(req, 'PAGAR_NOMINAS', `${ejercicio}-${String(mes).padStart(2, '0')}`, { asiento: r.asiento.numero, importe: r.importe, nominas: r.pagadas, movimientoId: r.movimientoId });
+    const r = await pagarNominas(req.companyId!, ejercicio, mes, parsear(pagoNominasSchema, req.body), { userId: req.user!.userId });
     sendOk(res, r, undefined, 201);
   }),
 
@@ -87,12 +88,6 @@ export const nominasConexionesController = {
     const mes = mesDe(req);
     const d = parsear(anularPagoSchema, req.body);
     const r = await anularPagoNominas(req.companyId!, ejercicio, mes, { ...d, userId: req.user?.userId });
-    await auditar(req, 'ANULAR_PAGO_NOMINAS', `${ejercicio}-${String(mes).padStart(2, '0')}`, {
-      motivo: d.motivo ?? null,
-      nominas: r.nominas,
-      revertidos: r.asientosRevertidos,
-      contraasientos: r.contraasientos.map((c) => c.numero),
-    });
     sendOk(res, r);
   }),
 
@@ -173,8 +168,7 @@ export const nominasConexionesController = {
   /** POST /retenciones/:ejercicio/:periodo/pago — 4751 (trabajo y profesionales) contra 572/570. */
   pagar111: asyncHandler(async (req, res) => {
     const periodo = periodo111De(req);
-    const r = await pagarModelo111(req.companyId!, periodo.ejercicio, periodo.periodo, parsear(pago111Schema, req.body));
-    await auditar(req, 'PAGAR_MODELO_111', `${periodo.ejercicio}-${periodo.periodo}`, { asiento: r.asiento.numero, importe: r.importe });
+    const r = await pagarModelo111(req.companyId!, periodo.ejercicio, periodo.periodo, parsear(pago111Schema, req.body), { userId: req.user!.userId });
     sendOk(res, r, undefined, 201);
   }),
 
@@ -182,7 +176,6 @@ export const nominasConexionesController = {
     const periodo = periodo111De(req);
     const d = parsear(anularPago111Schema, req.body);
     const r = await anularPagoModelo111(req.companyId!, periodo.ejercicio, periodo.periodo, { ...d, userId: req.user?.userId });
-    await auditar(req, 'ANULAR_PAGO_MODELO_111', `${periodo.ejercicio}-${periodo.periodo}`, { motivo: d.motivo ?? null, revertido: r.asientoRevertido, contraasiento: r.contraasiento?.numero ?? null });
     sendOk(res, r);
   }),
 
