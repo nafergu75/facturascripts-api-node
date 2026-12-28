@@ -92,14 +92,15 @@ describe('asientos sin el nombre del trabajador', () => {
 });
 
 describe('importador: ejercicio de devengo de los atrasos y mensajes', () => {
-  const CAB = ['Trabajador', 'NIF', 'Mes', 'Tipo', 'Ejercicio devengo', 'Total devengado', 'IRPF', 'Líquido a percibir'];
+  // D46: con las columnas de SS (a cero en estas filas), que ya son obligatorias.
+  const CAB = ['Trabajador', 'NIF', 'Mes', 'Tipo', 'Ejercicio devengo', 'Total devengado', 'IRPF', 'Líquido a percibir', 'SS trabajador', 'SS empresa'];
 
   it('lee la columna "Ejercicio devengo"; atrasos sin ella, con aviso; posterior al de la nomina, error', () => {
     const l = leerNominasDeFilas([
       CAB,
-      ['Uno', nif(70000001), '03/2026', 'Atrasos', 2025, 500, 50, 450],
-      ['Dos', nif(70000002), '03/2026', 'Atrasos', '', 500, 50, 450],
-      ['Tres', nif(70000003), '03/2026', 'Atrasos', 2027, 500, 50, 450],
+      ['Uno', nif(70000001), '03/2026', 'Atrasos', 2025, 500, 50, 450, 0, 0],
+      ['Dos', nif(70000002), '03/2026', 'Atrasos', '', 500, 50, 450, 0, 0],
+      ['Tres', nif(70000003), '03/2026', 'Atrasos', 2027, 500, 50, 450, 0, 0],
     ]);
     expect(l.mapeo.ejercicioDevengo).toBe(4);
     expect(l.filas[0]).toMatchObject({ tipo: 'ATRASOS', ejercicioDevengo: 2025, errores: [] });
@@ -109,14 +110,14 @@ describe('importador: ejercicio de devengo de los atrasos y mensajes', () => {
   });
 
   it('las filas ya revisadas (JSON) traen el ejercicio de devengo', () => {
-    const [f] = filasDesdeJson([{ nif: nif(70000001), nombre: 'Uno', ejercicio: 2026, mes: 3, tipo: 'ATRASOS', ejercicioDevengo: 2025, brutoDinerario: 500, irpf: 50, liquido: 450 }]);
+    const [f] = filasDesdeJson([{ nif: nif(70000001), nombre: 'Uno', ejercicio: 2026, mes: 3, tipo: 'ATRASOS', ejercicioDevengo: 2025, brutoDinerario: 500, ssTrabajador: 0, irpf: 50, liquido: 450, ssEmpresa: 0 }]);
     expect(f).toMatchObject({ ejercicioDevengo: 2025, errores: [] });
   });
 
   it('un liquido negativo tiene su propio mensaje; los importes, su nombre y no la clave interna', () => {
     const l = leerNominasDeFilas([
-      ['Trabajador', 'NIF', 'Mes', 'Total devengado', 'Líquido a percibir'],
-      ['Uno', nif(70000001), '03/2026', 0, -50],
+      ['Trabajador', 'NIF', 'Mes', 'Total devengado', 'Líquido a percibir', 'SS trabajador', 'IRPF', 'SS empresa'],
+      ['Uno', nif(70000001), '03/2026', 0, -50, 0, 0, 0],
     ]);
     const errores = l.filas[0].errores.join(' ');
     expect(errores).toMatch(/líquido a percibir es negativo/);

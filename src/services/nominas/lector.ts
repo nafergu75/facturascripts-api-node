@@ -93,8 +93,22 @@ export const ETIQUETAS_CAMPOS: Record<CampoFichero, string> = {
 /** Columnas sin las que no se puede importar. */
 export const CAMPOS_OBLIGATORIOS: readonly CampoFichero[] = ['nif', 'bruto', 'liquido'];
 
-/** Columnas importantes que, si faltan, se toman como 0 con aviso. */
-const CAMPOS_AVISO: readonly CampoFichero[] = ['ssTrabajador', 'irpf', 'ssEmpresa'];
+/**
+ * D46: columnas sin las que el fichero se RECHAZA (antes se tomaban como 0 con un
+ * aviso, y esas nominas descuadraban el 111, el 190 y el coste). Una columna
+ * presente con ceros vale; lo que no vale es que no este.
+ * No van en CAMPOS_OBLIGATORIOS: esa lista sirve para ENCONTRAR la fila de
+ * titulos, y con ellas dentro un Excel sin IRPF acabaria en «No encuentro la
+ * fila de títulos», que no dice que falta.
+ */
+export const CAMPOS_FISCALES_OBLIGATORIOS = ['ssTrabajador', 'irpf', 'ssEmpresa'] as const satisfies readonly CampoFichero[];
+
+/** «la columna de A» / «las columnas de A, B y C», con el nombre de cada campo. */
+function nombrarColumnas(campos: readonly CampoFichero[]): string {
+  const n = campos.map((c) => ETIQUETAS_CAMPOS[c]);
+  if (n.length === 1) return `la columna de ${n[0]}`;
+  return `las columnas de ${n.slice(0, -1).join(', ')} y ${n[n.length - 1]}`;
+}
 
 // ---------------------------------------------------------------------------
 // Reconocimiento de columnas
@@ -528,7 +542,7 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
       // La fila de titulos que se detecte (aunque no sea util por si sola), o ninguna.
       fila = filaTitulosProbable(filas);
     }
-    const faltan = CAMPOS_OBLIGATORIOS.filter((c) => mapeo[c] === undefined);
+    const faltan = [...CAMPOS_OBLIGATORIOS, ...CAMPOS_FISCALES_OBLIGATORIOS].filter((c) => mapeo[c] === undefined);
     if (faltan.length) {
       throw badRequest(`Faltan columnas en el mapeo: ${faltan.map((c) => ETIQUETAS_CAMPOS[c]).join(', ')}.`, {
         necesitaMapeo: true,
@@ -557,10 +571,15 @@ export function leerNominasDeFilas(filas: unknown[][], opciones: OpcionesLectura
     }
     fila = mejor.fila;
     mapeo = mejor.mapeo;
-  }
-
-  for (const c of CAMPOS_AVISO) {
-    if (mapeo[c] === undefined) avisos.push(`No encuentro la columna "${ETIQUETAS_CAMPOS[c]}": se toma 0. Si el fichero la trae, indícala en el mapeo.`);
+    // D46: sin estas columnas el fichero no entra. Va con `necesitaMapeo` para que, si
+    // el fichero las trae con un titulo que no se reconoce, se puedan señalar a mano.
+    const sinColumna = CAMPOS_FISCALES_OBLIGATORIOS.filter((c) => mapeo[c] === undefined);
+    if (sinColumna.length) {
+      throw badRequest(
+        `El fichero no trae ${nombrarColumnas(sinColumna)}: sin ${sinColumna.length === 1 ? 'ella' : 'ellas'} las nóminas entrarían con esos importes a 0. Añade ${sinColumna.length === 1 ? 'la columna' : 'las columnas'} al fichero (con 0 si no hay importe) o indica cuál es.`,
+        { necesitaMapeo: true, columnas: describirColumnas(filas, mejor.fila), filaCabecera: mejor.fila + 1, mapeo: mejor.mapeo, campos: ETIQUETAS_CAMPOS },
+      );
+    }
   }
 
   const datos = filas.slice(fila + 1);
@@ -792,6 +811,9 @@ export function filasDesdeJson(valor: unknown): FilaNomina[] {
     const errores: string[] = [];
     const tipo = parsearTipo(r.tipo);
     if (!tipo) errores.push(`Tipo de nómina no válido: ${String(r.tipo)}.`);
+    // D46: igual que en el fichero, estas tres claves tienen que venir (un 0 escrito vale).
+    const sinClave = CAMPOS_FISCALES_OBLIGATORIOS.filter((c) => r[c] === undefined || r[c] === null || r[c] === '');
+    if (sinClave.length) errores.push(`Falta ${sinClave.map((c) => ETIQUETAS_CAMPOS[c]).join(', ')}: escribe el importe (0 si no hay).`);
     const importes: ImportesNomina = {
       brutoDinerario: num(r.brutoDinerario),
       dietasExentas: num(r.dietasExentas),
