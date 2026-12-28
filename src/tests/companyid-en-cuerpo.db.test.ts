@@ -110,8 +110,10 @@ describeBd('companyId en el cuerpo (permisos reales)', () => {
       });
 
     expect(res.status).toBe(201);
-    expect(incomeInvoicesService.crearIngreso).toHaveBeenCalledWith(expect.objectContaining({ companyId: EMPRESA_A }));
-    expect(incomeInvoicesService.crearIngreso).not.toHaveBeenCalledWith(expect.objectContaining({ companyId: EMPRESA_B }));
+    // D37: el controlador pasa ademas las opciones y quien lo hace (el rastro lo graba el servicio); aqui importa el DTO.
+    const dtos = (incomeInvoicesService.crearIngreso as jest.Mock).mock.calls.map((llamada) => llamada[0]);
+    expect(dtos).toEqual([expect.objectContaining({ companyId: EMPRESA_A })]);
+    expect(dtos).not.toContainEqual(expect.objectContaining({ companyId: EMPRESA_B }));
   });
 
   it('POST /companies/A/expense-invoices crea el gasto en A aunque el cuerpo diga B', async () => {
