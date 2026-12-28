@@ -27,7 +27,7 @@ import { authService } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
 import { controlNaf, letraNif } from '../utils/nif';
 import { cifrarV0Con, cifrarV1Con, descifrarV1Con } from '../utils/cifradoClaves';
-import { descripcionBaseDeDatos, main as mainMigracion } from '../services/nominas/migrarCifradoEmpleados';
+import { ACCION_MIGRACION_EMPLEADOS, ACTOR_MIGRACION_EMPLEADOS, descripcionBaseDeDatos, main as mainMigracion } from '../services/nominas/migrarCifradoEmpleados';
 import { borrarEmpresas } from './b7-c1-limpieza';
 
 function hostDeLaBd(): string {
@@ -194,6 +194,8 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
     expect((await migrar(['--simular'], [OTRA])).salida).toContain('Trabajadores que cambiarian: 1 (NAF cifrados 1; discapacidades cifradas 1).');
     // Ni una fila tocada: ni siquiera updatedAt.
     expect(json(await filas([E, OTRA]))).toEqual(json(filasAntes));
+    // D43: la simulacion no deja nada en la auditoria.
+    expect(await prisma.auditLog.count({ where: { companyId: { in: [E, OTRA] }, action: ACCION_MIGRACION_EMPLEADOS } })).toBe(0);
   });
 
   it('la pasada real cifra lo que estaba en claro, no recifra lo ya cifrado y respeta los nulos', async () => {
@@ -204,8 +206,19 @@ describeBd('migracion del cifrado de trabajadores (bloque 7, tanda E, E5)', () =
         'MIGRACION aplicada.\n  Trabajadores con datos en claro: 8.\n  Trabajadores cambiados: 8 (NAF cifrados 5; discapacidades cifradas 4).\n' +
         // B8-IMP-07: una linea por empresa, por su id.
         `  Empresa ${E}: con datos en claro 7; cambiados 7 (NAF cifrados 4; discapacidades cifradas 3); errores 0.\n` +
-        `  Empresa ${OTRA}: con datos en claro 1; cambiados 1 (NAF cifrados 1; discapacidades cifradas 1); errores 0.\n`,
+        `  Empresa ${OTRA}: con datos en claro 1; cambiados 1 (NAF cifrados 1; discapacidades cifradas 1); errores 0.\n` +
+        // D43
+        '  Anotado en la auditoria: 2 empresas.\n',
     );
+    // D43: una fila de auditoria por empresa, solo con recuentos (ni ids de trabajador ni valores).
+    const rastro = await prisma.auditLog.findMany({ where: { companyId: { in: [E, OTRA] }, action: ACCION_MIGRACION_EMPLEADOS }, orderBy: { companyId: 'asc' } });
+    expect(rastro.map((x) => ({ companyId: x.companyId, userId: x.userId, resourceType: x.resourceType, resourceId: x.resourceId, meta: x.meta }))).toEqual([
+      { companyId: E, userId: ACTOR_MIGRACION_EMPLEADOS, resourceType: 'EMPLEADO', resourceId: null, meta: { revisados: 7, registrosCambiados: 7, nafCifrados: 4, discapacidadesCifradas: 3, errores: 0 } },
+      { companyId: OTRA, userId: ACTOR_MIGRACION_EMPLEADOS, resourceType: 'EMPLEADO', resourceId: null, meta: { revisados: 1, registrosCambiados: 1, nafCifrados: 1, discapacidadesCifradas: 1, errores: 0 } },
+    ]);
+    for (const v of [...Object.values(N), TILDES, FALSO, ...Object.values(id)]) expect(JSON.stringify(rastro)).not.toContain(v);
+    // D43: la fecha de ultima modificacion de una ficha migrada cambia (consta que se toco).
+    expect((await crudo(id.claro)).updatedAt.getTime()).toBeGreaterThan(filasAntes.find((f) => f.id === id.claro)!.updatedAt.getTime());
     // No imprime valores.
     for (const v of [...Object.values(N), TILDES, FALSO]) expect(r.salida).not.toContain(v);
 

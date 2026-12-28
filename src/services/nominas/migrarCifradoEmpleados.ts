@@ -32,6 +32,12 @@
  *   - Cada 500 filas escribe «… N de M» (B8-IMP-10): si el proceso se corta,
  *     queda en pantalla hasta donde llego.
  *   - Nunca imprime valores, ni cifrados ni en claro: solo recuentos e ids.
+ *   - D43: la pasada real deja en AuditLog una fila por empresa con fichas
+ *     cambiadas (MIGRAR_CIFRADO_EMPLEADOS), solo con recuentos: ni ids de
+ *     trabajador ni valores. Va al final y no en la misma transaccion que los
+ *     datos (cada ficha se escribe sola, para poder cortar y relanzar): si no
+ *     se puede anotar, se dice y la salida es 1. La fecha de ultima
+ *     modificacion de cada ficha cambia, como antes: consta que se toco.
  *   - No lee config (como la rotacion de clave): la clave llega como parametro
  *     (ENCRYPTION_KEY del entorno en el script).
  */
@@ -243,6 +249,35 @@ export async function claveAbreOtroCifrado(
   return { cifrados, abre: false };
 }
 
+/** D43: quien firma la fila de auditoria (AuditLog.userId es obligatorio y aqui no hay usuario de la aplicacion). */
+export const ACTOR_MIGRACION_EMPLEADOS = 'script:migrar-cifrado-empleados';
+export const ACCION_MIGRACION_EMPLEADOS = 'MIGRAR_CIFRADO_EMPLEADOS';
+
+/**
+ * D43: una fila de auditoria por empresa a la que la pasada le ha cambiado alguna
+ * ficha, con sus recuentos y nada mas. Devuelve cuantas ha escrito. Si una
+ * escritura falla, lanza (main lo cuenta sin enseñar el detalle).
+ */
+export async function anotarMigracionEmpleados(prisma: PrismaClient, r: ResultadoMigracionEmpleados): Promise<number> {
+  if (r.simulado) return 0;
+  let anotadas = 0;
+  for (const [companyId, c] of Object.entries(r.porEmpresa).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (c.registrosCambiados === 0) continue;
+    await prisma.auditLog.create({
+      data: {
+        userId: ACTOR_MIGRACION_EMPLEADOS,
+        companyId,
+        action: ACCION_MIGRACION_EMPLEADOS,
+        resourceType: 'EMPLEADO',
+        resourceId: null,
+        meta: { revisados: c.revisados, registrosCambiados: c.registrosCambiados, nafCifrados: c.nafCifrados, discapacidadesCifradas: c.discapacidadesCifradas, errores: c.errores },
+      },
+    });
+    anotadas += 1;
+  }
+  return anotadas;
+}
+
 /** Texto del resumen: recuentos e ids, nunca valores. */
 export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): string {
   const l: string[] = [];
@@ -377,7 +412,17 @@ export async function main(
       alAvanzar: (hechas, total) => escribir(`  … ${hechas} de ${total}\n`),
     });
     escribir(resumenMigracionEmpleados(r));
-    return r.errores.length > 0 ? 1 : 0;
+    // D43: despues de los datos (que ya estan escritos y no se deshacen).
+    let sinAnotar = false;
+    try {
+      const anotadas = await anotarMigracionEmpleados(prisma, r);
+      if (anotadas > 0) escribir(`  Anotado en la auditoria: ${anotadas} ${anotadas === 1 ? 'empresa' : 'empresas'}.\n`);
+    } catch (e) {
+      // Sin el detalle: podria llevar la direccion de la base.
+      sinAnotar = true;
+      escribir(`  No se ha podido anotar la migracion en la auditoria (${e instanceof Error ? e.name : 'error'}). Los datos ya estan cifrados: apuntalo a mano.\n`);
+    }
+    return r.errores.length > 0 || sinAnotar ? 1 : 0;
   } finally {
     await prisma.$disconnect();
   }

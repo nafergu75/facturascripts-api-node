@@ -172,7 +172,10 @@ NAF y discapacidad (SEG-06, 21-12-2026):
   y el certificado. Si en la base no hay ningún dato cifrado, la pasada real
   se niega (no hay con qué comprobar la clave) y `--simular` lo avisa: en ese
   caso guarda antes algo cifrado desde la aplicación (por ejemplo, da de alta
-  un trabajador con su número de afiliación). Y si una fila tiene el dato en claro y además un cifrado
+  un trabajador con su número de afiliación). La pasada real deja una línea
+  en la auditoría por cada empresa con fichas cambiadas, solo con recuentos
+  (acción `MIGRAR_CIFRADO_EMPLEADOS`), y cambia la fecha de última
+  modificación de esas fichas. Y si una fila tiene el dato en claro y además un cifrado
   que no se puede leer, la deja como está y la saca como `ERROR` (salida 1).
 - Las columnas en claro no se borran (cambios de esquema solo aditivos). Cuando
   la migración diga 0 en producción se podrá decidir quitarlas.

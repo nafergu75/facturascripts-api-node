@@ -38,6 +38,8 @@ function cliente(n: number, alEscribir: (van: number) => void = () => undefined)
       // D25: sin trabajadores cifrados, la clave se comprueba contra otro dato cifrado (aqui, la clave de FacturaScripts).
       company: { findMany: async () => [{ id: 'emp-a', fsApiKeyEnc: cifrarV0Con(CLAVE, 'testigo') }] },
       verifactuCertificado: { findMany: async () => [] },
+      // D43: la pasada real anota una fila de auditoria por empresa.
+      auditLog: { create: async () => ({}) },
       $disconnect: async () => undefined,
     }) as unknown as PrismaClient;
 }
@@ -69,6 +71,8 @@ describe('B8-IMP-10: progreso de la migracion de empleados', () => {
       '  … 1000 de 1200\n',
       'MIGRACION aplicada.\n  Trabajadores con datos en claro: 1200.\n  Trabajadores cambiados: 1200 (NAF cifrados 1200; discapacidades cifradas 0).\n' +
         '  Empresa emp-a: con datos en claro 1200; cambiados 1200 (NAF cifrados 1200; discapacidades cifradas 0); errores 0.\n',
+      // D43
+      '  Anotado en la auditoria: 1 empresa.\n',
     ]);
     // Sale mientras se escribe, no al final: en cada aviso van justo esas filas.
     expect(escritasAlAvisar).toEqual([500, 1000]);

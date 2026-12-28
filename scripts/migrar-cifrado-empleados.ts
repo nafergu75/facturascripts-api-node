@@ -25,7 +25,9 @@
  * abre ninguno, el script se niega a empezar (salida 2) sin tocar nada; si aun
  * no hay ninguno, prueba la clave contra la clave de FacturaScripts de la
  * empresa y el certificado, y si en la base no hay ningun dato cifrado la pasada
- * real se niega (salida 2) y --simular lo avisa (D25). La logica esta en
+ * real se niega (salida 2) y --simular lo avisa (D25). La pasada real deja en la
+ * auditoria una fila por empresa con fichas cambiadas, solo con recuentos (D43).
+ * La logica esta en
  * src/services/nominas/migrarCifradoEmpleados.ts.
  */
 import { PrismaClient } from '@prisma/client';
