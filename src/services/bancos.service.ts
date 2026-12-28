@@ -1,3 +1,5 @@
+import { randomBytes } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { CuentaBancariaEmpresa, MovimientoBancarioImportado } from '../domain/bancos.model';
 import { taparMovimientosDeNomina } from './movimientosNomina';
 import { badRequest } from '../utils/http-errors';
@@ -6,6 +8,8 @@ import { logger } from '../config/logger';
 import { leerExtracto } from './extractoBancario.service';
 import { aplicarReglas } from './tesoreriaCategorias.service';
 import { monedaDeCuenta } from './perfilEmpresa.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { enmascararIbanEnNombre } from '../utils/iban';
 
 const aCuenta = (c: {
   id: string;
@@ -80,11 +84,13 @@ export async function listarCuentasBancarias(companyId: string): Promise<CuentaB
  * Importa movimientos desde un CSV simple. Formato esperado (cabecera opcional):
  *   fecha;importe;concepto;referencia
  * Separador ';' o ','. Fecha yyyy-mm-dd o dd/mm/yyyy.
+ * D37: con `actor`, el rastro (IMPORTAR_EXTRACTO) va en la misma transaccion que los movimientos.
  */
 export async function importarMovimientosDesdeCSV(
   companyId: string,
   cuentaBancariaId: string,
   csvContent: string,
+  actor?: { userId: string },
 ): Promise<MovimientoBancarioImportado[]> {
   const cuenta = await prisma.bankAccount.findUnique({ where: { id: cuentaBancariaId } });
   if (!cuenta || cuenta.companyId !== companyId) throw badRequest('Cuenta bancaria no encontrada.');
@@ -123,7 +129,8 @@ export async function importarMovimientosDesdeCSV(
     throw badRequest(`El extracto tiene lineas que no se pueden leer; no se ha importado nada. ${errores.join('; ')}`);
   }
 
-  return (await guardarMovimientos(companyId, cuentaBancariaId, aCrear, 'csv')).importados;
+  const rastro = actor && { userId: actor.userId, meta: (n: { importados: number }) => ({ via: 'csv', importados: n.importados }) };
+  return (await guardarMovimientos(companyId, cuentaBancariaId, aCrear, 'csv', rastro)).importados;
 }
 
 const clave = (m: { fecha: string; importe: number; concepto: string }) =>
@@ -182,30 +189,71 @@ export async function separarAnterioresAlSaldoInicial<T extends { fecha: string 
 export const textoAnterioresAlSaldoInicial = (n: number, fecha: string) =>
   `${n === 1 ? 'Un movimiento es' : `${n} movimientos son`} de antes del ${fecha.slice(8, 10)}-${fecha.slice(5, 7)}-${fecha.slice(0, 4)}: ya están dentro del saldo inicial de la cuenta, así que no se guardan.`;
 
-/** Guarda los movimientos nuevos de un extracto (los repetidos y los anteriores al saldo inicial se omiten). */
+/** D37: quien importa el extracto y el detalle de su rastro, con lo que de verdad ha entrado. */
+export interface RastroExtracto {
+  userId: string;
+  meta: (n: { importados: number; repetidos: number }) => Record<string, unknown>;
+}
+
+/**
+ * Guarda de una vez los movimientos de un extracto y su rastro (IMPORTAR_EXTRACTO): o entra todo
+ * o nada. En tandas y no uno a uno: un extracto de un año son miles, y en produccion la
+ * transaccion ocupa la unica conexion. createMany no devuelve los ids, asi que se ponen aqui, con
+ * la forma de los cuid de Prisma (hora, orden y azar): los listados desempatan por id los
+ * movimientos del mismo dia y tienen que salir en el orden del fichero.
+ */
+async function guardarConRastro(
+  companyId: string,
+  cuentaBancariaId: string,
+  datos: Prisma.BankMovementCreateManyInput[],
+  rastro: { userId: string; meta: Record<string, unknown> },
+): Promise<MovimientoBancarioImportado[]> {
+  const hora = Date.now().toString(36);
+  const filas = datos.map((d, i) => ({ ...d, id: `c${hora}${i.toString(36).padStart(4, '0')}${randomBytes(6).toString('hex')}` }));
+  await prisma.$transaction(async (tx) => {
+    for (let i = 0; i < filas.length; i += 500) await tx.bankMovement.createMany({ data: filas.slice(i, i + 500) });
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: rastro.userId,
+      companyId,
+      action: 'IMPORTAR_EXTRACTO',
+      resourceType: 'BankAccount',
+      resourceId: cuentaBancariaId,
+      meta: rastro.meta,
+    });
+  });
+  const guardados = await prisma.bankMovement.findMany({ where: { id: { in: filas.map((f) => f.id) } }, orderBy: { id: 'asc' } });
+  return guardados.map(aMovimiento);
+}
+
+/**
+ * Guarda los movimientos nuevos de un extracto (los repetidos y los anteriores al saldo inicial se
+ * omiten). D37: con `rastro`, los movimientos y su fila de auditoria van en la misma transaccion.
+ */
 export async function guardarMovimientos(
   companyId: string,
   cuentaBancariaId: string,
   movimientos: Array<{ fecha: string; importe: number; concepto: string; referencia?: string }>,
   origen: 'csv' | 'excel' | 'norma43',
+  rastro?: RastroExtracto,
 ): Promise<{ importados: MovimientoBancarioImportado[]; repetidos: number; categorizados: number; anteriores: number }> {
   const { posteriores, anteriores } = await separarAnterioresAlSaldoInicial(cuentaBancariaId, movimientos);
   const { nuevos, repetidos } = await separarRepetidos(cuentaBancariaId, posteriores);
-  const importados: MovimientoBancarioImportado[] = [];
-  for (const mov of nuevos) {
-    const creado = await prisma.bankMovement.create({
-      data: {
-        companyId,
-        cuentaBancariaId,
-        fecha: mov.fecha,
-        importe: mov.importe,
-        concepto: mov.concepto,
-        referencia: mov.referencia,
-        origen,
-        conciliado: false,
-      },
-    });
-    importados.push(aMovimiento(creado));
+  const datos = nuevos.map((mov) => ({
+    companyId,
+    cuentaBancariaId,
+    fecha: mov.fecha,
+    importe: mov.importe,
+    concepto: mov.concepto,
+    referencia: mov.referencia,
+    origen,
+    conciliado: false,
+  }));
+  let importados: MovimientoBancarioImportado[] = [];
+  if (rastro) {
+    const meta = rastro.meta({ importados: nuevos.length, repetidos: repetidos.length });
+    importados = await guardarConRastro(companyId, cuentaBancariaId, datos, { userId: rastro.userId, meta });
+  } else {
+    for (const data of datos) importados.push(aMovimiento(await prisma.bankMovement.create({ data })));
   }
   // Las reglas guardadas al categorizar ("agua" -> Suministros) se aplican solas.
   // Si fallan, los movimientos ya estan guardados: se quedan sin categoria.
@@ -221,6 +269,8 @@ export async function guardarMovimientos(
 /**
  * Extracto en Excel o CSV (ver extractoBancario.service). Con vistaPrevia no
  * guarda nada: devuelve lo leido y cuantos movimientos son nuevos.
+ * D37: con `actor`, el rastro (IMPORTAR_EXTRACTO, con el IBAN del nombre del fichero tapado) va en
+ * la misma transaccion que los movimientos. La vista previa no deja rastro.
  */
 export async function importarExtractoArchivo(
   companyId: string,
@@ -228,6 +278,7 @@ export async function importarExtractoArchivo(
   contenido: Buffer,
   nombreArchivo: string,
   opciones: { vistaPrevia?: boolean } = {},
+  actor?: { userId: string },
 ) {
   const cuenta = await prisma.bankAccount.findUnique({ where: { id: cuentaBancariaId } });
   if (!cuenta || cuenta.companyId !== companyId) throw badRequest('Cuenta bancaria no encontrada.');
@@ -250,7 +301,21 @@ export async function importarExtractoArchivo(
     const { nuevos, repetidos } = await separarRepetidos(cuentaBancariaId, posteriores);
     return { ...resumen, nuevos: nuevos.length, repetidos: repetidos.length, anteriores: anteriores.length, muestra: extracto.filas.slice(0, 15) };
   }
-  const r = await guardarMovimientos(companyId, cuentaBancariaId, posteriores, origen);
+  const rastro = actor && {
+    userId: actor.userId,
+    meta: (n: { importados: number; repetidos: number }) => ({
+      via: 'archivo',
+      archivo: enmascararIbanEnNombre(nombreArchivo).slice(0, 200),
+      formato: resumen.formato,
+      total: resumen.total,
+      importados: n.importados,
+      repetidos: n.repetidos,
+      anteriores: anteriores.length,
+      desde: resumen.desde ?? null,
+      hasta: resumen.hasta ?? null,
+    }),
+  };
+  const r = await guardarMovimientos(companyId, cuentaBancariaId, posteriores, origen, rastro);
   return { ...resumen, importados: r.importados.length, repetidos: r.repetidos, anteriores: anteriores.length, categorizados: r.categorizados };
 }
 
