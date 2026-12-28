@@ -2,10 +2,10 @@
  * D22: lo que ve de las nóminas quien tiene Contabilidad en lectura y NO Nóminas.
  *
  * Cada nómina tiene su propio asiento, con el número de cuenta del trabajador
- * (465... y, en el diario de una gestoría, también 640...), así que el sueldo de una persona se podía seguir mes a mes en el
+ * (465... y, en el diario de una gestoría, también 640... y 642...), así que el sueldo de una persona se podía seguir mes a mes en el
  * diario, el mayor, los apuntes y los asientos. A ese lector le llegan
  * agrupados: un asiento por mes con las nóminas y otro con sus pagos, sin
- * trabajador, y todas las 465 en una sola cuenta (y las 460, 640 y 641).
+ * trabajador, y todas las 465 en una sola cuenta (y las 460, 640, 641 y 642).
  *
  * Reglas:
  *  - Debe y Haber se suman por separado y en céntimos: los totales de un mes,
@@ -48,14 +48,18 @@ export const notaDeAnuladas = (asientos: AsientoInforme[], entra: (cuenta: strin
 export const TIPOS_ASIENTO_NOMINA = ['NOMINA', 'NOMINA_PAGO'] as const;
 export type TipoAsientoNomina = (typeof TIPOS_ASIENTO_NOMINA)[number];
 
-/** Sueldos, indemnizaciones, remuneraciones pendientes y anticipos (las mismas que en movimientosNomina, D23). */
-const CUENTAS_DE_GASTO = ['640', '641'];
+/**
+ * Sueldos, indemnizaciones y Seguridad Social de la empresa; y remuneraciones pendientes y anticipos.
+ * Las mismas que en movimientosNomina (D23) más la 642: por persona, dice su sueldo. Allí no hace
+ * falta: el banco paga la 476.
+ */
+const CUENTAS_DE_GASTO = ['640', '641', '642'];
 /** Cada una puede tener una subcuenta por trabajador: para este lector se funden en la de tres dígitos. */
 const CUENTAS_DE_SUELDOS = [...CUENTAS_DE_GASTO, '465', '460'];
 
 const empiezaPor = (cuenta: string, prefijos: string[]) => prefijos.some((p) => cuenta.startsWith(p));
 
-/** Las cuentas de sueldos (640, 641, 465 y 460), en la de tres dígitos; las demás no cambian. */
+/** Las cuentas de sueldos (640, 641, 642, 465 y 460), en la de tres dígitos; las demás no cambian. */
 export function cuentaAgregada(cuenta: string): string {
   return empiezaPor(cuenta, CUENTAS_DE_SUELDOS) ? cuenta.slice(0, 3) : cuenta;
 }
@@ -105,7 +109,7 @@ export function esAsientoDeNomina(a: Pick<AsientoInforme, 'invoiceType' | 'orige
 const tipoPropio = (a: Pick<AsientoInforme, 'invoiceType' | 'origen'>): TipoAsientoNomina | undefined =>
   TIPOS_ASIENTO_NOMINA.find((t) => a.invoiceType === t) ?? TIPOS_ASIENTO_NOMINA.find((t) => a.origen === t);
 
-/** Un asiento sin tipo propio va con las nóminas si lleva gasto (640, 641); si no, con los pagos. */
+/** Un asiento sin tipo propio va con las nóminas si lleva gasto (640, 641, 642); si no, con los pagos. */
 const tipoDeGrupo = (a: AsientoInforme): TipoAsientoNomina =>
   tipoPropio(a) ?? (a.lineas.some((l) => empiezaPor(l.cuenta, CUENTAS_DE_GASTO)) ? 'NOMINA' : 'NOMINA_PAGO');
 

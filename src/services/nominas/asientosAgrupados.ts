@@ -83,7 +83,7 @@ export async function asientosDeNominaAgrupados(companyId: string, f: FiltrosAgr
 
 /**
  * Las líneas de un asiento que NO es de nómina (apertura, cierre...) con las
- * cuentas de sueldos (640, 641, 465 y 460) fundidas en una línea cada una; las demás, tal cual salen de la base.
+ * cuentas de sueldos (640, 641, 642, 465 y 460) fundidas en una línea cada una; las demás, tal cual salen de la base.
  */
 export function lineasSinTrabajador<A extends AsientoPrisma & { companyId: string; createdAt: Date }>(asiento: A) {
   const informe = aAsientoInforme(asiento);

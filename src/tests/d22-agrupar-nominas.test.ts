@@ -167,8 +167,9 @@ describe('qué es un asiento de nómina', () => {
     expect(esAsientoDeNomina({ ...VENTA, invoiceType: null, origen: 'NOMINA' })).toBe(true);
     for (const c of ['640', '6400001', '641000', '4650009', '465', '460000']) expect([c, esAsientoDeNomina(manual(c))]).toEqual([c, true]);
     expect(esAsientoDeNomina(manual('640000', { origen: 'HISTORICO' }))).toBe(true);
-    // Los seguros sociales van por totales: no llevan cuentas de sueldos.
-    for (const c of ['642000', '476000', '475101', '430001', '600000']) expect([c, esAsientoDeNomina(manual(c))]).toEqual([c, false]);
+    // La Seguridad Social de la empresa, también (R2-FUGA-3): puede ir en un asiento por persona.
+    expect(esAsientoDeNomina(asiento('ss', '2026-03-31', 'SS empresa Fulano', [l('6420001', 611.11, 0), l('4760000', 0, 611.11)]))).toBe(true);
+    for (const c of ['476000', '475101', '430001', '600000']) expect([c, esAsientoDeNomina(manual(c))]).toEqual([c, false]);
   });
 
   it('la apertura, la regularización y el cierre no lo son', () => {
@@ -181,16 +182,17 @@ describe('qué es un asiento de nómina', () => {
     expect(JSON.stringify(g)).not.toContain('Fulano');
   });
 
-  it('mismas cuentas de sueldos que las que tapan los movimientos del banco (D23)', () => {
-    for (const c of ['640', '641', '642', '649', '460', '465', '466', '476', '544']) {
+  it('mismas cuentas de sueldos que las que tapan los movimientos del banco (D23), y además la 642', () => {
+    expect([esAsientoDeNomina(manual('6420001')), esCuentaDeSueldos('6420001')]).toEqual([true, false]);
+    for (const c of ['640', '641', '649', '460', '465', '466', '476', '544']) {
       expect([c, esAsientoDeNomina(manual(`${c}0001`))]).toEqual([c, esCuentaDeSueldos(`${c}0001`)]);
     }
   });
 });
 
 describe('cuentas y meses', () => {
-  it('las subcuentas 640, 641, 465 y 460 se funden en la de tres dígitos; las demás no cambian', () => {
-    expect(['4650001', '4659999', '465', '460000', '460', '6400001', '640000', '6410002', '642000', '4300001', '466001'].map(cuentaAgregada)).toEqual(['465', '465', '465', '460', '460', '640', '640', '641', '642000', '4300001', '466001']);
+  it('las subcuentas 640, 641, 642, 465 y 460 se funden en la de tres dígitos; las demás no cambian', () => {
+    expect(['4650001', '4659999', '465', '460000', '460', '6400001', '640000', '6410002', '642000', '4300001', '466001'].map(cuentaAgregada)).toEqual(['465', '465', '465', '460', '460', '640', '640', '641', '642', '4300001', '466001']);
   });
 
   it('meses completos de un periodo: desde el día 1 del primer mes hasta el fin del último mes entero', () => {

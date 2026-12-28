@@ -18,7 +18,7 @@
  *
  * D22: a quien no tiene el permiso de Nominas (verNominas = false) los asientos
  * de nomina no le salen: van al final del listado, agrupados por mes, y las
- * cuentas de sueldos (640, 641, 465 y 460) de la apertura, la regularizacion y
+ * cuentas de sueldos (640, 641, 642, 465 y 460) de la apertura, la regularizacion y
  * el cierre, en una sola linea cada una. Los filtros se aplican
  * sobre lo agrupado, para que buscando un importe o un texto no se encuentre la
  * nomina de una persona.
@@ -300,7 +300,7 @@ const aNumero = (v: unknown): number => {
 
 /**
  * Las lineas de los asientos (alias `l`). D22: sin el permiso de Nominas, las
- * 640, 641, 465 y 460 de cada asiento van sumadas en una linea por cuenta (Debe y Haber
+ * 640, 641, 642, 465 y 460 de cada asiento van sumadas en una linea por cuenta (Debe y Haber
  * por separado), con el nombre oficial y sin la referencia: los del apunte
  * pueden ser de una persona.
  * Al hacerlo en el origen, los filtros, los totales y la pagina solo ven la suma.
