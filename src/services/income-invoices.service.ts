@@ -2529,13 +2529,29 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
     const buscarRepetida = (db: Pick<Tx, 'incomeInvoice'>) =>
       db.incomeInvoice.findFirst({
         where: { companyId: dto.companyId, OR: [{ serie, numero }, { numeroCompleto }] },
-        select: { id: true, numeroCompleto: true, totalFactura: true, totalFacturaDoc: true, customer: { select: { nombreFiscal: true } } },
+        select: {
+          id: true,
+          numeroCompleto: true,
+          totalFactura: true,
+          totalFacturaDoc: true,
+          esRectificativa: true,
+          baseTotal: true,
+          ivaTotal: true,
+          customer: { select: { nombreFiscal: true } },
+        },
       });
-    const errorRepetida = (f: NonNullable<Awaited<ReturnType<typeof buscarRepetida>>>) => {
+    // D3: el numero de una anulada no se libera, pero el error dice que lo esta (anulada entera:
+    // sus rectificativas la dejan a cero, el mismo criterio que la ficha). Solo en el camino del error.
+    const errorRepetida = async (db: Tx | typeof prisma, f: NonNullable<Awaited<ReturnType<typeof buscarRepetida>>>) => {
       const grabada = Number(f.totalFacturaDoc ?? f.totalFactura);
       const aqui = Number(comunes.totalFacturaDoc ?? comunes.totalFactura);
       const comparacion = aCentimos(aqui) === aCentimos(grabada) ? 'Mismo importe.' : `El importe es distinto: ${importeTexto(aqui)} aquí, ${importeTexto(grabada)} en la grabada.`;
-      return badRequest(`La factura ${f.numeroCompleto ?? numeroCompleto} ya existe: cliente ${f.customer.nombreFiscal}, de ${importeTexto(grabada)}. ${comparacion}`, {
+      const importes = { id: f.id, baseTotal: Number(f.baseTotal), ivaTotal: Number(f.ivaTotal), totalFactura: Number(f.totalFactura) };
+      const anulada =
+        !f.esRectificativa &&
+        aCentimos(importes.totalFactura) !== 0 &&
+        aCentimos((await restantePorOriginal(db, dto.companyId, [importes])).get(f.id)?.total ?? 1) === 0;
+      return badRequest(`La factura ${f.numeroCompleto ?? numeroCompleto} ya existe${anulada ? ' (anulada)' : ''}: cliente ${f.customer.nombreFiscal}, de ${importeTexto(grabada)}. ${comparacion}`, {
         codigo: 'FACTURA_DUPLICADA',
         campo: 'numero',
         facturaId: f.id,
@@ -2544,7 +2560,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
     const factura = await transaccion(async (tx) => {
       if (rect) await exigirRectificablesEnTx(tx, dto.companyId, rect);
       const existe = await buscarRepetida(tx);
-      if (existe) throw errorRepetida(existe);
+      if (existe) throw await errorRepetida(tx, existe);
       const creada = await tx.incomeInvoice.create({
         data: {
           ...comunes,
@@ -2568,7 +2584,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
       // Dos a la vez con el mismo numero: la que pierde choca con el indice unico. Es el mismo «ya existe».
       if (esClaveRepetida(e, ['serie_numero', 'numeroCompleto'])) {
         const ya = await buscarRepetida(prisma);
-        if (ya) throw errorRepetida(ya);
+        if (ya) throw await errorRepetida(prisma, ya);
       }
       throw e;
     });
