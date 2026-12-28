@@ -1825,6 +1825,24 @@ interface RastroAlta {
   actor: ActorVenta;
   accion?: string;
   meta?: (f: IncomeInvoiceResp) => Record<string, unknown>;
+  /** Otras filas sobre la misma factura que van en la misma transaccion que el alta (las del lector). */
+  adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
+}
+
+/** Una fila mas del rastro de una venta: su accion y su detalle. */
+export interface FilaRastroVenta {
+  accion: string;
+  meta?: Record<string, unknown>;
+}
+
+/**
+ * D37: lo que el lector de ventas anade al rastro del alta, dentro de su transaccion:
+ * detalle propio en la fila del alta (de donde viene) y sus filas (corregida, no es
+ * rectificativa, 303 pendiente). Solo cuenta si hay actor.
+ */
+export interface RastroDelLector {
+  meta?: Record<string, unknown>;
+  adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
 }
 
 /** Rastro de una operacion de ventas dentro de SU transaccion (solo con `tx`: nada del cliente global). */
@@ -1854,6 +1872,9 @@ async function rastroAlta(tx: Tx, rastro: RastroAlta | undefined, f: FacturaConL
     resourceId: f.id,
     meta: (rastro.meta ?? metaAlta)(resp),
   });
+  for (const fila of rastro.adicionales?.(resp) ?? []) {
+    await rastroVenta(tx, rastro.actor, { companyId: f.companyId, accion: fila.accion, resourceId: f.id, meta: fila.meta });
+  }
 }
 
 /**
@@ -2621,7 +2642,7 @@ export const incomeInvoicesService = {
    * `opciones.origen` lo pone quien llama desde el servidor (lector OCR,
    * copia); lo que llegue en el cuerpo con ese nombre se ignora.
    */
-  async crearIngreso(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta = {}, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
+  async crearIngreso(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta = {}, actor?: ActorVenta, delLector?: RastroDelLector): Promise<IncomeInvoiceResp> {
     const limpio = { ...dto } as CrearFacturaIngresoDTO & Record<string, unknown>;
     // Campos que fija el servidor: nunca desde el cuerpo.
     for (const campo of [
@@ -2642,7 +2663,13 @@ export const incomeInvoicesService = {
       limpio,
       { origen: opciones.origen, ...(opciones.origen === 'lector' ? { numeroLeido: opciones.numeroLeido, cuotasFijas: opciones.cuotasFijas } : {}) },
       {},
-      actor ? { actor } : undefined,
+      actor
+        ? {
+            actor,
+            ...(delLector?.meta ? { meta: (f: IncomeInvoiceResp) => ({ ...metaAlta(f), ...delLector.meta }) } : {}),
+            ...(delLector?.adicionales ? { adicionales: delLector.adicionales } : {}),
+          }
+        : undefined,
     );
   },
 

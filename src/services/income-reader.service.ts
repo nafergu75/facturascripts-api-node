@@ -30,6 +30,7 @@
  *      baseImponible, totalIva, totalRetencion, total, lineas[], confianza.
  * ============================================================================
  */
+import type { ActorVenta, RastroDelLector } from './income-invoices.service';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { randomUUID as uuid } from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
@@ -707,6 +708,7 @@ export const incomeReaderService = {
   async verificarYCrearFactura(
     companyId: string,
     documentId: string,
+    actor?: ActorVenta,
   ): Promise<IncomeReaderDocumentResp> {
     const documento = await prisma.incomeReaderDocument.findFirst({
       where: { id: documentId, companyId },
@@ -805,6 +807,8 @@ export const incomeReaderService = {
       },
       // El numero se guarda tal como se leyo (con sus ceros y su separador).
       { origen: 'lector', numeroLeido: String(parsed.numero) },
+      // D37: con quien lo registra, el rastro del alta va en su transaccion (sin rastro, no queda la factura).
+      ...((actor ? [actor, { meta: { origen: 'lector', documentId } }] : []) as [ActorVenta?, RastroDelLector?]),
     );
 
     // Actualizar documento como verificado
