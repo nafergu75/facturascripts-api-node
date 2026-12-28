@@ -18,7 +18,7 @@
 import { prisma } from '../../config/database';
 import { conflict, HttpError } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { borrador200, type Opciones200 } from '../borradoresAeat.service';
 import { opcionesCalendarioEmpresa } from '../impuestosModulo.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, estadoCierreAnio, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
@@ -136,7 +136,7 @@ export async function contabilizarImpuestoSociedades(
       await bloquearYComprobarFechaAbierta(tx, companyId, c.fecha, 'apuntar el Impuesto sobre Sociedades');
       const otro = await asientoVinculado(tx, companyId, TIPO_IMPUESTO_SOCIEDADES, [clave(ejercicio)]);
       if (otro) throw conflict(`El Impuesto sobre Sociedades de ${ejercicio} ya está apuntado (asiento ${otro.numero}).`, { motivo: 'ya_contabilizado', asientoId: otro.asientoId });
-      return grabarAsientoFiscal(tx, companyId, {
+      const creado = await grabarAsientoFiscal(tx, companyId, {
         fecha: c.fecha,
         concepto: conceptoImpuestoSociedades(ejercicio),
         lineas: c.lineas,
@@ -144,16 +144,18 @@ export async function contabilizarImpuestoSociedades(
         invoiceId: clave(ejercicio),
         referencia: `200 ${ejercicio}`,
       });
+      // D37: el rastro, en la misma transacción: o quedan el asiento y su fila, o ninguno de los dos.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: opciones.userId ?? 'SYSTEM',
+        companyId,
+        action: 'ASIENTO_IMPUESTO_SOCIEDADES',
+        resourceType: 'JournalEntry',
+        resourceId: creado.asientoId,
+        meta: { ejercicio, cuota: euros(c.cuota), saldo473: euros(c.a), opciones: (opciones.opciones ?? {}) as Record<string, unknown> },
+      });
+      return creado;
     }, OPCIONES_TX),
   );
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: 'ASIENTO_IMPUESTO_SOCIEDADES',
-    resourceType: 'JournalEntry',
-    resourceId: asiento.asientoId,
-    meta: { ejercicio, cuota: euros(c.cuota), saldo473: euros(c.a), opciones: (opciones.opciones ?? {}) as Record<string, unknown> },
-  });
   return { ejercicio, fecha: c.fecha, cuota: euros(c.cuota), lineas: lineasEnEuros(c.lineas), asiento: { ...asiento, fecha: c.fecha } };
 }
 
@@ -178,14 +180,15 @@ export async function anularImpuestoSociedades(companyId: string, ejercicio: num
     // Condicionado: si otra anulación llegó antes (B9-2-11), esta no anula nada ni deja auditoría.
     const { count } = await tx.journalEntry.updateMany({ where: { id: a.asientoId, companyId, estado: { not: 'REVERSED' } }, data: { estado: 'REVERSED' } });
     if (count === 0) throw conflict(`El Impuesto sobre Sociedades de ${ejercicio} no está apuntado.`, { motivo: 'sin_asiento' });
-  });
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: 'ANULAR_ASIENTO_IMPUESTO_SOCIEDADES',
-    resourceType: 'JournalEntry',
-    resourceId: a.asientoId,
-    meta: { ejercicio },
+    // D37: el rastro, en la misma transacción: o quedan la anulación y su fila, o ninguna de las dos.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: opciones.userId ?? 'SYSTEM',
+      companyId,
+      action: 'ANULAR_ASIENTO_IMPUESTO_SOCIEDADES',
+      resourceType: 'JournalEntry',
+      resourceId: a.asientoId,
+      meta: { ejercicio },
+    });
   });
   return { revertido: a.asientoId, contraasiento: null };
 }

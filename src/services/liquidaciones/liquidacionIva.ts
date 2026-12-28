@@ -21,7 +21,7 @@
 import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { calcularBorrador303, periodo303De, periodoFiscalDe } from '../impuestosModulo.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
@@ -235,7 +235,7 @@ export async function liquidarIva(
       // Dos peticiones a la vez: se vuelve a mirar dentro de la transacción.
       const otro = await asientoVinculado(tx, companyId, TIPO_LIQUIDACION_IVA, periodosSolapados(c.periodo).map((x) => clave(ejercicio, x)));
       if (otro) throw conflict(`El IVA ${delPeriodo(ejercicio, c.periodo)} ya está liquidado (asiento ${otro.numero}).`, { motivo: 'ya_liquidado', asientoId: otro.asientoId });
-      return grabarAsientoFiscal(tx, companyId, {
+      const creado = await grabarAsientoFiscal(tx, companyId, {
         fecha,
         concepto: conceptoLiquidacionIva(ejercicio, c.periodo),
         lineas: c.lineas,
@@ -243,24 +243,26 @@ export async function liquidarIva(
         invoiceId: clave(ejercicio, c.periodo),
         referencia: `303 ${c.periodo}/${ejercicio}`,
       });
+      // D37: el rastro, en la misma transacción: o quedan el asiento y su fila, o ninguno de los dos.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: opciones.userId ?? 'SYSTEM',
+        companyId,
+        action: 'LIQUIDACION_IVA',
+        resourceType: 'JournalEntry',
+        resourceId: creado.asientoId,
+        meta: {
+          ejercicio,
+          periodo: c.periodo,
+          repercutido: euros(c.repercutido),
+          soportado: euros(c.soportado),
+          resultadoContable: euros(c.resultadoContable),
+          resultado303: euros(c.resultado303),
+          diferencia: euros(diferencia),
+        },
+      });
+      return creado;
     }, OPCIONES_TX),
   );
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: 'LIQUIDACION_IVA',
-    resourceType: 'JournalEntry',
-    resourceId: asiento.asientoId,
-    meta: {
-      ejercicio,
-      periodo: c.periodo,
-      repercutido: euros(c.repercutido),
-      soportado: euros(c.soportado),
-      resultadoContable: euros(c.resultadoContable),
-      resultado303: euros(c.resultado303),
-      diferencia: euros(diferencia),
-    },
-  });
   return { ejercicio, periodo: c.periodo, fecha, lineas: lineasEnEuros(c.lineas), asiento: { ...asiento, fecha } };
 }
 
@@ -276,7 +278,7 @@ export async function anularLiquidacionIva(companyId: string, ejercicio: number,
   // bloquearon el mes o cerraron el ejercicio, no se anula nada: al repetir sale el contraasiento.
   const fechaDelCambio = abierto ? a.fecha : fechaAnulacion;
   await prepararBloqueoFecha(companyId, fechaDelCambio);
-  const r = await conReintento(() =>
+  return conReintento(() =>
     prisma.$transaction(async (tx) => {
       await bloquearYComprobarFechaAbierta(tx, companyId, fechaDelCambio, 'anular la liquidación del IVA');
       const rev = await revertirAsiento(tx, companyId, a.asientoId, {
@@ -290,18 +292,21 @@ export async function anularLiquidacionIva(companyId: string, ejercicio: number,
       });
       // Con contraasiento el original sigue POSTED: deja de contar como liquidación del periodo.
       if (rev.contraasiento) await tx.journalEntry.update({ where: { id: a.asientoId }, data: { invoiceType: TIPO_LIQUIDACION_IVA_ANULADA } });
+      // D37: el rastro, en la misma transacción: o quedan la anulación y su fila, o ninguna de las dos.
+      // Si otra anulación llegó antes, revertirAsiento no ha tocado nada: sin cambio, no hay fila.
+      if (rev.revertido || rev.contraasiento) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId ?? 'SYSTEM',
+          companyId,
+          action: 'ANULAR_LIQUIDACION_IVA',
+          resourceType: 'JournalEntry',
+          resourceId: a.asientoId,
+          meta: { ejercicio, periodo },
+        });
+      }
       return rev;
     }, OPCIONES_TX),
   );
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: 'ANULAR_LIQUIDACION_IVA',
-    resourceType: 'JournalEntry',
-    resourceId: a.asientoId,
-    meta: { ejercicio, periodo },
-  });
-  return r;
 }
 
 /** Periodos del 303 de un año presentados y sin liquidar (para el aviso del cierre). */
