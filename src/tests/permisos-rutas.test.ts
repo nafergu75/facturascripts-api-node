@@ -25,6 +25,11 @@ function permisosPedidosEnRutas(): Array<{ fichero: string; permiso: string }> {
 /**
  * Rutas de escritura que pueden no llevar authorize(), con el motivo. Cualquier
  * otra ruta POST/PUT/PATCH/DELETE debe pedir un permiso.
+ *
+ * OJO (D31): el corte de «empresa desactivada: solo se puede consultar» lo hace
+ * authorize(). Una excepcion nueva en esta lista, si la ruta cuelga de una
+ * empresa, se queda SIN ese corte: tiene que llevar soloConsultaSiDesactivada
+ * (como las tres de Carmen) y apuntarse en empresa-desactivada-rutas.test.ts.
  */
 const ESCRITURA_SIN_PERMISO: Record<string, string> = {
   'auth.routes.ts POST /login': 'publica',

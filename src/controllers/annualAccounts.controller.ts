@@ -70,8 +70,8 @@ export const annualAccountsController = {
     assertAccesoEmpresa(req.user, c.companyId);
     const datos = leerPresentacion(esquemaPresentacionCuentas, req.body);
     comprobarFechaPresentacion(datos.filedAt, await fiscalYearsService.obtener(c.fiscalYearId));
-    const actualizado = await annualAccountsService.registrarPresentacion(c.id, datos);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: c.companyId, action: 'FILE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: c.id });
+    // D37: el rastro (FILE_ANNUAL_ACCOUNTS) lo graba el servicio, en la misma transacción que el cambio.
+    const actualizado = await annualAccountsService.registrarPresentacion(c.id, datos, req.user!.userId);
     sendOk(res, actualizado);
   }),
 
@@ -83,15 +83,8 @@ export const annualAccountsController = {
     if (((req.body ?? {}) as { confirmo?: unknown }).confirmo !== true) {
       throw badRequest('Confirma que revisas tú la memoria: la aplicación no comprueba que esté completa.', { campo: 'confirmo' });
     }
+    // D37: el rastro (FORCE_READY_ANNUAL_ACCOUNTS) lo graba el servicio, en la misma transacción que el cambio.
     const r = await annualAccountsService.forzarLista(c.id, req.user!.userId);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: c.companyId,
-      action: 'FORCE_READY_ANNUAL_ACCOUNTS',
-      resourceType: 'ANNUAL_ACCOUNTS',
-      resourceId: c.id,
-      meta: { version: c.version, bloqueosAsumidos: r.bloqueos },
-    });
     sendOk(res, r.cuentas);
   }),
 
@@ -100,8 +93,8 @@ export const annualAccountsController = {
     const c = await annualAccountsService.obtener(req.params.id);
     assertAccesoEmpresa(req.user, c.companyId);
     const status = String(((req.body ?? {}) as { status?: string }).status ?? '');
-    const actualizado = await annualAccountsService.registrarResolucion(c.id, status);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: c.companyId, action: 'RESOLVE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: c.id, meta: { status } });
+    // D37: el rastro (RESOLVE_ANNUAL_ACCOUNTS) lo graba el servicio, en la misma transacción que el cambio.
+    const actualizado = await annualAccountsService.registrarResolucion(c.id, status, req.user!.userId);
     sendOk(res, actualizado);
   }),
 };

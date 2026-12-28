@@ -4,7 +4,7 @@ import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { avisosFechasCuentas, calcularPlazos, conPlazos } from '../domain/registroMercantil.model';
 import { errorDeValidacion } from '../utils/zod-errores';
 
@@ -287,8 +287,10 @@ export const fiscalYearsService = {
    * o cuentas depositadas, y hasta repetir el cierre nada se apunta en el por
    * error. Quien tenga contabilidad:write desbloquea el mes que tenga que
    * ajustar. No toca libros generados, expedientes ni cuentas anuales.
+   * D37: el rastro (REOPEN_FISCAL_YEAR_SIN_ASIENTOS) se graba dentro de la
+   * transaccion: si no se puede grabar, el ejercicio sigue cerrado.
    */
-  async reabrirSinAsientos(companyId: string, fyId: string) {
+  async reabrirSinAsientos(companyId: string, fyId: string, userId?: string) {
     const fy = await prisma.fiscalYear.findFirst({ where: { id: fyId, companyId } });
     if (!fy) throw notFound('Ejercicio contable no encontrado.');
     const datos = await datosCierres(companyId);
@@ -320,6 +322,14 @@ export const fiscalYearsService = {
         const abiertos = await tx.periodo.updateMany({ where: { companyId, ejercicio: anio, estado: 'abierto' }, data: { estado: 'bloqueado' } });
         mesesBloqueados = nuevos.count + abiertos.count;
       }
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: userId ?? 'SYSTEM',
+        companyId,
+        action: 'REOPEN_FISCAL_YEAR_SIN_ASIENTOS',
+        resourceType: 'FISCAL_YEAR',
+        resourceId: fy.id,
+        meta: { ejercicio: fy.label, librosPendientesBorrados: libros.count },
+      });
       return { fy: await tx.fiscalYear.findUniqueOrThrow({ where: { id: fy.id } }), librosPendientesBorrados: libros.count, mesesBloqueados };
     });
     return {

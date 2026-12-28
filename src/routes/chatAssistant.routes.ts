@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { chatAssistantController } from '../controllers/chatAssistant.controller';
-import { authorize } from '../middleware/authorize.middleware';
+import { authorize, soloConsultaSiDesactivada } from '../middleware/authorize.middleware';
 import { rateLimit } from '../middleware/rate-limit.middleware';
 
 const router = Router({ mergeParams: true });
@@ -12,11 +12,13 @@ const chatLimit = rateLimit({ ventanaMs: 60_000, max: 20, keyGenerator: (req) =>
 
 // Sin authorize: Carmen comprueba el permiso de cada intención, y las
 // conversaciones siempre se filtran por empresa y usuario (solo las propias).
-router.post('/', chatLimit, chatAssistantController.chat);
+// En una empresa desactivada Carmen no atiende (D31): cada pregunta guarda la
+// conversación y gasta consumo de IA. Consultar lo que ya había sigue pudiéndose.
+router.post('/', soloConsultaSiDesactivada, chatLimit, chatAssistantController.chat);
 router.get('/estado', chatAssistantController.estado);
 router.get('/catalogo', chatAssistantController.catalogo);
 router.get('/sesiones', chatAssistantController.sesiones);
-router.post('/mensajes/:id/valoracion', chatAssistantController.valorar);
+router.post('/mensajes/:id/valoracion', soloConsultaSiDesactivada, chatAssistantController.valorar);
 
 // Ajustes y uso de la IA: solo el administrador de la empresa (o el global).
 router.get('/ajustes', authorize('admin:empresa'), chatAssistantController.getAjustes);
@@ -24,6 +26,6 @@ router.put('/ajustes', authorize('admin:empresa'), chatAssistantController.putAj
 router.get('/uso', authorize('admin:empresa'), chatAssistantController.uso);
 
 router.get('/:sessionId/messages', chatAssistantController.getHistory);
-router.delete('/:sessionId', chatAssistantController.borrar);
+router.delete('/:sessionId', soloConsultaSiDesactivada, chatAssistantController.borrar);
 
 export default router;

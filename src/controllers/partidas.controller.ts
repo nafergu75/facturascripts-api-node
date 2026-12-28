@@ -40,9 +40,13 @@ export const partidasController = {
     sendOk(res, await detallePartida(req.companyId!, req.params.id, tiposVisibles(req)));
   }),
 
-  /** POST /arranque/partidas/:id/liquidar — { fecha, importe?, comision?, cuentaBancariaId? | caja: true, nota? } */
+  /**
+   * POST /arranque/partidas/:id/liquidar — { fecha, importe?, comision?, cuentaBancariaId? | caja: true, nota?, claveIdempotencia? }
+   * D18: 201 al crear; 200 con `repetido: true` si la peticion (misma clave) ya se habia atendido.
+   */
   liquidar: asyncHandler(async (req, res) => {
-    sendOk(res, await liquidarPartida(req.companyId!, req.params.id, req.body ?? {}, req.user!.userId), undefined, 201);
+    const r = await liquidarPartida(req.companyId!, req.params.id, req.body ?? {}, req.user!.userId);
+    sendOk(res, r, undefined, r.repetido ? 200 : 201);
   }),
 
   /** POST /arranque/partidas/liquidaciones/:id/anular — { fecha? } (solo si el mes del cobro está bloqueado). */

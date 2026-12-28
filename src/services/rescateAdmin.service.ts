@@ -102,7 +102,7 @@ export interface ResultadoRescate {
 }
 
 /** Quien lanza el script, para la auditoria (sin datos de la base). */
-function operador(): { usuarioSo: string; equipo: string } {
+export function operador(): { usuarioSo: string; equipo: string } {
   let usuarioSo = 'desconocido';
   try {
     usuarioSo = userInfo().username;

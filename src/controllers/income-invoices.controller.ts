@@ -3,14 +3,12 @@ import { asyncHandler } from '../utils/async-handler';
 import { logger } from '../config/logger';
 import { sendOk, sendMessage } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
-import { incomeInvoicesService, CrearFacturaIngresoDTO, ESTADOS_COBRO } from '../services/income-invoices.service';
+import { incomeInvoicesService, CrearFacturaIngresoDTO, ESTADOS_COBRO, type ActorVenta } from '../services/income-invoices.service';
 import { avisosFactura, pdfParaDescargar } from '../services/facturaPdf.service';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { accountingHooksService, type ResultadoContabilizacion } from '../services/accounting-hooks.service';
 import { archivarVentaSinRomper } from '../services/archivoFacturas.service';
 import { contextoFiscalEmpresa, sugerirOperacion } from '../services/fiscalidad-venta.service';
 import { buscarOriginalesVenta, datosParaRectificarVenta, opcionesRectificativa } from '../services/rectificativasVenta.service';
-import type { IncomeInvoiceResp } from '../services/income-invoices.service';
 import { resumenCobrosClientes } from '../services/cobrosClientes.service';
 import { ventasEmitidasSinAsiento } from '../services/ventasSinAsiento.service';
 import { ejercicioOActual } from '../utils/anios';
@@ -18,27 +16,8 @@ import { enmascararIban } from '../utils/iban';
 import { detalleFalloBD, motivoSinAsiento } from '../utils/errores-bd';
 import { dispararEnvioTrasEmitir } from '../services/verifactu/disparoEnvio';
 
-/** Datos de divisa para la auditoria: total en moneda de cuenta y en la de la factura. */
-function metaDivisa(f: { totalFactura: number; moneda: string; totalFacturaDoc: number; tipoCambio: number; fuenteTipoCambio: string }) {
-  return { total: f.totalFactura, moneda: f.moneda, totalDoc: f.totalFacturaDoc, tipoCambio: f.tipoCambio, fuente: f.fuenteTipoCambio };
-}
-
-/** Lo que queda en AuditLog de una rectificativa: forma, motivo, facturas que rectifica o periodo. */
-function metaRectificativa(f: IncomeInvoiceResp) {
-  const r = f.rectificativa;
-  if (!f.esRectificativa || !r) return {};
-  return {
-    rectificativa: {
-      tipoFactura: f.tipoFactura,
-      forma: r.forma,
-      motivo: r.motivo,
-      originales: r.originales.map((o) => (o.id ? { id: o.id, numero: o.numeroCompleto } : { numero: o.numeroCompleto, fecha: o.fecha, partidaId: o.partidaId })),
-      periodo: r.periodo,
-      // R4 que sube el IVA de un 303 ya presentado, emitida con la confirmacion: queda la marca (hay que presentar una complementaria).
-      ...(f.avisosFiscales?.some((a) => a.codigo === 'RECTIFICAR_303') ? { rectificar303: { fechaIva: f.fechaOperacion ?? null } } : {}),
-    },
-  };
-}
+/** D37: quien hace la operacion. El servicio graba el rastro dentro de la transaccion de la operacion. */
+const actorDe = (req: { user?: { userId?: string } }): ActorVenta => ({ userId: req.user?.userId || 'unknown' });
 
 const textoQuery = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 100) : undefined);
 const fechaQuery = (v: unknown, campo: string): string | undefined => {
@@ -97,22 +76,8 @@ export const incomeInvoicesController = {
       companyId: req.companyId!,
     };
 
-    const factura = await incomeInvoicesService.crearIngreso(dto);
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: factura.estadoDocumento === 'PROFORMA' ? 'CREAR_PROFORMA' : 'CREAR_FACTURA_INGRESO',
-      resourceType: 'INCOME_INVOICE',
-      resourceId: factura.id,
-      meta: {
-        numeroCompleto: factura.numeroCompleto,
-        ...metaDivisa(factura),
-        cliente: factura.customerId,
-        tipoOperacion: factura.tipoOperacion ?? null,
-        ...metaRectificativa(factura),
-      },
-    });
+    // El rastro (CREAR_FACTURA_INGRESO o CREAR_PROFORMA) lo graba el servicio en la misma transaccion.
+    const factura = await incomeInvoicesService.crearIngreso(dto, {}, actorDe(req));
 
     // Si se ha emitido directamente (no borrador), se contabiliza como al finalizar.
     if (factura.estadoDocumento === 'FINAL') {
@@ -133,15 +98,7 @@ export const incomeInvoicesController = {
   eliminar: asyncHandler(async (req, res) => {
     const actual = await incomeInvoicesService.obtenerPorId(req.companyId!, req.params.id);
     const esProforma = actual.estadoDocumento === 'PROFORMA';
-    await incomeInvoicesService.eliminarBorrador(req.companyId!, req.params.id);
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: esProforma ? 'BORRAR_PROFORMA' : 'BORRAR_BORRADOR_FACTURA',
-      resourceType: 'INCOME_INVOICE',
-      resourceId: req.params.id,
-      meta: esProforma ? { numeroCompleto: actual.numeroCompleto } : undefined,
-    });
+    await incomeInvoicesService.eliminarBorrador(req.companyId!, req.params.id, actorDe(req));
     sendMessage(res, esProforma ? 'Proforma eliminada.' : 'Borrador eliminado.');
   }),
 
@@ -150,47 +107,28 @@ export const incomeInvoicesController = {
    * factura (serie de facturas por defecto). Devuelve la factura nueva.
    */
   pasarAFactura: asyncHandler(async (req, res) => {
-    const factura = await incomeInvoicesService.pasarProformaAFactura(req.companyId!, req.params.id);
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'PASAR_PROFORMA_A_FACTURA',
-      resourceType: 'INCOME_INVOICE',
-      resourceId: req.params.id,
-      meta: { facturaId: factura.id },
-    });
+    const factura = await incomeInvoicesService.pasarProformaAFactura(req.companyId!, req.params.id, actorDe(req));
     sendOk(res, { invoice: factura }, undefined, 201);
   }),
 
   /** POST /:id/rechazar — el cliente no acepta la proforma. */
   rechazar: asyncHandler(async (req, res) => {
-    const proforma = await incomeInvoicesService.rechazarProforma(req.companyId!, req.params.id);
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'RECHAZAR_PROFORMA',
-      resourceType: 'INCOME_INVOICE',
-      resourceId: req.params.id,
-      meta: { numeroCompleto: proforma.numeroCompleto },
-    });
+    const proforma = await incomeInvoicesService.rechazarProforma(req.companyId!, req.params.id, actorDe(req));
     sendOk(res, { invoice: proforma });
   }),
 
   /** POST /:id/finalizar — emite el borrador: numero de la serie y datos congelados. */
   finalizar: asyncHandler(async (req, res) => {
-    const factura = await incomeInvoicesService.finalizar(req.companyId!, req.params.id, {
-      fechaEmision: req.body?.fechaEmision,
-      tipoCambio: req.body?.tipoCambio,
-      confirmaDevengoFuera: req.body?.confirmaDevengoFuera === true,
-    });
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'EMITIR_FACTURA_INGRESO',
-      resourceType: 'INCOME_INVOICE',
-      resourceId: factura.id,
-      meta: { numeroCompleto: factura.numeroCompleto, ...metaDivisa(factura), tipoOperacion: factura.tipoOperacion ?? null, ...metaRectificativa(factura) },
-    });
+    const factura = await incomeInvoicesService.finalizar(
+      req.companyId!,
+      req.params.id,
+      {
+        fechaEmision: req.body?.fechaEmision,
+        tipoCambio: req.body?.tipoCambio,
+        confirmaDevengoFuera: req.body?.confirmaDevengoFuera === true,
+      },
+      actorDe(req),
+    );
     sendOk(res, { invoice: conContabilidad(factura, await contabilizar(req.companyId!, factura.id)) });
   }),
 
@@ -288,26 +226,23 @@ export const incomeInvoicesController = {
 
     const b = req.body ?? {};
     const vacio = (v: unknown) => v === undefined || v === null || v === '';
-    const factura = await incomeInvoicesService.cambiarEstado(req.companyId!, req.params.id, nuevoEstado, {
-      fecha: b.fecha,
-      cuentaBancariaId: b.cuentaBancariaId,
-      caja: b.caja === true || b.caja === 'true',
-      nota: b.nota,
-      userId: req.user?.userId,
-      // Cobro en divisa: tipo del dia, lo recibido en el banco y la comision.
-      tipoCambio: vacio(b.tipoCambio) ? undefined : b.tipoCambio,
-      importeRecibido: vacio(b.importeRecibido) ? undefined : Number(b.importeRecibido),
-      comisionBancaria: vacio(b.comisionBancaria) ? undefined : Number(b.comisionBancaria),
-    });
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'CAMBIAR_ESTADO_FACTURA_INGRESO',
-      resourceType: 'INCOME_INVOICE',
-      resourceId: req.params.id,
-      meta: { nuevoEstado, numeroCompleto: factura.numeroCompleto },
-    });
+    const factura = await incomeInvoicesService.cambiarEstado(
+      req.companyId!,
+      req.params.id,
+      nuevoEstado,
+      {
+        fecha: b.fecha,
+        cuentaBancariaId: b.cuentaBancariaId,
+        caja: b.caja === true || b.caja === 'true',
+        nota: b.nota,
+        userId: req.user?.userId,
+        // Cobro en divisa: tipo del dia, lo recibido en el banco y la comision.
+        tipoCambio: vacio(b.tipoCambio) ? undefined : b.tipoCambio,
+        importeRecibido: vacio(b.importeRecibido) ? undefined : Number(b.importeRecibido),
+        comisionBancaria: vacio(b.comisionBancaria) ? undefined : Number(b.comisionBancaria),
+      },
+      actorDe(req),
+    );
 
     sendOk(res, { invoice: factura });
   }),
@@ -318,28 +253,24 @@ export const incomeInvoicesController = {
    */
   crearRectificativa: asyncHandler(async (req, res) => {
     const b = req.body ?? {};
-    const factura = await incomeInvoicesService.crearRectificativa(req.companyId!, req.params.id, {
-      motivo: b.motivo,
-      lineas: b.lineas,
-      tipoFactura: b.tipoFactura,
-      tipoRectificativa: b.tipoRectificativa,
-      serie: b.serie,
-      borrador: b.borrador,
-      // Se heredan de la original: solo sirven para rechazar otra moneda, otro tipo u otra operacion.
-      moneda: b.moneda,
-      tipoCambio: b.tipoCambio,
-      tipoOperacion: b.tipoOperacion,
-    });
+    const factura = await incomeInvoicesService.crearRectificativa(
+      req.companyId!,
+      req.params.id,
+      {
+        motivo: b.motivo,
+        lineas: b.lineas,
+        tipoFactura: b.tipoFactura,
+        tipoRectificativa: b.tipoRectificativa,
+        serie: b.serie,
+        borrador: b.borrador,
+        // Se heredan de la original: solo sirven para rechazar otra moneda, otro tipo u otra operacion.
+        moneda: b.moneda,
+        tipoCambio: b.tipoCambio,
+        tipoOperacion: b.tipoOperacion,
+      },
+      actorDe(req),
+    );
     const contable = factura.estadoDocumento === 'FINAL' ? await contabilizar(req.companyId!, factura.id) : null;
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'CREAR_FACTURA_RECTIFICATIVA',
-      resourceType: 'INCOME_INVOICE',
-      resourceId: factura.id,
-      meta: { original: req.params.id, numeroCompleto: factura.numeroCompleto, ...metaDivisa(factura), ...metaRectificativa(factura) },
-    });
 
     sendOk(res, { invoice: contable ? conContabilidad(factura, contable) : factura }, undefined, 201);
   }),

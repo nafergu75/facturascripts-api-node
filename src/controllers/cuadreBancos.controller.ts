@@ -5,7 +5,6 @@ import { calcularCuadreBancos } from '../services/cuadreBancos.service';
 import { enmascararIban } from '../utils/iban';
 import { obtenerCierreConfig, actualizarCierreConfig } from '../services/cierreConfig.service';
 import { validarEjercicio } from '../utils/anios';
-import { registrarAuditoria } from '../services/auditoria.service';
 
 /** Ejercicio de la consulta: de 1990 al año que viene (hora de España). */
 const parseEjercicio = (raw: unknown): number => validarEjercicio(raw);
@@ -45,18 +44,15 @@ export const cuadreBancosController = {
     }
     // B9-5-11: lo que habia, solo para el rastro (una lectura de la fila; si falla, el cambio sigue).
     const antes = await obtenerCierreConfig(req.companyId!).catch(() => undefined);
-    const despues = await actualizarCierreConfig(req.companyId!, {
-      exigirCuadreBancos: body.exigirCuadreBancos,
-      toleranciaCuadre: body.toleranciaCuadre !== undefined ? Number(body.toleranciaCuadre) : undefined,
-    });
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_CIERRE_CONFIG',
-      resourceType: 'CIERRE_CONFIG',
-      resourceId: req.companyId!,
-      meta: antes ? { antes, despues } : { despues },
-    });
+    // D37: el rastro lo graba el servicio, en la misma transacción que el cambio.
+    const despues = await actualizarCierreConfig(
+      req.companyId!,
+      {
+        exigirCuadreBancos: body.exigirCuadreBancos,
+        toleranciaCuadre: body.toleranciaCuadre !== undefined ? Number(body.toleranciaCuadre) : undefined,
+      },
+      { userId: req.user!.userId, antes },
+    );
     sendOk(res, despues);
   }),
 };

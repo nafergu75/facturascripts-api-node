@@ -12,6 +12,7 @@ import { booksService } from '../services/booksService';
 import { legalizationService } from '../services/legalizationService';
 import { annualAccountsService } from '../services/annualAccountsService';
 import { esEmpresaEspanola } from '../services/perfilEmpresa.service';
+import { prisma } from '../config/database';
 
 /**
  * Rutas de NIVEL SUPERIOR del Registro Mercantil (no llevan companyId en la URL;
@@ -42,6 +43,13 @@ function empresaDelRecurso(cargar: (id: string) => Promise<{ companyId: string }
       }
       assertAccesoEmpresa(req.user, recurso.companyId);
       req.companyId = recurso.companyId;
+      // Estas rutas no pasan por companyScope: la empresa desactivada se marca aqui
+      // y authorize corta las escrituras (D31). Solo el administrador global llega
+      // a una empresa que no esta entre las suyas (las de los demas son las activas).
+      if (u?.esAdminGlobal && !u.companies.includes(recurso.companyId)) {
+        const empresa = await prisma.company.findUnique({ where: { id: recurso.companyId }, select: { isActive: true } });
+        if (empresa?.isActive === false) req.empresaDesactivada = true;
+      }
       next();
     } catch (e) {
       next(e);

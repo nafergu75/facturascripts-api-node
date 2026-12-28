@@ -3,7 +3,7 @@
  * mensaje en castellano y el campo que hay que marcar en la pantalla.
  */
 import { describe, it, expect } from '@jest/globals';
-import { validarFacturaGasto } from '../schemas/factura-gasto.schemas';
+import { totalesRectificativa, validarFacturaGasto } from '../schemas/factura-gasto.schemas';
 import { HttpError } from '../utils/http-errors';
 
 const valida = () => ({
@@ -461,5 +461,154 @@ describe('FIS-14: profesional al 19 % (aviso, no error)', () => {
     expect(validarFacturaGasto(profesional(15), { altaNueva: true }).avisos).toBeUndefined();
     expect(validarFacturaGasto(profesional(7), { altaNueva: true }).avisos).toBeUndefined();
     expect(validarFacturaGasto({ ...profesional(19), tipoGasto: 'ALQUILER' }, { altaNueva: true }).avisos).toBeUndefined();
+  });
+});
+
+describe('D6 (B9-3-02): cuota de IVA de la línea, la que pone el proveedor', () => {
+  const compra = (linea: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
+    ...valida(),
+    tipoGasto: 'COMPRA',
+    lineas: [{ descripcion: 'Género', cantidad: 1, precioUnitario: 21.5, tipoIva: 21, ...linea }],
+    ...extra,
+  });
+  const abono = (linea: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    compra({ precioUnitario: -21.5, ...linea }, { rectificativa: { tipo: 'I', causa: 'DEVOLUCION', originales: [{ numero: 'F1', fecha: '2026-04-01' }] }, ...extra });
+
+  it('sin la cuota, todo como siempre: 21,50 al 21 % son 4,51 y 26,01', () => {
+    const d = validarFacturaGasto(compra());
+    expect(d.lineas[0]).not.toHaveProperty('ivaFijado');
+    expect(totalesRectificativa(d.lineas)).toMatchObject({ iva: 4.51, total: 26.01 });
+  });
+
+  it('la cuota del proveedor (4,52) manda en la línea y en el total (26,02)', () => {
+    const d = validarFacturaGasto(compra({ cuotaIva: 4.52 }));
+    expect(d.lineas[0].ivaFijado).toBe(4.52);
+    expect(d.lineas[0]).not.toHaveProperty('cuotaIva');
+    expect(totalesRectificativa(d.lineas)).toMatchObject({ base: 21.5, iva: 4.52, total: 26.02 });
+  });
+
+  it('el total del documento se cruza con la cuota escrita', () => {
+    expect(() => validarFacturaGasto(compra({ cuotaIva: 4.53 }, { totalDocumento: 26.03 }))).not.toThrow();
+    // 4,49 escrita y 26,03 en el papel: 4 céntimos de diferencia en el total.
+    expect(error(compra({ cuotaIva: 4.49 }, { totalDocumento: 26.03 }))).toMatchObject({ status: 400, campo: 'totalDocumento' });
+  });
+
+  it('la cuota igual a la calculada pasa y no cambia nada', () => {
+    const d = validarFacturaGasto(compra({ cuotaIva: 4.51 }));
+    expect(d.lineas[0]).not.toHaveProperty('ivaFijado');
+    expect(totalesRectificativa(d.lineas).total).toBe(26.01);
+  });
+
+  it('2 céntimos de margen, por arriba y por abajo; con 3, 400 con el campo, la cuota calculada y el margen', () => {
+    expect(validarFacturaGasto(compra({ cuotaIva: 4.53 })).lineas[0].ivaFijado).toBe(4.53);
+    expect(validarFacturaGasto(compra({ cuotaIva: 4.49 })).lineas[0].ivaFijado).toBe(4.49);
+    for (const cuotaIva of [4.54, 4.48, 45.1]) {
+      const e = error(compra({ cuotaIva }));
+      expect(e).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+      expect(e.message).toMatch(/cuota de IVA/i);
+      expect(e.message).toContain('4,51 €');
+      expect(e.message).toContain('2 céntimos');
+    }
+  });
+
+  it('cada línea con su cuota: el campo del error es el de la línea que falla', () => {
+    const dos = (cuotaPortes: number) => ({
+      ...compra(),
+      lineas: [compra({ cuotaIva: 4.52 }).lineas[0], { descripcion: 'Portes', cantidad: 1, precioUnitario: 10, tipoIva: 21, cuotaIva: cuotaPortes }],
+    });
+    expect(error(dos(2.2))).toMatchObject({ status: 400, campo: 'lineas.1.cuotaIva' });
+    const d = validarFacturaGasto(dos(2.11));
+    expect(d.lineas.map((l) => l.ivaFijado)).toEqual([4.52, 2.11]);
+    expect(totalesRectificativa(d.lineas)).toMatchObject({ base: 31.5, iva: 6.63, total: 38.13 });
+  });
+
+  it('con descuento, el margen se mide contra la cuota de la base ya descontada', () => {
+    // 100 con el 10 % de descuento: base 90, cuota 18,90.
+    expect(validarFacturaGasto(compra({ precioUnitario: 100, descuentoPorcentaje: 10, cuotaIva: 18.92 })).lineas[0].ivaFijado).toBe(18.92);
+    expect(error(compra({ precioUnitario: 100, descuentoPorcentaje: 10, cuotaIva: 21 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+  });
+
+  it('una línea sin IVA (0 %, exenta) no admite cuota escrita distinta de 0', () => {
+    expect(error(compra({ tipoIva: 0, cuotaIva: 0.01 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(error(compra({ tipoIva: 0, cuotaIva: 0.01 })).message).toContain('0,00 €');
+    const d = validarFacturaGasto(compra({ tipoIva: 0, cuotaIva: 0 }));
+    expect(d.lineas[0]).not.toHaveProperty('ivaFijado');
+  });
+
+  it('inversión del sujeto pasivo, intracomunitaria y proveedor extranjero: líneas al 0 %, sin cuota escrita', () => {
+    expect(error(compra({ tipoIva: 0, cuotaIva: 0.02 }, { tipoIvaIsp: 21 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(error(compra({ tipoIva: 0, cuotaIva: 0.02 }, { tipoIvaIntra: 10 }), { paisProveedor: 'FR' })).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(error(compra({ tipoIva: 0, cuotaIva: 0.01 }), { paisProveedor: 'US' })).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(error(compra({ tipoIva: 0, cuotaIva: 0.01 }), { empresaEspanola: false })).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+  });
+
+  it('C-D6-3: con tipo de IVA mayor que 0 y cuota calculada 0,00 €, el mensaje no dice que la línea no lleva IVA', () => {
+    // 0,02 al 21 % da 0,0042: la cuota calculada redondea a 0,00. La regla no cambia (no admite cuota escrita).
+    const pequena = error(compra({ precioUnitario: 0.02, cuotaIva: 0.01 }));
+    expect(pequena).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(pequena.message).not.toMatch(/no lleva IVA/);
+    expect(pequena.message).toContain('La cuota de IVA calculada de esta línea es 0,00 €');
+    expect(pequena.message).toContain('no admite una cuota escrita');
+    // Lo mismo con un descuento del 100 %.
+    const regalada = error(compra({ descuentoPorcentaje: 100, cuotaIva: 0.01 }));
+    expect(regalada).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(regalada.message).not.toMatch(/no lleva IVA/);
+    expect(regalada.message).toContain('La cuota de IVA calculada de esta línea es 0,00 €');
+    // Con cuota 0 o sin ella, la línea pasa, como antes.
+    expect(validarFacturaGasto(compra({ precioUnitario: 0.02, cuotaIva: 0 })).lineas[0]).not.toHaveProperty('ivaFijado');
+    // Y una línea al 0 % conserva su mensaje.
+    expect(error(compra({ tipoIva: 0, cuotaIva: 0.01 })).message).toMatch(/no lleva IVA/);
+  });
+
+  it('la cuota escrita no puede ser 0 ni de signo contrario si la línea lleva IVA', () => {
+    // 0,05 al 21 % da 0,01: un 0,00 o un -0,01 caben en los 2 céntimos, pero cambian lo que es la línea.
+    expect(error(compra({ precioUnitario: 0.05, cuotaIva: 0 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(error(compra({ precioUnitario: 0.05, cuotaIva: -0.01 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(validarFacturaGasto(compra({ precioUnitario: 0.05, cuotaIva: 0.02 })).lineas[0].ivaFijado).toBe(0.02);
+  });
+
+  it('con deducción parcial y con retención, la regla es la misma', () => {
+    const parcial = validarFacturaGasto(compra({ cuotaIva: 4.52, porcentajeDeducible: 50 }));
+    expect(parcial.lineas[0]).toMatchObject({ ivaFijado: 4.52, porcentajeDeducible: 50 });
+    const prof = validarFacturaGasto({ ...valida(), lineas: [{ descripcion: 'Minuta', cantidad: 1, precioUnitario: 21.5, tipoIva: 21, tipoRetencion: 15, cuotaIva: 4.52 }] });
+    // Retención 3,23 (15 % de 21,50, redondeo de siempre): 21,50 + 4,52 - 3,23.
+    expect(totalesRectificativa(prof.lineas)).toMatchObject({ iva: 4.52, retencion: 3.23, total: 22.79 });
+  });
+
+  it('la cuota tiene que ser un número', () => {
+    expect(error(compra({ cuotaIva: '4,52' }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+  });
+
+  it('abono por diferencias: la cuota va con el signo de la línea y deja la original a cero', () => {
+    const d = validarFacturaGasto(abono({ cuotaIva: -4.52 }, { totalDocumento: -26.02 }));
+    expect(d.lineas[0].ivaFijado).toBe(-4.52);
+    expect(totalesRectificativa(d.lineas)).toMatchObject({ iva: -4.52, total: -26.02 });
+    expect(error(abono({ cuotaIva: 4.52 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(error(abono({ cuotaIva: -4.54 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+  });
+
+  it('por sustitución con la original de fuera: la diferencia sale de las cuotas escritas de las dos facturas', () => {
+    const cuerpo = (corregida: Record<string, unknown>, original: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+      ...valida(),
+      tipoGasto: 'COMPRA',
+      ...extra,
+      rectificativa: {
+        tipo: 'S',
+        causa: 'ERROR_DERECHO',
+        originales: [{ numero: 'F1', fecha: '2026-04-01' }],
+        importesOriginales: { lineas: [{ descripcion: 'Género', cantidad: 1, precioUnitario: 21.5, tipoIva: 21, ...original }] },
+        corregida: { lineas: [{ descripcion: 'Género', cantidad: 1, precioUnitario: 30, tipoIva: 21, ...corregida }] },
+      },
+    });
+    // Original 21,50 + 4,52 (escrita); corregida 30 + 6,30: la diferencia son 8,50 + 1,78.
+    const d = validarFacturaGasto(cuerpo({}, { cuotaIva: 4.52 }, { totalDocumento: 36.3 }));
+    expect(d.lineas).toHaveLength(1);
+    expect(d.lineas[0]).toMatchObject({ precioUnitario: 8.5, ivaFijado: 1.78 });
+    // Corregida con cuota escrita 6,31: el total del documento es el de la corregida con esa cuota.
+    const d2 = validarFacturaGasto(cuerpo({ cuotaIva: 6.31 }, {}, { totalDocumento: 36.31 }));
+    expect(d2.lineas[0]).toMatchObject({ precioUnitario: 8.5, ivaFijado: 1.8 });
+    expect(d2.rectificativa?.corregida?.lineas[0]).toMatchObject({ ivaFijado: 6.31 });
+    expect(error(cuerpo({ cuotaIva: 7 }, {}))).toMatchObject({ status: 400, campo: 'rectificativa.corregida.lineas.0.cuotaIva' });
+    expect(error(cuerpo({}, { cuotaIva: 5 }))).toMatchObject({ status: 400, campo: 'rectificativa.importesOriginales.lineas.0.cuotaIva' });
   });
 });

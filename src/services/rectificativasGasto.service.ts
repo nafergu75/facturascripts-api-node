@@ -28,7 +28,7 @@ import {
   type LineaRect,
   type TipoRectificativa,
 } from '../domain/rectificativa-gasto.model';
-import { comprobarImportesRectificativa, TEXTO_SUSTITUCION_DEDUCIBLE, totalesLineas, totalesRectificativa, type FacturaGastoBody } from '../schemas/factura-gasto.schemas';
+import { comprobarImportesRectificativa, TEXTO_SUSTITUCION_DEDUCIBLE, totalesRectificativa, type FacturaGastoBody } from '../schemas/factura-gasto.schemas';
 import { aplicadoPorFactura } from './cobrosPagos.service';
 import { numeroComparable, pendientePorPartida } from './arranque/partidas.service';
 
@@ -195,6 +195,8 @@ export async function prepararRectificativa(
         tipoIva: l.tipoIva,
         tipoRetencion: l.tipoRetencion,
         cuenta: cuenta(l.accountCode),
+        // D6: la cuota guardada de la original (puede ser la que escribio el proveedor), no la recalculada.
+        ivaFijado: Number(l.ivaImporte),
       }));
       // FIS-04: la diferencia hereda el IVA deducible comun de la original y la corregida.
       const pct = porcentajeDeducibleSustitucion(primera.lineas, r.corregida.lineas);
@@ -208,8 +210,9 @@ export async function prepararRectificativa(
       originalLineas = r.importesOriginales?.lineas ?? [];
     }
     datosSustitucion = {
-      original: { lineas: originalLineas, totales: totalesLineas(originalLineas) },
-      corregida: { lineas: r.corregida.lineas, totales: totalesLineas(r.corregida.lineas) },
+      // D6: con la cuota fijada de cada linea, si la hay.
+      original: { lineas: originalLineas, totales: totalesRectificativa(originalLineas) },
+      corregida: { lineas: r.corregida.lineas, totales: totalesRectificativa(r.corregida.lineas) },
     } as unknown as Prisma.InputJsonValue;
   }
 

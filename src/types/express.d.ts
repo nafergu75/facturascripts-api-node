@@ -35,6 +35,14 @@ declare global {
     interface Request {
       user?: AuthUser;
       companyId?: string;
+      /**
+       * true cuando la empresa de la peticion esta desactivada (D31): solo se puede
+       * consultar. La ponen companyScope y las rutas del Registro Mercantil; solo le
+       * llega al administrador global, porque los demas usuarios no entran en ella.
+       */
+      empresaDesactivada?: boolean;
+      /** true en las rutas marcadas con soloCalculo(): usan POST pero no guardan nada. */
+      soloCalculo?: boolean;
     }
   }
 }

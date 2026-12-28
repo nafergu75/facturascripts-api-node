@@ -74,6 +74,11 @@ describe('README-DEPLOY.md: secciones obligatorias', () => {
       'SEED_DEMO_PASSWORD',
       'preview/',
       'development/',
+      // D30: nombrar administrador global cambia la contraseña y cierra sesiones.
+      'script:hacer-admin-global',
+      '**contraseña provisional nueva**',
+      '**cierra todas sus sesiones**',
+      'enseña el nombre y el host de la base',
     ]) {
       expect(README).toContain(texto);
     }
@@ -100,6 +105,12 @@ describe('README-DEPLOY.md: lo que dice de las vistas previas coincide con el re
     // rescatar-admin enseña el servidor, no la base.
     expect(leer('src/services/rescateAdmin.service.ts')).toMatch(/hostname/);
     expect(README).not.toContain('enseña servidor y base');
+    // hacer-admin-global: lo que promete el README lo hace el servicio, no SQL suelto.
+    const adminGlobal = leer('src/services/adminGlobalScript.service.ts');
+    for (const trozo of ["'script:hacer-admin-global'", "'UPDATE_USUARIO'", 'descripcionBaseDeDatos', 'caducidadContrasenaProvisional', '$transaction']) {
+      expect(adminGlobal).toContain(trozo);
+    }
+    expect(leer('scripts/hacer-admin-global.sh')).not.toContain('prisma db execute');
     // configurar-vercel-prod hace mas que subir variables.
     const sh = leer('scripts/configurar-vercel-prod.sh');
     for (const trozo of ['db push', 'seed', '--force']) expect(sh).toContain(trozo);

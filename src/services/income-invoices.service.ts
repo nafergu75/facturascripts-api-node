@@ -28,6 +28,7 @@ import { aplicarCeramica, exigirCabeceraCeramica, leerCabeceraCeramica, leerCera
 import type { TipoDocumentoSerie } from '../domain/series.model';
 import { MENSAJE_IVA_5, devengoMasAntiguo, tipoIvaVigente } from '../domain/tipos-iva-vigentes';
 import { listarCobros, recalcularEstadoCobroVenta, registrarCobroFactura, tieneCobrosActivos, type DatosCobro } from './cobrosPagos.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { comprobarFechaAbierta } from './periodos.service';
 import { clientePorNif } from './lectura/terceros-lector';
 import {
@@ -892,7 +893,11 @@ export interface OpcionesEnvases {
   /** EUR por kg: el de los ajustes o, en una rectificativa de una factura de la app, el de la original. */
   tipo: number;
   moneda: string;
-  /** Rectificativa: redondeo simetrico del IEEPNR. */
+  /**
+   * Era el redondeo simetrico del IEEPNR solo en las rectificativas. Desde A-1 el IEEPNR se redondea siempre con la
+   * mitad lejos de cero (-0,1 kg da -0,05, como 0,1 kg da 0,05), para que una linea y su espejo negativo se anulen
+   * tambien en una factura normal. Ya no cambia nada; se conserva porque quien llama lo sigue pasando.
+   */
   simetrico: boolean;
   /**
    * Rectificativa por diferencias: admite lineas de 0 uds con kg, que corrigen
@@ -961,7 +966,7 @@ export function aplicarEnvases(lineas: LineaEntrada[], o: OpcionesEnvases): { li
         );
       }
     }
-    const ieepnrImporte = recalcular ? (o.repercute ? calcularIeepnr(l.kgPlastico, o.tipo, { simetrico: o.simetrico }) : 0) : Number(l.ieepnrImporte ?? 0);
+    const ieepnrImporte = recalcular ? (o.repercute ? calcularIeepnr(l.kgPlastico, o.tipo, { simetrico: true }) : 0) : Number(l.ieepnrImporte ?? 0);
     return { ...l, ieepnrImporte };
   });
   const conIeepnr = out.findIndex((l) => aCentimos(Number(l.ieepnrImporte ?? 0)) !== 0);
@@ -1589,6 +1594,23 @@ function exigirLimiteSimplificada(
   }
 }
 
+/**
+ * D1: una factura normal (no rectificativa) no se emite con el total o la base en
+ * negativo: eso es un abono y va como rectificativa. Se mira la cabecera, no cada
+ * linea (un descuento en negativo dentro de una factura positiva vale). El cero pasa.
+ * Los borradores y las proformas no pasan por aqui: se guardan como antes.
+ */
+function exigirImporteNoNegativo(esRectificativa: boolean, importes: { baseTotal: unknown; totalFactura: unknown }): void {
+  if (esRectificativa) return;
+  if (aCentimos(Number(importes.baseTotal)) < 0 || aCentimos(Number(importes.totalFactura)) < 0) {
+    throw badRequest(
+      'El importe de la factura es negativo: una factura normal no puede ser un abono. ' +
+        'Si devuelves o descuentas algo de una factura ya emitida, haz una rectificativa. Mientras tanto puedes guardarla como borrador.',
+      { codigo: 'IMPORTE_NEGATIVO', campo: 'lineas' },
+    );
+  }
+}
+
 /** Limite general de una simplificada (art. 4.1.a del RD 1619/2012), con el IVA incluido. */
 export const LIMITE_GENERAL_SIMPLIFICADA = 400;
 
@@ -1752,13 +1774,86 @@ const MOTIVOS_RECT = new Set<string>(MOTIVOS_VENTA);
  * La respuesta de siempre y, en una rectificativa, que rectifica (enlaces de la
  * tabla o, en las anteriores, facturaOriginalId o rectificaFuera).
  */
-async function respuesta(f: FacturaConLineas, ctx: ContextoRespuesta): Promise<IncomeInvoiceResp> {
+async function respuesta(f: FacturaConLineas, ctx: ContextoRespuesta, db: Tx | typeof prisma = prisma): Promise<IncomeInvoiceResp> {
   const resp = aRespuesta(f, ctx);
   if (f.esRectificativa) {
-    const r = (await enlacesDeVentas(prisma, [f])).get(f.id);
+    const r = (await enlacesDeVentas(db, [f])).get(f.id);
     if (r) resp.rectificativa = r;
   }
   return resp;
+}
+
+/**
+ * D37: quien hace la operacion. Con el, el rastro de auditoria se graba en la misma
+ * transaccion que la operacion: si el rastro no se puede grabar, la operacion se
+ * deshace. Sin el (lector, tareas internas, pruebas que llaman al servicio) no se
+ * escribe rastro aqui, como antes.
+ */
+export interface ActorVenta {
+  userId: string;
+}
+
+/** Datos de divisa para la auditoria: total en moneda de cuenta y en la de la factura. */
+function metaDivisa(f: IncomeInvoiceResp) {
+  return { total: f.totalFactura, moneda: f.moneda, totalDoc: f.totalFacturaDoc, tipoCambio: f.tipoCambio, fuente: f.fuenteTipoCambio };
+}
+
+/** Lo que queda en AuditLog de una rectificativa: forma, motivo, facturas que rectifica o periodo. */
+function metaRectificativa(f: IncomeInvoiceResp) {
+  const r = f.rectificativa;
+  if (!f.esRectificativa || !r) return {};
+  return {
+    rectificativa: {
+      tipoFactura: f.tipoFactura,
+      forma: r.forma,
+      motivo: r.motivo,
+      originales: r.originales.map((o) => (o.id ? { id: o.id, numero: o.numeroCompleto } : { numero: o.numeroCompleto, fecha: o.fecha, partidaId: o.partidaId })),
+      periodo: r.periodo,
+      // R4 que sube el IVA de un 303 ya presentado, emitida con la confirmacion: queda la marca (hay que presentar una complementaria).
+      ...(f.avisosFiscales?.some((a) => a.codigo === 'RECTIFICAR_303') ? { rectificar303: { fechaIva: f.fechaOperacion ?? null } } : {}),
+    },
+  };
+}
+
+/** El detalle del rastro de un alta (factura, borrador o proforma). */
+function metaAlta(f: IncomeInvoiceResp): Record<string, unknown> {
+  return { numeroCompleto: f.numeroCompleto, ...metaDivisa(f), cliente: f.customerId, tipoOperacion: f.tipoOperacion ?? null, ...metaRectificativa(f) };
+}
+
+/** El rastro de un alta: quien, con que accion (por defecto, la del alta) y con que detalle. */
+interface RastroAlta {
+  actor: ActorVenta;
+  accion?: string;
+  meta?: (f: IncomeInvoiceResp) => Record<string, unknown>;
+}
+
+/** Rastro de una operacion de ventas dentro de SU transaccion (solo con `tx`: nada del cliente global). */
+async function rastroVenta(
+  tx: Tx,
+  actor: ActorVenta | undefined,
+  log: { companyId: string; accion: string; resourceId: string; meta?: Record<string, unknown> },
+): Promise<void> {
+  if (!actor) return;
+  await registrarAuditoriaEnTransaccion(tx, {
+    userId: actor.userId,
+    companyId: log.companyId,
+    action: log.accion,
+    resourceType: 'INCOME_INVOICE',
+    resourceId: log.resourceId,
+    meta: log.meta,
+  });
+}
+
+/** Rastro del alta de una factura recien creada en `tx`, con el detalle sacado de su respuesta. */
+async function rastroAlta(tx: Tx, rastro: RastroAlta | undefined, f: FacturaConLineas, ctx: ContextoRespuesta): Promise<void> {
+  if (!rastro) return;
+  const resp = await respuesta(f, ctx, tx);
+  await rastroVenta(tx, rastro.actor, {
+    companyId: f.companyId,
+    accion: rastro.accion ?? (f.estadoDocumento === ESTADO_PROFORMA ? 'CREAR_PROFORMA' : 'CREAR_FACTURA_INGRESO'),
+    resourceId: f.id,
+    meta: (rastro.meta ?? metaAlta)(resp),
+  });
 }
 
 /**
@@ -2198,7 +2293,7 @@ async function prepararAlta(
     : await resolverTipoCambio({ monedaCuenta: perfil.monedaCuenta, moneda, devengo, manual: dto.tipoCambio, definitivo: emite });
   if (emite && tipo.tipoCambio === null) throw badRequest(mensajeSinTipo(moneda, devengo));
 
-  // Las rectificativas redondean con signo (simetrico): -0,525 da -0,53, como la original da 0,53.
+  // El redondeo es con signo en todas las facturas (A-1): -0,525 da -0,53, como 0,525 da 0,53.
   const importes =
     espejo ??
     calcularImportesFactura(lineas, { tipoCambio: tipo.tipoCambio, mismaMoneda: moneda === perfil.monedaCuenta, simetrico: esRectificativa, cuotaPorTipo: ivaPorTipo(plantilla) });
@@ -2235,6 +2330,8 @@ async function prepararAlta(
   // Rectificativa por diferencias: no por encima de lo que queda de cada original (se repite dentro de la transaccion).
   if (cierre && bloque!.forma === 'I') await exigirLimites(prisma, dto.companyId, plan!.originalesApp, partesDe(cierre.enlaces), interno.excluirId);
   if (emiteLaApp) exigirLimiteSimplificada(tipoFactura, perfil, importes.cuenta);
+  // Con `emitida` y no `emiteLaApp`: tambien las que registra el lector.
+  if (emitida) exigirImporteNoNegativo(esRectificativa, importes.cuenta);
   const serie = serieAntes ?? (await resolverLaSerie());
   if (!serieAntes && emiteLaApp) exigirSerieValidaAeat(serie.codigo);
 
@@ -2303,7 +2400,7 @@ async function prepararAlta(
  * de una rectificativa se guardan en la misma transaccion que la factura, en
  * los tres caminos (borrador, lector y emision directa).
  */
-async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, interno: Interno): Promise<IncomeInvoiceResp> {
+async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, interno: Interno, rastro?: RastroAlta): Promise<IncomeInvoiceResp> {
   const a = await prepararAlta(dto, opciones, interno);
   const { comunes, ctx, serie, fechaEmision, fechaVencimiento, rect } = a;
   // Los enlaces y, si ya cuenta (emitida o registrada), el estado de las partidas de 2026 que rebaja.
@@ -2319,7 +2416,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
   if (dto.proforma) {
     const proforma = await transaccion(async (tx) => {
       const numero = await asignarNumero(tx, dto.companyId, serie, fechaEmision, { controlarFecha: false });
-      return tx.incomeInvoice.create({
+      const creada = await tx.incomeInvoice.create({
         data: {
           ...comunes,
           numero,
@@ -2329,6 +2426,8 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
         },
         include: INCLUIR,
       });
+      await rastroAlta(tx, rastro, creada, ctx);
+      return creada;
     });
     return respuesta(proforma, ctx);
   }
@@ -2341,6 +2440,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
         include: INCLUIR,
       });
       await enlazar(tx, f.id);
+      await rastroAlta(tx, rastro, f, ctx);
       return f;
     });
     return respuesta(factura, ctx);
@@ -2395,6 +2495,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
         where: { companyId: dto.companyId, codigo: serie, ultimoNumero: { lt: numero } },
         data: { ultimoNumero: numero },
       });
+      await rastroAlta(tx, rastro, creada, ctx);
       return creada;
     }, rect ? AISLAMIENTO_RECTIFICATIVAS : undefined).catch(async (e: unknown) => {
       // Dos a la vez con el mismo numero: la que pierde choca con el indice unico. Es el mismo «ya existe».
@@ -2433,7 +2534,9 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
     await enlazar(tx, creada.id, true);
     // Registro de VERI*FACTU encadenado (si la empresa lo tiene en pruebas o activo).
     await generarRegistroAlta(tx, { companyId: dto.companyId, facturaId: creada.id, instantanea });
-    return tx.incomeInvoice.findUniqueOrThrow({ where: { id: creada.id }, include: INCLUIR });
+    const emitida = await tx.incomeInvoice.findUniqueOrThrow({ where: { id: creada.id }, include: INCLUIR });
+    await rastroAlta(tx, rastro, emitida, ctx);
+    return emitida;
   }, rect ? AISLAMIENTO_RECTIFICATIVAS : undefined);
   return respuesta(factura, ctx);
 }
@@ -2518,7 +2621,7 @@ export const incomeInvoicesService = {
    * `opciones.origen` lo pone quien llama desde el servidor (lector OCR,
    * copia); lo que llegue en el cuerpo con ese nombre se ignora.
    */
-  async crearIngreso(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta = {}): Promise<IncomeInvoiceResp> {
+  async crearIngreso(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta = {}, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
     const limpio = { ...dto } as CrearFacturaIngresoDTO & Record<string, unknown>;
     // Campos que fija el servidor: nunca desde el cuerpo.
     for (const campo of [
@@ -2539,6 +2642,7 @@ export const incomeInvoicesService = {
       limpio,
       { origen: opciones.origen, ...(opciones.origen === 'lector' ? { numeroLeido: opciones.numeroLeido, cuotasFijas: opciones.cuotasFijas } : {}) },
       {},
+      actor ? { actor } : undefined,
     );
   },
 
@@ -2759,9 +2863,10 @@ export const incomeInvoicesService = {
    *  - Si era la ultima proforma de su serie, el contador retrocede (sin huecos).
    *  - Si el borrador nacio de una proforma, la proforma vuelve a PENDIENTE.
    */
-  async eliminarBorrador(companyId: string, id: string): Promise<void> {
+  async eliminarBorrador(companyId: string, id: string, actor?: ActorVenta): Promise<void> {
     const actual = await cargar(companyId, id);
     exigirEditable(actual, 'borrar');
+    const esProforma = actual.estadoDocumento === ESTADO_PROFORMA;
     await prisma.$transaction(async (tx) => {
       // Solo si sigue como se leyo (B9-4-01): si mientras tanto se ha emitido el borrador o
       // se ha pasado la proforma a factura, no se borra una factura emitida ni una proforma aceptada.
@@ -2789,6 +2894,12 @@ export const incomeInvoicesService = {
           data: { estado: 'PENDIENTE' },
         });
       }
+      await rastroVenta(tx, actor, {
+        companyId,
+        accion: esProforma ? 'BORRAR_PROFORMA' : 'BORRAR_BORRADOR_FACTURA',
+        resourceId: id,
+        meta: esProforma ? { numeroCompleto: actual.numeroCompleto } : undefined,
+      });
     });
   },
 
@@ -2801,7 +2912,7 @@ export const incomeInvoicesService = {
    * proforma, enlazado a ella (proformaId). El tipo de cambio NO se hereda: se
    * pide el de hoy. La proforma queda ACEPTADA. Una proforma solo se pasa una vez.
    */
-  async pasarProformaAFactura(companyId: string, id: string): Promise<IncomeInvoiceResp> {
+  async pasarProformaAFactura(companyId: string, id: string, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
     const p = await cargarProforma(companyId, id);
     if (p.estado === 'ACEPTADA') throw badRequest(`La proforma ${p.numeroCompleto} ya se pasó a factura.`);
     if (p.estado !== 'PENDIENTE') {
@@ -2854,7 +2965,7 @@ export const incomeInvoicesService = {
         data: { estado: 'ACEPTADA' },
       });
       if (r.count !== 1) throw badRequest(`La proforma ${p.numeroCompleto} ya se pasó a factura.`);
-      return tx.incomeInvoice.create({
+      const nueva = await tx.incomeInvoice.create({
         data: {
           companyId,
           customerId: p.customerId,
@@ -2887,6 +2998,8 @@ export const incomeInvoicesService = {
         },
         include: INCLUIR,
       });
+      await rastroVenta(tx, actor, { companyId, accion: 'PASAR_PROFORMA_A_FACTURA', resourceId: id, meta: { facturaId: nueva.id } });
+      return nueva;
     });
     const avisoIeepnr = avisoIeepnrFueraDeEspana(fiscal.tipoOperacion, lineas);
     return aRespuesta(factura, {
@@ -2902,14 +3015,18 @@ export const incomeInvoicesService = {
   },
 
   /** El cliente no acepta la proforma: queda RECHAZADA (solo se puede ver, descargar o duplicar). */
-  async rechazarProforma(companyId: string, id: string): Promise<IncomeInvoiceResp> {
+  async rechazarProforma(companyId: string, id: string, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
     const p = await cargarProforma(companyId, id);
     if (p.estado !== 'PENDIENTE') throw badRequest(`La proforma ${p.numeroCompleto} ya está ${p.estado.toLowerCase()}.`);
-    const r = await prisma.incomeInvoice.updateMany({
-      where: { id, companyId, estadoDocumento: ESTADO_PROFORMA, estado: 'PENDIENTE' },
-      data: { estado: 'RECHAZADA' },
+    // D37: el cambio y su rastro, juntos.
+    await transaccion(async (tx) => {
+      const r = await tx.incomeInvoice.updateMany({
+        where: { id, companyId, estadoDocumento: ESTADO_PROFORMA, estado: 'PENDIENTE' },
+        data: { estado: 'RECHAZADA' },
+      });
+      if (r.count !== 1) throw badRequest(`La proforma ${p.numeroCompleto} ya no está pendiente.`);
+      await rastroVenta(tx, actor, { companyId, accion: 'RECHAZAR_PROFORMA', resourceId: id, meta: { numeroCompleto: p.numeroCompleto } });
     });
-    if (r.count !== 1) throw badRequest(`La proforma ${p.numeroCompleto} ya no está pendiente.`);
     return aRespuesta(await cargar(companyId, id), { monedaCuenta: (await perfilEmpresa(companyId)).monedaCuenta });
   },
 
@@ -2929,6 +3046,7 @@ export const incomeInvoicesService = {
     companyId: string,
     id: string,
     opciones: { fechaEmision?: string; tipoCambio?: unknown; confirmaDevengoFuera?: boolean } = {},
+    actor?: ActorVenta,
   ): Promise<IncomeInvoiceResp> {
     const actual = await cargar(companyId, id);
     exigirBorrador(actual, 'volver a emitir');
@@ -3053,6 +3171,8 @@ export const incomeInvoicesService = {
     // Rectificativa: la parte de cada original, ni de otra rectificativa ni por
     // encima de lo que queda de cada original (se repite en la transaccion).
     const cuenta = importes ? importes.cuenta : { baseTotal: actual.baseTotal, ivaTotal: actual.ivaTotal, retencionTotal: actual.retencionTotal, totalFactura: actual.totalFactura };
+    // D1: antes de numerar; el borrador sigue guardado.
+    exigirImporteNoNegativo(actual.esRectificativa, cuenta);
     const cierre = planRect
       ? cerrarPlan(
           planRect,
@@ -3083,6 +3203,20 @@ export const incomeInvoicesService = {
     // numerar (y deja creada la fila de la cadena). Dentro, validarAlta manda.
     if (await planRegistro(companyId, ahora)) exigirDestinatarioVerifactu(actual.tipoFactura, clienteFiscal(actual.customer));
     exigirNifDestinatario(actual.tipoFactura, perfil, clienteFiscal(actual.customer));
+    // Los avisos de la respuesta (y la marca RECTIFICAR_303 del rastro): todo se sabe antes de la transaccion.
+    const avisoIeepnr = avisoIeepnrFueraDeEspana(fiscal.tipoOperacion, lineas);
+    const contexto = (f: FacturaConLineas): ContextoRespuesta => ({
+      monedaCuenta: perfil.monedaCuenta,
+      avisosFiscales: [
+        ...(fiscal.avisos ?? []),
+        ...(avisoIeepnr ? [avisoIeepnr] : []),
+        ...(fuera && !avisoR4 ? [{ codigo: 'DEVENGO_FUERA_APP', mensaje: textoDevengoFuera(devengo, fuera) }] : []),
+        ...(avisoR4 ? [avisoR4] : []),
+        ...(cierre?.avisos ?? []),
+        ...[avisoSimplificadaMasDe400(f, perfil)].filter((a): a is AvisoFiscal => a !== null),
+      ],
+      avisoTipoCambio: tipo.aviso,
+    });
     // Orden de bloqueo: originales -> serie -> cadena de VERI*FACTU. Todo con tx.
     const factura = await transaccion(async (tx) => {
       if (rect) await exigirRectificablesEnTx(tx, companyId, rect, id);
@@ -3150,18 +3284,20 @@ export const incomeInvoicesService = {
       }
       // Registro de VERI*FACTU encadenado, con los importes y los enlaces ya definitivos.
       await generarRegistroAlta(tx, { companyId, facturaId: id, instantanea });
-      return tx.incomeInvoice.findUniqueOrThrow({ where: { id }, include: INCLUIR });
+      const emitida = await tx.incomeInvoice.findUniqueOrThrow({ where: { id }, include: INCLUIR });
+      await rastroAlta(
+        tx,
+        actor && {
+          actor,
+          accion: 'EMITIR_FACTURA_INGRESO',
+          meta: (f) => ({ numeroCompleto: f.numeroCompleto, ...metaDivisa(f), tipoOperacion: f.tipoOperacion ?? null, ...metaRectificativa(f) }),
+        },
+        emitida,
+        contexto(emitida),
+      );
+      return emitida;
     }, rect ? AISLAMIENTO_RECTIFICATIVAS : undefined);
-    const avisoIeepnr = avisoIeepnrFueraDeEspana(fiscal.tipoOperacion, lineas);
-    const avisosFiscales = [
-      ...(fiscal.avisos ?? []),
-      ...(avisoIeepnr ? [avisoIeepnr] : []),
-      ...(fuera && !avisoR4 ? [{ codigo: 'DEVENGO_FUERA_APP', mensaje: textoDevengoFuera(devengo, fuera) }] : []),
-      ...(avisoR4 ? [avisoR4] : []),
-      ...(cierre?.avisos ?? []),
-      ...[avisoSimplificadaMasDe400(factura, perfil)].filter((a): a is AvisoFiscal => a !== null),
-    ];
-    return respuesta(factura, { monedaCuenta: perfil.monedaCuenta, avisosFiscales, avisoTipoCambio: tipo.aviso });
+    return respuesta(factura, contexto(factura));
   },
 
   /**
@@ -3349,7 +3485,7 @@ export const incomeInvoicesService = {
    * primera cuenta bancaria activa. Volver a PENDING/OVERDUE solo se puede si
    * no hay cobros registrados (si los hay, se anulan desde la factura).
    */
-  async cambiarEstado(companyId: string, id: string, nuevoEstado: string, datosCobro: DatosCobro = {}): Promise<IncomeInvoiceResp> {
+  async cambiarEstado(companyId: string, id: string, nuevoEstado: string, datosCobro: DatosCobro = {}, actor?: ActorVenta): Promise<IncomeInvoiceResp> {
     if (!(ESTADOS_COBRO as readonly string[]).includes(nuevoEstado)) {
       throw badRequest(`Estado no válido. Usa: ${ESTADOS_COBRO.join(', ')}.`);
     }
@@ -3366,15 +3502,32 @@ export const incomeInvoicesService = {
       if (importePendiente > 0) {
         await registrarCobroFactura(companyId, 'INGRESO', id, { ...datosCobro, importe: undefined });
       }
+      // El cobro deja su propio rastro dentro de su transaccion (REGISTRAR_COBRO_FACTURA). Esta
+      // fila del cambio de estado se sigue escribiendo despues y aparte, como hasta ahora.
+      if (actor) {
+        await registrarAuditoria({
+          userId: actor.userId,
+          companyId,
+          action: 'CAMBIAR_ESTADO_FACTURA_INGRESO',
+          resourceType: 'INCOME_INVOICE',
+          resourceId: id,
+          meta: { nuevoEstado, numeroCompleto: factura.numeroCompleto },
+        });
+      }
       return aRespuesta(await cargar(companyId, id), ctx);
     }
     if (await tieneCobrosActivos(companyId, 'INGRESO', id)) {
       throw badRequest('La factura tiene cobros registrados: para dejarla pendiente, anula esos cobros desde la ficha de la factura.');
     }
-    const actualizada = await prisma.incomeInvoice.update({
-      where: { id },
-      data: { estado: nuevoEstado },
-      include: INCLUIR,
+    // D37: el cambio y su rastro, juntos.
+    const actualizada = await transaccion(async (tx) => {
+      const f = await tx.incomeInvoice.update({
+        where: { id },
+        data: { estado: nuevoEstado },
+        include: INCLUIR,
+      });
+      await rastroVenta(tx, actor, { companyId, accion: 'CAMBIAR_ESTADO_FACTURA_INGRESO', resourceId: id, meta: { nuevoEstado, numeroCompleto: f.numeroCompleto } });
+      return f;
     });
     return aRespuesta(actualizada, ctx);
   },
@@ -3401,6 +3554,7 @@ export const incomeInvoicesService = {
       tipoCambio?: unknown;
       tipoOperacion?: string;
     } = {},
+    actor?: ActorVenta,
   ): Promise<IncomeInvoiceResp> {
     const original = await cargar(companyId, facturaOriginalId);
     if (original.estadoDocumento === ESTADO_PROFORMA) {
@@ -3468,6 +3622,11 @@ export const incomeInvoicesService = {
       },
       { origen: 'pantalla' },
       interno,
+      actor && {
+        actor,
+        accion: 'CREAR_FACTURA_RECTIFICATIVA',
+        meta: (f) => ({ original: facturaOriginalId, numeroCompleto: f.numeroCompleto, ...metaDivisa(f), ...metaRectificativa(f) }),
+      },
     );
   },
 

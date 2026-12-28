@@ -818,7 +818,11 @@ const AISLAMIENTO_CUENTA = { isolationLevel: Prisma.TransactionIsolationLevel.Re
 
 /** Acciones de AuditLog que ponen contrasena a una cuenta (resourceId = la cuenta). */
 const ACCIONES_QUE_PONEN_CONTRASENA = ['CREATE_USUARIO', 'UPDATE_USUARIO', 'RESCATE_CONTRASENA'];
-const ACTOR_RESCATE = 'script:rescatar-admin';
+/**
+ * Scripts de consola que ponen una provisional (rescatar-admin y, desde D30,
+ * hacer-admin-global): los lanza el propietario, no un usuario de la app.
+ */
+const ACTORES_DE_SCRIPT = ['script:rescatar-admin', 'script:hacer-admin-global'];
 
 /**
  * AUT-02 / AUTZB-01: ¿pudo conocer la contrasena de esta cuenta alguien que no
@@ -831,9 +835,10 @@ const ACTOR_RESCATE = 'script:rescatar-admin';
  * - Sin rastro en la auditoria: si (la opcion segura; la auditoria se escribe
  *   «a mejor esfuerzo» y una cuenta sembrada o antigua no lo tiene).
  * - El ultimo fue quien da el acceso, un administrador global activo o el
- *   script de rescate: no... salvo que la cuenta tenga la provisional pendiente
- *   y exista otro administrador (no global) de todas sus empresas: cubre el
- *   hueco entre que ese administrador le pone una provisional y se anota.
+ *   script de consola (rescate o nombrar administrador global): no... salvo
+ *   que la cuenta tenga la provisional pendiente y exista otro administrador
+ *   (no global) de todas sus empresas: cubre el hueco entre que ese
+ *   administrador le pone una provisional y se anota.
  */
 async function contrasenaConocidaPorOtro(
   tx: TransaccionBD,
@@ -852,7 +857,7 @@ async function contrasenaConocidaPorOtro(
     (r) => r.action !== 'UPDATE_USUARIO' || (r.meta as { contrasenaRestablecida?: unknown } | null)?.contrasenaRestablecida === true,
   );
   if (!ultimo) return true;
-  if (ultimo.userId !== actorId && ultimo.userId !== ACTOR_RESCATE) {
+  if (ultimo.userId !== actorId && !ACTORES_DE_SCRIPT.includes(ultimo.userId)) {
     const autor = await tx.user.findUnique({ where: { id: ultimo.userId }, select: { isGlobalAdmin: true, isActive: true } });
     if (!autor?.isGlobalAdmin || !autor.isActive) return true;
   }

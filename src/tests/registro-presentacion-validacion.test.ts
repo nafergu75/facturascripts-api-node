@@ -121,6 +121,7 @@ describe('ARI-07 presentacion de cuentas anuales', () => {
   it('V10 datos correctos: se guardan', async () => {
     const { error } = await filing({ filedAt: '2026-05-10', registryEntryNumber: '77', csv: 'CSV1' });
     expect(error).toBeUndefined();
-    expect(annualAccountsService.registrarPresentacion).toHaveBeenCalledWith('a1', { filedAt: '2026-05-10', registryEntryNumber: '77', csv: 'CSV1' });
+    // D37: el controlador pasa tambien quien lo anota; el rastro lo graba el servicio en su transaccion.
+    expect(annualAccountsService.registrarPresentacion).toHaveBeenCalledWith('a1', { filedAt: '2026-05-10', registryEntryNumber: '77', csv: 'CSV1' }, 'u1');
   });
 });

@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { conciliacionController } from '../controllers/conciliacion.controller';
-import { authorize } from '../middleware/authorize.middleware';
+import { authorize, soloCalculo } from '../middleware/authorize.middleware';
 
 const router = Router({ mergeParams: true });
 
-router.post('/proponer', authorize('tesoreria:write'), conciliacionController.proponer);
+// Solo propone (lee los asientos y puntúa): no guarda nada.
+router.post('/proponer', soloCalculo(authorize('tesoreria:write')), conciliacionController.proponer);
 
 export default router;

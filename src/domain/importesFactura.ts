@@ -99,22 +99,33 @@ export interface ImportesFactura {
   lineas: LineaCalculada[];
 }
 
-/** El redondeo de siempre del calculo de facturas (no tocar: las cifras en EUR no cambian). */
-const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
-
 const cent = (n: number): number => Math.round(n * 100);
 const sinCeroNegativo = (n: number): number => (n === 0 ? 0 : n);
 
 /**
- * Redondeo de las rectificativas: el signo por el redondeo del valor absoluto
- * (-0,525 da -0,53, como 0,525 da 0,53). Con el de siempre, -0,525 da -0,52 y
- * una rectificativa en negativo no deja su original a cero. En positivo da
- * exactamente lo mismo que round2: las facturas de siempre no cambian.
+ * Redondeo al centimo del calculo de facturas de venta: UNA sola regla, la
+ * mitad lejos de cero, sobre el valor ya limpio del error binario
+ * (toPrecision(15), como redondear2 de utils/money).
+ *  - D2: un empate de medio centimo sube. 21,50 al 21 % son 4,515 y dan 4,52
+ *    (antes 4,51, porque en coma flotante quedaba en 4,51499...).
+ *  - A-1: en negativo, el signo por el redondeo del valor absoluto (-4,515 da
+ *    -4,52 y -0,525 da -0,53). Con la mitad hacia arriba (-4,51), una linea y
+ *    su descuento en negativo por el mismo importe dejaban un centimo de IVA:
+ *    100,00 + 21,50 - 21,50 daba 21,01. Asi una linea y su espejo se anulan
+ *    siempre, en facturas normales y en rectificativas (que ya redondeaban asi).
+ * La vista previa de la pantalla (web/lib/divisas.ts) lleva la misma formula:
+ * si se cambia una, se cambia la otra. Se exporta para la comprobacion previa
+ * del lector de ventas (comprobarTotales), que tiene que redondear como el alta (A-2).
  */
-const round2Simetrico = (n: number): number => sinCeroNegativo(Math.sign(n) * round2(Math.abs(n)));
+export const redondearImporteVenta = (n: number): number => sinCeroNegativo((Math.sign(n) * Math.round(Number((Math.abs(n) * 100).toPrecision(15)))) / 100);
+
+const round2 = redondearImporteVenta;
 
 /**
- * Opciones del calculo: `simetrico` solo en las rectificativas (round2Simetrico).
+ * Opciones del calculo.
+ * `simetrico`: era el redondeo de las rectificativas. Desde A-1 el redondeo es
+ * el mismo en todas las facturas (round2) y esta opcion no cambia nada; se
+ * conserva porque quien llama la sigue pasando.
  * `cuotaPorTipo` (plantilla A): la cuota de cada tipo de IVA sobre la suma de
  * sus bases, repartida entre las lineas; no toca las lineas con cuotaFija.
  */
@@ -125,13 +136,15 @@ export interface OpcionesCalculo {
 
 /**
  * Cuota de IVA de una base (cuotaPorTipo) en enteros: centimos de la base por
- * el tipo en centesimas, redondeado al centimo con la mitad hacia arriba (con
- * `simetrico`, el negativo como su valor absoluto). En coma flotante,
- * 1.430,50 × 21 / 100 da 300,40499... y se perdia el centimo (300,405 es 300,41).
+ * el tipo en centesimas, redondeado al centimo con la mitad lejos de cero (el
+ * negativo como su valor absoluto: -1.430,50 al 21 % son -300,41, como en
+ * positivo 300,41). En coma flotante, 1.430,50 × 21 / 100 da 300,40499... y se
+ * perdia el centimo (300,405 es 300,41). El tercer parametro (`simetrico`) ya
+ * no cambia nada (A-1).
  */
-export function cuotaDeBase(base: number, tipo: number, simetrico = false): number {
+export function cuotaDeBase(base: number, tipo: number, _simetrico = true): number {
   const producto = cent(base) * Math.round(tipo * 100); // centimos × centesimas de tipo = millonesimas de euro
-  const r = simetrico && producto < 0 ? -Math.floor((-producto + 5000) / 10000) : Math.floor((producto + 5000) / 10000);
+  const r = Math.sign(producto) * Math.floor((Math.abs(producto) + 5000) / 10000);
   return sinCeroNegativo(r / 100);
 }
 
@@ -147,14 +160,15 @@ function datosEnvase(l: DatosEnvaseLinea): DatosEnvaseLinea {
 
 /**
  * Lado documento: el calculo de siempre (antes calcularTotales de
- * income-invoices.service.ts), sin cambios. Con `simetrico` (rectificativas),
- * cada redondeo es round2Simetrico.
+ * income-invoices.service.ts), con el redondeo de round2 en todos los pasos
+ * (base de linea, descuento, IEEPNR, cuota, retencion y cabecera): los empates
+ * de medio centimo van lejos de cero, en positivo y en negativo.
  */
-export function calcularLineasDoc(lineas: LineaEntrada[], { simetrico = false, cuotaPorTipo = false }: OpcionesCalculo = {}): {
+export function calcularLineasDoc(lineas: LineaEntrada[], { cuotaPorTipo = false }: OpcionesCalculo = {}): {
   totales: Totales;
   lineas: Array<Omit<LineaCalculada, 'doc' | 'cuenta'> & { importes: ImportesLinea }>;
 } {
-  const r2 = simetrico ? round2Simetrico : round2;
+  const r2 = round2;
   let baseTotal = 0;
   let ivaTotal = 0;
   let retencionTotal = 0;
@@ -197,7 +211,7 @@ export function calcularLineasDoc(lineas: LineaEntrada[], { simetrico = false, c
     const conCalculo = out.map((l, i) => ({ l, i })).filter(({ i }) => !(lineas[i].cuotaFija !== undefined && out[i].tipoIva !== 0));
     for (const [t, idx] of agrupar(conCalculo, (x) => x.l.tipoIva)) {
       const grupo = idx.map((k) => conCalculo[k].l);
-      const objetivo = cuotaDeBase(sumar(grupo.map((l) => l.importes.baseLine)), t, simetrico);
+      const objetivo = cuotaDeBase(sumar(grupo.map((l) => l.importes.baseLine)), t);
       const cuotas = repartirCentimos(objetivo, grupo.map((l) => (l.importes.baseLine * t) / 100));
       grupo.forEach((l, k) => (l.importes.ivaImporte = cuotas[k]));
     }
@@ -315,7 +329,7 @@ const CEROS: ImportesLinea = { precioUnitario: 0, baseLine: 0, descuentoImporte:
  *  - `tipoCambio` null (tipo PENDIENTE, solo en borradores y proformas): la
  *    moneda de cuenta queda a 0 hasta que haya tipo; nada lee esos importes
  *    como si fueran de cuenta mientras no se emita.
- *  - `simetrico`: el redondeo de las rectificativas (calcularLineasDoc).
+ *  - `simetrico`: ya no cambia nada (A-1: el redondeo es el mismo en todas).
  *  - `cuotaPorTipo`: plantilla A (calcularLineasDoc). En otra moneda la cuota
  *    de cuenta ya se calcula por tipo (convertirLineas).
  */

@@ -1,0 +1,44 @@
+-- D18 / B9-2-07 (28-12-2026, rama fix/decisiones-prioritarias): clave de
+-- idempotencia de cobros y pagos. La pantalla manda una clave por cada cobro o
+-- pago (POST .../income-invoices/:id/cobros, .../expense-invoices/:id/pagos y
+-- .../arranque/partidas/:id/liquidar) y el servidor devuelve el ya creado si se repite.
+-- NO APLICADO en produccion (TiDB, base `conta`). Anotar aqui la fecha al aplicarlo.
+--
+-- Es lo que saca `prisma migrate diff`, escrito con IF NOT EXISTS:
+-- scripts/aplicar-arreglos-datos.sh ejecuta todos los .sql en cada despliegue y
+-- este no debe fallar ni cambiar nada si ya esta aplicado. Marca en MARCAS de
+-- scripts/aplicar-esquema-prod.sh: 'D18: clave de idempotencia del cobro o pago'.
+--
+-- Riesgo: bajo. ANADE una columna NULL (solo metadatos en TiDB) y un indice
+-- unico (companyId, claveIdempotencia). Todas las filas existentes quedan a
+-- NULL, y en MySQL/TiDB varios NULL en un indice unico NO chocan: el indice no
+-- puede fallar por datos existentes. Crear el indice recorre la tabla
+-- InvoicePayment (pequena). El codigo anterior no lee la columna: convive con ella.
+--
+-- Reversible (se pierde solo la clave guardada; los cobros y sus asientos no cambian):
+--   DROP INDEX `InvoicePayment_companyId_claveIdempotencia_key` ON `InvoicePayment`;
+--   ALTER TABLE `InvoicePayment` DROP COLUMN `claveIdempotencia`;
+-- (antes hay que desplegar el backend anterior: el nuevo escribe la columna)
+--
+-- Consultas previas, de SOLO LECTURA:
+--   SELECT COUNT(*) FROM `InvoicePayment`;
+--   SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS
+--    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'InvoicePayment'
+--      AND COLUMN_NAME = 'claveIdempotencia';
+--   SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS
+--    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'InvoicePayment'
+--      AND INDEX_NAME = 'InvoicePayment_companyId_claveIdempotencia_key';
+--   (si ya aparecen la columna y el indice, ejecutarlo no cambia nada)
+--   -- Solo si la columna ya existiera de antes: no debe haber repetidas.
+--   -- SELECT `companyId`, `claveIdempotencia`, COUNT(*) FROM `InvoicePayment`
+--   --  WHERE `claveIdempotencia` IS NOT NULL GROUP BY 1, 2 HAVING COUNT(*) > 1;
+--   -- Informativo: posibles dobles de hoy (mismo documento, fecha e importe, activos).
+--   SELECT `companyId`, `invoiceType`, `invoiceId`, `fecha`, `importe`, COUNT(*) AS veces
+--     FROM `InvoicePayment` WHERE `estado` = 'ACTIVO'
+--    GROUP BY 1, 2, 3, 4, 5 HAVING COUNT(*) > 1;
+
+-- AlterTable
+ALTER TABLE `InvoicePayment` ADD COLUMN IF NOT EXISTS `claveIdempotencia` VARCHAR(64) NULL;
+
+-- CreateIndex
+CREATE UNIQUE INDEX IF NOT EXISTS `InvoicePayment_companyId_claveIdempotencia_key` ON `InvoicePayment`(`companyId`, `claveIdempotencia`);

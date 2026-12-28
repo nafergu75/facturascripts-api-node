@@ -196,6 +196,17 @@ export const regenerarArchivoSchema = z.object({ anio: z.union([z.number().int()
 // Cobros y pagos de facturas
 // ---------------------------------------------------------------------------
 
+/**
+ * D18: clave de idempotencia de un cobro o pago. La genera la pantalla, una por cada
+ * apertura del dialogo: de 8 a 64 letras minusculas, cifras, guion o guion bajo (un UUID cabe).
+ * Solo minusculas: la columna compara sin distinguirlas en MariaDB (colacion _ci) y en otra base
+ * puede no ser asi; «ABCDEFGH» y «abcdefgh» serian la misma clave segun donde se guarden.
+ */
+export const CLAVE_IDEMPOTENCIA = /^[a-z0-9_-]{8,64}$/;
+/** El 400 de una clave que no cumple el formato (los servicios; la ruta de cobros da el suyo). */
+export const CLAVE_IDEMPOTENCIA_NO_VALIDA =
+  'La clave de la petición no es válida: de 8 a 64 letras minúsculas, cifras, guion o guion bajo (sin mayúsculas). Recarga la página y vuelve a intentarlo.';
+
 /** POST /income-invoices/:id/cobros y /expense-invoices/:id/pagos. */
 export const cobroPagoSchema = z
   .object({
@@ -208,6 +219,7 @@ export const cobroPagoSchema = z
     cuentaBancariaId: id,
     caja: siNo,
     nota: texto(1000),
+    claveIdempotencia: z.string().regex(CLAVE_IDEMPOTENCIA).optional(),
   })
   .strict();
 
