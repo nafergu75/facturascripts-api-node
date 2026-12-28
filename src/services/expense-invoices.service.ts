@@ -89,9 +89,10 @@ export interface CrearLineaGastoDTO {
   /** % del IVA de la linea que se deduce (FIS-04, 0-100). Sin el, 100. */
   porcentajeDeducible?: number;
   /**
-   * Cuota fijada (interno, nunca llega del cliente): las lineas de diferencia
-   * de una rectificativa por sustitucion llevan la cuota calculada por tipo con
-   * los totales de las dos facturas, no la que sale de su base.
+   * Cuota fijada (interno: el cliente manda `cuotaIva` y la validacion la pasa
+   * aqui si cabe en el margen, D6). La llevan las lineas con la cuota que puso
+   * el proveedor, las de un DUA y las de diferencia de una rectificativa por
+   * sustitucion (la cuota por tipo con los totales de las dos facturas).
    */
   ivaFijado?: number;
 }

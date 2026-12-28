@@ -74,6 +74,12 @@ const LineaSchema = z.object({
     .min(0, 'El IVA deducible va de 0 a 100 %.')
     .max(100, 'El IVA deducible va de 0 a 100 %.')
     .optional(),
+  /**
+   * D6: cuota de IVA que pone el proveedor en esa linea, con el signo de la linea.
+   * Opcional; sin ella, la calculada (base × tipo). Se admite si se aparta como
+   * mucho MARGEN_CUOTA_CENT de la calculada (fijarCuotasLinea).
+   */
+  cuotaIva: numero('la cuota de IVA').optional(),
 });
 
 /** Aviso cuando una empresa no establecida en Espana manda un IVA deducible distinto del 100 % (FIS-04). */
@@ -219,10 +225,11 @@ export const FacturaGastoSchema = z.object({
 
 /**
  * Linea validada. `ivaFijado` y `baseImportacion` solo los pone el servidor
- * (diferencias de una sustitucion y lineas de un DUA): LineaSchema no los admite,
- * asi que un cuerpo normal no puede colarlos.
+ * (diferencias de una sustitucion, lineas de un DUA y, desde D6, la cuota
+ * escrita `cuotaIva` una vez comprobada): LineaSchema no los admite, asi que un
+ * cuerpo normal no puede colarlos. `cuotaIva` no pasa de la validacion.
  */
-export type LineaGastoBody = z.infer<typeof LineaSchema> & { ivaFijado?: number; baseImportacion?: number };
+export type LineaGastoBody = Omit<z.infer<typeof LineaSchema>, 'cuotaIva'> & { ivaFijado?: number; baseImportacion?: number };
 export type FacturaGastoBody = Omit<z.infer<typeof FacturaGastoSchema>, 'lineas' | 'rectificativa'> & {
   lineas: LineaGastoBody[];
   rectificativa?: RectificativaBody;
@@ -257,6 +264,48 @@ export function eur(n: number): string {
 }
 
 const error = (mensaje: string, campo: string, errores?: unknown) => badRequest(mensaje, { campo, ...(errores ? { errores } : {}) });
+
+/** D6: lo que la cuota escrita de una linea puede apartarse de la calculada, en centimos. */
+export const MARGEN_CUOTA_CENT = 2;
+
+/**
+ * D6: cuota de IVA escrita por linea (`cuotaIva`, la del papel del proveedor).
+ * Se compara con la calculada de esa linea (base × tipo, con el redondeo del
+ * alta) y se admite con MARGEN_CUOTA_CENT de diferencia como mucho. Si pasa y
+ * es distinta de la calculada, queda en `ivaFijado`, el mismo camino del DUA:
+ * de ahi salen el total, el asiento, el libro de IVA y la deuda con el proveedor.
+ * Una linea sin IVA (0 %: exenta, inversion del sujeto pasivo, intracomunitaria,
+ * proveedor de fuera) no admite cuota distinta de 0, y una linea con IVA no
+ * admite cuota 0 ni de signo contrario. `cuotaIva` no sale de aqui.
+ */
+function fijarCuotasLinea(lineas: Array<z.infer<typeof LineaSchema> & { ivaFijado?: number; baseImportacion?: number }>, prefijo: string): LineaGastoBody[] {
+  return lineas.map((linea, i) => {
+    const { cuotaIva, ...l } = linea;
+    if (cuotaIva === undefined) return l;
+    const campo = `${prefijo}.${i}.cuotaIva`;
+    const calc = aCentimos(totalesLineas([l]).iva);
+    const escrita = aCentimos(r2GastoConSigno(cuotaIva));
+    if (calc === 0) {
+      if (escrita !== 0) {
+        throw error(`Esta línea no lleva IVA (cuota calculada: ${eur(0)}): no admite una cuota de IVA escrita. Deja la cuota vacía.`, campo);
+      }
+      return l;
+    }
+    if (Math.abs(escrita - calc) > MARGEN_CUOTA_CENT) {
+      throw error(
+        `La cuota de IVA de la línea (${eur(escrita / 100)}) no cuadra con la calculada (${eur(calc / 100)}): se admite una diferencia de ${MARGEN_CUOTA_CENT} céntimos como mucho. Revisa la factura.`,
+        campo,
+      );
+    }
+    if (escrita === 0 || escrita > 0 !== calc > 0) {
+      throw error(
+        `La cuota de IVA de la línea (${eur(escrita / 100)}) no puede ser cero ni de signo contrario a la calculada (${eur(calc / 100)}; margen de ${MARGEN_CUOTA_CENT} céntimos). Revisa la factura.`,
+        campo,
+      );
+    }
+    return escrita === calc ? l : { ...l, ivaFijado: escrita / 100 };
+  });
+}
 
 /** Guia para quien mete un abono como factura normal (precio o importe en negativo). */
 export const COMO_ABONO =
@@ -295,8 +344,14 @@ export function validarFacturaGasto(
     const i = d.lineas.findIndex((l) => l.precioUnitario < 0);
     if (i >= 0) throw error(`El precio no puede ser negativo. ${COMO_ABONO}`, `lineas.${i}.precioUnitario`);
   } else {
+    // D6: en una sustitucion, la cuota escrita de las dos facturas antes de calcular la diferencia.
+    const rr = d.rectificativa;
+    if (rr.corregida) rr.corregida.lineas = fijarCuotasLinea(rr.corregida.lineas, 'rectificativa.corregida.lineas');
+    if (rr.importesOriginales) rr.importesOriginales.lineas = fijarCuotasLinea(rr.importesOriginales.lineas, 'rectificativa.importesOriginales.lineas');
     validarBloqueRectificativa(d);
   }
+  // D6: cuota de IVA escrita por linea (las lineas de diferencia de una sustitucion ya vienen sin ella).
+  d.lineas = fijarCuotasLinea(d.lineas, 'lineas');
   if (opciones.altaNueva) {
     // La rectificativa, con el devengo de lo que rectifica (sin fecha conocida no se rechaza).
     const r = d.rectificativa;
@@ -373,7 +428,8 @@ export function validarFacturaGasto(
     comprobarImportesRectificativa(d);
     return d;
   }
-  const t = totalesLineas(d.lineas);
+  // D6: con la cuota escrita de cada linea, si la hay.
+  const t = totalesRectificativa(d.lineas);
   if (aCentimos(t.base) <= 0) {
     throw error(
       `El importe tiene que ser mayor que cero. ${COMO_ABONO}`,
@@ -560,7 +616,9 @@ function validarBloqueRectificativa(d: FacturaGastoBody): void {
 }
 
 /** Base, IVA (con la cuota fijada de las lineas de diferencia) y retencion de unas lineas, con signo. */
-export function totalesRectificativa(lineas: LineaGastoBody[]): { base: number; iva: number; retencion: number; total: number } {
+export function totalesRectificativa(
+  lineas: Array<Parameters<typeof totalesLineas>[0][number] & { ivaFijado?: number }>,
+): { base: number; iva: number; retencion: number; total: number } {
   let base = 0;
   let iva = 0;
   let ret = 0;
@@ -603,7 +661,7 @@ export function comprobarImportesRectificativa(d: FacturaGastoBody): void {
   }
   if (d.totalDocumento !== undefined) {
     // Por sustitucion, el documento trae el total de la factura corregida.
-    const esperado = r.tipo === 'S' && r.corregida ? totalesLineas(r.corregida.lineas).total : total;
+    const esperado = r.tipo === 'S' && r.corregida ? totalesRectificativa(r.corregida.lineas).total : total;
     if (Math.abs(aCentimos(d.totalDocumento) - aCentimos(esperado)) > 2) {
       throw error(
         `El total calculado (${eur(esperado)}) no coincide con el de la factura (${eur(d.totalDocumento)}): revisa las bases, el IVA, la retención y el signo.`,
