@@ -394,4 +394,74 @@ describeBd('D30 nombrar y quitar administrador global (servicio, BD real)', () =
     expect(r).not.toHaveProperty('contrasenaProvisional');
     expect((await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).passwordHash).toBe(antes.passwordHash);
   });
+
+  /**
+   * D30-R1: la proteccion del ultimo administrador con la consulta REAL (sin
+   * falsear $queryRaw ni user.count). Las dos consultas miran TODOS los
+   * administradores globales activos de la base, asi que el caso se aisla:
+   * se comprueba que no hay ninguno ajeno a este fichero y se desactivan,
+   * solo mientras dura, los que han dejado las pruebas de arriba. Al acabar
+   * se reactivan; los usuarios creados aqui se borran en el afterAll.
+   */
+  async function sinOtrosAdministradores(caso: () => Promise<void>) {
+    const ajenos = await prisma.user.count({ where: { isGlobalAdmin: true, isActive: true, id: { notIn: ids } } });
+    if (ajenos !== 0) {
+      throw new Error(`La base de pruebas tiene ${ajenos} administrador(es) global(es) activo(s) que no son de esta prueba: no se puede aislar el caso.`);
+    }
+    const apartados = (await prisma.user.findMany({ where: { id: { in: ids }, isGlobalAdmin: true, isActive: true }, select: { id: true } })).map((u) => u.id);
+    await prisma.user.updateMany({ where: { id: { in: apartados } }, data: { isActive: false } });
+    try {
+      await caso();
+    } finally {
+      await prisma.user.updateMany({ where: { id: { in: apartados } }, data: { isActive: true } });
+    }
+  }
+
+  it('--quitar (consulta real): con un solo administrador activo y otro DESACTIVADO se rechaza y no cambia nada', async () => {
+    await sinOtrosAdministradores(async () => {
+      const a = await usuario('unico', { isGlobalAdmin: true });
+      const b = await usuario('unico-inactivo', { isGlobalAdmin: true, isActive: false });
+
+      // El servicio, con su SELECT ... FOR UPDATE de verdad: el desactivado no cuenta.
+      await expect(quitarAdminGlobal(crearBd(url), a.email)).resolves.toMatchObject({ hecho: false, motivo: 'ULTIMO_ADMIN' });
+
+      // La orden completa: la comprobacion previa dice lo mismo y ni siquiera pregunta.
+      const r = await orden([a.email, '--quitar'], 's');
+      expect(r.codigo).toBe(SALIDA_ADMIN_GLOBAL.ERROR);
+      expect(r.salida).toContain('Administradores globales activos ahora: 1');
+      expect(r.salida).toContain('Es el único administrador global activo');
+      expect(r.antesDePreguntar).toBeUndefined();
+
+      const da = await prisma.user.findUniqueOrThrow({ where: { id: a.id } });
+      expect(da).toMatchObject({ isGlobalAdmin: true, isActive: true, passwordHash: hashInicial });
+      const dbInactivo = await prisma.user.findUniqueOrThrow({ where: { id: b.id } });
+      expect(dbInactivo).toMatchObject({ isGlobalAdmin: true, isActive: false });
+      expect(await filas(a.id)).toHaveLength(0);
+      expect(await filas(b.id)).toHaveLength(0);
+    });
+  });
+
+  it('--quitar (consulta real): con dos administradores activos se permite y queda la fila de auditoria', async () => {
+    await sinOtrosAdministradores(async () => {
+      const a = await usuario('dos-a', { isGlobalAdmin: true });
+      const b = await usuario('dos-b', { isGlobalAdmin: true });
+
+      const r = await orden([a.email, '--quitar'], 's');
+      expect(r.salida).toContain('Administradores globales activos ahora: 2');
+      expect(r.antesDePreguntar).toBeDefined();
+      expect(r.codigo).toBe(SALIDA_ADMIN_GLOBAL.BIEN);
+      expect(r.salida).toContain(`LISTO. ${a.email} ya no es administrador global.`);
+
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ isGlobalAdmin: false, isActive: true, passwordHash: hashInicial });
+      const logs = await filas(a.id);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toMatchObject({ userId: ACTOR_ADMIN_GLOBAL, resourceType: 'USUARIO', companyId: null });
+      expect(logs[0].meta).toMatchObject({ email: a.email, esAdminGlobal: false, activo: true });
+
+      // El que queda es ahora el unico: ya no se le puede quitar.
+      await expect(quitarAdminGlobal(crearBd(url), b.email)).resolves.toMatchObject({ hecho: false, motivo: 'ULTIMO_ADMIN' });
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: b.id } })).isGlobalAdmin).toBe(true);
+      expect(await filas(b.id)).toHaveLength(0);
+    });
+  });
 });
