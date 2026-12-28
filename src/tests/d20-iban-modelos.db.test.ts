@@ -144,9 +144,11 @@ describeBd('D20: el IBAN de la empresa va tapado en las pantallas de los modelos
     const editar = await rastro('MODELO_EDITAR_CASILLAS');
     expect(editar.casillas).toEqual({ config_iban: { antes: TAPADO, despues: TAPADO } });
 
-    // Guardar de ida y vuelta (el tapado de la pantalla) no cambia la cuenta: no se anota como cambio.
+    // Guardar de ida y vuelta (el tapado de la pantalla) no cambia la cuenta: sin cambio, no hay fila (D37).
+    const ediciones = () => prisma.auditLog.count({ where: { companyId: E, action: 'MODELO_EDITAR_CASILLAS' } });
+    const habia = await ediciones();
     expect((await pide('put', `/impuestos/modelos/${id}`, { casillas: { config_iban: TAPADO } })).status).toBe(200);
-    expect((await rastro('MODELO_EDITAR_CASILLAS')).casillas).toEqual({});
+    expect(await ediciones()).toBe(habia);
 
     // Recalcular vuelve a la cuenta de la empresa: también consta.
     expect((await pide('post', `/impuestos/modelos/${id}/recalcular`, {})).status).toBe(200);

@@ -17,7 +17,6 @@ import {
   generarPdfModelo,
   calcularCasillasModelo,
   filaPorId,
-  casillasGuardadas,
   hayHistorialDeclaraciones,
   marcarEjercicioPresentadoFueraApp,
   marcarPresentadoFueraApp,
@@ -28,27 +27,8 @@ import { anularUltimaPresentacion, justificanteDe, MODELOS_AEAT, type CodigoAeat
 import { presentarDeclaracion } from '../services/declaracionesAeat/presentar';
 import { fichaModelo } from '../services/impuestosTextos';
 import { generarPdfSimple } from '../utils/pdf-simple';
-import { auditarDescarga, registrarAuditoria } from '../services/auditoria.service';
+import { auditarDescarga } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
-import { casillasParaPantalla, enmascararIbanEnTexto } from '../utils/iban';
-
-/** B9-5-08: valor de una casilla para la auditoria (un IBAN escrito en una casilla va tapado). */
-const valorDeRastro = (v: unknown): unknown => (typeof v === 'string' ? enmascararIbanEnTexto(v) : v ?? null);
-
-/**
- * B9-5-08: casillas de `claves` que no valen lo mismo antes que despues, con los dos valores.
- * D20: se comparan las guardadas (con el IBAN entero: dos cuentas pueden verse igual tapadas)
- * y se tapan solo al escribirlas.
- */
-function casillasCambiadas(claves: string[], antes: Record<string, unknown>, despues: Record<string, unknown>): Record<string, { antes: unknown; despues: unknown }> {
-  const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
-  const a = casillasParaPantalla(antes);
-  const d = casillasParaPantalla(despues);
-  for (const k of claves) {
-    if ((antes[k] ?? null) !== (despues[k] ?? null)) cambios[k] = { antes: valorDeRastro(a[k]), despues: valorDeRastro(d[k]) };
-  }
-  return cambios;
-}
 
 /** Ejercicio de la consulta: de 1990 al año que viene (hora de España). */
 const parseEjercicio = (raw: unknown): number => validarEjercicio(raw);
@@ -59,6 +39,7 @@ function enviarTxt(res: Response, nombre: string, contenido: string): void {
   res.status(200).send(Buffer.from(contenido, 'latin1'));
 }
 
+/** Las operaciones que cambian un modelo reciben el usuario: el servicio graba el rastro en su misma transacción (D37). */
 export const impuestosModuloController = {
   /** Lista del calendario: ?ejercicio=2026&tab=activos|omitidos|presentados */
   listar: asyncHandler(async (req, res) => {
@@ -74,28 +55,7 @@ export const impuestosModuloController = {
 
   /** "Recalcular importes": autorrellena desde contabilidad y GUARDA (pisa lo manual). */
   recalcular: asyncHandler(async (req, res) => {
-    // B9-5-08: lo editado a mano se pierde al recalcular; queda dicho quien lo hizo y que casillas cambiaron.
-    const antes = await casillasGuardadas(req.companyId!, req.params.modeloId);
-    const r = await autorrellenarModelo(req.companyId!, req.params.modeloId);
-    if (antes.origen === 'manual-mixto') {
-      const a = antes.casillas as Record<string, unknown>;
-      const d = (await casillasGuardadas(req.companyId!, r.resumen.id)).casillas as Record<string, unknown>;
-      await registrarAuditoria({
-        userId: req.user!.userId,
-        companyId: req.companyId,
-        action: 'MODELO_RECALCULAR',
-        resourceType: 'MODELO_IMPUESTO',
-        resourceId: r.resumen.id,
-        meta: {
-          codigo: r.resumen.codigo,
-          ejercicio: r.resumen.ejercicio,
-          periodo: r.resumen.periodo,
-          origenAntes: antes.origen,
-          casillas: casillasCambiadas([...new Set([...Object.keys(a), ...Object.keys(d)])], a, d),
-        },
-      });
-    }
-    sendOk(res, r);
+    sendOk(res, await autorrellenarModelo(req.companyId!, req.params.modeloId, req.user!.userId));
   }),
 
   /** "Guardar": conserva ediciones manuales (no recalcula totales dependientes). */
@@ -104,51 +64,14 @@ export const impuestosModuloController = {
     if (!casillas || typeof casillas !== 'object' || Array.isArray(casillas)) {
       throw badRequest('Envia { casillas: { "01": 123.45, ... } } con los cambios manuales.');
     }
-    const antes = await casillasGuardadas(req.companyId!, req.params.modeloId);
-    const r = await guardarModeloManual(req.companyId!, req.params.modeloId, casillas);
-    const despues = await casillasGuardadas(req.companyId!, r.resumen.id);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'MODELO_EDITAR_CASILLAS',
-      resourceType: 'MODELO_IMPUESTO',
-      resourceId: r.resumen.id,
-      meta: {
-        codigo: r.resumen.codigo,
-        ejercicio: r.resumen.ejercicio,
-        periodo: r.resumen.periodo,
-        origen: r.origen,
-        casillas: casillasCambiadas(Object.keys(casillas), antes.casillas as Record<string, unknown>, despues.casillas as Record<string, unknown>),
-      },
-    });
-    sendOk(res, r);
+    sendOk(res, await guardarModeloManual(req.companyId!, req.params.modeloId, casillas, req.user!.userId));
   }),
 
   omitir: asyncHandler(async (req, res) => {
-    const antes = await filaPorId(req.companyId!, req.params.modeloId);
-    const r = await omitirModelo(req.companyId!, req.params.modeloId);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'MODELO_OMITIR',
-      resourceType: 'MODELO_IMPUESTO',
-      resourceId: r.id,
-      meta: { codigo: r.codigo, ejercicio: r.ejercicio, periodo: r.periodo, estadoAntes: antes.estado },
-    });
-    sendOk(res, r);
+    sendOk(res, await omitirModelo(req.companyId!, req.params.modeloId, req.user!.userId));
   }),
   recuperar: asyncHandler(async (req, res) => {
-    const antes = await filaPorId(req.companyId!, req.params.modeloId);
-    const r = await recuperarModeloOmitido(req.companyId!, req.params.modeloId);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'MODELO_RECUPERAR',
-      resourceType: 'MODELO_IMPUESTO',
-      resourceId: r.id,
-      meta: { codigo: r.codigo, ejercicio: r.ejercicio, periodo: r.periodo, estadoAntes: antes.estado },
-    });
-    sendOk(res, r);
+    sendOk(res, await recuperarModeloOmitido(req.companyId!, req.params.modeloId, req.user!.userId));
   }),
   /**
    * Marcar como presentado: los modelos con historial (303, 111, 115, 202, 390,
@@ -168,16 +91,7 @@ export const impuestosModuloController = {
       sendOk(res, h.enCurso && f.codigo === '190' && !autorizado(req.user!, req.companyId, ['nominas:read']) ? { ...h, enCurso: { ...h.enCurso, registros: null } } : h);
       return;
     }
-    const r = await marcarModeloListoParaPresentar(req.companyId!, req.params.modeloId);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'MODELO_LISTO_PRESENTAR',
-      resourceType: 'MODELO_IMPUESTO',
-      resourceId: req.params.modeloId,
-      meta: { codigo: r.codigo, periodo: r.periodoEtiqueta, justificante },
-    });
-    sendOk(res, r);
+    sendOk(res, await marcarModeloListoParaPresentar(req.companyId!, req.params.modeloId, justificante, req.user!.userId));
   }),
   /**
    * «No presentado»: con historial, la última presentada queda anulada (se
@@ -187,16 +101,7 @@ export const impuestosModuloController = {
   noPresentado: asyncHandler(async (req, res) => {
     const f = await filaPorId(req.companyId!, req.params.modeloId);
     if (f.origen === ORIGEN_FUERA_APP) {
-      const r = await marcarModeloNoPresentado(req.companyId!, req.params.modeloId);
-      await registrarAuditoria({
-        userId: req.user!.userId,
-        companyId: req.companyId,
-        action: 'MODELO_NO_PRESENTADO_FUERA_APP',
-        resourceType: 'MODELO_IMPUESTO',
-        resourceId: r.id,
-        meta: { codigo: r.codigo, periodo: r.periodoEtiqueta },
-      });
-      sendOk(res, r);
+      sendOk(res, await marcarModeloNoPresentado(req.companyId!, req.params.modeloId, req.user!.userId));
       return;
     }
     if (hayHistorialDeclaraciones() && f.codigo in MODELOS_AEAT && f.estado === 'presentado') {
@@ -204,7 +109,7 @@ export const impuestosModuloController = {
       sendOk(res, await obtenerDetalleModelo(req.companyId!, f.id));
       return;
     }
-    sendOk(res, await marcarModeloNoPresentado(req.companyId!, req.params.modeloId));
+    sendOk(res, await marcarModeloNoPresentado(req.companyId!, req.params.modeloId, req.user!.userId));
   }),
 
   /**
@@ -215,16 +120,7 @@ export const impuestosModuloController = {
   presentadoFueraApp: asyncHandler(async (req, res) => {
     const archivo = (req as { file?: { buffer: Buffer; originalname?: string } }).file;
     const justificante = archivo ? { buffer: archivo.buffer, nombre: archivo.originalname || 'justificante.pdf' } : undefined;
-    const r = await marcarPresentadoFueraApp(req.companyId!, req.params.modeloId, justificante);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'MODELO_PRESENTADO_FUERA_APP',
-      resourceType: 'MODELO_IMPUESTO',
-      resourceId: r.id,
-      meta: { codigo: r.codigo, periodo: r.periodoEtiqueta, justificante: !!r.tieneJustificante },
-    });
-    sendOk(res, r);
+    sendOk(res, await marcarPresentadoFueraApp(req.companyId!, req.params.modeloId, justificante, req.user!.userId));
   }),
 
   /** GET /modelos/:modeloId/justificante: el PDF adjuntado al marcarlo como presentado fuera de la app (ARI-11). */
@@ -244,16 +140,7 @@ export const impuestosModuloController = {
   /** POST /ejercicios/:ejercicio/presentado-fuera-app: todo lo ya terminado del ejercicio, presentado fuera de la app. */
   ejercicioPresentadoFueraApp: asyncHandler(async (req, res) => {
     const ejercicio = validarEjercicio(req.params.ejercicio, { hasta: 'actual' });
-    const r = await marcarEjercicioPresentadoFueraApp(req.companyId!, ejercicio);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'EJERCICIO_PRESENTADO_FUERA_APP',
-      resourceType: 'MODELO_IMPUESTO',
-      resourceId: String(ejercicio),
-      meta: { ejercicio, modelos: r.marcados.map((m) => `${m.codigo} ${m.periodoEtiqueta}`) },
-    });
-    sendOk(res, r);
+    sendOk(res, await marcarEjercicioPresentadoFueraApp(req.companyId!, ejercicio, undefined, req.user!.userId));
   }),
 
   txt: asyncHandler(async (req, res) => {
