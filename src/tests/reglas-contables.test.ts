@@ -1,8 +1,12 @@
 // Mock de Prisma para reglas contables.
 const findUnique = jest.fn();
 const upsert = jest.fn();
+// D37: el rastro se graba en la misma transacción que las reglas.
+const auditLogCreate = jest.fn();
+const $transaction = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ reglasContables: { findUnique, upsert }, auditLog: { create: auditLogCreate } }));
 jest.mock('../config/database', () => ({
   prisma: {
+    $transaction,
     // authMiddleware mira en cada peticion si la sesion del token esta cerrada.
     revokedToken: { findUnique: jest.fn(async () => null) },
     reglasContables: { findUnique, upsert },
@@ -30,6 +34,7 @@ const auth = { Authorization: `Bearer ${token}` };
 beforeEach(() => {
   findUnique.mockReset();
   upsert.mockReset();
+  auditLogCreate.mockReset();
 });
 
 describe('Reglas contables por empresa', () => {
@@ -53,6 +58,7 @@ describe('Reglas contables por empresa', () => {
     // se mantiene el resto por merge con defaults
     expect(res.body.data.cuentaClientesPorDefecto).toBe('430000');
     expect(upsert).toHaveBeenCalledTimes(1);
+    expect(auditLogCreate).toHaveBeenCalledTimes(1);
   });
 
   it('GET aplica las reglas guardadas sobre las por defecto', async () => {
@@ -101,5 +107,6 @@ describe('AUTZB-07: PUT /reglas-contables solo admite las claves conocidas', () 
     expect(res.status).toBe(200);
     expect(res.body.data.nominas).toEqual({ sueldos: '640000' });
     expect(upsert).toHaveBeenCalledTimes(1);
+    expect(auditLogCreate).toHaveBeenCalledTimes(1);
   });
 });
