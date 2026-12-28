@@ -130,6 +130,22 @@ describe('lineas y totales', () => {
     const e = extraccion({ total_net: 1155.01 });
     expect(() => comprobarTotales(lineasDesdeExtraccion(e, null), e)).toThrow(/no cuadran/);
   });
+
+  // A-2: la comprobacion redondeaba con Math.round(n * 100) / 100 (21,50 al 21 % = 4,51) y el
+  // alta, desde D2, da 4,52: aceptaba 26,01 (y se grababa 26,02) y rechazaba 26,02.
+  it('A-2: redondea como el alta: 21,50 al 21 % cuadra con 26,02 y no con 26,01', () => {
+    const de = (total_net: number, tax: number) => extraccion({ bases: [{ tax_rate: 21, base_amount: 21.5, tax_amount: tax }], withholdings: [], total_gross: total_net, total_net });
+    const bien = de(26.02, 4.52);
+    expect(() => comprobarTotales(lineasDesdeExtraccion(bien, null), bien)).not.toThrow();
+    const mal = de(26.01, 4.51);
+    expect(() => comprobarTotales(lineasDesdeExtraccion(mal, null), mal)).toThrow(/no cuadran/);
+  });
+
+  it('A-2: en negativo (rectificativa), igual: -21,50 al 21 % cuadra con -26,02', () => {
+    const e = extraccion({ bases: [{ tax_rate: 21, base_amount: 21.5, tax_amount: 4.52 }], withholdings: [], total_gross: 26.02, total_net: 26.02 });
+    const lineas = lineasDesdeExtraccion(e, null).map((l) => ({ ...l, precioUnitario: -l.precioUnitario }));
+    expect(() => comprobarTotales(lineas, e, -1)).not.toThrow();
+  });
 });
 
 describe('confirmar', () => {

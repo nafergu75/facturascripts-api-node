@@ -114,9 +114,12 @@ const sinCeroNegativo = (n: number): number => (n === 0 ? 0 : n);
  *    100,00 + 21,50 - 21,50 daba 21,01. Asi una linea y su espejo se anulan
  *    siempre, en facturas normales y en rectificativas (que ya redondeaban asi).
  * La vista previa de la pantalla (web/lib/divisas.ts) lleva la misma formula:
- * si se cambia una, se cambia la otra.
+ * si se cambia una, se cambia la otra. Se exporta para la comprobacion previa
+ * del lector de ventas (comprobarTotales), que tiene que redondear como el alta (A-2).
  */
-const round2 = (n: number): number => sinCeroNegativo((Math.sign(n) * Math.round(Number((Math.abs(n) * 100).toPrecision(15)))) / 100);
+export const redondearImporteVenta = (n: number): number => sinCeroNegativo((Math.sign(n) * Math.round(Number((Math.abs(n) * 100).toPrecision(15)))) / 100);
+
+const round2 = redondearImporteVenta;
 
 /**
  * Opciones del calculo.

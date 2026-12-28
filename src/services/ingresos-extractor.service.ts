@@ -13,6 +13,7 @@ import { aInvoiceExtraction } from './lectura/adaptadores';
 import { cambiosCorregidos, cuotasFijasPorTipo, textoCorregidos, type CorreccionesVenta } from './lectura/correcciones-venta';
 import { MENSAJE_FALTA_NIF_CLIENTE } from './lectura/validaciones';
 import { cuentaPorTipoIva, esMotivoVenta, MOTIVO_INFO } from '../domain/rectificativa-venta.model';
+import { redondearImporteVenta } from '../domain/importesFactura';
 import { registrarAuditoria } from './auditoria.service';
 import { clientePorNif, errorTerceroNoDadoDeAlta } from './lectura/terceros-lector';
 import type { DireccionFicha } from './lectura/direccion';
@@ -176,8 +177,6 @@ export function separarNumero(
   return { serie, numero };
 }
 
-const centimos = (n: number) => Math.round(n * 100) / 100;
-
 /** Lineas de la factura: una por tipo de IVA, con la retencion (si la hay) en todas. */
 export function lineasDesdeExtraccion(e: InvoiceExtraction, concepto: string | null): CrearLineaIngresoDTO[] {
   if (e.amounts.withholdings.length > 1) throw badRequest('La factura tiene varias retenciones; registrala a mano.');
@@ -210,9 +209,10 @@ export function comprobarTotales(
   cuotasFijas?: Array<number | undefined>,
   campo: string | null = null,
 ): void {
-  // Con signo (una rectificativa en negativo): redondeo del valor absoluto, como
-  // la rectificativa; en positivo, exactamente el de siempre.
-  const r = (n: number) => (n < 0 ? -centimos(-n) : centimos(n));
+  // El mismo redondeo que el alta (domain/importesFactura), que es la que graba la factura:
+  // la mitad lejos de cero sobre el valor limpio del error binario (21,50 al 21 % = 4,52).
+  // Con Math.round(n * 100) / 100 salia 4,51 (A-2): se aceptaba un total y se grababa otro.
+  const r = redondearImporteVenta;
   let base = 0;
   let iva = 0;
   let retencion = 0;

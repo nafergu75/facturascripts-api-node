@@ -123,6 +123,29 @@ function simpleQueNoCuadra(): Record<string, unknown> {
   return f as unknown as Record<string, unknown>;
 }
 
+/**
+ * El fixture simple con una sola base de 21,50 al 21 % (4,515 de cuota: empate de medio céntimo),
+ * con la cuota y el total que se le pasen impresos, y su propio número.
+ */
+function simpleDeMedioCentimo(numero: string, cuota: number, total: number): Record<string, unknown> {
+  const f = fixtureAzure<{ analyzeResult: { documents: Array<{ fields: Record<string, any> }> } }>('resultado-simple');
+  const campos = f.analyzeResult.documents[0].fields;
+  campos.InvoiceId.valueString = numero;
+  campos.InvoiceId.content = numero;
+  campos.SubTotal.valueCurrency.amount = 21.5;
+  campos.TotalTax.valueCurrency.amount = cuota;
+  campos.InvoiceTotal.valueCurrency.amount = total;
+  campos.AmountDue.valueCurrency.amount = total;
+  campos.TaxDetails.valueArray[0].valueObject.Amount.valueCurrency.amount = cuota;
+  const item = campos.Items.valueArray[0];
+  item.valueObject.Quantity.valueNumber = 1;
+  item.valueObject.UnitPrice.valueCurrency.amount = 21.5;
+  item.valueObject.Amount.valueCurrency.amount = 21.5;
+  item.valueObject.Tax.valueCurrency.amount = cuota;
+  campos.Items.valueArray = [item];
+  return f as unknown as Record<string, unknown>;
+}
+
 async function empresa(id: string) {
   await prisma.company.create({ data: { id, name: 'Imprenta Levante SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
   await prisma.legalConfig.create({ data: { companyId: id, denominacion: 'Imprenta Levante SL', nif: NIF_EMISOR } });
@@ -333,6 +356,25 @@ describe('corregir los importes', () => {
     expect(r.status).toBe(201);
     const f = await prisma.incomeInvoice.findUniqueOrThrow({ where: { id: r.body.data.facturaId }, include: { lineas: true } });
     expect(f.lineas.map((l) => l.accountCode)).toEqual(['705']);
+  });
+});
+
+// A-2: la comprobación previa del lector redondeaba con la fórmula antigua (21,50 al 21 % = 4,51)
+// y el alta, desde D2, con la nueva (4,52): daba por bueno un total y se grababa otro.
+describe('A-2: la comprobación de totales redondea como el alta (sin correcciones)', () => {
+  it('base 21,50 al 21 % con total impreso 26,02: se registra con 26,02', async () => {
+    const data = await leer(simpleDeMedioCentimo('F2026/0202', 4.52, 26.02));
+    const r = await confirmar(E, { documentId: data.ingreso.documentId, revisado: true });
+    expect([r.status, r.body.details?.codigo]).toEqual([201, undefined]);
+    const f = await prisma.incomeInvoice.findUniqueOrThrow({ where: { id: r.body.data.facturaId } });
+    expect([Number(f.baseTotal), Number(f.ivaTotal), Number(f.totalFactura)]).toEqual([21.5, 4.52, 26.02]);
+  });
+
+  it('base 21,50 al 21 % con total impreso 26,01: NO_CUADRA y no se registra (antes se grababa con 26,02)', async () => {
+    const data = await leer(simpleDeMedioCentimo('F2026/0201', 4.51, 26.01));
+    const r = await confirmar(E, { documentId: data.ingreso.documentId, revisado: true });
+    expect([r.status, r.body.details?.codigo]).toEqual([400, 'NO_CUADRA']);
+    expect(await prisma.incomeInvoice.count({ where: { companyId: E, numeroCompleto: 'F2026/0201' } })).toBe(0);
   });
 });
 
