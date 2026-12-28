@@ -8,7 +8,7 @@
  * no), como el resto de la app (art. 29.1 CCom).
  */
 import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import {
   esAsientoManual,
@@ -23,7 +23,7 @@ import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoF
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
 import { crearAsientoConApuntes } from './asientos.service';
 import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, validarDatosAnulacion } from './nominas/tesoreria';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 
 const EN_BORRADOR = ['DRAFT', 'PENDING_REVIEW'];
@@ -79,20 +79,28 @@ export async function crearAsientoManual(
   let creado: Awaited<ReturnType<typeof crearAsientoConApuntes>>;
   try {
     creado = await conReintento(() =>
-      prisma.$transaction(
-        (tx) =>
-          crearAsientoConApuntes(companyId, {
-            tx,
-            fecha: v.fecha,
-            concepto: v.descripcion,
-            apuntes: v.lineas.map((l) => ({ subcuenta: l.cuenta, concepto: nombres.get(l.cuenta) ?? '', debe: l.debe, haber: l.haber, referencia: l.concepto ?? undefined })),
-            origen: 'AJUSTE_MANUAL',
-            invoiceType: TIPO_MANUAL,
-            estado: 'DRAFT',
-            exigirCuadre: true,
-          }),
-        OPCIONES_TX,
-      ),
+      prisma.$transaction(async (tx) => {
+        const nuevo = await crearAsientoConApuntes(companyId, {
+          tx,
+          fecha: v.fecha,
+          concepto: v.descripcion,
+          apuntes: v.lineas.map((l) => ({ subcuenta: l.cuenta, concepto: nombres.get(l.cuenta) ?? '', debe: l.debe, haber: l.haber, referencia: l.concepto ?? undefined })),
+          origen: 'AJUSTE_MANUAL',
+          invoiceType: TIPO_MANUAL,
+          estado: 'DRAFT',
+          exigirCuadre: true,
+        });
+        // D37: el rastro, en la misma transacción. Si no se puede grabar, no hay asiento.
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId,
+          companyId,
+          action: 'CREAR_ASIENTO_MANUAL',
+          resourceType: 'JournalEntry',
+          resourceId: String(nuevo.asiento.idasiento),
+          meta: { numeroAsiento: String(nuevo.asiento.numero), fecha: v.fecha, descripcion: v.descripcion, lineas: lineasParaAuditoria(v.lineas) },
+        });
+        return nuevo;
+      }, OPCIONES_TX),
     );
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
@@ -102,14 +110,6 @@ export async function crearAsientoManual(
   }
   const journalEntryId = String(creado.asiento.idasiento);
   const numeroAsiento = String(creado.asiento.numero);
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'CREAR_ASIENTO_MANUAL',
-    resourceType: 'JournalEntry',
-    resourceId: journalEntryId,
-    meta: { numeroAsiento, fecha: v.fecha, descripcion: v.descripcion, lineas: lineasParaAuditoria(v.lineas) },
-  });
   return { journalEntryId, numeroAsiento, estado: 'DRAFT', avisos };
 }
 
@@ -154,24 +154,25 @@ export async function editarAsientoManual(
         referencia: l.concepto,
       })),
     });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, el borrador no cambia.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId,
+      companyId,
+      action: 'EDITAR_ASIENTO_MANUAL',
+      resourceType: 'JournalEntry',
+      resourceId: journalEntryId,
+      meta: {
+        numeroAsiento: actual.numeroAsiento,
+        antes: {
+          fecha: actual.fecha.toISOString().slice(0, 10),
+          descripcion: actual.descripcion,
+          lineas: actual.lineas.map((l) => ({ cuenta: l.accountCode, debe: Number(l.debe), haber: Number(l.haber), concepto: l.referencia })),
+        },
+        despues: { fecha: v.fecha, descripcion: v.descripcion, lineas: lineasParaAuditoria(v.lineas) },
+      },
+    });
   }, OPCIONES_TX);
 
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'EDITAR_ASIENTO_MANUAL',
-    resourceType: 'JournalEntry',
-    resourceId: journalEntryId,
-    meta: {
-      numeroAsiento: actual.numeroAsiento,
-      antes: {
-        fecha: actual.fecha.toISOString().slice(0, 10),
-        descripcion: actual.descripcion,
-        lineas: actual.lineas.map((l) => ({ cuenta: l.accountCode, debe: Number(l.debe), haber: Number(l.haber), concepto: l.referencia })),
-      },
-      despues: { fecha: v.fecha, descripcion: v.descripcion, lineas: lineasParaAuditoria(v.lineas) },
-    },
-  });
   return { journalEntryId, numeroAsiento: actual.numeroAsiento, estado: actual.estado, avisos };
 }
 
@@ -195,14 +196,34 @@ export async function anularAsientoManual(
   if (asiento.invoiceType === TIPO_MANUAL_ANULACION) throw conflict('Este asiento es la anulación de otro: no se anula.');
   if (!esAsientoManual(asiento)) throw conflict('Este asiento no es manual: se anula desde su documento (factura, cobro, nómina...).');
 
-  let resultado: { revertido: string | null; contraasiento: { id: string; numero: string } | null };
-  if (EN_BORRADOR.includes(asiento.estado)) {
-    const { count } = await prisma.journalEntry.updateMany({
-      where: { id: journalEntryId, companyId, invoiceType: TIPO_MANUAL, estado: { in: EN_BORRADOR } },
-      data: { estado: 'REVERSED' },
+  type Resultado = { revertido: string | null; contraasiento: { id: string; numero: string } | null };
+  // D37: el rastro, en la misma transacción que la anulación. Si no se puede grabar, no se anula nada.
+  const dejarRastro = async (tx: TransaccionBD, r: Resultado): Promise<Resultado> => {
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId,
+      companyId,
+      action: 'ANULAR_ASIENTO_MANUAL',
+      resourceType: 'JournalEntry',
+      resourceId: journalEntryId,
+      meta: {
+        numeroAsiento: asiento.numeroAsiento,
+        estadoAnterior: asiento.estado,
+        motivo: datosAnulacion.motivo,
+        contraasiento: r.contraasiento,
+      },
     });
-    if (count !== 1) throw conflict('El asiento ha cambiado mientras tanto: vuelve a cargarlo.');
-    resultado = { revertido: asiento.numeroAsiento, contraasiento: null };
+    return r;
+  };
+  let resultado: Resultado;
+  if (EN_BORRADOR.includes(asiento.estado)) {
+    resultado = await prisma.$transaction(async (tx) => {
+      const { count } = await tx.journalEntry.updateMany({
+        where: { id: journalEntryId, companyId, invoiceType: TIPO_MANUAL, estado: { in: EN_BORRADOR } },
+        data: { estado: 'REVERSED' },
+      });
+      if (count !== 1) throw conflict('El asiento ha cambiado mientras tanto: vuelve a cargarlo.');
+      return dejarRastro(tx, { revertido: asiento.numeroAsiento, contraasiento: null });
+    }, OPCIONES_TX);
   } else {
     const f = asiento.fecha.toISOString().slice(0, 10);
     const fecha = typeof opciones.fecha === 'string' && opciones.fecha ? opciones.fecha : undefined;
@@ -224,7 +245,7 @@ export async function anularAsientoManual(
           });
           if (count !== 1) throw conflict('El asiento ya está anulado.');
           await soltarMovimientosDeAsiento(tx, companyId, journalEntryId);
-          return { revertido: asiento.numeroAsiento, contraasiento: null };
+          return dejarRastro(tx, { revertido: asiento.numeroAsiento, contraasiento: null });
         }
         // Primero la marca: dos anulaciones a la vez no hacen dos contraasientos.
         const { count } = await tx.journalEntry.updateMany({
@@ -232,7 +253,7 @@ export async function anularAsientoManual(
           data: { invoiceType: TIPO_MANUAL_ANULADO },
         });
         if (count !== 1) throw conflict('El asiento ya está anulado.');
-        return revertirAsiento(tx, companyId, journalEntryId, {
+        const revertido = await revertirAsiento(tx, companyId, journalEntryId, {
           abierto: false,
           fechaAnulacion,
           origen: 'AJUSTE_MANUAL',
@@ -240,22 +261,10 @@ export async function anularAsientoManual(
           invoiceId: journalEntryId,
           ...datosAnulacion,
         });
+        return dejarRastro(tx, revertido);
       }, OPCIONES_TX),
     );
   }
 
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'ANULAR_ASIENTO_MANUAL',
-    resourceType: 'JournalEntry',
-    resourceId: journalEntryId,
-    meta: {
-      numeroAsiento: asiento.numeroAsiento,
-      estadoAnterior: asiento.estado,
-      motivo: datosAnulacion.motivo,
-      contraasiento: resultado.contraasiento,
-    },
-  });
   return resultado;
 }
