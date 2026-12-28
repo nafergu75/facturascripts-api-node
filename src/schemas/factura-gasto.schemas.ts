@@ -287,6 +287,10 @@ function fijarCuotasLinea(lineas: Array<z.infer<typeof LineaSchema> & { ivaFijad
     const escrita = aCentimos(r2GastoConSigno(cuotaIva));
     if (calc === 0) {
       if (escrita !== 0) {
+        // C-D6-3: con tipo mayor que 0 la linea si lleva IVA; lo que pasa es que su cuota redondea a 0 (base minima o descuento del 100 %).
+        if ((l.tipoIva ?? 0) > 0) {
+          throw error(`La cuota de IVA calculada de esta línea es ${eur(0)} (su base al ${l.tipoIva} % no llega a un céntimo de IVA): por eso no admite una cuota escrita. Deja la cuota vacía.`, campo);
+        }
         throw error(`Esta línea no lleva IVA (cuota calculada: ${eur(0)}): no admite una cuota de IVA escrita. Deja la cuota vacía.`, campo);
       }
       return l;

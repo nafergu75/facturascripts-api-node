@@ -542,6 +542,24 @@ describe('D6 (B9-3-02): cuota de IVA de la línea, la que pone el proveedor', ()
     expect(error(compra({ tipoIva: 0, cuotaIva: 0.01 }), { empresaEspanola: false })).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
   });
 
+  it('C-D6-3: con tipo de IVA mayor que 0 y cuota calculada 0,00 €, el mensaje no dice que la línea no lleva IVA', () => {
+    // 0,02 al 21 % da 0,0042: la cuota calculada redondea a 0,00. La regla no cambia (no admite cuota escrita).
+    const pequena = error(compra({ precioUnitario: 0.02, cuotaIva: 0.01 }));
+    expect(pequena).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(pequena.message).not.toMatch(/no lleva IVA/);
+    expect(pequena.message).toContain('La cuota de IVA calculada de esta línea es 0,00 €');
+    expect(pequena.message).toContain('no admite una cuota escrita');
+    // Lo mismo con un descuento del 100 %.
+    const regalada = error(compra({ descuentoPorcentaje: 100, cuotaIva: 0.01 }));
+    expect(regalada).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
+    expect(regalada.message).not.toMatch(/no lleva IVA/);
+    expect(regalada.message).toContain('La cuota de IVA calculada de esta línea es 0,00 €');
+    // Con cuota 0 o sin ella, la línea pasa, como antes.
+    expect(validarFacturaGasto(compra({ precioUnitario: 0.02, cuotaIva: 0 })).lineas[0]).not.toHaveProperty('ivaFijado');
+    // Y una línea al 0 % conserva su mensaje.
+    expect(error(compra({ tipoIva: 0, cuotaIva: 0.01 })).message).toMatch(/no lleva IVA/);
+  });
+
   it('la cuota escrita no puede ser 0 ni de signo contrario si la línea lleva IVA', () => {
     // 0,05 al 21 % da 0,01: un 0,00 o un -0,01 caben en los 2 céntimos, pero cambian lo que es la línea.
     expect(error(compra({ precioUnitario: 0.05, cuotaIva: 0 }))).toMatchObject({ status: 400, campo: 'lineas.0.cuotaIva' });
