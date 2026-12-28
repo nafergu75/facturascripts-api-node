@@ -648,6 +648,38 @@ intentos fallidos, el bloqueo se levanta solo a los 15 minutos.
 
 ---
 
+## Criterios de permisos y decisiones aplazadas
+
+Lo que sigue es **decisión del propietario**, tomada el **28-12-2026**. No
+cambia cómo funciona la app: deja por escrito lo que ya hace, para que nadie lo
+tome por un descuido, y lo que se ha decidido no hacer por ahora. Si algún día
+se cambia de criterio, se cambia el código y después este apartado.
+
+### Quién puede qué
+
+- **D32. El administrador global puede todo.** En cualquier empresa puede hacer lo mismo que el administrador de esa empresa. También marcar como listas las cuentas anuales de cualquier empresa, cerrar el ejercicio y deshacer el cierre. Cada cosa queda anotada en la auditoría con su usuario. Una excepción, ya decidida antes (D31): una empresa desactivada es de solo lectura también para él.
+- **D35. Tesorería.** Quien lleva tesorería (permiso de modificar tesorería) puede crear asientos al conciliar un movimiento del banco, aunque no tenga permiso de contabilidad.
+- **D35. Archivo.** Quien consulta contabilidad (permiso de ver contabilidad) puede abrir el archivo de documentos, salvo los PDF de nóminas, que solo se ven con permiso de nóminas.
+- **D35. Datos de la empresa.** Cualquier usuario de la empresa ve sus datos legales y su logo. Cambiar los datos legales pide ser administrador de la empresa; el logo lo puede cambiar quien tenga permiso de modificar contabilidad o ventas.
+
+Es cómodo para una empresa pequeña, donde una persona hace varias tareas. A
+cambio, más gente toca los libros y ve documentos que con un reparto más
+estricto: conviene tenerlo presente al dar perfiles.
+
+### Perfil de solo lectura
+
+- **D47.** El perfil de solo lectura ve el estado de «Puesta en marcha», porque basta el permiso de ver contabilidad. No puede subir, confirmar, borrar ni cambiar nada: eso pide permiso de modificar contabilidad o ser administrador de la empresa.
+
+### No se hace ahora
+
+- **D7. Se deja el lector antiguo de gastos.** Ninguna pantalla lo usa ya, pero sigue en el servidor. Motivo: no se sabe si algo externo (una integración, un correo) lo llama todavía; eso solo se ve en los registros de producción. Avisa de las facturas repetidas igual que el lector nuevo.
+- **D29. Sigue la contraseña provisional; no hay invitación por correo.** Al crear un usuario, o al dar una empresa a una cuenta que ya existía y cuya contraseña pudo conocer otra persona, la app genera una contraseña provisional, se la enseña una sola vez a quien hace el cambio y este se la pasa al usuario. Caduca a los 7 días y hay que cambiarla al entrar. Motivo: la invitación por correo exige contratar y configurar un servicio de correo saliente, además de una tabla y una pantalla nuevas. Mientras tanto, quien da el alta conoce la provisional durante un rato, y hay que avisar a los usuarios de que un administrador puede ponerles una nueva.
+- **D42. No se anotan los intentos rechazados** por falta de permiso de cerrar el ejercicio, deshacer el cierre o marcar las cuentas como listas. Motivo: el intento no cambia nada, la pantalla ya esconde esos botones a quien no es administrador y se evitan filas de más en la auditoría. Sí se anotan los cierres que no se hacen por una regla contable.
+- **D44. El rastro de plataforma no se consulta desde la app.** Son las anotaciones sin empresa: entradas, altas de usuario sin empresa y cambios de usuario hechos desde Administración. Tampoco se ve desde la app el detalle de cada anotación. Motivo: el detalle puede llevar datos personales y haría falta decidir qué se enseña de cada tipo de acción. Mientras tanto, alguien técnico lo consulta en la base (tabla `AuditLog`).
+- **D50. Sin candado de NIF único de empresa en la base.** La app comprueba el NIF al crear una empresa o al cambiarlo, dentro de la misma transacción. Queda un riesgo: dos altas con el mismo NIF en el mismo instante podrían entrar las dos. Motivo: el candado pide cambiar el esquema y revisar antes si en producción hay NIF repetidos, y la empresa de pruebas de VERI\*FACTU comparte NIF con la real a propósito. Las altas las hace el administrador global, de una en una, así que el caso es poco probable.
+
+---
+
 ## Seguridad y conformidad
 
 La app **no es «100 % segura ni conforme»**, y este documento no lo certifica.
