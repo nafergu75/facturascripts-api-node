@@ -1847,10 +1847,11 @@ export interface RastroDelLector {
 
 /**
  * D39: lo que importa de un borrador para dejar anotado que habia antes y que quedo
- * al modificarlo: cabecera fiscal, totales (en la moneda de cuenta) y lineas. Sin las
- * observaciones (texto libre que puede llevar datos personales).
+ * al modificarlo: cabecera fiscal, que rectifica (si es rectificativa), totales (en la
+ * moneda de cuenta) y lineas. Sin las observaciones (texto libre que puede llevar datos
+ * personales).
  */
-function fotoVenta(f: FacturaConLineas): Record<string, unknown> {
+function fotoVenta(f: FacturaConLineas, rectificativa: RectificativaDeRastro | null): Record<string, unknown> {
   const n = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
   return {
     cliente: f.customerId,
@@ -1861,6 +1862,10 @@ function fotoVenta(f: FacturaConLineas): Record<string, unknown> {
     fechaVencimiento: f.fechaVencimiento,
     fechaOperacion: f.fechaOperacion ?? null,
     tipoOperacion: f.tipoOperacion ?? null,
+    causaExencion: f.causaExencion ?? null,
+    referenciaLegal: f.referenciaLegal ?? null,
+    formaPago: f.formaPago,
+    ...(rectificativa ? { rectificativa } : {}),
     moneda: f.moneda,
     tipoCambio: n(f.tipoCambio),
     base: n(f.baseTotal),
@@ -1881,13 +1886,43 @@ function fotoVenta(f: FacturaConLineas): Record<string, unknown> {
   };
 }
 
-/** D39: la fila de «modificar un borrador» (o una proforma), con el antes y el despues, en la transaccion del cambio. */
-async function rastroModificacion(tx: Tx, actor: ActorVenta | undefined, antes: FacturaConLineas, despues: FacturaConLineas): Promise<void> {
+/** D39: lo que el rastro guarda del bloque de una rectificativa (la explicacion, que es texto libre, no). */
+type RectificativaDeRastro = Pick<BloqueVenta, 'forma' | 'motivo' | 'originales' | 'periodo'>;
+
+/** El bloque guardado de una rectificativa, para el rastro; null si no lo es. */
+async function rectificativaDeRastro(tx: Tx, f: FacturaConLineas): Promise<RectificativaDeRastro | null> {
+  if (!f.esRectificativa) return null;
+  const { forma, motivo, originales, periodo } = await bloqueGuardado(f, tx);
+  return { forma, motivo, originales, periodo };
+}
+
+/** Textos libres (pueden nombrar a personas): si cambian, en el rastro consta solo su nombre. */
+const TEXTOS_SOLO_NOMBRE = ['motivoRectificacion', 'descripcionOperacion'] as const;
+
+/**
+ * D39: la fila de «modificar un borrador» (o una proforma), con el antes y el despues, en la
+ * transaccion del cambio. `rectAntes`: lo que rectificaba, leido antes de cambiar sus enlaces;
+ * sin el, los enlaces no se han tocado y se leen ahora.
+ */
+async function rastroModificacion(
+  tx: Tx,
+  actor: ActorVenta | undefined,
+  antes: FacturaConLineas,
+  despues: FacturaConLineas,
+  rectAntes?: RectificativaDeRastro | null,
+): Promise<void> {
+  if (!actor) return;
+  const camposSinDetalle: string[] = TEXTOS_SOLO_NOMBRE.filter((c) => (antes[c] ?? '') !== (despues[c] ?? ''));
   await rastroVenta(tx, actor, {
     companyId: antes.companyId,
     accion: antes.estadoDocumento === ESTADO_PROFORMA ? 'MODIFICAR_PROFORMA' : 'MODIFICAR_BORRADOR_FACTURA',
     resourceId: antes.id,
-    meta: { numeroCompleto: despues.numeroCompleto, antes: fotoVenta(antes), despues: fotoVenta(despues) },
+    meta: {
+      numeroCompleto: despues.numeroCompleto,
+      antes: fotoVenta(antes, rectAntes ?? (await rectificativaDeRastro(tx, antes))),
+      despues: fotoVenta(despues, await rectificativaDeRastro(tx, despues)),
+      ...(camposSinDetalle.length ? { camposSinDetalle } : {}),
+    },
   });
 }
 
@@ -1979,8 +2014,8 @@ function columnasCompatibles(enlaces: EnlaceVenta[]) {
 }
 
 /** El bloque de un borrador de rectificativa ya guardado (enlaces o campos antiguos), para volver a comprobarlo. */
-async function bloqueGuardado(f: FacturaConLineas): Promise<BloqueVenta> {
-  const filas = await prisma.incomeInvoiceRectificada.findMany({ where: { companyId: f.companyId, rectificativaId: f.id }, orderBy: { createdAt: 'asc' } });
+async function bloqueGuardado(f: FacturaConLineas, db: Tx | typeof prisma = prisma): Promise<BloqueVenta> {
+  const filas = await db.incomeInvoiceRectificada.findMany({ where: { companyId: f.companyId, rectificativaId: f.id }, orderBy: { createdAt: 'asc' } });
   const motivo = f.causaRectificacion && MOTIVOS_RECT.has(f.causaRectificacion) ? (f.causaRectificacion as BloqueVenta['motivo']) : null;
   const periodo = filas.find((x) => x.periodoDesde && x.periodoHasta);
   const varias = filas.filter((x) => !x.periodoDesde).length > 1;
@@ -2692,8 +2727,9 @@ async function actualizarBorradorRectificativa(actual: FacturaConLineas, dto: Ac
       data: { ...(datos as Prisma.IncomeInvoiceUncheckedUpdateInput), estadoDocumento: ESTADO_BORRADOR, estado: 'DRAFT' },
       include: INCLUIR,
     });
+    const rectAntes = actor ? await rectificativaDeRastro(tx, actual) : null;
     await guardarEnlacesVenta(tx, companyId, actual.id, a.rect?.enlaces ?? []);
-    await rastroModificacion(tx, actor, actual, f);
+    await rastroModificacion(tx, actor, actual, f, rectAntes);
     return f;
   });
   return respuesta(factura, a.ctx);

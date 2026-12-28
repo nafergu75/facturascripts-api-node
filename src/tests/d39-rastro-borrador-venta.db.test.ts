@@ -111,6 +111,45 @@ describeBd('D39: modificar y duplicar un borrador de venta dejan rastro con el a
     expect(meta.despues).toMatchObject({ total: -24.2, lineas: [{ precioUnitario: -20 }] });
   });
 
+  it('cambiar la factura que rectifica, la forma y el motivo: el antes lleva los de antes y el después los nuevos', async () => {
+    const o1 = await creada();
+    const o2 = await creada();
+    const bloque = (id: string, motivo: string, explicacion: string) => ({ ticket: false, forma: 'I', motivo, explicacion, originales: [{ id }] });
+    const rect = await creada({ borrador: true, lineas: [linea(-10)], rectificativa: bloque(o1.id, 'DEVOLUCION', 'Devuelve parte') });
+
+    const r = await e.pide('put', `/income-invoices/${rect.id}`, { rectificativa: bloque(o2.id, 'DESCUENTO', 'Descuento de Persona Inventada') });
+
+    expect(r.status).toBe(200);
+    const meta = await unaFila('MODIFICAR_BORRADOR_FACTURA', rect.id);
+    expect(meta.antes.rectificativa).toMatchObject({ forma: 'I', motivo: 'DEVOLUCION', originales: [{ id: o1.id }], periodo: null });
+    expect(meta.despues.rectificativa).toMatchObject({ forma: 'I', motivo: 'DESCUENTO', originales: [{ id: o2.id }], periodo: null });
+    // La explicación es texto libre: solo consta que cambió.
+    expect(meta.camposSinDetalle).toEqual(['motivoRectificacion']);
+    expect(JSON.stringify(meta)).not.toContain('Persona Inventada');
+  });
+
+  it('cambiar la causa de exención, la referencia legal, la forma de pago y la descripción de la operación: constan', async () => {
+    const b = await creada({
+      borrador: true,
+      lineas: [linea(100, 0)],
+      tipoOperacion: 'EXENTA',
+      causaExencion: 'E1',
+      referenciaLegal: 'Art. 20 LIVA',
+      formaPago: 'TRANSFERENCIA',
+      descripcionOperacion: 'Clases',
+    });
+
+    const r = await e.pide('put', `/income-invoices/${b.id}`, { causaExencion: 'E6', referenciaLegal: 'Art. 26 LIVA', formaPago: 'CONTADO', descripcionOperacion: 'Clases a Persona Inventada' });
+
+    expect(r.status).toBe(200);
+    const meta = await unaFila('MODIFICAR_BORRADOR_FACTURA', b.id);
+    expect(meta.antes).toMatchObject({ causaExencion: 'E1', referenciaLegal: 'Art. 20 LIVA', formaPago: 'TRANSFERENCIA' });
+    expect(meta.despues).toMatchObject({ causaExencion: 'E6', referenciaLegal: 'Art. 26 LIVA', formaPago: 'CONTADO' });
+    // Texto libre: solo consta que cambió.
+    expect(meta.camposSinDetalle).toEqual(['descripcionOperacion']);
+    expect(JSON.stringify(meta)).not.toContain('Persona Inventada');
+  });
+
   it('duplicar: una fila DUPLICAR_FACTURA_INGRESO sobre la copia, con la original', async () => {
     const original = await creada();
 
