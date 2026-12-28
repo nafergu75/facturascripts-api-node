@@ -177,6 +177,29 @@ function fundirSubcuentas(lineas: LineaInforme[]): LineaInforme[] {
   });
 }
 
+/**
+ * Lo mismo para las listas que no son asientos (vista previa del cierre, saldos
+ * de otro año...): las 465 y 460 en una fila, con el nombre oficial y los
+ * importes sumados uno a uno; las demás filas, intactas.
+ */
+export function fundirFilas<T extends object>(filas: T[], campos: { cuenta: keyof T; nombre: keyof T; importes: Array<keyof T> }): T[] {
+  const fundidas = new Map<string, Record<string, unknown>>();
+  return filas.flatMap((f) => {
+    const cuenta = cuentaAgregada(String(f[campos.cuenta]));
+    if (!empiezaPor(cuenta, CUENTAS_POR_TRABAJADOR)) return [f];
+    const una = fundidas.get(cuenta);
+    const suma = Object.fromEntries(campos.importes.map((k) => [k, (centimos(Number(una?.[String(k)] ?? 0)) + centimos(Number(f[k] ?? 0))) / 100]));
+    if (una) {
+      Object.assign(una, suma);
+      return [];
+    }
+    // Solo estos campos: cualquier otro de la fila podría ser de una persona.
+    const nueva: Record<string, unknown> = { [campos.cuenta]: cuenta, [campos.nombre]: nombreOficial(cuenta), ...suma };
+    fundidas.set(cuenta, nueva);
+    return [nueva as T];
+  });
+}
+
 /** Asiento con su estado, donde se mezclan varios (apuntes y listado de asientos): sale un grupo por estado. */
 export type AsientoConEstado = AsientoInforme & { estado?: string };
 

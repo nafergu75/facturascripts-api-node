@@ -31,6 +31,7 @@ import { rehacerPdfCuentas } from './annualAccountsService';
 import { logger } from '../config/logger';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { amortizacionesSueltas } from './asientosManuales.service';
+import { fundirFilas, type LectorContable } from './nominas/lecturaAgrupada';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -243,7 +244,16 @@ async function siguienteCerradoSinAsientos(companyId: string, ejercicio: number)
   return (await asientosDeCierre(companyId, ejercicio + 1)).length === 0;
 }
 
-export async function previsualizarCierre(companyId: string, ejercicio: number, opciones: { reemplazarApertura?: boolean } = {}): Promise<VistaCierre> {
+/**
+ * Lo que haría el cierre. D22: con un `lector` sin permiso de Nóminas, las 465 y 460 de cada
+ * trabajador van en una sola línea. Es opcional y sin él no se funde nada (el propio cierre):
+ * la RUTA de la vista previa lo pasa siempre.
+ */
+export async function previsualizarCierre(
+  companyId: string,
+  ejercicio: number,
+  opciones: { reemplazarApertura?: boolean; lector?: LectorContable } = {},
+): Promise<VistaCierre> {
   // El cierre de un año llevado por la gestoria lo hizo ella: entra con la apertura importada del año siguiente.
   if (await llevanzaExterna(companyId, ejercicio)) {
     throw conflict(`El cierre de ${ejercicio} lo hace tu gestoría: en la app su resultado entra con la apertura de ${ejercicio + 1}.`, {
@@ -293,7 +303,10 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
     avisos.push(...avisosAConfirmar);
     const codigos = [...new Set([...calculo.regularizacion, ...calculo.cierre].map((l) => l.cuenta))];
     const { nombres } = await analizarCuentas(companyId, codigos.map((codigo) => ({ codigo, nombre: '' })));
-    const nombrar = (l: LineaCierre[]) => l.map((x) => ({ ...x, nombre: nombres.get(x.cuenta) ?? '' }));
+    const nombrar = (l: LineaCierre[]) => {
+      const lineas = l.map((x) => ({ ...x, nombre: nombres.get(x.cuenta) ?? '' }));
+      return opciones.lector?.verNominas === false ? fundirFilas(lineas, { cuenta: 'cuenta', nombre: 'nombre', importes: ['debe', 'haber'] }) : lineas;
+    };
     const fin = `${ejercicio}-12-31`;
     if (calculo.regularizacion.length) {
       asientos.push({ tipo: 'REGULARIZACION', fecha: fin, concepto: `Regularización ejercicio ${ejercicio}`, lineas: nombrar(calculo.regularizacion), ...totales(calculo.regularizacion) });
