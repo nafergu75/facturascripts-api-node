@@ -8,6 +8,7 @@ import { prisma } from '../../../config/database';
 import { facturasPorCobrar, type FacturaPorCobrar } from '../../cobrosClientes.service';
 import { totalCobradoEntre } from '../../cobrosPagos.service';
 import { obtenerResumen } from '../../treasury.service';
+import { idsMovimientosDeNomina, TEXTO_PAGO_NOMINAS } from '../../movimientosNomina';
 import { resumenFiscalPeriodo } from '../../resumenFiscal.service';
 import { plano } from '../../../utils/texto';
 import type { ColumnaInforme } from '../../informesContables.documentos';
@@ -336,12 +337,15 @@ export const ultimosMovimientos: Ejecutor = async (ctx, h) => {
     where,
     orderBy: [{ fecha: 'desc' }, { createdAt: 'desc' }],
     take: 500,
-    select: { fecha: true, importe: true, concepto: true, cuentaBancaria: { select: { bancoNombre: true, iban: true } } },
+    select: { id: true, fecha: true, importe: true, concepto: true, cuentaBancaria: { select: { bancoNombre: true, iban: true } } },
   });
+  // D23: sin acceso a nóminas, el texto de los pagos de nómina no sale (puede llevar el nombre
+  // del trabajador) y tampoco se encuentran buscando por texto. El importe cuenta igual.
+  const deNomina = ctx.puedeNominas || !filas.length ? new Set<string>() : await idsMovimientosDeNomina(ctx.companyId, { id: { in: filas.map((m) => m.id) } });
   const buscar = h.texto ? plano(h.texto) : '';
   const lista = filas
-    .map((m) => ({ ...m, importe: Number(m.importe) }))
-    .filter((m) => (!buscar || plano(m.concepto).includes(buscar)) && (!h.importeMinimo || Math.abs(m.importe) >= h.importeMinimo));
+    .map((m) => ({ ...m, importe: Number(m.importe), concepto: deNomina.has(m.id) ? TEXTO_PAGO_NOMINAS : m.concepto, deNomina: deNomina.has(m.id) }))
+    .filter((m) => (!buscar || (!m.deNomina && plano(m.concepto).includes(buscar))) && (!h.importeMinimo || Math.abs(m.importe) >= h.importeMinimo));
   const partes = [
     h.sentido === 'cobros' ? 'entradas' : h.sentido === 'pagos' ? 'salidas' : 'movimientos',
     h.texto ? `con «${h.texto}» en el concepto` : '',

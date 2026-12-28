@@ -4,6 +4,7 @@ import { ExtractoBancario, LineaExtracto, RevisionExtractoContable } from '../do
 import { notFound } from '../utils/http-errors';
 import { prisma } from '../config/database';
 import { celdaCsv } from '../utils/csv';
+import { idsMovimientosDeNomina, TEXTO_PAGO_NOMINAS } from './movimientosNomina';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -23,11 +24,15 @@ async function obtenerCuenta(companyId: string, cuentaBancariaId: string) {
 /**
  * Genera el extracto bancario de una cuenta: ordena los movimientos importados
  * por fecha, calcula cargos/abonos y el saldo acumulado partiendo de saldoInicial.
+ *
+ * D23: con `puedeNominas: false` (quien lo pide no tiene permiso de Nominas), el texto de
+ * los pagos de nomina sale como «Pago de nóminas». Sin la opcion no se tapa nada.
  */
 export async function generarExtractoBancario(
   companyId: string,
   cuentaBancariaId: string,
   rango: RangoFechas = {},
+  opciones: { puedeNominas?: boolean } = {},
 ): Promise<ExtractoBancario> {
   const cuenta = await obtenerCuenta(companyId, cuentaBancariaId);
   // Con el saldo del extracto a una fecha (el 31-12 del año que llevo la gestoria), el
@@ -45,6 +50,7 @@ export async function generarExtractoBancario(
   let saldo = saldoInicial;
   let totalCargos = 0;
   let totalAbonos = 0;
+  const deNomina = opciones.puedeNominas === false && movs.length ? await idsMovimientosDeNomina(companyId, { cuentaBancariaId }) : new Set<string>();
 
   const lineas: LineaExtracto[] = movs.map((m) => {
     const importe = round2(m.importe);
@@ -53,7 +59,7 @@ export async function generarExtractoBancario(
     else totalAbonos = round2(totalAbonos + importe);
     return {
       fecha: m.fecha,
-      concepto: m.concepto,
+      concepto: deNomina.has(m.id) ? TEXTO_PAGO_NOMINAS : m.concepto,
       referencia: m.referencia,
       cargo: importe < 0 ? round2(-importe) : 0,
       abono: importe > 0 ? importe : 0,

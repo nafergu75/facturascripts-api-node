@@ -12,10 +12,16 @@ const lecturas: Record<string, (...a: unknown[]) => unknown> = {
   },
   'journalEntry.findMany': async () => [{ fecha: new Date('2026-09-01T00:00:00Z'), numeroAsiento: 'FAC-ING-1', descripcion: 'Factura A-1', estado: 'DRAFT' }],
   'bankMovement.aggregate': async () => ({ _max: { fecha: '2026-10-05' } }),
-  'bankMovement.findMany': async () => [
-    { fecha: '2026-10-05', importe: -60.5, concepto: 'RECIBO REPSOL', cuentaBancaria: { bancoNombre: 'Banco Sabadell', iban: 'ES0000000000000000001234' } },
-    { fecha: '2026-10-04', importe: 1210, concepto: 'TRANSFERENCIA CONSTRUCCIONES PEREZ', cuentaBancaria: { bancoNombre: 'Banco Sabadell', iban: 'ES0000000000000000001234' } },
-  ],
+  // La consulta que busca los pagos de nómina (D23) pide la referencia y no el concepto.
+  'bankMovement.findMany': async (args: unknown) =>
+    (args as { select?: { referencia?: boolean; concepto?: boolean } })?.select?.referencia && !(args as { select: { concepto?: boolean } }).select.concepto
+      ? pagosDeNomina
+      : [
+          { id: 'm1', fecha: '2026-10-05', importe: -60.5, concepto: 'RECIBO REPSOL', cuentaBancaria: { bancoNombre: 'Banco Sabadell', iban: 'ES0000000000000000001234' } },
+          { id: 'm2', fecha: '2026-10-04', importe: 1210, concepto: 'TRANSFERENCIA CONSTRUCCIONES PEREZ', cuentaBancaria: { bancoNombre: 'Banco Sabadell', iban: 'ES0000000000000000001234' } },
+          ...movimientosDeMas,
+        ],
+  'treasuryCategory.findMany': async () => [],
   'invoicePayment.count': async () => 4,
   // Sin facturas de 2026 pendientes (lo de 2026 se prueba con BD en arranque-carmen.db.test.ts).
   'partidaPendiente.findMany': async () => [],
@@ -35,6 +41,9 @@ const lecturas: Record<string, (...a: unknown[]) => unknown> = {
     { id: 'g12', numeroCompleto: 'A-12', fechaEmision: '2026-05-10', fechaVencimiento: '2026-06-10', totalFactura: 99, supplier: { nombreFiscal: 'IBERDROLA CLIENTES SAU' } },
   ],
 };
+/** D23: movimientos del banco añadidos a los dos de siempre, y cuáles de ellos son pago de nóminas. */
+let movimientosDeMas: Array<Record<string, unknown>> = [];
+let pagosDeNomina: Array<Record<string, unknown>> = [];
 /** Rectificativas que devuelve el Prisma simulado al buscar las de una factura. */
 let rectificativas: Array<Record<string, unknown>> = [];
 /** Últimos argumentos de cada lectura (para mirar los filtros). */
@@ -696,6 +705,31 @@ describe('contrato de cifras', () => {
     ]);
     const grandes = await ejecutar('INT-25', 'contable', { importeMinimo: 1000 });
     expect(!grandes.sinPermiso && grandes.tabla?.filas).toHaveLength(1);
+  });
+
+  it('INT-25 (D23): sin acceso a nóminas, el pago de nóminas sale como «Pago de nóminas» y no se encuentra por texto', async () => {
+    movimientosDeMas = [{ id: 'm3', fecha: '2026-09-30', importe: -1500, concepto: 'TRANSF NOMINA GARCIA LOPEZ ANA', cuentaBancaria: { bancoNombre: 'Banco Sabadell', iban: 'ES0000000000000000001234' } }];
+    pagosDeNomina = [{ id: 'm3', referencia: 'nominas-pago:a1', categoriaId: null, partes: [] }];
+    try {
+      const conceptos = (r: RespuestaDatos) => (r.sinPermiso ? [] : (r.tabla?.filas ?? []).map((f) => f.celdas[1]));
+      const lectura = await ejecutar('INT-25', 'solo-lectura');
+      expect(conceptos(lectura)).toEqual(['RECIBO REPSOL', 'TRANSFERENCIA CONSTRUCCIONES PEREZ', 'Pago de nóminas']);
+      expect(JSON.stringify(lectura)).not.toMatch(/GARCIA/);
+      // El importe sigue contando en las salidas.
+      expect(!lectura.sinPermiso && lectura.kpis?.[1]).toEqual({ etiqueta: 'Salidas', valor: '1.560,50 €' });
+      // Buscando por el nombre, por «nómina» o por el texto que lo sustituye no aparece.
+      for (const texto of ['garcia', 'nomina', 'pago de nominas']) {
+        const buscado = await ejecutar('INT-25', 'solo-lectura', { texto });
+        expect(conceptos(buscado)).toEqual([]);
+        expect(JSON.stringify(buscado)).not.toMatch(/GARCIA/);
+      }
+      // Con acceso a nóminas sale el texto del banco y se encuentra.
+      const contable = await ejecutar('INT-25', 'contable', { texto: 'garcia' });
+      expect(conceptos(contable)).toEqual(['TRANSF NOMINA GARCIA LOPEZ ANA']);
+    } finally {
+      movimientosDeMas = [];
+      pagosDeNomina = [];
+    }
   });
 
   it('INT-23: cuenta borradores y pendientes de revisión', async () => {

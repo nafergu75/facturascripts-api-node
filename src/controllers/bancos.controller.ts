@@ -52,7 +52,9 @@ export const bancosController = {
   listarMovs: asyncHandler(async (req, res) => {
     // CAL-13: la lista sigue siendo un array, pero con tope (?skip=&take=, 1000 como mucho).
     const pagina = parseSkipTake(req.query, { takePorDefecto: TOPE_MOVIMIENTOS, takeMaximo: TOPE_MOVIMIENTOS });
-    sendOk(res, await listarMovimientos(req.companyId!, req.query.cuentaId as string | undefined, pagina));
+    // D23: sin permiso de Nominas, el texto de los pagos de nomina sale tapado.
+    const puedeNominas = !!req.user && autorizado(req.user, req.companyId, ['nominas:read']);
+    sendOk(res, await listarMovimientos(req.companyId!, req.query.cuentaId as string | undefined, pagina, puedeNominas));
   }),
 
   // Patron Quipu: validar conciliacion movimiento<->factura = cobro contabilizado.

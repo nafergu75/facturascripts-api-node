@@ -10,6 +10,7 @@ import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { importarMovimientosDesdeCSV } from './bancos.service';
 import { conciliarMovimientoConAsiento, propuestasDeMovimiento, soltarMovimientoDeAsiento } from './conciliacionAsiento.service';
 import { conciliarMovimientoConCuenta, conciliarMovimientoConFactura, desconciliarMovimientoConCuenta } from './conciliacionConfirmar.service';
+import { taparMovimientosDeNomina } from './movimientosNomina';
 import { monedaDeCuenta, perfilEmpresa } from './perfilEmpresa.service';
 import {
   asignarSubcuentaBanco,
@@ -278,9 +279,10 @@ export async function subcuentaPropuesta(companyId: string) {
 /**
  * Cuentas de la empresa, cada una con sus ultimos 5 movimientos pendientes y
  * cuantos tiene en total por conciliar (`pendientes`) y conciliados: contar los
- * de la muestra daba siempre 5 y 0.
+ * de la muestra daba siempre 5 y 0. D23: con `puedeNominas` a false, el texto de los
+ * movimientos que son pago de nominas va tapado.
  */
-export async function listarCuentasBancarias(companyId: string) {
+export async function listarCuentasBancarias(companyId: string, puedeNominas = true) {
   const [cuentas, recuento] = await Promise.all([
     prisma.bankAccount.findMany({
       where: { companyId },
@@ -290,24 +292,28 @@ export async function listarCuentasBancarias(companyId: string) {
     prisma.bankMovement.groupBy({ by: ['cuentaBancariaId', 'conciliado'], where: { companyId }, _count: { _all: true } }),
   ]);
   const cuantos = (id: string, conciliado: boolean) => recuento.find((r) => r.cuentaBancariaId === id && r.conciliado === conciliado)?._count._all ?? 0;
+  const vistos = new Map((await taparMovimientosDeNomina(companyId, cuentas.flatMap((c) => c.movimientos), puedeNominas)).map((m) => [m.id, m]));
   return cuentas.map((c) => ({
     ...aCuenta(c),
     pendientes: cuantos(c.id, false),
     conciliados: cuantos(c.id, true),
-    movimientos: c.movimientos.map(aMovimiento),
+    movimientos: c.movimientos.map((m) => aMovimiento(vistos.get(m.id) ?? m)),
   }));
 }
 
 /**
  * Movimientos de una cuenta, los mas recientes primero. Sigue devolviendo un
  * array (la pantalla de conciliacion lo espera asi), pero con tope (CAL-13):
- * sin `pagina`, los TOPE_MOVIMIENTOS mas recientes.
+ * sin `pagina`, los TOPE_MOVIMIENTOS mas recientes. D23: con `puedeNominas` a false,
+ * el texto de los que son pago de nominas va tapado (los pendientes de conciliar y sin
+ * clasificar conservan el suyo: la conciliacion lo necesita).
  */
 export async function listarMovimientos(
   companyId: string,
   accountId: string,
   estado?: string,
   pagina: { skip: number; take: number } = { skip: 0, take: TOPE_MOVIMIENTOS },
+  puedeNominas = true,
 ) {
   await cuentaDeEmpresa(companyId, accountId);
   if (estado && estado !== 'pendiente' && estado !== 'conciliado') {
@@ -323,7 +329,7 @@ export async function listarMovimientos(
     skip: pagina.skip,
     take: pagina.take,
   });
-  return movimientos.map(aMovimiento);
+  return (await taparMovimientosDeNomina(companyId, movimientos, puedeNominas)).map(aMovimiento);
 }
 
 /** Sube un extracto CSV. El parseo (separador, decimales, fechas) es el de bancos. */
