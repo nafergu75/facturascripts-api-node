@@ -15,6 +15,7 @@ import { comprobarFechaPresentacion } from '../domain/presentacionRegistro';
 import { validarCuentasAnuales } from '../domain/validacionCuentasAnuales';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 import { avisosLiquidaciones } from './liquidaciones/avisosCierre';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 
 function ejercicioDe(fy: { label: string; fechaFin: string }): number {
   const n = Number(fy.label);
@@ -274,8 +275,11 @@ export const annualAccountsService = {
     return c;
   },
 
-  /** Registra la presentación en el Registro (status READY -> FILED). */
-  async registrarPresentacion(id: string, datos: { filedAt?: string; registryEntryNumber?: string; csv?: string }) {
+  /**
+   * Registra la presentación en el Registro (status READY -> FILED).
+   * D37: el cambio y su rastro (FILE_ANNUAL_ACCOUNTS) van en una transacción: sin rastro no queda presentada.
+   */
+  async registrarPresentacion(id: string, datos: { filedAt?: string; registryEntryNumber?: string; csv?: string }, userId?: string) {
     const c = await this.obtener(id);
     // Retirada al deshacer el cierre (B7-E1-02): se dice antes que «esta en borrador».
     if (cierreDeshecho(c.dataJson) && c.status === 'DRAFT') {
@@ -298,14 +302,18 @@ export const annualAccountsService = {
     // cerrado antes de su ultimo dia quedaba presentado con fecha anterior a su fin).
     const hoy = hoyEspana();
     if (!datos.filedAt) comprobarFechaPresentacion(hoy, fy);
-    return prisma.annualAccounts.update({
-      where: { id },
-      data: {
-        status: 'FILED',
-        filedAt: datos.filedAt ?? hoy,
-        registryEntryNumber: datos.registryEntryNumber,
-        csv: datos.csv,
-      },
+    return prisma.$transaction(async (tx) => {
+      const fila = await tx.annualAccounts.update({
+        where: { id },
+        data: {
+          status: 'FILED',
+          filedAt: datos.filedAt ?? hoy,
+          registryEntryNumber: datos.registryEntryNumber,
+          csv: datos.csv,
+        },
+      });
+      await registrarAuditoriaEnTransaccion(tx, { userId: userId ?? 'SYSTEM', companyId: c.companyId, action: 'FILE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: id });
+      return fila;
     });
   },
 
@@ -315,7 +323,8 @@ export const annualAccountsService = {
    * incompleta: la app no sabe si lo que falta aplica a la sociedad, y lo asume
    * quien la marca. Lo demas no se fuerza: el ejercicio tiene que estar cerrado
    * (se mira ahora, con sus fechas), el balance cuadrar y el NIF ser valido.
-   * Quien y cuando queda en dataJson.forzadaLista y en la auditoria (controlador).
+   * Quien y cuando queda en dataJson.forzadaLista y en la auditoria (FORCE_READY_ANNUAL_ACCOUNTS),
+   * que se graba en la misma transaccion que el cambio (D37): sin rastro no queda como lista.
    */
   async forzarLista(id: string, userId: string) {
     const c = await this.obtener(id);
@@ -342,16 +351,29 @@ export const annualAccountsService = {
     // portada con lo guardado al generar (cifras y memoria de esa version).
     const fichero = await rehacerPdfCuentas(c, []);
     // Solo si sigue en borrador (dos clics a la vez no hacen nada raro).
-    const r = await prisma.annualAccounts.updateMany({
-      where: { id, status: 'DRAFT' },
-      data: { status: 'READY', ...(fichero ?? {}), dataJson: { ...datos, forzadaLista } as unknown as Prisma.InputJsonValue },
+    await prisma.$transaction(async (tx) => {
+      const r = await tx.annualAccounts.updateMany({
+        where: { id, status: 'DRAFT' },
+        data: { status: 'READY', ...(fichero ?? {}), dataJson: { ...datos, forzadaLista } as unknown as Prisma.InputJsonValue },
+      });
+      if (r.count !== 1) throw conflict('Esta versión ya no está en borrador.');
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId: c.companyId,
+        action: 'FORCE_READY_ANNUAL_ACCOUNTS',
+        resourceType: 'ANNUAL_ACCOUNTS',
+        resourceId: id,
+        meta: { version: c.version, bloqueosAsumidos: bloqueos },
+      });
     });
-    if (r.count !== 1) throw conflict('Esta versión ya no está en borrador.');
     return { cuentas: await this.obtener(id), bloqueos };
   },
 
-  /** Guarda la resolución del registrador (FILED -> APROBADO | DEFECTOS | RECHAZADO). */
-  async registrarResolucion(id: string, status: string) {
+  /**
+   * Guarda la resolución del registrador (FILED -> APROBADO | DEFECTOS | RECHAZADO).
+   * D37: el cambio y su rastro (RESOLVE_ANNUAL_ACCOUNTS) van en una transacción.
+   */
+  async registrarResolucion(id: string, status: string, userId?: string) {
     const c = await this.obtener(id);
     if (!RESOLUCIONES_CUENTAS.includes(status as EstadoCuentas)) {
       throw badRequest(`status debe ser uno de: ${RESOLUCIONES_CUENTAS.join(', ')}.`);
@@ -359,6 +381,10 @@ export const annualAccountsService = {
     if (!puedeTransicionarCuentas(c.status as EstadoCuentas, status as EstadoCuentas)) {
       throw badRequest(`Transición no válida: ${c.status} -> ${status} (las cuentas deben estar FILED).`);
     }
-    return prisma.annualAccounts.update({ where: { id }, data: { status } });
+    return prisma.$transaction(async (tx) => {
+      const fila = await tx.annualAccounts.update({ where: { id }, data: { status } });
+      await registrarAuditoriaEnTransaccion(tx, { userId: userId ?? 'SYSTEM', companyId: c.companyId, action: 'RESOLVE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: id, meta: { status } });
+      return fila;
+    });
   },
 };

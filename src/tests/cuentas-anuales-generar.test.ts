@@ -5,8 +5,9 @@
 import type { AsientoSimple } from '../services/contabilidadDatos.service';
 import type { NotasMemoria } from '../services/memoria.service';
 
-jest.mock('../config/database', () => ({
-  prisma: {
+jest.mock('../config/database', () => {
+  // D37: marcar como lista y su rastro van en una transaccion; aqui la transaccion es el mismo cliente simulado.
+  const prisma: Record<string, unknown> = {
     annualAccounts: {
       findFirst: jest.fn(async () => null),
       updateMany: jest.fn(async () => ({ count: 0 })),
@@ -15,10 +16,11 @@ jest.mock('../config/database', () => ({
       update: jest.fn(),
     },
     journalEntry: { count: jest.fn(async () => 0) },
-  },
-  connectDatabase: jest.fn(),
-  disconnectDatabase: jest.fn(),
-}));
+    auditLog: { create: jest.fn(async () => ({})) },
+  };
+  prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));
+  return { prisma, connectDatabase: jest.fn(), disconnectDatabase: jest.fn() };
+});
 jest.mock('../services/fiscalYears.service', () => ({
   ...jest.requireActual('../services/fiscalYears.service'),
   fiscalYearsService: { obtener: jest.fn() },
@@ -242,5 +244,9 @@ describe('generar cuentas anuales: borrador o lista para presentar', () => {
     const upd = (prisma.annualAccounts.updateMany as jest.Mock).mock.calls.at(-1)[0];
     expect(upd.where).toEqual({ id: 'aa1', status: 'DRAFT' });
     expect(upd.data).toMatchObject({ status: 'READY', filePath: 'c1/fy1/x.pdf', dataJson: { forzadaLista: { userId: 'u-admin' } } });
+    // D37: el rastro se graba con el cambio, una sola vez y con quien la marca.
+    const rastro = (prisma as unknown as { auditLog: { create: jest.Mock } }).auditLog.create;
+    expect(rastro).toHaveBeenCalledTimes(1);
+    expect(rastro.mock.calls[0][0].data).toMatchObject({ userId: 'u-admin', companyId: 'c1', action: 'FORCE_READY_ANNUAL_ACCOUNTS', resourceId: 'aa1' });
   });
 });

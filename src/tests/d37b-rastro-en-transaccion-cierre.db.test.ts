@@ -226,4 +226,76 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
       expect(filas[0].meta).toEqual(r.body.data);
     }, 120_000);
   });
+
+  describe('cuentas anuales: lista, presentada y resolución del Registro', () => {
+    const MEMORIA = 'La memoria tiene 1 dato(s) pendiente(s): número y valor nominal de las participaciones.';
+    let id = '';
+    const cuentas = () => prisma.annualAccounts.findUniqueOrThrow({ where: { id } });
+
+    beforeAll(async () => {
+      // Un ejercicio ya cerrado y una versión en borrador solo por la memoria (sin PDF que rehacer).
+      const fy = await prisma.fiscalYear.create({ data: { companyId: E, label: '2024', fechaInicio: '2024-01-01', fechaFin: '2024-12-31', estado: 'CLOSED' } });
+      id = (
+        await prisma.annualAccounts.create({
+          data: { companyId: E, fiscalYearId: fy.id, filePath: 'x.pdf', hash: 'h', status: 'DRAFT', version: 1, isLatestVersion: true, dataJson: { bloqueos: [MEMORIA], bloqueosNoForzables: [] } },
+        })
+      ).id;
+    }, 120_000);
+
+    it('si el rastro no se puede grabar, no quedan marcadas como listas', async () => {
+      rastroCaido();
+      const r = await c.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true });
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      const fila = await cuentas();
+      expect(fila.status).toBe('DRAFT');
+      expect((fila.dataJson as { forzadaLista?: unknown }).forzadaLista).toBeUndefined();
+      expect(await rastro('FORCE_READY_ANNUAL_ACCOUNTS')).toHaveLength(0);
+    }, 60_000);
+
+    it('con el rastro en pie quedan listas y hay una sola fila, con los bloqueos asumidos', async () => {
+      const r = await c.post(`/annual-accounts/${id}/forzar-lista`, { confirmo: true });
+      expect(r.status).toBe(200);
+      expect(r.body.data.status).toBe('READY');
+      expect((await cuentas()).status).toBe('READY');
+      const filas = await rastro('FORCE_READY_ANNUAL_ACCOUNTS');
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'ANNUAL_ACCOUNTS', resourceId: id });
+      expect(filas[0].meta).toEqual({ version: 1, bloqueosAsumidos: [MEMORIA] });
+    }, 60_000);
+
+    it('si el rastro no se puede grabar, no quedan como presentadas', async () => {
+      rastroCaido();
+      const r = await c.post(`/annual-accounts/${id}/filing`, { filedAt: '2025-05-10', registryEntryNumber: '77' });
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect(await cuentas()).toMatchObject({ status: 'READY', filedAt: null, registryEntryNumber: null });
+      expect(await rastro('FILE_ANNUAL_ACCOUNTS')).toHaveLength(0);
+    }, 60_000);
+
+    it('con el rastro en pie quedan presentadas y hay una sola fila', async () => {
+      const r = await c.post(`/annual-accounts/${id}/filing`, { filedAt: '2025-05-10', registryEntryNumber: '77' });
+      expect(r.status).toBe(200);
+      expect(await cuentas()).toMatchObject({ status: 'FILED', filedAt: '2025-05-10', registryEntryNumber: '77' });
+      const filas = await rastro('FILE_ANNUAL_ACCOUNTS');
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'ANNUAL_ACCOUNTS', resourceId: id, meta: null });
+    }, 60_000);
+
+    it('si el rastro no se puede grabar, la resolución del Registro no se anota', async () => {
+      rastroCaido();
+      const r = await c.post(`/annual-accounts/${id}/resolution`, { status: 'APROBADO' });
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect((await cuentas()).status).toBe('FILED');
+      expect(await rastro('RESOLVE_ANNUAL_ACCOUNTS')).toHaveLength(0);
+    }, 60_000);
+
+    it('con el rastro en pie la resolución queda anotada y hay una sola fila', async () => {
+      const r = await c.post(`/annual-accounts/${id}/resolution`, { status: 'APROBADO' });
+      expect(r.status).toBe(200);
+      expect((await cuentas()).status).toBe('APROBADO');
+      const filas = await rastro('RESOLVE_ANNUAL_ACCOUNTS');
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'ANNUAL_ACCOUNTS', resourceId: id });
+      expect(filas[0].meta).toEqual({ status: 'APROBADO' });
+    }, 60_000);
+  });
 });
