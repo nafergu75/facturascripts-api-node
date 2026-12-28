@@ -30,17 +30,24 @@ const REFS_DE_SUELDOS = [REF_PAGO, ...CUENTAS_DE_SUELDOS.map((c) => `subcuenta:$
 
 const sinTildes = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
+/** Categoría solo de nóminas: también lo son sus subcategorías. */
+const esSoloDeNominas = (nombre: string): boolean => /nomina|sueldo|salario/.test(sinTildes(nombre));
+
 /**
  * ¿Es de nóminas una categoría de tesorería? Las categorías no tienen clave fija: se mira
  * el nombre («Nóminas», «Sueldos»…), que es el de la plantilla y el usuario puede cambiar.
+ * T-05: también la principal de la plantilla, «RRHH / Retribuciones», asignada directamente.
  */
-export const esCategoriaDeNominas = (nombre: string): boolean => /nomina|sueldo|salario/.test(sinTildes(nombre));
+export const esCategoriaDeNominas = (nombre: string): boolean => esSoloDeNominas(nombre) || sinTildes(nombre).includes('retribuciones');
 
-/** Categorías de nóminas de la empresa, con las subcategorías de una que lo sea. */
+/**
+ * Categorías de nóminas de la empresa, con las subcategorías de una que sea solo de nóminas.
+ * De «RRHH / Retribuciones» no se heredan: agrupa también «Seguridad Social», que no se tapa.
+ */
 async function categoriasDeNominas(companyId: string): Promise<string[]> {
   const todas = await prisma.treasuryCategory.findMany({ where: { companyId }, select: { id: true, nombre: true, parentId: true } });
-  const propias = new Set(todas.filter((c) => esCategoriaDeNominas(c.nombre)).map((c) => c.id));
-  return todas.filter((c) => propias.has(c.id) || (c.parentId !== null && propias.has(c.parentId))).map((c) => c.id);
+  const soloNominas = new Set(todas.filter((c) => esSoloDeNominas(c.nombre)).map((c) => c.id));
+  return todas.filter((c) => esCategoriaDeNominas(c.nombre) || (c.parentId !== null && soloNominas.has(c.parentId))).map((c) => c.id);
 }
 
 /** De esos asientos, los que son el pago de las nóminas o mueven una cuenta de sueldos. */

@@ -295,4 +295,16 @@ describeBd('D23: el texto de los pagos de nómina no sale sin permiso de Nómina
       expect(await descripcion(aMano)).toBe('Nómina de agosto');
     }, 60_000);
   });
+
+  // T-05: la categoría principal de la plantilla se puede asignar directamente a un movimiento.
+  it('con la categoría «RRHH / Retribuciones» el movimiento también sale tapado; con su hija «Seguridad Social», no', async () => {
+    const deCategoria = async (nombre: string) => (await prisma.treasuryCategory.findFirstOrThrow({ where: { companyId: e.id, nombre }, select: { id: true } })).id;
+    const rrhh = await movimiento('2026-10-30', -1300, 'TRANSF IBARRA RUIZ', { categoriaId: await deCategoria('RRHH / Retribuciones') });
+    const seguros = await movimiento('2026-10-31', -400, 'TGSS COTIZACION', { categoriaId: await deCategoria('Seguridad Social') });
+    const lista = conceptos((await pide(tkTesorero, 'get', `/treasury/bank-accounts/${bancoId}/movements`)).body.data);
+    expect(lista[seguros]).toBe('TGSS COTIZACION');
+    expect(lista[rrhh]).toBe(TAPADO);
+    expect((await pide(tkTesorero, 'get', '/treasury/movimientos?q=IBARRA RUIZ')).body.data.total).toBe(0);
+    expect(conceptos((await e.pide('get', `/treasury/bank-accounts/${bancoId}/movements`)).body.data)[rrhh]).toBe('TRANSF IBARRA RUIZ');
+  }, 60_000);
 });
