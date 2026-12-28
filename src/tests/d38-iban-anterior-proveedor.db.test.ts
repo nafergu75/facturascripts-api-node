@@ -22,8 +22,8 @@ const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
 
 const IBAN_1 = 'ES9121000418450200051332';
 const IBAN_2 = 'ES7921000813610123456789';
-const IBAN_3 = 'ES4814650100722030876293';
-const TAPADO = { [IBAN_1]: 'ES** **** **** 1332', [IBAN_2]: 'ES** **** **** 6789', [IBAN_3]: 'ES** **** **** 6293' };
+const IBAN_3 = 'ES6000491500051234567892';
+const TAPADO = { [IBAN_1]: 'ES** **** **** 1332', [IBAN_2]: 'ES** **** **** 6789', [IBAN_3]: 'ES** **** **** 7892' };
 
 let e: EmpresaDePrueba;
 let otra: EmpresaDePrueba;
