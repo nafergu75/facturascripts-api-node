@@ -29,6 +29,7 @@ import { avisosLiquidaciones } from './liquidaciones/avisosCierre';
 import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.service';
 import { rehacerPdfCuentas } from './annualAccountsService';
 import { logger } from '../config/logger';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -409,11 +410,13 @@ const huellaLineas = (lineas: LineaCierre[] = []) => lineas.map((l) => `${l.cuen
 /**
  * Ejecuta el cierre. Los meses que sigan abiertos se bloquean (antes se exigia
  * hacerlo a mano mes a mes). Rechaza un segundo cierre del mismo ejercicio.
+ * D37: el rastro (CIERRE_EJERCICIO, con `opciones.userId`) se graba dentro de la transaccion
+ * del cierre: si no se puede grabar, el ejercicio no queda cerrado.
  */
 export async function ejecutarCierreEjercicio(
   companyId: string,
   ejercicio: number,
-  opciones: { reemplazarApertura?: boolean } = {},
+  opciones: { reemplazarApertura?: boolean; userId?: string } = {},
 ): Promise<ResultadoCierre> {
   const yaCerrado = await asientosDeCierre(companyId, ejercicio);
   if (yaCerrado.length) {
@@ -500,6 +503,16 @@ export async function ejecutarCierreEjercicio(
       },
     });
     await asegurarEjercicio(tx, companyId, ejercicio + 1);
+    const asientos: Record<string, string> = {};
+    vista.asientos.forEach((a, i) => (asientos[a.tipo] = creados[i].numero));
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: opciones.userId ?? 'SYSTEM',
+      companyId,
+      action: 'CIERRE_EJERCICIO',
+      resourceType: 'EJERCICIO',
+      resourceId: String(ejercicio),
+      meta: { resultadoEjercicio: vista.resultado, asientos },
+    });
     return { creados, fyId: fy.id };
   }, AISLAMIENTO_CIERRE).catch(async (e: unknown) => {
     // Red por si el bloqueo no basta (el ejercicio se crea a la vez, otra base): el indice unico
@@ -638,10 +651,13 @@ export async function ponerPortadaBorrador(retiradas: CuentasAnualesRetiradas[])
  * y reabre el ejercicio. Solo si el siguiente no tiene mas asientos que la apertura.
  * Devuelve tambien las cuentas anuales que dejan de valer (va a la auditoria); el PDF de las
  * que estaban «listas» lo rehace despues ponerPortadaBorrador (lo llama quien deshace).
+ * D37: el rastro (DESHACER_CIERRE_EJERCICIO, con `opciones.userId`) se graba dentro de la
+ * transaccion: si no se puede grabar, el cierre no se deshace.
  */
 export async function deshacerCierreEjercicio(
   companyId: string,
   ejercicio: number,
+  opciones: { userId?: string } = {},
 ): Promise<{ anulados: number; mesesBloqueados: number; cuentasAnualesRetiradas: CuentasAnualesRetiradas[] }> {
   const vista = await previsualizarCierre(companyId, ejercicio);
   if (!vista.puedeDeshacer) throw badRequest(vista.motivoNoDeshacer ?? 'No se puede deshacer el cierre.');
@@ -682,6 +698,15 @@ export async function deshacerCierreEjercicio(
     // B8-CIE-05-R1: deshacer no desbloquea los meses. Se dice cuántos quedan bloqueados para que
     // la pantalla solo mande a desbloquearlos si los hay (un cierre importado no los bloqueó).
     const mesesBloqueados = await tx.periodo.count({ where: { companyId, ejercicio, estado: 'bloqueado' } });
-    return { anulados, mesesBloqueados, cuentasAnualesRetiradas };
+    const hecho = { anulados, mesesBloqueados, cuentasAnualesRetiradas };
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: opciones.userId ?? 'SYSTEM',
+      companyId,
+      action: 'DESHACER_CIERRE_EJERCICIO',
+      resourceType: 'EJERCICIO',
+      resourceId: String(ejercicio),
+      meta: hecho,
+    });
+    return hecho;
   }, AISLAMIENTO_CIERRE);
 }

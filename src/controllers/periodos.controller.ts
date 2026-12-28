@@ -66,18 +66,12 @@ export const periodosController = {
     const ejercicio = parseEjercicio(req.query.ejercicio);
     try {
       const reemplazarApertura = ['1', 'true'].includes(String(req.body?.reemplazarApertura ?? req.query.reemplazarApertura ?? ''));
-      const resultado = await ejecutarCierreEjercicio(req.companyId!, ejercicio, { reemplazarApertura });
-      await registrarAuditoria({
-        userId: req.user!.userId,
-        companyId: req.companyId,
-        action: 'CIERRE_EJERCICIO',
-        resourceType: 'EJERCICIO',
-        resourceId: String(ejercicio),
-        meta: { resultadoEjercicio: resultado.resultadoEjercicio, asientos: resultado.numeros },
-      });
+      // D37: el rastro del cierre hecho (CIERRE_EJERCICIO) lo graba el servicio dentro de su transacción.
+      const resultado = await ejecutarCierreEjercicio(req.companyId!, ejercicio, { reemplazarApertura, userId: req.user!.userId });
       sendOk(res, resultado);
     } catch (err) {
-      // Auditar intento de cierre bloqueado/fallido (cuadre de bancos, periodos, etc.)
+      // Auditar intento de cierre bloqueado/fallido (cuadre de bancos, periodos, etc.). Va fuera
+      // de la transacción (ya deshecha): el cierre no ha ocurrido y este rastro no rompe la respuesta.
       await registrarAuditoria({
         userId: req.user!.userId,
         companyId: req.companyId,
@@ -95,15 +89,8 @@ export const periodosController = {
   }),
   deshacerCierre: asyncHandler(async (req, res) => {
     const ejercicio = parseEjercicio(req.query.ejercicio);
-    const r = await deshacerCierreEjercicio(req.companyId!, ejercicio);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'DESHACER_CIERRE_EJERCICIO',
-      resourceType: 'EJERCICIO',
-      resourceId: String(ejercicio),
-      meta: r,
-    });
+    // D37: el rastro (DESHACER_CIERRE_EJERCICIO) lo graba el servicio dentro de su transacción.
+    const r = await deshacerCierreEjercicio(req.companyId!, ejercicio, { userId: req.user!.userId });
     sendOk(res, r);
     // B8-CIE-04-R1: con la auditoría anotada y la respuesta dada. Rehacer los PDF de las cuentas
     // que estaban «listas» (uno por versión) puede tardar o fallar: ni retrasa ni rompe el deshacer.

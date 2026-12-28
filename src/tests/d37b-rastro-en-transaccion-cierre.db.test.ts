@@ -146,4 +146,84 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
       expect(filas[0].meta).toEqual({ modelosPresentados: ['303 2T'] });
     }, 60_000);
   });
+
+  describe('cerrar el ejercicio y deshacer el cierre', () => {
+    const delCierre = (estado: string) => prisma.journalEntry.count({ where: { companyId: E, estado, origen: { in: ['REGULARIZACION', 'CIERRE', 'APERTURA'] } } });
+    const ejercicio = (label: string) => prisma.fiscalYear.findFirst({ where: { companyId: E, label } });
+    const cerrar = () => c.post(`${R}/periodos/cierre?ejercicio=2026`);
+    const deshacer = () => c.delete(`${R}/periodos/cierre?ejercicio=2026`);
+
+    beforeAll(async () => {
+      await prisma.fiscalYear.create({ data: { companyId: E, label: '2026', fechaInicio: '2026-01-01', fechaFin: '2026-12-31', estado: 'OPEN' } });
+      type L = [cuenta: string, debe: number, haber: number];
+      const asientos: Array<[string, string, L[]]> = [
+        ['2026-01-02', 'AJUSTE_MANUAL', [['572', 10000, 0], ['100', 0, 10000]]],
+        ['2026-03-10', 'FACTURA_INGRESO', [['430', 1210, 0], ['700', 0, 1000], ['477', 0, 210]]],
+        ['2026-04-15', 'FACTURA_GASTO', [['600', 400, 0], ['472', 84, 0], ['400', 0, 484]]],
+      ];
+      for (const [i, [fecha, origen, lineas]] of asientos.entries()) {
+        await prisma.journalEntry.create({
+          data: {
+            companyId: E,
+            fecha: new Date(`${fecha}T00:00:00Z`),
+            numeroAsiento: `D37-${SUFIJO}-${i + 1}`,
+            descripcion: `${origen} ${fecha}`,
+            origen,
+            estado: 'POSTED',
+            lineas: { create: lineas.map(([accountCode, debe, haber]) => ({ accountCode, accountName: accountCode, debe, haber, companyId: E })) },
+          },
+        });
+      }
+    }, 120_000);
+
+    it('si el rastro no se puede grabar, el ejercicio no se cierra', async () => {
+      rastroCaido();
+      const r = await cerrar();
+      // Es un fallo del servidor, no un «ya está cerrado» (409).
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect(await delCierre('POSTED')).toBe(0);
+      expect(await ejercicio('2026')).toMatchObject({ estado: 'OPEN', asientosBloqueados: false, closingDate: null });
+      expect(await ejercicio('2027')).toBeNull();
+      expect(await rastro('CIERRE_EJERCICIO')).toHaveLength(0);
+      // El intento que no se hizo sigue quedando anotado, fuera de la transacción, como siempre.
+      const intentos = await rastro('CIERRE_EJERCICIO_BLOQUEADO');
+      expect(intentos).toHaveLength(1);
+      expect(intentos[0]).toMatchObject({ userId: admin, resourceId: '2026', meta: { motivo: 'Fallo técnico al cerrar: no es un bloqueo del cierre.' } });
+    }, 120_000);
+
+    it('con el rastro en pie cierra y deja una sola fila, con el resultado y los asientos', async () => {
+      const r = await cerrar();
+      expect(r.status).toBe(200);
+      expect(await delCierre('POSTED')).toBe(3);
+      expect((await ejercicio('2026'))?.estado).toBe('CLOSED');
+      const filas = await rastro('CIERRE_EJERCICIO');
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'EJERCICIO', resourceId: '2026' });
+      expect(filas[0].meta).toEqual({ resultadoEjercicio: 600, asientos: r.body.data.numeros });
+      expect(Object.keys(r.body.data.numeros).sort()).toEqual(['APERTURA', 'CIERRE', 'REGULARIZACION']);
+      expect(await rastro('CIERRE_EJERCICIO_BLOQUEADO')).toHaveLength(1);
+    }, 120_000);
+
+    it('si el rastro no se puede grabar, el cierre no se deshace', async () => {
+      rastroCaido();
+      const r = await deshacer();
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect(await delCierre('POSTED')).toBe(3);
+      expect(await delCierre('REVERSED')).toBe(0);
+      expect(await ejercicio('2026')).toMatchObject({ estado: 'CLOSED', asientosBloqueados: true });
+      expect(await rastro('DESHACER_CIERRE_EJERCICIO')).toHaveLength(0);
+    }, 120_000);
+
+    it('con el rastro en pie se deshace y deja una sola fila, con lo anulado', async () => {
+      const r = await deshacer();
+      expect(r.status).toBe(200);
+      expect(r.body.data).toMatchObject({ anulados: 3, cuentasAnualesRetiradas: [] });
+      expect(await delCierre('POSTED')).toBe(0);
+      expect((await ejercicio('2026'))?.estado).toBe('OPEN');
+      const filas = await rastro('DESHACER_CIERRE_EJERCICIO');
+      expect(filas).toHaveLength(1);
+      expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'EJERCICIO', resourceId: '2026' });
+      expect(filas[0].meta).toEqual(r.body.data);
+    }, 120_000);
+  });
 });
