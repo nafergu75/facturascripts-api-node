@@ -44,7 +44,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { claveDesdeHex, cifrarV1Con, descifrarV0Con, descifrarV1Con } from '../../utils/cifradoClaves';
 import { esBaseDeDatosLocal } from '../../utils/seed-demo';
-import { contextoEmpleadoRotacion as contexto, contextoPassRotacion, contextoPfxRotacion } from '../rotacionClave.service';
+import { claveAbreCertificados, contextoEmpleadoRotacion as contexto } from '../rotacionClave.service';
 
 export interface ResultadoMigracionEmpleados {
   simulado: boolean;
@@ -206,7 +206,7 @@ export async function claveAbreLoCifrado(
 /**
  * D25: lo mismo contra los otros datos cifrados con la clave de la aplicacion
  * (los que conoce la rotacion de clave): Company.fsApiKeyEnc (v0, sin contexto)
- * y VerifactuCertificado.pfxEnc / passEnc (v1). Se usa cuando en Empleado no hay
+ * y los certificados de VERI*FACTU (los lee rotacionClave.service.ts, no este fichero). Se usa cuando en Empleado no hay
  * ningun valor cifrado. Basta uno que se abra. Solo lee y nunca devuelve valores.
  */
 export async function claveAbreOtroCifrado(
@@ -231,22 +231,8 @@ export async function claveAbreOtroCifrado(
       // No se abre: se prueba con el siguiente.
     }
   }
-  const certificados = await prisma.verifactuCertificado.findMany({
-    where: companyIds ? { companyId: { in: companyIds } } : {},
-    select: { id: true, companyId: true, pfxEnc: true, passEnc: true },
-    orderBy: { id: 'asc' },
-  });
-  for (const c of certificados) {
-    if (c.pfxEnc) {
-      cifrados += 1;
-      if (seAbre(clave, c.pfxEnc, contextoPfxRotacion(c.companyId))) return { cifrados, abre: true };
-    }
-    if (c.passEnc) {
-      cifrados += 1;
-      if (seAbre(clave, c.passEnc, contextoPassRotacion(c.companyId))) return { cifrados, abre: true };
-    }
-  }
-  return { cifrados, abre: false };
+  const certificados = await claveAbreCertificados(prisma, clave, companyIds);
+  return { cifrados: cifrados + certificados.cifrados, abre: certificados.abre };
 }
 
 /** D43: quien firma la fila de auditoria (AuditLog.userId es obligatorio y aqui no hay usuario de la aplicacion). */

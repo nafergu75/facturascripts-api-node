@@ -248,6 +248,33 @@ export async function rotarClave(prisma: PrismaClient, claves: Claves, opciones:
 }
 
 /** Texto del resumen: recuentos e ids, nunca valores. */
+/**
+ * D25: ¿la clave abre el certificado de VERI*FACTU de alguna empresa (o su contraseña)?
+ * Vive aqui, y no en quien pregunta, para que esas columnas solo las lean los ficheros
+ * autorizados (verifactu-sin-secretos.test.ts). Solo lee y nunca devuelve valores.
+ */
+export async function claveAbreCertificados(prisma: PrismaClient, clave: Buffer, companyIds?: string[]): Promise<{ cifrados: number; abre: boolean }> {
+  const certificados = await prisma.verifactuCertificado.findMany({
+    where: companyIds ? { companyId: { in: companyIds } } : {},
+    select: { id: true, companyId: true, pfxEnc: true, passEnc: true },
+    orderBy: { id: 'asc' },
+  });
+  let cifrados = 0;
+  for (const c of certificados) {
+    for (const [valor, contexto] of [[c.pfxEnc, contextoPfxRotacion(c.companyId)], [c.passEnc, contextoPassRotacion(c.companyId)]] as const) {
+      if (!valor) continue;
+      cifrados += 1;
+      try {
+        descifrarV1Con(clave, valor, contexto);
+        return { cifrados, abre: true };
+      } catch {
+        // No se abre: se prueba con el siguiente.
+      }
+    }
+  }
+  return { cifrados, abre: false };
+}
+
 export function resumenRotacion(r: ResultadoRotacion): string {
   const l: string[] = [];
   l.push(r.simulado ? 'SIMULACION (no se ha escrito nada).' : 'ROTACION aplicada.');
