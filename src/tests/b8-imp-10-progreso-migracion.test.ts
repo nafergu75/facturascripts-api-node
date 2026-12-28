@@ -11,6 +11,7 @@ jest.mock('../services/rotacionClave.service', () => ({ contextoEmpleadoRotacion
 import { describe, it, expect } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import type { PrismaClient } from '@prisma/client';
+import { cifrarV0Con } from '../utils/cifradoClaves';
 import { main, migrarCifradoEmpleados } from '../services/nominas/migrarCifradoEmpleados';
 
 const CLAVE_HEX = randomBytes(32).toString('hex');
@@ -34,6 +35,9 @@ function cliente(n: number, alEscribir: (van: number) => void = () => undefined)
           return { count: 1 };
         },
       },
+      // D25: sin trabajadores cifrados, la clave se comprueba contra otro dato cifrado (aqui, la clave de FacturaScripts).
+      company: { findMany: async () => [{ id: 'emp-a', fsApiKeyEnc: cifrarV0Con(CLAVE, 'testigo') }] },
+      verifactuCertificado: { findMany: async () => [] },
       $disconnect: async () => undefined,
     }) as unknown as PrismaClient;
 }
@@ -53,7 +57,8 @@ describe('B8-IMP-10: progreso de la migracion de empleados', () => {
     const salida: string[] = [];
     const escritasAlAvisar: number[] = [];
     let escritas = 0;
-    const codigo = await main([], ENTORNO, cliente(1200, (van) => (escritas = van)), (s) => {
+    // D25: la base de ENTORNO no es local, asi que se confirma con --base.
+    const codigo = await main(['--base=mi_base'], ENTORNO, cliente(1200, (van) => (escritas = van)), (s) => {
       if (s.includes(' de 1200')) escritasAlAvisar.push(escritas);
       salida.push(s);
     });
@@ -71,7 +76,7 @@ describe('B8-IMP-10: progreso de la migracion de empleados', () => {
 
   it('con menos de 500 filas no hay lineas de progreso (la salida de siempre)', async () => {
     const salida: string[] = [];
-    await main(['--simular'], ENTORNO, cliente(499), (s) => void salida.push(s));
+    await main(['--simular', '--base=mi_base'], ENTORNO, cliente(499), (s) => void salida.push(s));
     expect(salida.join('')).not.toContain('…');
     expect(salida).toHaveLength(2);
   });

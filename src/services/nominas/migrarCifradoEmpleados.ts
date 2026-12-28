@@ -13,8 +13,15 @@
  *     se abre, la fila se deja entera como esta y sale como error (salida 1).
  *   - Antes de empezar (B7-E5-H2), si ya hay valores cifrados en Empleado y
  *     ninguno se abre con la clave recibida, la clave no es la de la aplicacion:
- *     el script se niega (salida 2) sin tocar nada, tambien con --simular. Si
- *     no hay ningun valor cifrado, no hay con que comprobarla y sigue.
+ *     el script se niega (salida 2) sin tocar nada, tambien con --simular.
+ *   - D25: si en Empleado no hay ningun valor cifrado, la clave se prueba
+ *     contra los otros datos cifrados con ella (la clave de FacturaScripts de
+ *     la empresa y el certificado). Si hay alguno y no abre ninguno, salida 2.
+ *     Si no hay NINGUN dato cifrado en ninguna tabla, la pasada real se niega
+ *     (salida 2: no hay con que comprobar la clave); --simular sigue y lo avisa.
+ *   - D25: si la base no es local, hay que confirmarla con --base=<nombre>,
+ *     igual al nombre que sale en la primera linea. Sin el, o mal escrito,
+ *     salida 2 sin abrir la base (tambien con --simular).
  *   - Un dato en claro que no se puede cifrar (B8-IMP-09: discapacidad fuera
  *     de 0..3; B8-X-04: NAF que cifrado no cabe en la columna) se deja como
  *     esta y sale como error, pero el otro dato de la fila se cifra igual.
@@ -29,8 +36,9 @@
  *     (ENCRYPTION_KEY del entorno en el script).
  */
 import type { PrismaClient } from '@prisma/client';
-import { claveDesdeHex, cifrarV1Con, descifrarV1Con } from '../../utils/cifradoClaves';
-import { contextoEmpleadoRotacion as contexto } from '../rotacionClave.service';
+import { claveDesdeHex, cifrarV1Con, descifrarV0Con, descifrarV1Con } from '../../utils/cifradoClaves';
+import { esBaseDeDatosLocal } from '../../utils/seed-demo';
+import { contextoEmpleadoRotacion as contexto, contextoPassRotacion, contextoPfxRotacion } from '../rotacionClave.service';
 
 export interface ResultadoMigracionEmpleados {
   simulado: boolean;
@@ -189,6 +197,52 @@ export async function claveAbreLoCifrado(
   }
 }
 
+/**
+ * D25: lo mismo contra los otros datos cifrados con la clave de la aplicacion
+ * (los que conoce la rotacion de clave): Company.fsApiKeyEnc (v0, sin contexto)
+ * y VerifactuCertificado.pfxEnc / passEnc (v1). Se usa cuando en Empleado no hay
+ * ningun valor cifrado. Basta uno que se abra. Solo lee y nunca devuelve valores.
+ */
+export async function claveAbreOtroCifrado(
+  prisma: PrismaClient,
+  clave: Buffer,
+  companyIds?: string[],
+): Promise<{ cifrados: number; abre: boolean }> {
+  let cifrados = 0;
+  const empresas = await prisma.company.findMany({
+    where: { ...(companyIds ? { id: { in: companyIds } } : {}), fsApiKeyEnc: { not: '' } },
+    select: { id: true, fsApiKeyEnc: true },
+    orderBy: { id: 'asc' },
+  });
+  for (const e of empresas) {
+    // Sin FacturaScripts la columna es una cadena vacia: no es un dato cifrado.
+    if (!e.fsApiKeyEnc) continue;
+    cifrados += 1;
+    try {
+      descifrarV0Con(clave, e.fsApiKeyEnc);
+      return { cifrados, abre: true };
+    } catch {
+      // No se abre: se prueba con el siguiente.
+    }
+  }
+  const certificados = await prisma.verifactuCertificado.findMany({
+    where: companyIds ? { companyId: { in: companyIds } } : {},
+    select: { id: true, companyId: true, pfxEnc: true, passEnc: true },
+    orderBy: { id: 'asc' },
+  });
+  for (const c of certificados) {
+    if (c.pfxEnc) {
+      cifrados += 1;
+      if (seAbre(clave, c.pfxEnc, contextoPfxRotacion(c.companyId))) return { cifrados, abre: true };
+    }
+    if (c.passEnc) {
+      cifrados += 1;
+      if (seAbre(clave, c.passEnc, contextoPassRotacion(c.companyId))) return { cifrados, abre: true };
+    }
+  }
+  return { cifrados, abre: false };
+}
+
 /** Texto del resumen: recuentos e ids, nunca valores. */
 export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): string {
   const l: string[] = [];
@@ -213,22 +267,37 @@ export function resumenMigracionEmpleados(r: ResultadoMigracionEmpleados): strin
  * ni los parametros de la direccion.
  */
 export function descripcionBaseDeDatos(url: string | undefined): string {
+  const base = leerBase(url);
+  if (base) return `Base de datos: «${base.nombre}» en ${base.host}.`;
+  return 'Base de datos: no se ha podido leer de DATABASE_URL (falta o no es una direccion valida).';
+}
+
+/** D25: el nombre de la base de DATABASE_URL (el que hay que escribir en --base), o null si no se puede leer. */
+export function nombreBaseDeDatos(url: string | undefined): string | null {
+  return leerBase(url)?.nombre ?? null;
+}
+
+function leerBase(url: string | undefined): { nombre: string; host: string } | null {
   try {
     const u = new URL(url ?? '');
     const nombre = decodeURIComponent(u.pathname.replace(/^\//, ''));
     // B7-E5-R1: una contraseña con «/» sin codificar deja parte de ella en la ruta: no se imprime.
-    if (u.hostname && nombre && !/[@/:?#\s]/.test(nombre) && !u.password.includes('/')) return `Base de datos: «${nombre}» en ${u.host}.`;
+    if (u.hostname && nombre && !/[@/:?#\s]/.test(nombre) && !u.password.includes('/')) return { nombre, host: u.host };
   } catch {
     // Sin el detalle: el error de URL repite la direccion entera.
   }
-  return 'Base de datos: no se ha podido leer de DATABASE_URL (falta o no es una direccion valida).';
+  return null;
 }
 
 /**
  * Punto de entrada del script. Devuelve el codigo de salida: 0 si todo bien,
- * 1 si hay errores, 2 si faltan argumentos o la clave, o si la clave no es la
- * de la aplicacion.
+ * 1 si hay errores, 2 si faltan argumentos o la clave, si la clave no es la
+ * de la aplicacion (o no hay con que comprobarla en la pasada real) o si la
+ * base no es local y no se ha confirmado con --base (D25).
  */
+const ARG_BASE = '--base=';
+const USO = 'Uso: migrar-cifrado-empleados.ts [--simular] [--base=<nombre de la base>]';
+
 export async function main(
   argv: string[],
   env: NodeJS.ProcessEnv,
@@ -236,11 +305,18 @@ export async function main(
   escribir: (s: string) => void = (s) => void process.stdout.write(s),
   opciones: { companyIds?: string[] } = {},
 ): Promise<number> {
-  const desconocidos = argv.filter((a) => a !== '--simular');
+  const esBase = (a: string) => a.startsWith(ARG_BASE) && a.length > ARG_BASE.length;
+  const desconocidos = argv.filter((a) => a !== '--simular' && !esBase(a));
   if (desconocidos.length > 0) {
-    escribir(`Argumento desconocido: ${desconocidos.join(' ')}. Uso: migrar-cifrado-empleados.ts [--simular]\n`);
+    escribir(`Argumento desconocido: ${desconocidos.join(' ')}. ${USO}\n`);
     return 2;
   }
+  const bases = argv.filter(esBase).map((a) => a.slice(ARG_BASE.length));
+  if (bases.length > 1) {
+    escribir(`--base solo se indica una vez. ${USO}\n`);
+    return 2;
+  }
+  const simular = argv.includes('--simular');
   let clave: Buffer;
   try {
     clave = claveDesdeHex(env.ENCRYPTION_KEY, 'ENCRYPTION_KEY');
@@ -249,6 +325,23 @@ export async function main(
     return 2;
   }
   escribir(`${descripcionBaseDeDatos(env.DATABASE_URL)}\n`);
+  // D25: una base que no es local hay que confirmarla escribiendo su nombre. Antes de abrirla.
+  const baseIndicada: string | undefined = bases[0];
+  if (baseIndicada !== undefined || !esBaseDeDatosLocal(env.DATABASE_URL)) {
+    const nombre = nombreBaseDeDatos(env.DATABASE_URL);
+    if (nombre === null) {
+      escribir('No se ha podido leer el nombre de la base de DATABASE_URL, asi que no se puede confirmar con --base. No se ha tocado nada.\n');
+      return 2;
+    }
+    if (baseIndicada === undefined) {
+      escribir(`Esta base no es local. Para seguir, repite el comando con --base=<nombre de la base> (el nombre que sale arriba). No se ha tocado nada.\n`);
+      return 2;
+    }
+    if (baseIndicada !== nombre) {
+      escribir('El nombre indicado en --base no es el de esta base (el que sale arriba). No se ha tocado nada.\n');
+      return 2;
+    }
+  }
   const prisma = crearCliente();
   try {
     const prueba = await claveAbreLoCifrado(prisma, clave, opciones.companyIds);
@@ -258,8 +351,27 @@ export async function main(
       );
       return 2;
     }
+    if (prueba.cifrados === 0) {
+      // D25: sin trabajadores cifrados, la clave se prueba contra otro dato cifrado con ella.
+      const otros = await claveAbreOtroCifrado(prisma, clave, opciones.companyIds);
+      if (otros.cifrados > 0 && !otros.abre) {
+        escribir(
+          `La ENCRYPTION_KEY recibida no abre ninguno de los ${otros.cifrados} datos cifrados que ya hay en la base (clave de FacturaScripts o certificado): la clave no es la de la aplicacion (o esos datos estan estropeados). No se ha tocado nada.\n`,
+        );
+        return 2;
+      }
+      if (otros.cifrados === 0) {
+        if (!simular) {
+          escribir(
+            'No hay ningun dato cifrado en la base (ni de trabajadores, ni la clave de FacturaScripts, ni el certificado) con el que comprobar que la ENCRYPTION_KEY es la de la aplicacion. No se cifra a ciegas. No se ha tocado nada.\n',
+          );
+          return 2;
+        }
+        escribir('Aviso: no se ha podido comprobar la clave (no hay ningun dato cifrado en la base). La pasada real se negara a seguir.\n');
+      }
+    }
     const r = await migrarCifradoEmpleados(prisma, {
-      simular: argv.includes('--simular'),
+      simular,
       clave,
       companyIds: opciones.companyIds,
       alAvanzar: (hechas, total) => escribir(`  … ${hechas} de ${total}\n`),
