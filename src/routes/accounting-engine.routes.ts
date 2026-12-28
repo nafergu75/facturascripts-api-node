@@ -21,12 +21,20 @@ import { contabilizarQuerySchema } from '../schemas/accounting-engine.schemas';
 import { anularAsientoManualSchema, asientoManualSchema } from '../schemas/entradas.schemas';
 import { HttpError } from '../utils/http-errors';
 import { logger } from '../config/logger';
+import { autorizado } from '../services/rbac.service';
+import type { LectorContable } from '../services/nominas/lecturaAgrupada';
 import { anularAsientoManual, crearAsientoManual, editarAsientoManual } from '../services/asientosManuales.service';
 import { errorFalloBD, QUE_HACER_GENERICO } from '../utils/errores-bd';
 import { consultaListadoAsientos, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 
 // mergeParams: hereda :companyId del router padre (/companies/:companyId/accounting).
 export const accountingEngineRoutes = Router({ mergeParams: true });
+
+/**
+ * D22: a quien tiene Contabilidad y no Nóminas, los asientos de nómina le llegan
+ * agrupados por mes. Toda ruta que enseñe asientos tiene que pasarlo.
+ */
+const lectorDe = (req: Request): LectorContable => ({ verNominas: !!req.user && autorizado(req.user, req.params.companyId, ['nominas:read']) });
 
 /**
  * Respuesta de error de estas rutas ({ error, message, statusCode, details }: la
@@ -116,6 +124,8 @@ accountingEngineRoutes.post(
  *     Si se recorta, la cabecera X-Listado-Recortado lo deja como traza (no la
  *     lee nadie: un frontend de otro origen no la ve sin Access-Control-Expose-Headers).
  *   - estado o fecha no validos: 400.
+ *   - sin permiso de Nominas (D22), los asientos de nomina van agrupados por mes
+ *     («nominas-2026-03-NOMINA-POSTED»): paginado, al final; sin paginar, en su fecha.
  */
 accountingEngineRoutes.get(
   '/journal-entries',
@@ -126,10 +136,10 @@ accountingEngineRoutes.get(
       const { companyId } = req.params;
       const { filtros, pagina } = consultaListadoAsientos(req.query as Record<string, unknown>);
       if (pagina) {
-        res.json(await accountingEngineController.listarAsientosPagina(companyId, filtros, pagina));
+        res.json(await accountingEngineController.listarAsientosPagina(companyId, filtros, pagina, lectorDe(req)));
         return;
       }
-      const { asientos, recortado } = await accountingEngineController.listarAsientosConTope(companyId, filtros);
+      const { asientos, recortado } = await accountingEngineController.listarAsientosConTope(companyId, filtros, MAX_LISTADO_SIN_PAGINAR, lectorDe(req));
       if (recortado) res.setHeader('X-Listado-Recortado', String(MAX_LISTADO_SIN_PAGINAR));
       res.json(asientos);
     } catch (err) {
@@ -203,6 +213,7 @@ accountingEngineRoutes.post('/journal-entries/:journalEntryId/anular', authMiddl
  *     permitidoAprobar: boolean,
  *     permitidoAjustar: boolean
  *   }
+ *   Sin permiso de Nominas (D22): 404 en un asiento de nomina; el agrupado del mes, por su id.
  */
 accountingEngineRoutes.get(
   '/journal-entries/:journalEntryId',
@@ -213,7 +224,8 @@ accountingEngineRoutes.get(
       const { companyId, journalEntryId } = req.params;
       const detalle = await accountingEngineController.obtenerAsientoDetallado(
         companyId,
-        journalEntryId
+        journalEntryId,
+        lectorDe(req)
       );
       res.json(detalle);
     } catch (err) {
