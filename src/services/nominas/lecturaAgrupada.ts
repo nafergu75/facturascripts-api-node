@@ -101,8 +101,9 @@ const tipoDeGrupo = (a: AsientoInforme): TipoAsientoNomina =>
  * reales del grupo, todos del mismo estado.
  *  - Los anulados (REVERSED), nunca: se corrigen de uno en uno, así que el grupo
  *    sería la nómina de una persona. No cuentan en ningún total.
- *  - Los demás, de momento, siempre: con un solo trabajador (o una sola nómina
- *    en el mes) el total es su sueldo, y el propietario lo está decidiendo.
+ *  - Los demás, siempre, también con un solo trabajador (o una sola nómina) en
+ *    el mes: lo decidió el propietario el 28-12-2026 («enséñalo, y que el panel
+ *    y Carmen hagan lo mismo»).
  */
 export function seEnsenaElGrupo(asientos: AsientoConEstado[]): boolean {
   return !asientos.some((a) => a.estado === 'REVERSED');
