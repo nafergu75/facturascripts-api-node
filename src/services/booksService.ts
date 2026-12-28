@@ -1,4 +1,4 @@
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict } from '../utils/http-errors';
 import { generarPdfA, type FilaPdf } from '../utils/pdf-a';
 import { sha256 } from '../utils/zip';
@@ -11,6 +11,9 @@ import { anioEspana, formatearHusoMadrid } from '../utils/fechas';
 import { filasCuentasAnuales, importe } from './cuentasAnualesPdf';
 import { aCentimos } from '../utils/money';
 import type { PartidaInventario } from '../domain/cuentas-anuales.model';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { conReintentoConflicto } from '../utils/reintento';
 
 const TITULO_LIBRO: Record<TipoLibro, string> = {
   DIARIO: 'Libro Diario',
@@ -182,6 +185,38 @@ export interface ResultadoLibro {
   avisos?: string[];
 }
 
+/** Un libro ya calculado y, si tiene PDF, con el PDF subido: solo falta grabar su fila. */
+type LibroPreparado =
+  | { type: TipoLibro; status: 'GENERATED'; filePath: string; hash: string }
+  | { type: TipoLibro; status: 'SIN_DATOS' | 'ERROR'; motivo: string };
+
+/** Graba la fila de un libro: actualiza la que hubiera del ejercicio o la crea. */
+async function grabarLibro(tx: TransaccionBD, de: { companyId: string; fiscalYearId: string }, p: LibroPreparado, avisos: string[]): Promise<ResultadoLibro> {
+  const { type } = p;
+  const existente = await tx.legalBook.findFirst({ where: { fiscalYearId: de.fiscalYearId, type } });
+  if (p.status !== 'GENERATED') {
+    const { status, motivo } = p;
+    if (existente?.filePath) return { bookId: existente.id, type, status, motivo, conservado: true };
+    const libro = existente
+      ? await tx.legalBook.update({ where: { id: existente.id }, data: { filePath: '', hash: '', status } })
+      : await tx.legalBook.create({ data: { ...de, type, filePath: '', hash: '', format: 'PDF/A', status } });
+    return { bookId: libro.id, type, status, motivo };
+  }
+  const datos = { filePath: p.filePath, hash: p.hash, format: 'PDF/A', status: 'GENERATED' };
+  const libro = existente
+    ? await tx.legalBook.update({ where: { id: existente.id }, data: datos })
+    : await tx.legalBook.create({ data: { ...de, type, ...datos } });
+  return {
+    bookId: libro.id,
+    type: libro.type,
+    status: 'GENERATED',
+    filePath: libro.filePath,
+    format: libro.format,
+    hash: libro.hash,
+    ...(avisos.length ? { avisos } : {}),
+  };
+}
+
 export const booksService = {
   /**
    * Genera el PDF/A de cada libro solicitado. Exige que el ejercicio esté CERRADO.
@@ -190,8 +225,10 @@ export const booksService = {
    * Un libro que la aplicacion no lleva queda SIN_DATOS y uno cuyos datos no se
    * pueden cargar, ERROR; ninguno tiene PDF (no entran en el ZIP). Si la fila ya
    * tenia un PDF (generado o legalizado) no se toca: solo se informa.
+   * D37: las filas de todos los libros pedidos y el rastro (GENERATE_BOOKS) van en una transacción:
+   * o quedan todos o ninguno. Si no se guarda, los PDF ya subidos se borran.
    */
-  async generar(fyId: string, tipos: TipoLibro[]): Promise<ResultadoLibro[]> {
+  async generar(fyId: string, tipos: TipoLibro[], userId?: string): Promise<ResultadoLibro[]> {
     const fy = await fiscalYearsService.obtener(fyId);
     if (fy.estado !== 'CLOSED') throw badRequest('No se pueden generar libros: el ejercicio no está cerrado.');
     if (!Array.isArray(tipos) || tipos.length === 0) throw badRequest('Indica al menos un tipo de libro.');
@@ -220,53 +257,47 @@ export const booksService = {
     }
     const avisos = ident && (!ident.denominacion || !ident.nif) ? [AVISO_SIN_IDENTIFICACION] : [];
 
-    const resultados: ResultadoLibro[] = [];
-    for (const type of tipos) {
-      let contenido: Array<string | FilaPdf>;
-      try {
-        contenido = await contenidoLibro(type, fy, ident);
-      } catch (e) {
-        const estado = e instanceof LibroSinDatos ? 'SIN_DATOS' : 'ERROR';
-        const motivo = estado === 'SIN_DATOS' ? MOTIVO_SIN_DATOS : ((e as Error)?.message ?? String(e));
-        const existente = await prisma.legalBook.findFirst({ where: { fiscalYearId: fyId, type } });
-        if (existente?.filePath) {
-          resultados.push({ bookId: existente.id, type, status: estado, motivo, conservado: true });
+    // D37: primero se calculan todos y se suben sus PDF; las filas se graban al final, juntas.
+    const preparados: LibroPreparado[] = [];
+    const subidos: string[] = [];
+    try {
+      for (const type of tipos) {
+        let contenido: Array<string | FilaPdf>;
+        try {
+          contenido = await contenidoLibro(type, fy, ident);
+        } catch (e) {
+          const estado = e instanceof LibroSinDatos ? 'SIN_DATOS' : 'ERROR';
+          const motivo = estado === 'SIN_DATOS' ? MOTIVO_SIN_DATOS : ((e as Error)?.message ?? String(e));
+          preparados.push({ type, status: estado, motivo });
           continue;
         }
-        const libro = existente
-          ? await prisma.legalBook.update({ where: { id: existente.id }, data: { filePath: '', hash: '', status: estado } })
-          : await prisma.legalBook.create({
-              data: { companyId: fy.companyId, fiscalYearId: fyId, type, filePath: '', hash: '', format: 'PDF/A', status: estado },
-            });
-        resultados.push({ bookId: libro.id, type, status: estado, motivo });
-        continue;
+        const pdf = await generarPdfA(TITULO_LIBRO[type], contenido);
+        // Nombre nuevo en cada generacion: no se reescribe el PDF anterior.
+        const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}-${Date.now()}.pdf`, pdf);
+        subidos.push(filePath);
+        preparados.push({ type, status: 'GENERATED', filePath, hash: sha256(pdf) });
       }
-      const pdf = await generarPdfA(TITULO_LIBRO[type], contenido);
-      const hash = sha256(pdf);
-      // Nombre nuevo en cada generacion: no se reescribe el PDF anterior.
-      const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}-${Date.now()}.pdf`, pdf);
 
-      const existente = await prisma.legalBook.findFirst({ where: { fiscalYearId: fyId, type } });
-      const libro = existente
-        ? await prisma.legalBook.update({
-            where: { id: existente.id },
-            data: { filePath, hash, format: 'PDF/A', status: 'GENERATED' },
-          })
-        : await prisma.legalBook.create({
-            data: { companyId: fy.companyId, fiscalYearId: fyId, type, filePath, hash, format: 'PDF/A', status: 'GENERATED' },
+      // Dos generaciones a la vez pueden chocar en la base: la que pierde repite.
+      return await conReintentoConflicto(() =>
+        prisma.$transaction(async (tx) => {
+          const resultados: ResultadoLibro[] = [];
+          for (const p of preparados) resultados.push(await grabarLibro(tx, { companyId: fy.companyId, fiscalYearId: fyId }, p, avisos));
+          await registrarAuditoriaEnTransaccion(tx, {
+            userId: userId ?? 'SYSTEM',
+            companyId: fy.companyId,
+            action: 'GENERATE_BOOKS',
+            resourceType: 'LEGAL_BOOK',
+            resourceId: fyId,
+            meta: { tipos },
           });
-
-      resultados.push({
-        bookId: libro.id,
-        type: libro.type,
-        status: 'GENERATED',
-        filePath: libro.filePath,
-        format: libro.format,
-        hash: libro.hash,
-        ...(avisos.length ? { avisos } : {}),
-      });
+          return resultados;
+        }),
+      );
+    } catch (e) {
+      for (const filePath of subidos) await borrarFicheroSuelto(filePath, () => prisma.legalBook.count({ where: { filePath } }));
+      throw e;
     }
-    return resultados;
   },
 
   async listar(fyId: string) {
