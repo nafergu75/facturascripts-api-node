@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { config } from '../config/env';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import {
   contrasenaProvisionalCaducada,
   hashPassword,
@@ -13,7 +13,7 @@ import {
 import { badRequest, conflict, unauthorized } from '../utils/http-errors';
 import { permisosPorEmpresaDe, personalizadoPorEmpresaDe } from './rbac.service';
 import { conCampo, validarContrasena } from './admin.service';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
 import {
   CAMBIO_USUARIO,
   DefinicionLimite,
@@ -630,13 +630,17 @@ export const authService = {
    * La escritura es condicional al hash leido: si un administrador la
    * restablece justo a la vez, no se pisa (409). Devuelve tokens NUEVOS con la
    * huella nueva; los anteriores, de acceso y de refresco, dejan de valer solos.
+   *
+   * D37: con `actor`, el rastro (CAMBIAR_CONTRASENA_PROPIA) va en la misma transaccion que el
+   * cambio. Solo dice si era la provisional: nunca ninguna de las dos contrasenas.
    */
   async cambiarContrasena(
     userId: string,
     actual: string,
     nueva: string,
     reserva?: Reserva,
-  ): Promise<LoginResult & { eraProvisional: boolean }> {
+    actor?: { userId: string },
+  ): Promise<LoginResult> {
     const incluir = { memberships: { include: { company: true } } } as const;
     const user = await prisma.user.findUnique({ where: { id: userId }, include: incluir });
     if (!user || !user.isActive) throw unauthorized('Usuario inactivo o inexistente.');
@@ -665,12 +669,29 @@ export const authService = {
       throw badRequest('La nueva contraseña tiene que ser distinta de la actual.', { campo: 'nueva' });
     }
 
+    // Se hashea fuera de la transaccion (scrypt tarda): no la retiene abierta.
     const nuevoHash = await hashPassword(nueva);
-    const r = await prisma.user.updateMany({
-      where: { id: userId, passwordHash: user.passwordHash },
-      data: { passwordHash: nuevoHash, debeCambiarContrasena: false, contrasenaProvisionalHasta: null },
-    });
-    if (r.count === 0) throw conflict('Tu contraseña acaba de cambiar desde otro sitio. Vuelve a entrar.');
+    const guardar = async (db: TransaccionBD) => {
+      const r = await db.user.updateMany({
+        where: { id: userId, passwordHash: user.passwordHash },
+        data: { passwordHash: nuevoHash, debeCambiarContrasena: false, contrasenaProvisionalHasta: null },
+      });
+      if (r.count === 0) throw conflict('Tu contraseña acaba de cambiar desde otro sitio. Vuelve a entrar.');
+    };
+    if (actor) {
+      await prisma.$transaction(async (tx) => {
+        await guardar(tx);
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          action: 'CAMBIAR_CONTRASENA_PROPIA',
+          resourceType: 'USUARIO',
+          resourceId: userId,
+          meta: { eraProvisional: user.debeCambiarContrasena === true },
+        });
+      });
+    } else {
+      await guardar(prisma);
+    }
 
     const ahora = await prisma.user.findUnique({ where: { id: userId }, include: incluir });
     if (!ahora || !ahora.isActive) throw unauthorized('Usuario inactivo o inexistente.');
@@ -679,7 +700,6 @@ export const authService = {
       ...this.tokensDeSesion(s.claims, ahora),
       user: s.user,
       empresas: s.empresas,
-      eraProvisional: user.debeCambiarContrasena === true,
     };
   },
 };
