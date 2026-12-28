@@ -4,12 +4,11 @@
  * asientos agrupados la misma forma que a los de verdad; las reglas de qué es de
  * nómina y cómo se agrupa están en lecturaAgrupada.
  */
-import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { ESTADO_SUSTITUIDO } from '../../domain/asientosCierre';
 import { cuadraEnCentimos } from '../../utils/money';
 import { aAsientoInforme, type AsientoPrisma, type LineaInforme } from '../informesContables.calculo';
-import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, whereAsientoDeNomina, type AsientoConEstado } from './lecturaAgrupada';
+import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, whereParaAgrupar, type AsientoConEstado } from './lecturaAgrupada';
 
 const DIA = 86_400_000;
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -67,18 +66,11 @@ export async function asientosDeNominaAgrupados(companyId: string, f: FiltrosAgr
   const hasta = f.hastaExcl ? iso(new Date(f.hastaExcl.getTime() - 1)) : '9999-12-31';
   const rango = mesesCompletos(f.desde ? iso(f.desde) : '1900-01-01', hasta);
   if (!rango) return [];
-  const estado: Prisma.JournalEntryWhereInput = f.estados?.length ? { estado: { in: f.estados } } : {};
   const filas = await prisma.journalEntry.findMany({
     where: {
       AND: [
         { companyId, fecha: { ...(f.desde ? { gte: inicioDe(rango.desde) } : {}), ...(f.hastaExcl ? { lt: new Date(inicioDe(rango.hasta).getTime() + DIA) } : {}) } },
-        {
-          OR: [
-            { AND: [whereAsientoDeNomina(), estado] },
-            // Las aperturas, como ultimaAperturaHasta: parten el mes igual que en los informes, y así los ids son los mismos.
-            { estado: 'POSTED', OR: [{ origen: { in: ['APERTURA', 'APERTURA_AJUSTE', 'HISTORICO_APERTURA'] } }, { descripcion: { contains: 'pertura' } }] },
-          ],
-        },
+        whereParaAgrupar(f.estados),
       ],
     },
     include: { lineas: true },

@@ -239,6 +239,34 @@ describeBd('D22: apuntes contables sin permiso de Nóminas', () => {
     expect([await deLa640('2026-03-14'), await deLa640('2026-03-15'), await deLa640('2026-03-31')]).toEqual([6061.2, 6061.2, 6061.2]);
   });
 
+  it('con una apertura a mitad de mes, cada apunte lleva a un asiento con el mismo importe', async () => {
+    const creados = [
+      await nomina('2027-03-05', '4650001', 1000, 0, 0),
+      await asiento('2027-03-16', 'Apertura ejercicio 2027', [['5720001', 1000, 0], ['4650001', 0, 1000, 'Fulano de Tal']], { origen: 'APERTURA' }),
+      await nomina('2027-03-31', '4650002', 2000, 0, 0),
+      // Todo lo de mayo es anterior a su apertura.
+      await nomina('2027-05-05', '4650001', 700, 0, 0),
+      await asiento('2027-05-16', 'Apertura ejercicio 2027', [['5720001', 700, 0], ['4650001', 0, 700, 'Fulano de Tal']], { origen: 'APERTURA' }),
+    ];
+    try {
+      const distintos: string[] = [];
+      for (const mes of [3, 5]) {
+        const { apuntes, totales } = await ver('solo_lectura', `ejercicio=2027&mes=${mes}`);
+        expect(importes(totales)).toEqual(importes((await ver('contable', `ejercicio=2027&mes=${mes}`)).totales));
+        const deNomina = apuntes.filter((a) => a.asientoId.startsWith('nominas-'));
+        expect(deNomina).toHaveLength(mes === 3 ? 4 : 2);
+        for (const a of deNomina) {
+          const r = await request(app).get(`/companies/${E}/accounting/journal-entries/${a.asientoId}`).set('Authorization', `Bearer ${token.solo_lectura}`);
+          const linea = (r.body.lineas as Array<{ accountCode: string; debe: number; haber: number }> | undefined)?.find((l) => l.accountCode === a.cuenta);
+          if (linea?.debe !== a.debe || linea?.haber !== a.haber) distintos.push(`${a.asientoId} ${a.cuenta}: ${a.debe}/${a.haber} y el asiento ${r.status} ${linea?.debe}/${linea?.haber}`);
+        }
+      }
+      expect(distintos).toEqual([]);
+    } finally {
+      await prisma.journalEntry.deleteMany({ where: { id: { in: creados.map((a) => a.id) } } });
+    }
+  });
+
   it('las descargas avisan, cuadran con la pantalla y respetan el tope con lo agrupado dentro', async () => {
     const q = 'ejercicio=2026';
     const [filas, l] = [await celdas('solo_lectura', q), await ver('solo_lectura', q)];

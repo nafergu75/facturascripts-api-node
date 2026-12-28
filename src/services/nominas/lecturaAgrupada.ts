@@ -286,6 +286,21 @@ export function whereNoAsientoDeNomina(): Prisma.JournalEntryWhereInput {
 }
 
 /**
+ * Lo que hay que leer para agrupar: los asientos de nómina (de esos estados, si
+ * se dan) y las aperturas contabilizadas, que parten el mes. Sin ellas, el mismo
+ * id «nominas-...» llevaría importes distintos según la pantalla. Las aperturas,
+ * como en ultimaAperturaHasta (informesContables.service).
+ */
+export function whereParaAgrupar(estados?: string[]): Prisma.JournalEntryWhereInput {
+  return {
+    OR: [
+      { AND: [whereAsientoDeNomina(), estados?.length ? { estado: { in: estados } } : {}] },
+      { AND: [{ estado: 'POSTED', OR: [{ origen: { in: ['APERTURA', 'APERTURA_AJUSTE', 'HISTORICO_APERTURA'] } }, { descripcion: { contains: 'pertura' } }] }, whereNoAsientoDeNomina()] },
+    ],
+  };
+}
+
+/**
  * La misma condición en SQL, con el asiento en el alias `e`. Nunca da null: se
  * puede negar con NOT. Mira todas las líneas del asiento, no solo la de la fila.
  */

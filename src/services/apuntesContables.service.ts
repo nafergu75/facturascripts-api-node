@@ -31,7 +31,7 @@ import { tipoAsiento, type TipoAsiento } from './contabilidadDatos.service';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { datosEmpresa, terceroParaMayor, type TerceroDelMayor } from './informesContables.service';
 import { aAsientoInforme } from './informesContables.calculo';
-import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, NOTA_NOMINAS_AGRUPADAS, sqlAsientoDeNomina, sqlCuentaAgregada, whereAsientoDeNomina } from './nominas/lecturaAgrupada';
+import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, NOTA_NOMINAS_AGRUPADAS, sqlAsientoDeNomina, sqlCuentaAgregada, whereParaAgrupar } from './nominas/lecturaAgrupada';
 import { MAX_DESCARGA, miles, type FormatoDescarga } from './topesDescarga';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -614,7 +614,7 @@ async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<Ap
   if (!meses) return [];
   const asientos = await prisma.journalEntry.findMany({
     where: {
-      AND: [{ companyId, estado: { in: ESTADOS[f.estado] }, fecha: { gte: inicioDia(meses.desde), lt: diaSiguiente(meses.hasta) } }, whereAsientoDeNomina()],
+      AND: [{ companyId, fecha: { gte: inicioDia(meses.desde), lt: diaSiguiente(meses.hasta) } }, whereParaAgrupar(ESTADOS[f.estado])],
     },
     include: { lineas: true },
   });
