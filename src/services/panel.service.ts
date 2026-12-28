@@ -128,9 +128,16 @@ function whereNominasPanel(companyId: string, p: Pick<PeriodoPanel, 'anio' | 'me
 /**
  * D26: ¿hay en esos meses nóminas contabilizadas de UN solo trabajador? Entonces el total
  * de gastos de personal es su sueldo, y no se enseña a quien no tiene permiso de Nóminas.
+ *
+ * `devengo` (AAAA-MM-DD, incluidas): solo las nóminas devengadas entre esas fechas, para una
+ * cifra que corta a mitad de mes (T-04: la del mes en curso se asienta el último día).
  */
-export async function unSoloTrabajadorConNomina(companyId: string, p: Pick<PeriodoPanel, 'anio' | 'mesDesde' | 'mesHasta'>): Promise<boolean> {
-  const trabajadores = await prisma.nomina.groupBy({ by: ['empleadoId'], where: whereNominasPanel(companyId, p) });
+export async function unSoloTrabajadorConNomina(
+  companyId: string,
+  p: Pick<PeriodoPanel, 'anio' | 'mesDesde' | 'mesHasta'> & { devengo?: { desde: string; hasta: string } },
+): Promise<boolean> {
+  const where = { ...whereNominasPanel(companyId, p), ...(p.devengo && { fechaDevengo: { gte: p.devengo.desde, lte: p.devengo.hasta } }) };
+  const trabajadores = await prisma.nomina.groupBy({ by: ['empleadoId'], where });
   return trabajadores.length === 1;
 }
 

@@ -71,9 +71,11 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
   else if (sinAprobar) avisos.push(`Hay ${plural(sinAprobar, 'asiento')} sin aprobar con fecha en ese periodo: no cuentan hasta que los apruebes.`);
   // D26: sin acceso a nóminas, la fila de gastos de personal solo se quita si es el sueldo de un único trabajador.
   const meses = { mesDesde: Number(periodo.desde.slice(5, 7)), mesHasta: Number(hasta.slice(5, 7)) };
+  // T-04: solo cuentan las nóminas devengadas en las fechas de la cifra (la de este mes se asienta el último día).
+  const devengo = (anio: number) => ({ desde: `${anio}${periodo.desde.slice(4)}`, hasta: `${anio}${hasta.slice(4)}` });
   const sinPersonal =
     !ctx.puedeNominas &&
-    (await Promise.all([ejercicio, ejercicio - 1].map((anio) => unSoloTrabajadorConNomina(ctx.companyId, { anio, ...meses })))).some(Boolean);
+    (await Promise.all([ejercicio, ejercicio - 1].map((anio) => unSoloTrabajadorConNomina(ctx.companyId, { anio, ...meses, devengo: devengo(anio) })))).some(Boolean);
   let filas = inf.tabla.filas;
   if (sinPersonal) {
     filas = filas.filter((f) => !String(f.celdas[0] ?? '').startsWith(`${PARTIDA_PERSONAL}. `));
