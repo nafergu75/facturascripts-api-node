@@ -10,7 +10,7 @@ import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { importarMovimientosDesdeCSV } from './bancos.service';
 import { conciliarMovimientoConAsiento, propuestasDeMovimiento, soltarMovimientoDeAsiento } from './conciliacionAsiento.service';
 import { conciliarMovimientoConCuenta, conciliarMovimientoConFactura, desconciliarMovimientoConCuenta } from './conciliacionConfirmar.service';
-import { perfilEmpresa } from './perfilEmpresa.service';
+import { monedaDeCuenta, perfilEmpresa } from './perfilEmpresa.service';
 import {
   asignarSubcuentaBanco,
   esSubcuentaDeBanco,
@@ -383,11 +383,13 @@ export async function deshacerConciliacion(companyId: string, movementId: string
   throw conflict('Este movimiento se concilió con un cobro o un pago: anúlalo desde su documento (la factura, la nómina…) y el movimiento volverá a quedar pendiente.');
 }
 
+/** Resumen de tesoreria. `moneda` es la de la contabilidad de la empresa: en ella va el saldo. */
 export async function obtenerResumen(companyId: string) {
-  const [cuentas, conciliados, pendientes] = await Promise.all([
+  const [cuentas, conciliados, pendientes, moneda] = await Promise.all([
     prisma.bankAccount.findMany({ where: { companyId, activa: true }, orderBy: { createdAt: 'desc' } }),
     prisma.bankMovement.count({ where: { companyId, conciliado: true } }),
     prisma.bankMovement.count({ where: { companyId, conciliado: false } }),
+    monedaDeCuenta(companyId),
   ]);
 
   // Saldo actual por cuenta = saldo inicial declarado + suma de sus movimientos.
@@ -405,6 +407,7 @@ export async function obtenerResumen(companyId: string) {
 
   return {
     cuentasActivas: cuentas.length,
+    moneda,
     saldoTotal: Math.round(detalle.reduce((acc, c) => acc + c.saldoActual, 0) * 100) / 100,
     conciliados,
     pendientes,

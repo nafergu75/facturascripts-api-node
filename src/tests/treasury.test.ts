@@ -40,6 +40,7 @@ const db = prisma as unknown as {
   bankAccount: { findFirst: jest.Mock; findMany: jest.Mock; create: jest.Mock; update: jest.Mock };
   bankMovement: { findMany: jest.Mock; count: jest.Mock; groupBy: jest.Mock };
   $queryRaw: jest.Mock;
+  legalConfig: { findUnique: jest.Mock };
 };
 
 const textoSql = (sql: TemplateStringsArray) => sql.join('?');
@@ -194,6 +195,27 @@ describe('tesoreria', () => {
 
     expect(res).toMatchObject({ cuentasActivas: 1, conciliados: 2, pendientes: 3, saldoTotal: 1000.3 });
     expect(res.cuentas[0].saldoActual).toBe(1000.3);
+  });
+
+  it('resumen: lleva la moneda de la contabilidad de la empresa, y las cifras no cambian', async () => {
+    db.bankAccount.findMany.mockResolvedValue([cuenta]);
+    db.bankMovement.count.mockResolvedValueOnce(2).mockResolvedValueOnce(3);
+    db.bankMovement.groupBy.mockResolvedValue([{ cuentaBancariaId: 'acc1', _sum: { importe: 0.1 + 0.2 } }]);
+
+    // Empresa de EE. UU. (la del mock): su contabilidad va en dólares.
+    const res = await treasuryService.obtenerResumen('c1');
+
+    expect(res.moneda).toBe('USD');
+    expect(res).toMatchObject({ cuentasActivas: 1, conciliados: 2, pendientes: 3, saldoTotal: 1000.3 });
+  });
+
+  it('resumen: sin datos legales, la moneda es el euro', async () => {
+    db.bankAccount.findMany.mockResolvedValue([cuenta]);
+    db.bankMovement.count.mockResolvedValue(0);
+    db.bankMovement.groupBy.mockResolvedValue([]);
+    db.legalConfig.findUnique.mockResolvedValueOnce(null);
+
+    expect((await treasuryService.obtenerResumen('c1')).moneda).toBe('EUR');
   });
 
   it('sube el extracto con el parser de bancos y devuelve detalles con estado', async () => {
