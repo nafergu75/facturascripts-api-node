@@ -244,7 +244,9 @@ describe('E4: la aplicacion cuando un valor cifrado no se abre con su clave', ()
     expect(JSON.stringify(r.body)).not.toMatch(SECRETOS);
   });
 
-  it('editar o dar de baja ese trabajador responde 409 ANTES de escribir: la fila queda igual', async () => {
+  // D24: reescribir un dato de esa ficha sigue prohibido (409 sin escribir). La baja y la
+  // reactivacion, que no tocan los datos protegidos, pasan: estan mas abajo.
+  it('editar ese trabajador responde 409 ANTES de escribir: la fila queda igual', async () => {
     const fila = () => prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible } });
     const antes = await fila();
     const put = await request(app).put(`/companies/${E3}/empleados/${empleadoIlegible}`).set('Authorization', `Bearer ${token}`).send({ naf: naf() });
@@ -253,9 +255,39 @@ describe('E4: la aplicacion cuando un valor cifrado no se abre con su clave', ()
       'No se pueden leer los datos protegidos de este trabajador (discapacidad). No se ha guardado ningún cambio. Avisa a quien administra la aplicación.',
     );
     expect(JSON.stringify(put.body)).not.toMatch(SECRETOS);
-    const baja = await request(app).post(`/companies/${E3}/empleados/${empleadoIlegible}/baja`).set('Authorization', `Bearer ${token}`).send({ fechaBaja: '2026-12-27' });
-    expect(baja.status).toBe(409);
     expect(JSON.stringify(await fila())).toBe(JSON.stringify(antes));
+    // Tampoco la discapacidad, ni una reactivacion que ademas cambia otro dato.
+    for (const cuerpo of [{ discapacidad: 2 }, { activo: true, nombre: 'Otro nombre' }, { activo: true, fechaBaja: null, naf: naf() }]) {
+      const r = await request(app).put(`/companies/${E3}/empleados/${empleadoIlegible}`).set('Authorization', `Bearer ${token}`).send(cuerpo);
+      expect(r.status).toBe(409);
+      expect(r.body.message).toBe(put.body.message);
+    }
+    expect(JSON.stringify(await fila())).toBe(JSON.stringify(antes));
+  });
+
+  // D24: la baja y la reactivacion no leen ni escriben los datos protegidos, asi que una
+  // ficha con un dato ilegible no las bloquea (antes: 409 y el trabajador quedaba atascado).
+  const protegidos = async () =>
+    prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible }, select: { naf: true, nafEnc: true, discapacidad: true, discapacidadEnc: true } });
+
+  it('D24: dar de baja ese trabajador pasa y no toca sus datos protegidos', async () => {
+    const antes = await protegidos();
+    const baja = await request(app).post(`/companies/${E3}/empleados/${empleadoIlegible}/baja`).set('Authorization', `Bearer ${token}`).send({ fechaBaja: '2026-12-27' });
+    expect(baja.status).toBe(200);
+    expect(baja.body.data).toMatchObject({ id: empleadoIlegible, activo: false, fechaBaja: '2026-12-27', datoIlegible: true, discapacidad: null });
+    expect(JSON.stringify(baja.body)).not.toMatch(SECRETOS);
+    expect(await prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible }, select: { activo: true, fechaBaja: true } })).toEqual({ activo: false, fechaBaja: '2026-12-27' });
+    expect(await protegidos()).toEqual(antes);
+  });
+
+  it('D24: reactivarlo (lo que manda el boton: activo y sin fecha de baja) pasa y no toca sus datos protegidos', async () => {
+    const antes = await protegidos();
+    const r = await request(app).put(`/companies/${E3}/empleados/${empleadoIlegible}`).set('Authorization', `Bearer ${token}`).send({ activo: true, fechaBaja: null });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ id: empleadoIlegible, activo: true, fechaBaja: null, datoIlegible: true, discapacidad: null });
+    expect(JSON.stringify(r.body)).not.toMatch(SECRETOS);
+    expect(await prisma.empleado.findUniqueOrThrow({ where: { id: empleadoIlegible }, select: { activo: true, fechaBaja: true } })).toEqual({ activo: true, fechaBaja: null });
+    expect(await protegidos()).toEqual(antes);
   });
 
   it('el trabajador cuyos datos si se abren se sigue pudiendo leer y editar', async () => {

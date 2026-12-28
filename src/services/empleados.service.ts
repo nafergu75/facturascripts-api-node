@@ -21,8 +21,8 @@ type FilaEmpleado = Awaited<ReturnType<typeof prisma.empleado.findFirstOrThrow>>
 /**
  * La ficha tal como sale por la API. `datoIlegible: true` (B7-E4-F1) marca la
  * ficha con un dato cifrado (NAF o discapacidad) que no se abre con la clave de
- * la aplicacion: ese dato sale a null. Solo aparece en el listado; ver o editar
- * esa ficha responde 409 (exigirLegible).
+ * la aplicacion: ese dato sale a null. Aparece en el listado y en la respuesta de
+ * la baja y la reactivacion (D24); ver o editar esa ficha responde 409 (exigirLegible).
  */
 export type EmpleadoSalida = EmpleadoDTO & { datoIlegible?: true };
 
@@ -218,7 +218,13 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
   const d: EmpleadoActualizar = parsear(empleadoActualizarSchema, body);
   const actual = await cargar(companyId, id);
   // B7-E4-F1: antes de escribir nada (si no, se guardaba y despues se respondia 500).
-  exigirLegible(actual, true);
+  // D24: la reactivacion pura (lo que manda el boton «Reactivar»: activo y sin fecha de
+  // baja, nada mas) pasa aunque la ficha tenga un dato protegido ilegible, porque no lee
+  // ni escribe esos datos. Cualquier otra edicion de esa ficha sigue en 409.
+  const escritos = Object.keys(d).filter((k) => (d as Record<string, unknown>)[k] !== undefined);
+  const soloReactivar = d.activo === true && (d.fechaBaja === undefined || d.fechaBaja === null) && escritos.every((k) => k === 'activo' || k === 'fechaBaja');
+  const reactivarIlegible = soloReactivar && leerCifrados(actual).ilegibles.length > 0;
+  if (!reactivarIlegible) exigirLegible(actual, true);
   comprobarFechas({ fechaAlta: d.fechaAlta === undefined ? actual.fechaAlta : d.fechaAlta, fechaBaja: d.fechaBaja === undefined ? actual.fechaBaja : d.fechaBaja });
   if (d.nif && d.nif !== actual.nif) {
     // Las nominas ya registradas se declaran con este NIF (111, 190).
@@ -230,19 +236,22 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
     if (v !== undefined) (data as Record<string, unknown>)[k] = k === 'apellidos' ? (v ?? '') : v;
   }
   // SEG-06: NAF y discapacidad, solo cifrados. Lo que siga en claro de antes se
-  // cifra tambien en cualquier edicion (aunque no se toque ese campo).
-  Object.assign(
-    data,
-    datosCifradosEmpleado(companyId, {
-      naf: d.naf !== undefined ? d.naf : actual.naf !== null ? leerNaf(actual) : undefined,
-      discapacidad: d.discapacidad !== undefined ? d.discapacidad : actual.discapacidad !== null ? leerDiscapacidad(actual) : undefined,
-    }),
-  );
+  // cifra tambien en cualquier edicion (aunque no se toque ese campo). D24: salvo en la
+  // reactivacion de una ficha ilegible, que no toca ni las columnas en claro ni las cifradas.
+  if (!reactivarIlegible) {
+    Object.assign(
+      data,
+      datosCifradosEmpleado(companyId, {
+        naf: d.naf !== undefined ? d.naf : actual.naf !== null ? leerNaf(actual) : undefined,
+        discapacidad: d.discapacidad !== undefined ? d.discapacidad : actual.discapacidad !== null ? leerDiscapacidad(actual) : undefined,
+      }),
+    );
+  }
   try {
     // La subcuenta 465 no lleva el nombre (ver etiquetaTrabajador): no hay que renombrarla.
     const e = await prisma.empleado.update({ where: { id: actual.id }, data });
     const ficha = aEmpleadoDTO(e);
-    anotarCambios(actual, Object.keys(d).filter((k) => (d as Record<string, unknown>)[k] !== undefined), ficha);
+    anotarCambios(actual, escritos, ficha);
     return ficha;
   } catch (e) {
     if (esDuplicado(e)) throw conflict(`Ya hay un trabajador con el NIF ${d.nif}.`);
@@ -254,7 +263,8 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
 export async function darDeBajaEmpleado(companyId: string, id: string, body: unknown): Promise<EmpleadoDTO> {
   const d = parsear(bajaSchema, body);
   const actual = await cargar(companyId, id);
-  exigirLegible(actual, true);
+  // D24: la baja no lee ni escribe los datos protegidos (solo fecha, activo y observaciones),
+  // asi que una ficha con un dato ilegible tambien se puede dar de baja.
   comprobarFechas({ fechaAlta: actual.fechaAlta, fechaBaja: d.fechaBaja });
   const e = await prisma.empleado.update({
     where: { id: actual.id },
