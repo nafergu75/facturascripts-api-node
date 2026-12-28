@@ -234,18 +234,17 @@ export async function updateBankAccount(supplierId: string, accountId: string, d
  * Eliminar una cuenta bancaria.
  */
 export async function deleteBankAccount(supplierId: string, accountId: string, actor?: ActorCuenta): Promise<void> {
-  const account = await prisma.supplierBankAccount.findFirst({
-    where: { id: String(accountId), supplierId: String(supplierId) },
-  });
-  if (!account) throw notFound('Cuenta bancaria no encontrada.');
-
   await prisma.$transaction(async (tx) => {
+    await bloquearProveedor(tx, String(supplierId));
+    // Como esta ahora, ya bloqueada: el historial lleva el IBAN que de verdad se borra (C1-02).
+    const account = await tx.supplierBankAccount.findFirst({ where: { id: String(accountId), supplierId: String(supplierId) } });
+    if (!account) throw notFound('Cuenta bancaria no encontrada.');
     await tx.supplierBankAccount.delete({ where: { id: String(accountId) } });
     if (actor) {
       const cambio = { iban: account.iban, descripcion: `Cuenta bancaria ${account.iban} eliminada` };
       await logBankAccountChange({ supplierId: String(supplierId), companyId: actor.companyId }, 'delete', cambio, actor.usuarioEmail, tx);
     }
-  });
+  }, AISLAMIENTO_CUENTAS);
 }
 
 /**

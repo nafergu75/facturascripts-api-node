@@ -200,6 +200,34 @@ describeBd('D38: el IBAN anterior del proveedor y su historial', () => {
         expect(tapados(await cuentasDe(sup))).toEqual([ultimo]);
       }
     }, 60_000);
+
+    // C1-02: el borrado también espera al cambio a medias y anota el IBAN que de verdad se borra.
+    it('borrar la cuenta mientras se cambia su IBAN', async () => {
+      const sup = await proveedor();
+      const id = await cuenta(sup, IBAN_1);
+      let bloqueada!: () => void;
+      let confirmar!: () => void;
+      const conBloqueo = new Promise<void>((r) => (bloqueada = r));
+      const alConfirmar = new Promise<void>((r) => (confirmar = r));
+      const cambio = prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM Supplier WHERE id = ${sup} FOR UPDATE`;
+          await tx.supplierBankAccount.update({ where: { id }, data: { iban: IBAN_2 } });
+          bloqueada();
+          await alConfirmar;
+        },
+        { timeout: 20_000 },
+      );
+      await conBloqueo;
+      const [r] = await Promise.all([
+        e.pide('delete', `/proveedores/${sup}/bank-accounts/${id}`),
+        new Promise((listo) => setTimeout(listo, 1500)).then(confirmar),
+      ]);
+      await cambio;
+      expect(r.status).toBe(200);
+      expect(await cuentasDe(sup)).toEqual([]);
+      expect((await historial(sup)).filter((f) => f.tipoAccion === 'delete').map((f) => f.descripcion)).toEqual([`Cuenta bancaria ${IBAN_2} eliminada`]);
+    }, 60_000);
   });
 
   it('B: el IBAN y la principal a la vez dejan una fila de cada; y quitar la principal también queda', async () => {
