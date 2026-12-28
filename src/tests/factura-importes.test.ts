@@ -14,9 +14,15 @@ import {
 import { desgloseIvaPorTipo } from '../services/accounting-engine.service';
 import { redondear2 } from '../utils/money';
 
-/** El calculo de siempre (copia de income-invoices.service antes de las divisas). */
+/**
+ * El calculo de siempre (copia de income-invoices.service antes de las divisas), con
+ * el redondeo de D2: el de siempre salvo en los empates de medio centimo, que suben.
+ */
 function calcularTotalesAntiguo(lineas: LineaEntrada[]) {
-  const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+  const round2 = (n: number): number => {
+    const r = Math.round(Number((n * 100).toPrecision(15))) / 100;
+    return r === 0 ? 0 : r;
+  };
   let baseTotal = 0;
   let ivaTotal = 0;
   let retencionTotal = 0;
@@ -240,5 +246,40 @@ describe('redondeo simétrico (solo en las rectificativas)', () => {
       expect(redondear2(original.doc.totalFactura + rect.doc.totalFactura)).toBe(0);
       expect(redondear2(original.doc.ivaTotal + rect.doc.ivaTotal)).toBe(0);
     }
+  });
+});
+
+describe('D2 (B9-3-01): los empates de medio céntimo suben', () => {
+  const doc = (l: LineaEntrada, simetrico = false) => calcularImportesFactura([l], { tipoCambio: 1, mismaMoneda: true, simetrico }).doc;
+
+  it('IVA: 21,50 al 21 % son 4,515 → 4,52 (total 26,02)', () => {
+    expect(doc(linea(21.5))).toEqual({ baseTotal: 21.5, ivaTotal: 4.52, retencionTotal: 0, totalFactura: 26.02 });
+  });
+
+  it('IVA: 1.430,50 al 21 % son 300,405 → 300,41', () => {
+    expect(doc(linea(1430.5)).ivaTotal).toBe(300.41);
+  });
+
+  it('retención: 33,30 al 15 % son 4,995 → 5,00', () => {
+    expect(doc({ ...linea(33.3), tipoRetencion: 15 }).retencionTotal).toBe(5);
+  });
+
+  it('base de línea: 1 × 2,135 son 2,14', () => {
+    expect(doc(linea(2.135)).baseTotal).toBe(2.14);
+  });
+
+  it('controles: lo que no es empate no se mueve', () => {
+    expect(doc(linea(100)).ivaTotal).toBe(21);
+    expect(doc(linea(1.005)).baseTotal).toBe(1.01);
+    expect(doc(linea(33.3)).ivaTotal).toBe(6.99);
+  });
+
+  it('en negativo sin simétrico se conserva la convención de siempre (mitad hacia arriba)', () => {
+    expect(doc(linea(-2.5)).ivaTotal).toBe(-0.52);
+    expect(doc(linea(-21.5)).ivaTotal).toBe(-4.51);
+  });
+
+  it('en negativo con simétrico (rectificativas): -21,50 al 21 % son -4,52', () => {
+    expect(doc(linea(-21.5), true).ivaTotal).toBe(-4.52);
   });
 });

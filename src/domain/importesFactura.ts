@@ -99,17 +99,26 @@ export interface ImportesFactura {
   lineas: LineaCalculada[];
 }
 
-/** El redondeo de siempre del calculo de facturas (no tocar: las cifras en EUR no cambian). */
-const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
-
 const cent = (n: number): number => Math.round(n * 100);
 const sinCeroNegativo = (n: number): number => (n === 0 ? 0 : n);
+
+/**
+ * Redondeo al centimo del calculo de facturas de venta. D2: se redondea el valor
+ * ya limpio del error binario (toPrecision(15), como redondear2 de utils/money),
+ * para que un empate de medio centimo suba: 21,50 al 21 % son 4,515 y dan 4,52
+ * (antes 4,51, porque en coma flotante quedaba en 4,51499...). Solo cambian los
+ * empates. En negativo se conserva la convencion de siempre, la mitad hacia
+ * arriba (-0,525 da -0,52); las rectificativas usan round2Simetrico.
+ * La vista previa de la pantalla (web/lib/divisas.ts) lleva la misma formula:
+ * si se cambia una, se cambia la otra.
+ */
+const round2 = (n: number): number => sinCeroNegativo(Math.round(Number((n * 100).toPrecision(15))) / 100);
 
 /**
  * Redondeo de las rectificativas: el signo por el redondeo del valor absoluto
  * (-0,525 da -0,53, como 0,525 da 0,53). Con el de siempre, -0,525 da -0,52 y
  * una rectificativa en negativo no deja su original a cero. En positivo da
- * exactamente lo mismo que round2: las facturas de siempre no cambian.
+ * exactamente lo mismo que round2.
  */
 const round2Simetrico = (n: number): number => sinCeroNegativo(Math.sign(n) * round2(Math.abs(n)));
 
@@ -147,8 +156,9 @@ function datosEnvase(l: DatosEnvaseLinea): DatosEnvaseLinea {
 
 /**
  * Lado documento: el calculo de siempre (antes calcularTotales de
- * income-invoices.service.ts), sin cambios. Con `simetrico` (rectificativas),
- * cada redondeo es round2Simetrico.
+ * income-invoices.service.ts), con el redondeo de round2 (D2: los empates de
+ * medio centimo suben). Con `simetrico` (rectificativas), cada redondeo es
+ * round2Simetrico.
  */
 export function calcularLineasDoc(lineas: LineaEntrada[], { simetrico = false, cuotaPorTipo = false }: OpcionesCalculo = {}): {
   totales: Totales;
