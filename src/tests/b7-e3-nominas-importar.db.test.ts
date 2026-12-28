@@ -230,9 +230,10 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
     }
   });
 
-  it('un fichero de mas de 10 MB se rechaza con 413', async () => {
+  // D28: el tope de la subida directa baja a 4 MB (lo que deja pasar el alojamiento).
+  it('un fichero de mas de 4 MB se rechaza con 413', async () => {
     const antes = await foto();
-    const res = await pedir('importar', { buffer: Buffer.alloc(11 * 1024 * 1024, 65) });
+    const res = await pedir('importar', { buffer: Buffer.alloc(5 * 1024 * 1024, 65) });
     expect(res.status).toBe(413);
     expect(await foto()).toEqual(antes);
   });
@@ -315,19 +316,18 @@ describeBd('importar nominas desde Excel (bloque 7, E3)', () => {
     expect(`${guardado?.nombre} ${guardado?.apellidos}`).toBe('Begoña Ordóñez Peña');
   });
 
-  // B7-E3-07 (arreglado): la ruta de nominas admite 10 MB, pero el 413 decia «el máximo son
+  // B7-E3-07 (arreglado): la ruta de nominas admitia 10 MB, pero el 413 decia «el máximo son
   // 4 MB por fichero» (el texto comun a las demas subidas). Ahora dice el limite de esta ruta,
-  // en la vista previa y al importar, y un fichero de 6 MB sigue entrando.
-  it('el aviso de fichero demasiado grande dice el limite de esta ruta (10 MB)', async () => {
+  // en la vista previa y al importar. D28: el limite pasa a 4 MB y 3,5 MB siguen entrando.
+  it('el aviso de fichero demasiado grande dice el limite de esta ruta (4 MB, D28)', async () => {
     for (const ruta of ['importar/vista-previa', 'importar'] as const) {
-      const res = await pedir(ruta, { buffer: Buffer.alloc(11 * 1024 * 1024, 65) });
+      const res = await pedir(ruta, { buffer: Buffer.alloc(5 * 1024 * 1024, 65) });
       expect(res.status).toBe(413);
-      expect(res.body.message).toBe('El fichero pesa demasiado: el máximo son 10 MB por fichero. Divídelo (por ejemplo, un fichero por mes) y súbelo por partes.');
-      expect(res.body.message).not.toContain('4 MB');
+      expect(res.body.message).toBe('El fichero pesa demasiado: el máximo son 4 MB por fichero. Divídelo (por ejemplo, un fichero por mes) y súbelo por partes.');
     }
-    // 6 MB pasan el limite de la subida: lo que falla despues es el contenido, no el peso.
-    const seis = await pedir('importar/vista-previa', { buffer: Buffer.alloc(6 * 1024 * 1024, 65), nombre: 'nominas.csv' });
-    expect(seis.status).not.toBe(413);
+    // 3,5 MB pasan el limite de la subida: lo que falla despues es el contenido, no el peso.
+    const pasa = await pedir('importar/vista-previa', { buffer: Buffer.alloc(3.5 * 1024 * 1024, 65), nombre: 'nominas.csv' });
+    expect(pasa.status).not.toBe(413);
   });
 
   // B7-E3-05 (arreglado): el fichero podia traer nominas de un año que el resto de la
