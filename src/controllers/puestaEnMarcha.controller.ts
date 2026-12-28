@@ -170,23 +170,15 @@ export const puestaEnMarchaController = {
       fecha: b.fecha,
       reemplazar: si(b.reemplazar),
       guardarComparativo: si(b.guardarComparativo),
-    });
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'IMPORTAR_APERTURA',
-      resourceType: 'ASIENTO',
-      resourceId: r.asiento.id,
-      meta: { ejercicio: r.vista.ejercicio, numero: r.asiento.numero, cuentas: r.vista.cuentas.length, anulados: r.anulados },
-    });
+    }, req.user!.userId); // D37: el rastro (IMPORTAR_APERTURA) lo graba el servicio, en su transacción.
     await limpiarSubida(req as ConFichero);
     sendOk(res, r, undefined, 201);
   }),
 
   anularApertura: asyncHandler(async (req, res) => {
     const ejercicio = ejercicioDe(req.query.ejercicio);
-    const r = await anularApertura(req.companyId!, ejercicio);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'ANULAR_APERTURA', resourceType: 'EJERCICIO', resourceId: String(ejercicio), meta: r });
+    // D37: el rastro (ANULAR_APERTURA) lo graba el servicio, en su transacción.
+    const r = await anularApertura(req.companyId!, ejercicio, req.user!.userId);
     sendOk(res, r);
   }),
 
@@ -212,23 +204,15 @@ export const puestaEnMarchaController = {
       agrupacion: (b.agrupacion || 'auto') as Agrupacion,
       incluirEspeciales: si(b.incluirEspeciales),
       reemplazar: si(b.reemplazar),
-    });
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'IMPORTAR_DIARIO',
-      resourceType: 'EJERCICIO',
-      resourceId: String(r.vista.ejercicio),
-      meta: { asientos: r.asientosCreados, anulados: r.anulados, cuentasCreadas: r.cuentasCreadas },
-    });
+    }, req.user!.userId); // D37: el rastro (IMPORTAR_DIARIO) lo graba el servicio, en su transacción.
     await limpiarSubida(req as ConFichero);
     sendOk(res, r, undefined, 201);
   }),
 
   anularDiario: asyncHandler(async (req, res) => {
     const ejercicio = ejercicioDe(req.query.ejercicio);
-    const r = await anularDiarioImportado(req.companyId!, ejercicio);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'ANULAR_DIARIO_IMPORTADO', resourceType: 'EJERCICIO', resourceId: String(ejercicio), meta: r });
+    // D37: el rastro (ANULAR_DIARIO_IMPORTADO) lo graba el servicio, en su transacción.
+    const r = await anularDiarioImportado(req.companyId!, ejercicio, req.user!.userId);
     sendOk(res, r);
   }),
 
@@ -259,21 +243,8 @@ export const puestaEnMarchaController = {
 
   /** POST /plan — crea las cuentas, fija la longitud y enlaza las subcuentas de terceros. */
   confirmarPlan: asyncHandler(async (req, res) => {
-    const r = await confirmarPlan(req.companyId!, await entradaPlan(req as ConFichero));
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'IMPORTAR_PLAN_ANTERIOR',
-      resourceType: 'PLAN_CONTABLE',
-      resourceId: req.companyId!,
-      meta: {
-        cuentasCreadas: r.cuentasCreadas,
-        fichasEnlazadas: r.fichasEnlazadas,
-        fichasCreadas: r.fichasCreadas,
-        pendientes: r.pendientes,
-        longitudFijada: r.longitudFijada,
-      },
-    });
+    // D37: el rastro (IMPORTAR_PLAN_ANTERIOR) lo graba el servicio, en su transacción.
+    const r = await confirmarPlan(req.companyId!, await entradaPlan(req as ConFichero), req.user!.userId);
     await limpiarSubida(req as ConFichero);
     sendOk(res, r, undefined, 201);
   }),
@@ -290,15 +261,8 @@ export const puestaEnMarchaController = {
       req.companyId!,
       { codigo: b.codigo, fichaId: b.fichaId, nueva: (b.nueva as { nombreFiscal?: unknown; nifCif?: unknown } | undefined) ?? null },
       permisosAlta(req),
+      req.user!.userId, // D37: el rastro (ENLAZAR_SUBCUENTA_TERCERO) lo graba el servicio, en su transacción.
     );
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'ENLAZAR_SUBCUENTA_TERCERO',
-      resourceType: r.tipo === 'cliente' ? 'CLIENTE' : 'PROVEEDOR',
-      resourceId: r.fichaId,
-      meta: r,
-    });
     sendOk(res, r);
   }),
 

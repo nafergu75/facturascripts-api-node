@@ -10,7 +10,7 @@
  */
 import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { aCentimos } from '../../utils/money';
 import type { SaldosEjercicio } from '../contabilidadDatos.service';
 import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo, type Tx } from './asientosEnBloque';
@@ -309,6 +309,8 @@ export async function confirmarApertura(
   companyId: string,
   entrada: { lectura?: LecturaBalance; cuentas?: CuentaSaldo[] },
   opciones: OpcionesApertura,
+  /** D37: quien lo hace. Con él, el rastro se graba en la misma transacción que el asiento. */
+  userId?: string,
 ): Promise<{ vista: VistaApertura; asiento: { id: string; numero: string }; anulados: number; cuentasCreadas: number; comparativoGuardado: boolean }> {
   const vista = await previsualizarApertura(companyId, entrada, opciones);
   if (vista.errores.includes(TEXTO_DE_CARGA)) throw conflict(TEXTO_DE_CARGA, { enlace: ENLACE_ARRANQUE });
@@ -339,6 +341,16 @@ export async function confirmarApertura(
         lineas: vista.asiento.lineas.map((l) => ({ ...l, referencia: 'Saldos importados' })),
       },
     ]);
+    if (userId) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: 'IMPORTAR_APERTURA',
+        resourceType: 'ASIENTO',
+        resourceId: asiento.id,
+        meta: { ejercicio: vista.ejercicio, numero: asiento.numero, cuentas: vista.cuentas.length, anulados },
+      });
+    }
     return { asiento, anulados, cuentasCreadas };
   }, OPCIONES_TX);
 
@@ -353,7 +365,7 @@ export async function confirmarApertura(
 }
 
 /** Anula la apertura del ejercicio (p. ej. para volver a importar). */
-export async function anularApertura(companyId: string, ejercicio: number): Promise<{ anulados: number }> {
+export async function anularApertura(companyId: string, ejercicio: number, userId?: string): Promise<{ anulados: number }> {
   if (await aperturaDeCarga(companyId, ejercicio)) throw conflict(TEXTO_DE_CARGA, { enlace: ENLACE_ARRANQUE });
   if (await ejercicioCerrado(companyId, ejercicio)) throw badRequest(`El ejercicio ${ejercicio} está cerrado: deshaz antes el cierre.`);
   const bloqueados = await mesesNoAbiertos(companyId, ejercicio, await fechasDeOrigen(companyId, ejercicio, 'APERTURA'));
@@ -364,7 +376,10 @@ export async function anularApertura(companyId: string, ejercicio: number): Prom
       select: { id: true },
     });
     if (!previas.length) throw badRequest(`El ejercicio ${ejercicio} no tiene asiento de apertura.`);
-    return { anulados: await anularAsientos(tx, companyId, previas.map((p) => p.id)) };
+    const r = { anulados: await anularAsientos(tx, companyId, previas.map((p) => p.id)) };
+    // D37: el rastro, en la misma transacción que la anulación.
+    if (userId) await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ANULAR_APERTURA', resourceType: 'EJERCICIO', resourceId: String(ejercicio), meta: r });
+    return r;
   });
 }
 
@@ -508,6 +523,8 @@ export async function confirmarDiario(
   companyId: string,
   lectura: LecturaDiario,
   opciones: OpcionesDiario,
+  /** D37: quien lo hace. Con él, el rastro se graba en la misma transacción que los asientos. */
+  userId?: string,
 ): Promise<{ vista: VistaDiario; asientosCreados: number; anulados: number; cuentasCreadas: number }> {
   const { vista, aImportar, nombres } = await prepararDiario(companyId, lectura, opciones);
   if (await llevanzaExterna(companyId, vista.ejercicio)) throw conflict(`${textoLlevanzaExterna(vista.ejercicio)} ${TEXTO_DE_CARGA}`, { enlace: ENLACE_ARRANQUE });
@@ -540,12 +557,22 @@ export async function confirmarDiario(
     await asegurarEjercicio(tx, companyId, vista.ejercicio);
     const cuentasCreadas = await crearCuentasNuevas(tx, companyId, vista.cuentasNuevas);
     const creados = await grabarAsientos(tx, companyId, asientos);
+    if (userId) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: 'IMPORTAR_DIARIO',
+        resourceType: 'EJERCICIO',
+        resourceId: String(vista.ejercicio),
+        meta: { asientos: creados.length, anulados, cuentasCreadas },
+      });
+    }
     return { vista, asientosCreados: creados.length, anulados, cuentasCreadas };
   }, OPCIONES_TX);
 }
 
 /** Anula los asientos importados de un ejercicio. */
-export async function anularDiarioImportado(companyId: string, ejercicio: number): Promise<{ anulados: number }> {
+export async function anularDiarioImportado(companyId: string, ejercicio: number, userId?: string): Promise<{ anulados: number }> {
   if (await llevanzaExterna(companyId, ejercicio)) throw conflict(TEXTO_DE_CARGA, { enlace: ENLACE_ARRANQUE });
   if (await ejercicioCerrado(companyId, ejercicio)) throw badRequest(`El ejercicio ${ejercicio} está cerrado: deshaz antes el cierre.`);
   const bloqueados = await mesesNoAbiertos(companyId, ejercicio, await fechasDeOrigen(companyId, ejercicio, 'IMPORTACION'));
@@ -556,7 +583,10 @@ export async function anularDiarioImportado(companyId: string, ejercicio: number
       select: { id: true },
     });
     if (!previos.length) throw badRequest(`No hay asientos importados del ejercicio ${ejercicio}.`);
-    return { anulados: await anularAsientos(tx, companyId, previos.map((p) => p.id)) };
+    const r = { anulados: await anularAsientos(tx, companyId, previos.map((p) => p.id)) };
+    // D37: el rastro, en la misma transacción que la anulación.
+    if (userId) await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ANULAR_DIARIO_IMPORTADO', resourceType: 'EJERCICIO', resourceId: String(ejercicio), meta: r });
+    return r;
   }, OPCIONES_TX);
 }
 
