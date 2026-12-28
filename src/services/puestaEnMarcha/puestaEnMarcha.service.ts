@@ -601,7 +601,7 @@ interface DatosComparativo {
   cuentas: CuentaSaldo[];
 }
 
-function leerDatosComparativo(json: string | null | undefined): DatosComparativo | null {
+export function leerDatosComparativo(json: string | null | undefined): DatosComparativo | null {
   if (!json) return null;
   try {
     const d = JSON.parse(json) as DatosComparativo;

@@ -6,6 +6,7 @@ import { deshacerCierreEjercicio, ejecutarCierreEjercicio, ponerPortadaBorrador,
 import { segundoPlano } from '../config/segundoPlano';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
+import { lectorDe } from '../services/nominas/lectorDe';
 import { avisoAmortizacionPendiente } from '../services/arranque/inmovilizado.service';
 import { anularAplicacionResultado, aplicarResultado, previsualizarAplicacionResultado } from '../services/liquidaciones/aplicacionResultado';
 
@@ -89,7 +90,7 @@ export const periodosController = {
   }),
   vistaCierre: asyncHandler(async (req, res) => {
     const reemplazarApertura = ['1', 'true'].includes(String(req.query.reemplazarApertura ?? ''));
-    sendOk(res, await previsualizarCierre(req.companyId!, parseEjercicio(req.query.ejercicio), { reemplazarApertura }));
+    sendOk(res, await previsualizarCierre(req.companyId!, parseEjercicio(req.query.ejercicio), { reemplazarApertura, lector: lectorDe(req) }));
   }),
   deshacerCierre: asyncHandler(async (req, res) => {
     const ejercicio = parseEjercicio(req.query.ejercicio);

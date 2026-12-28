@@ -108,7 +108,7 @@ router.post(
 router.get('/:ejercicio/files', authorize('contabilidad:read'), accountingClosureController.listarArchivos);
 
 /**
- * Descargar un archivo de cierre.
+ * Descargar un archivo de cierre. Un balance, un diario o un mayor piden también Nóminas (D22).
  * GET /api/accounting/closures/2024/files/:archivoId/descargar
  */
 router.get('/:ejercicio/files/:archivoId/descargar', authorize('contabilidad:read'), accountingClosureController.descargarArchivo);

@@ -223,10 +223,11 @@ const TIPO_TEXTO: Record<string, string> = {
 
 /**
  * Como se nombra a un trabajador en la contabilidad: por su subcuenta 465, nunca
- * por su nombre ni su NIF. El diario, el mayor, el sumas y saldos y el plan de
- * cuentas los ve cualquiera con contabilidad:read (ventas, tesoreria,
- * solo-lectura), que no tiene nominas:read. Quien si lo tiene ve la subcuenta
- * de cada trabajador en Nominas > Empleados.
+ * por su nombre ni su NIF. En los informes contables y en los apuntes, quien
+ * tiene contabilidad:read pero no nominas:read (el perfil Solo lectura) ni
+ * siquiera ve esta subcuenta: le llegan las nominas agrupadas por mes (D22,
+ * lecturaAgrupada.ts). El plan de cuentas si la enseña, sin importes. Quien
+ * tiene nominas:read ve la subcuenta de cada trabajador en Nominas > Empleados.
  */
 export const etiquetaTrabajador = (subcuenta465: string): string => `trabajador ${subcuenta465}`;
 

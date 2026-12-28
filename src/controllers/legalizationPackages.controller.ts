@@ -3,7 +3,7 @@ import { sendOk } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { legalizationService } from '../services/legalizationService';
 import { fiscalYearsService } from '../services/fiscalYears.service';
-import { assertAccesoEmpresa, leerArtefacto } from '../services/registroMercantil.helpers';
+import { assertAccesoEmpresa, exigirNominasParaDescargar, leerArtefacto } from '../services/registroMercantil.helpers';
 import { registrarAuditoria } from '../services/auditoria.service';
 import { comprobarEsPdf, comprobarFechaPresentacion, esquemaPresentacionExpediente, leerPresentacion } from '../domain/presentacionRegistro';
 
@@ -37,6 +37,7 @@ export const legalizationPackagesController = {
   descargar: asyncHandler(async (req, res) => {
     const p = await legalizationService.obtener(req.params.packageId);
     assertAccesoEmpresa(req.user, p.companyId);
+    exigirNominasParaDescargar(req.user, p.companyId, 'expediente');
     const buf = await leerArtefacto(p.zipPath);
     await registrarAuditoria({ userId: req.user!.userId, companyId: p.companyId, action: 'DOWNLOAD_LEGALIZATION_PACKAGE', resourceType: 'LEGALIZATION_PACKAGE', resourceId: p.id });
     res.setHeader('Content-Type', 'application/zip');

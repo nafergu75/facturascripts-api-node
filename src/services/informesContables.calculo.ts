@@ -40,6 +40,8 @@ export interface AsientoInforme {
   /** Fecha de creacion (ISO): desempata el orden dentro del dia y turno (MC-06). */
   creado?: string;
   lineas: LineaInforme[];
+  /** D22: cuentas de un asiento de nominas agrupado en las que ha restado un contraasiento (lecturaAgrupada). */
+  compensadas?: string[];
 }
 
 /** Asiento tal y como sale de Prisma (JournalEntry + lineas). */
@@ -260,6 +262,14 @@ export interface OpcionesSumas {
    * cero). Sin ellas, solo salen las que tienen saldo o movimientos.
    */
   cuentasSinMovimiento?: string[];
+  /**
+   * D22: funde las filas de varias subcuentas en una (cuentaAgregada: las 640,
+   * 641, 642, 465 y 460 de los trabajadores). La fila suma los saldos deudores y acreedores sin
+   * compensarlos, como los subtotales, para que los totales no cambien.
+   */
+  agregar?: (cuenta: string) => string;
+  /** D22: con `agregar`, que cuentas entran en el filtro (cuentaAgregadaEnFiltro). */
+  enFiltro?: EnFiltro;
 }
 
 const sumarFilas = (filas: FilaSumasSaldos[]) =>
@@ -302,7 +312,9 @@ export function calcularSumasYSaldos(
   nombre: (cuenta: string) => string,
   opciones: OpcionesSumas = {},
 ): SumasYSaldos {
-  const entra = (cuenta: string) => !opciones.filtro || cuentaEnFiltro(cuenta, opciones.filtro);
+  const agregar = opciones.agregar ?? ((cuenta: string) => cuenta);
+  const enFiltro = opciones.enFiltro ?? cuentaEnFiltro;
+  const entra = (cuenta: string) => !opciones.filtro || enFiltro(cuenta, opciones.filtro);
   const clave = (cuenta: string) => (nivel === 'subcuenta' ? cuenta : cuenta.slice(0, nivel));
   const mapa = new Map<string, { inicial: number; debe: number; haber: number }>();
   const fila = (c: string) => {
@@ -320,7 +332,7 @@ export function calcularSumasYSaldos(
     }
   }
 
-  const filas: FilaSumasSaldos[] = [...mapa.entries()]
+  let filas: FilaSumasSaldos[] = [...mapa.entries()]
     .map(([cuenta, f]) => {
       const final = round2(f.inicial + f.debe - f.haber);
       return {
@@ -334,9 +346,17 @@ export function calcularSumasYSaldos(
       };
     })
     .filter((f) => f.saldoInicial || f.debe || f.haber);
+  if (opciones.agregar) {
+    const grupos = new Map<string, FilaSumasSaldos[]>();
+    for (const f of filas) grupos.set(agregar(f.cuenta), [...(grupos.get(agregar(f.cuenta)) ?? []), f]);
+    // Fuera las que al fundirlas quedan a cero (una nomina y el contraasiento de otra igual), como en el mayor.
+    filas = [...grupos]
+      .map(([cuenta, fs]) => ({ cuenta, nombre: nombre(cuenta), ...sumarFilas(fs) }))
+      .filter((f) => f.saldoInicial || f.debe || f.haber || f.saldoDeudor || f.saldoAcreedor);
+  }
   if (nivel === 'subcuenta') {
     const ya = new Set(filas.map((f) => f.cuenta));
-    for (const c of opciones.cuentasSinMovimiento ?? []) {
+    for (const c of (opciones.cuentasSinMovimiento ?? []).map(agregar)) {
       if (ya.has(c) || !entra(c)) continue;
       ya.add(c);
       filas.push({ cuenta: c, nombre: nombre(c), saldoInicial: 0, debe: 0, haber: 0, saldoDeudor: 0, saldoAcreedor: 0 });
@@ -361,6 +381,8 @@ export interface FiltroCuentas {
   /** Solo estas cuentas exactas (las subcuentas de un cliente o proveedor). */
   lista?: string[];
 }
+
+export type EnFiltro = (cuenta: string, f: FiltroCuentas) => boolean;
 
 export function cuentaEnFiltro(cuenta: string, f: FiltroCuentas): boolean {
   if (f.lista) return f.lista.includes(cuenta);
@@ -391,7 +413,7 @@ export interface CuentaMayor {
   saldoFinal: number;
 }
 
-export function calcularMayor(mov: MovimientosPeriodo, filtro: FiltroCuentas, nombre: (cuenta: string) => string): CuentaMayor[] {
+export function calcularMayor(mov: MovimientosPeriodo, filtro: FiltroCuentas, nombre: (cuenta: string) => string, enFiltro: EnFiltro = cuentaEnFiltro): CuentaMayor[] {
   const cuentas = new Map<string, CuentaMayor>();
   const cuentaMayor = (c: string) => {
     let m = cuentas.get(c);
@@ -399,11 +421,11 @@ export function calcularMayor(mov: MovimientosPeriodo, filtro: FiltroCuentas, no
     return m;
   };
   for (const [c, saldo] of mov.saldosIniciales) {
-    if (saldo && cuentaEnFiltro(c, filtro)) cuentaMayor(c).saldoInicial = saldo;
+    if (saldo && enFiltro(c, filtro)) cuentaMayor(c).saldoInicial = saldo;
   }
   for (const a of mov.asientos) {
     for (const l of a.lineas) {
-      if (!cuentaEnFiltro(l.cuenta, filtro)) continue;
+      if (!enFiltro(l.cuenta, filtro)) continue;
       cuentaMayor(l.cuenta).movimientos.push({
         fecha: a.fecha,
         asiento: a.numero,
@@ -635,6 +657,8 @@ export interface SaldoTercero {
   haber: number;
   saldoFinal: number;
   movimientos: MovimientoTercero[];
+  /** D22: en el periodo se ha restado un contraasiento de nomina en una cuenta suya (AsientoInforme.compensadas). */
+  compensado?: true;
 }
 
 /**
@@ -684,6 +708,10 @@ export function calcularMayorTerceros(
         haber: round2(l.haber),
         saldo: 0,
       });
+    }
+    // Tambien las cuentas que han quedado a cero, que no llevan linea.
+    for (const cuenta of a.fecha < periodo.desde ? [] : (a.compensadas ?? [])) {
+      if (esCuentaDeTercero(ctx.tipo, cuenta)) tercero(resolvedor.clave(a, { cuenta, nombre: '', debe: 0, haber: 0, referencia: null })).compensado = true;
     }
   }
 

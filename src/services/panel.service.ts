@@ -39,7 +39,9 @@ import { ejercicioOActual } from '../utils/anios';
 import { hoyEspana } from '../utils/fechas';
 import { esTipoGasto, esVencida, PREFIJO_INMOVILIZADO, textoEstadoPago, TIPO_GASTO_INFO, type TipoGasto } from '../domain/factura-gasto.model';
 import { ESTADOS_CONTABILIZADOS } from '../domain/nominas.model';
+import { aAsientoInforme } from './informesContables.calculo';
 import { cuadreNomina } from './nominas/calculo';
+import { esContraasiento } from './nominas/lecturaAgrupada';
 import { cobrosDeVentasEmitidas, type CobroDeVenta } from './cobrosClientes.service';
 import { nombresDeCuentas } from './cuentasLinea.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
@@ -90,15 +92,16 @@ export function periodoPanel(q: { anio?: unknown; trimestre?: unknown; mes?: unk
 export interface OpcionesPanel {
   /**
    * El coste de las nóminas: con permiso de Nóminas o (D26) con Contabilidad en lectura.
-   * Sin él, los gastos van sin las nóminas y `nominasIncluidas` lo dice.
+   * Sin él, los gastos van sin las nóminas y `nominasIncluidas` lo dice. D22 (28-12-2026):
+   * el total sale siempre, también si en un mes solo hay un trabajador.
    */
   incluirNominas: boolean;
   /**
-   * D26: quien mira no tiene permiso de Nóminas y solo puede ver el total. Si en algún mes
-   * del periodo hay nóminas de un único trabajador, se vería (o se sacaría restando) su
-   * sueldo: no se incluye ninguna, como si `incluirNominas` fuera false.
+   * D22: para quien tiene Contabilidad y no Nóminas. Una nómina anulada con un contraasiento (su
+   * mes estaba bloqueado) cuenta en su mes y resta en el de la anulación, como en los informes:
+   * si no, la diferencia entre el panel y el informe sería el coste de esa persona.
    */
-  nominasSoloTotal?: boolean;
+  nominasComoEnInformes?: boolean;
   /**
    * AUTZB-04: el detalle de los gastos por proveedor (dato de Compras): solo
    * con Compras o Contabilidad. Sin él (p. ej. solo Tesorería) no se leen las
@@ -125,38 +128,46 @@ function whereNominasPanel(companyId: string, p: Pick<PeriodoPanel, 'anio' | 'me
   return { companyId, estado: { in: [...ESTADOS_CONTABILIZADOS] }, ejercicio: p.anio, mes: { gte: p.mesDesde, lte: p.mesHasta } };
 }
 
-/**
- * D26: ¿hay en el periodo algún mes con nóminas contabilizadas de UN solo trabajador? Entonces
- * el gasto de personal de ese mes es su sueldo, y no se enseña a quien no tiene permiso de Nóminas.
- *
- * T-01: se mira mes a mes, y con uno así se oculta el periodo entero: el desglose por meses lo
- * daría tal cual, y con el total del año y los demás meses se sacaría restando.
- *
- * `devengo` (AAAA-MM-DD, incluidas): solo las nóminas devengadas entre esas fechas, para una
- * cifra que corta a mitad de mes (T-04: la del mes en curso se asienta el último día).
- */
-export async function algunMesConUnSoloTrabajador(
-  companyId: string,
-  p: Pick<PeriodoPanel, 'anio' | 'mesDesde' | 'mesHasta'> & { devengo?: { desde: string; hasta: string } },
-): Promise<boolean> {
-  const where = { ...whereNominasPanel(companyId, p), ...(p.devengo && { fechaDevengo: { gte: p.devengo.desde, lte: p.devengo.hasta } }) };
-  // Una fila por mes y trabajador, aunque tenga varias nóminas (la paga extra) en el mes.
-  const filas = await prisma.nomina.groupBy({ by: ['mes', 'empleadoId'], where });
-  const porMes = new Map<number, number>();
-  for (const f of filas) porMes.set(f.mes, (porMes.get(f.mes) ?? 0) + 1);
-  return [...porMes.values()].includes(1);
-}
-
 type NominasDelMes = Map<number, { centimos: number; nominas: number }>;
 
-/** Las nóminas que ve quien mira (ver OpcionesPanel) y si van incluidas en los gastos. */
-async function nominasVisibles(companyId: string, p: PeriodoPanel, op: OpcionesPanel): Promise<{ nominas: NominasDelMes; incluidas: boolean }> {
-  const oculto = !op.incluirNominas || (op.nominasSoloTotal === true && (await algunMesConUnSoloTrabajador(companyId, p)));
-  return oculto ? { nominas: new Map(), incluidas: false } : { nominas: await nominasPorMes(companyId, p), incluidas: true };
+/** Las nóminas que ve quien mira (ver OpcionesPanel): ninguna si no se incluyen. */
+async function nominasVisibles(companyId: string, p: PeriodoPanel, op: OpcionesPanel): Promise<NominasDelMes> {
+  if (!op.incluirNominas) return new Map();
+  const porMes = await nominasPorMes(companyId, p);
+  if (op.nominasComoEnInformes) await sumarAnuladasConContraasiento(companyId, p, porMes);
+  return porMes;
+}
+
+/**
+ * Las nóminas anuladas con un contraasiento: su coste (cuentas del grupo 6), sumado en el mes del
+ * asiento original y restado en el de la anulación. El número de nóminas no cambia: son las vigentes.
+ */
+async function sumarAnuladasConContraasiento(companyId: string, p: PeriodoPanel, porMes: NominasDelMes): Promise<void> {
+  const deNomina = { companyId, estado: 'POSTED', origen: 'NOMINA', invoiceType: 'NOMINA' };
+  const contras = (await prisma.journalEntry.findMany({ where: { ...deNomina, descripcion: { startsWith: 'Anulación ' } }, include: { lineas: true } }))
+    .map(aAsientoInforme)
+    .filter(esContraasiento);
+  if (!contras.length) return;
+  // La referencia del contraasiento es «REV <número del original>».
+  const numeroOriginal = (c: (typeof contras)[number]) => (c.lineas[0]?.referencia ?? '').slice('REV '.length);
+  const originales = await prisma.journalEntry.findMany({ where: { ...deNomina, numeroAsiento: { in: contras.map(numeroOriginal) } }, select: { numeroAsiento: true, fecha: true } });
+  const sumar = (fecha: string, centimos: number) => {
+    const mes = Number(fecha.slice(5, 7));
+    if (Number(fecha.slice(0, 4)) !== p.anio || mes < p.mesDesde || mes > p.mesHasta) return;
+    const previo = porMes.get(mes) ?? { centimos: 0, nominas: 0 };
+    porMes.set(mes, { ...previo, centimos: previo.centimos + centimos });
+  };
+  for (const c of contras) {
+    const original = originales.find((o) => o.numeroAsiento === numeroOriginal(c));
+    if (!original) continue;
+    const coste = c.lineas.filter((l) => l.cuenta.startsWith('6')).reduce((s, l) => s + aCentimos(l.haber) - aCentimos(l.debe), 0);
+    sumar(original.fecha.toISOString(), coste);
+    sumar(c.fecha, -coste);
+  }
 }
 
 /** Coste para la empresa y número de nóminas de cada mes del periodo, en céntimos. */
-async function nominasPorMes(companyId: string, p: PeriodoPanel): Promise<Map<number, { centimos: number; nominas: number }>> {
+async function nominasPorMes(companyId: string, p: PeriodoPanel): Promise<NominasDelMes> {
   const grupos = await prisma.nomina.groupBy({
     // El ingreso a cuenta de la especie solo es coste si no se descuenta al trabajador.
     by: ['mes', 'ingresoACuentaRepercutido'],
@@ -227,14 +238,14 @@ export interface ResumenPanel {
 }
 
 export async function resumenPanel(companyId: string, p: PeriodoPanel, op: OpcionesPanel): Promise<ResumenPanel> {
-  const [fiscal, visibles, perfil, movimientosManuales] = await Promise.all([
+  const [fiscal, nominas, perfil, movimientosManuales] = await Promise.all([
     // La misma suma que «IVA y retenciones del año»: así cuadran las dos.
     resumenFiscalPeriodo(companyId, p.desde, p.hasta),
     nominasVisibles(companyId, p, op),
     perfilEmpresa(companyId),
     prisma.movement.count({ where: { companyId } }),
   ]);
-  const personal = sumaMapa(visibles.nominas);
+  const personal = sumaMapa(nominas);
   // Sin el IEEPNR que va a Hacienda (cuenta 47, si la empresa fuera contribuyente): no es un ingreso.
   const ingresos = aCentimos(fiscal.ventas.base) - aCentimos(fiscal.ventas.ieepnrHacienda);
   // Sin las compras de inmovilizado: no son un gasto del año.
@@ -256,7 +267,7 @@ export async function resumenPanel(companyId: string, p: PeriodoPanel, op: Opcio
     facturasInmovilizado: fiscal.gastos.facturasConInmovilizado,
     gastoPersonal: euros(personal.centimos),
     nominas: personal.nominas,
-    nominasIncluidas: visibles.incluidas,
+    nominasIncluidas: op.incluirNominas,
     movimientosManuales,
   };
 }
@@ -289,7 +300,7 @@ export async function porMesPanel(companyId: string, p: PeriodoPanel, op: Opcion
     ventasDelResumen(companyId, rango),
     prisma.expenseInvoice.groupBy({ by: ['fechaEmision'], where: whereGastosResumen(companyId, rango), _sum: { baseTotal: true }, _count: { _all: true } }),
     inmovilizadoDeGastos(companyId, rango),
-    nominasVisibles(companyId, p, op).then((v) => v.nominas),
+    nominasVisibles(companyId, p, op),
   ]);
   const filas = new Map<number, { venta: number; nVenta: number; gasto: number; nGasto: number }>();
   for (let m = p.mesDesde; m <= p.mesHasta; m++) filas.set(m, { venta: 0, nVenta: 0, gasto: 0, nGasto: 0 });
@@ -364,7 +375,7 @@ export async function porCategoriaPanel(companyId: string, p: PeriodoPanel, op: 
     prisma.expenseInvoice.groupBy({ by: ['tipoGasto'], where: whereG, _sum: { baseTotal: true } }),
     // Sin las de inmovilizado: no son un gasto.
     prisma.expenseInvoiceLine.groupBy({ by: ['accountCode'], where: { NOT: [...SIN_CUENTA, { accountCode: { startsWith: PREFIJO_INMOVILIZADO } }], invoice: { is: whereG } }, _sum: { baseLine: true } }),
-    nominasVisibles(companyId, p, op).then((v) => v.nominas),
+    nominasVisibles(companyId, p, op),
   ]);
   // Lo que cada tipo de gasto tiene en líneas con cuenta (también las de inmovilizado, para
   // que no caigan en la cuenta del tipo): el resto de su cabecera va a la cuenta del tipo.
@@ -459,7 +470,7 @@ export async function gastosPorProveedorPanel(companyId: string, p: PeriodoPanel
         })
       : Promise.resolve([]),
     conProveedores ? inmovilizadoDeGastos(companyId, rango) : Promise.resolve({ porFactura: [], base: 0, facturasSolo: 0 }),
-    nominasVisibles(companyId, p, op).then((v) => v.nominas),
+    nominasVisibles(companyId, p, op),
   ]);
   // Sin las compras de inmovilizado; fuera el proveedor que solo tiene eso.
   const quitar = new Map<string, { centimos: number; facturas: number }>();
@@ -483,7 +494,7 @@ export async function gastosPorProveedorPanel(companyId: string, p: PeriodoPanel
     return { id: g.supplierId, name, nif: s?.nifCif ?? null, total: euros(g.centimos), facturas: g.facturas, letter: inicial(name) };
   });
   const personal = sumaMapa(nominas);
-  if (personal.nominas > 0) filas.push({ id: null, name: 'Personal (nóminas)', nif: null, total: euros(personal.centimos), facturas: personal.nominas, letter: 'P' });
+  if (personal.nominas > 0 || personal.centimos !== 0) filas.push({ id: null, name: 'Personal (nóminas)', nif: null, total: euros(personal.centimos), facturas: personal.nominas, letter: 'P' });
   return filas.sort(ordenar);
 }
 

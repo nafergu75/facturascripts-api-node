@@ -4,26 +4,21 @@
  * Las cifras salen de informePerdidasGanancias, el mismo cálculo que la
  * pantalla de Informes contables (asientos aprobados, sin regularización ni
  * cierre). D26: el total de gastos de personal (cuentas 64x, sin nombres) es un
- * dato contable y sale con Contabilidad en lectura, como en el informe. La
- * excepción: sin acceso a nóminas, si en algún mes del periodo (o del mismo
- * periodo del año anterior, que es la otra columna) solo hay nóminas de un
- * trabajador, su sueldo sería ese total o se sacaría restando los demás meses:
- * no se enseña ni se ofrece la descarga del informe.
+ * dato contable y sale con Contabilidad en lectura, como en el informe. D22
+ * (28-12-2026): también si en un mes solo hay un trabajador, igual que en el
+ * informe y en el panel. Sin acceso a nóminas, estas van agrupadas por mes.
  *
  * SOLO LECTURA: comprueba el permiso antes de llamar al servicio.
  */
 import { prisma } from '../../../config/database';
 import { informePerdidasGanancias } from '../../informesContables.service';
-import { algunMesConUnSoloTrabajador } from '../../panel.service';
+import { NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS } from '../../nominas/lecturaAgrupada';
 import { PERMISO_NOMINAS, tiene } from '../contexto';
 import { botonIntencion, eur, fechaES, plural, tabla } from '../plantillas';
 import { hastaHoy, resolverCodigoPeriodo } from '../huecos/periodo';
 import type { CarmenCtx, HuecosResueltos, Kpi, RespuestaDatos } from '../tipos';
 
 type Ejecutor = (ctx: CarmenCtx, h: HuecosResueltos) => Promise<RespuestaDatos>;
-
-/** Partida de la cuenta de resultados con los sueldos y la Seguridad Social (cuentas 64x). */
-const PARTIDA_PERSONAL = '6';
 
 const diaSiguiente = (iso: string) => {
   const d = new Date(`${iso}T00:00:00Z`);
@@ -52,7 +47,7 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
   const hasta = hastaHoy(periodo, ctx.hoy);
   const ejercicio = periodo.ejercicios[0];
   const [inf, sinAprobar] = await Promise.all([
-    informePerdidasGanancias(ctx.companyId, { desde: periodo.desde, hasta, ejercicio }),
+    informePerdidasGanancias(ctx.companyId, { desde: periodo.desde, hasta, ejercicio }, { verNominas: ctx.puedeNominas }),
     prisma.journalEntry.count({
       where: { companyId: ctx.companyId, estado: { in: ['DRAFT', 'PENDING_REVIEW'] }, fecha: { gte: new Date(`${periodo.desde}T00:00:00Z`), lt: diaSiguiente(hasta) } },
     }),
@@ -70,20 +65,10 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
   const avisos: string[] = [];
   if (sinAprobar === 1) avisos.push('Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.');
   else if (sinAprobar) avisos.push(`Hay ${plural(sinAprobar, 'asiento')} sin aprobar con fecha en ese periodo: no cuentan hasta que los apruebes.`);
-  // D26: sin acceso a nóminas, la fila de gastos de personal solo se quita si en algún mes hay un único trabajador.
-  const meses = { mesDesde: Number(periodo.desde.slice(5, 7)), mesHasta: Number(hasta.slice(5, 7)) };
-  // T-04: solo cuentan las nóminas devengadas en las fechas de la cifra (la de este mes se asienta el último día).
-  const devengo = (anio: number) => ({ desde: `${anio}${periodo.desde.slice(4)}`, hasta: `${anio}${hasta.slice(4)}` });
-  const sinPersonal =
-    !ctx.puedeNominas &&
-    (await Promise.all([ejercicio, ejercicio - 1].map((anio) => algunMesConUnSoloTrabajador(ctx.companyId, { anio, ...meses, devengo: devengo(anio) })))).some(Boolean);
-  let filas = inf.tabla.filas;
-  if (sinPersonal) {
-    filas = filas.filter((f) => !String(f.celdas[0] ?? '').startsWith(`${PARTIDA_PERSONAL}. `));
-    avisos.push('No te enseño los gastos de personal: hace falta acceso a nóminas en esta empresa.');
-  }
-  // Quien tiene acceso a nóminas ve siempre la fila de personal: el historial se la oculta si lo pierde
-  // (podría ser el sueldo de un único trabajador). A los demás les basta Contabilidad para lo que ven.
+  // D22: el mismo lector que en el informe; si las nóminas van agrupadas, la cifra puede no llevar las de este mes.
+  avisos.push(...[NOTA_NOMINAS_AGRUPADAS, NOTA_ASIENTOS_MIXTOS].filter((n) => inf.tabla.notas?.includes(n)));
+  // Quien tiene acceso a nóminas las ve sin agrupar (también un mes a medias, con un finiquito suelto): el
+  // historial se lo oculta si lo pierde. A los demás les basta Contabilidad para lo que ven.
   const permisoRequerido = ctx.puedeNominas ? `contabilidad:read;${PERMISO_NOMINAS}` : 'contabilidad:read';
   const kpis: Kpi[] = [
     { etiqueta: 'Cifra de negocios', valor: eur(cifra) },
@@ -100,17 +85,13 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
       'Pérdidas y ganancias',
       `Del ${fechaES(periodo.desde)} al ${fechaES(hasta)}, frente al mismo periodo de ${anioAnt}`,
       inf.tabla.columnas,
-      filas,
+      inf.tabla.filas,
     ),
     enlaces: [{ texto: 'Ver en Informes contables', href: '/dashboard/informes?tipo=pyg' }],
-    ...(!sinPersonal
-      ? {
-          descargas: [
-            { texto: 'Descargar en PDF', ruta: `/informes-contables/perdidas-ganancias?${consulta}&formato=pdf`, formato: 'pdf' as const },
-            { texto: 'Descargar en Excel', ruta: `/informes-contables/perdidas-ganancias?${consulta}&formato=xlsx`, formato: 'xlsx' as const },
-          ],
-        }
-      : {}),
+    descargas: [
+      { texto: 'Descargar en PDF', ruta: `/informes-contables/perdidas-ganancias?${consulta}&formato=pdf`, formato: 'pdf' },
+      { texto: 'Descargar en Excel', ruta: `/informes-contables/perdidas-ganancias?${consulta}&formato=xlsx`, formato: 'xlsx' },
+    ],
     ...(avisos.length ? { avisos } : {}),
     botones:
       periodo.codigo === 'este-anio'

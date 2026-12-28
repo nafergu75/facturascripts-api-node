@@ -25,6 +25,7 @@ import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './histor
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
 import { puntosVivos } from './vivas.service';
 import { analizarRepeticion, type AnalisisRepeticion } from './definitiva';
+import { trabajadoresDe } from './paraLector';
 
 /** Ejercicio de destino de la carga (por ahora solo 2027) y el que se trae. */
 export const EJERCICIO_ARRANQUE = 2027;
@@ -576,6 +577,8 @@ export interface VistaCarga {
     /** Subcuentas que cambian (como mucho 500), con el filtro «solo diferencias» ya hecho. */
     diferencias: AnalisisRepeticion['comparacion'];
     totalDiferencias: number;
+    /** D22: las 465 y 460 de todas las diferencias, fundidas. No sale a la pantalla: lo usa vistaParaLector. */
+    trabajadores?: { filas: AnalisisRepeticion['comparacion']; cuantas: number };
     partidasQueSiguen: number;
     activosQueSiguen: number;
   } | null;
@@ -689,6 +692,7 @@ export function vistaDe(a: AnalisisCarga): VistaCarga {
                 : `Se pone la apertura del 1-1-${a.ejercicio}.`,
           diferencias: a.repeticion.comparacion.slice(0, 500),
           totalDiferencias: a.repeticion.comparacion.length,
+          trabajadores: trabajadoresDe(a.repeticion.comparacion),
           partidasQueSiguen: a.repeticion.partidasMantenidas.length,
           activosQueSiguen: a.repeticion.activosMantenidos.length,
         }
