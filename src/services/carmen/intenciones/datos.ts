@@ -12,7 +12,7 @@ import { idsMovimientosDeNomina, TEXTO_PAGO_NOMINAS } from '../../movimientosNom
 import { resumenFiscalPeriodo } from '../../resumenFiscal.service';
 import { plano } from '../../../utils/texto';
 import type { ColumnaInforme } from '../../informesContables.documentos';
-import { tiene } from '../contexto';
+import { PERMISO_NOMINAS, tiene } from '../contexto';
 import { botonIntencion, eur, fechaES, plural, sumar, tabla } from '../plantillas';
 import { hastaHoy, resolverCodigoPeriodo } from '../huecos/periodo';
 import { indiceTerceros } from '../terceros';
@@ -360,10 +360,13 @@ export const ultimosMovimientos: Ejecutor = async (ctx, h) => {
   const entradas = sumar(lista.filter((m) => m.importe > 0).map((m) => m.importe));
   const salidas = sumar(lista.filter((m) => m.importe < 0).map((m) => -m.importe));
   const limitado = filas.length === 500 ? ' (entre los 500 más recientes)' : '';
+  // T-07: con acceso a nóminas la respuesta lleva el texto del banco sin tapar. Como la cuenta de
+  // resultados, se guarda con los dos permisos: el historial la oculta a quien pierde Nóminas.
+  const permisoRequerido = ctx.puedeNominas ? `tesoreria:read;${PERMISO_NOMINAS}` : 'tesoreria:read';
   return {
     entendido,
     texto: `Encuentro ${plural(lista.length, 'movimiento')}${limitado}: ${eur(entradas)} de entradas y ${eur(salidas)} de salidas. Salen de los extractos importados, sin los movimientos marcados como ignorados.`,
-    permisoRequerido: 'tesoreria:read',
+    permisoRequerido,
     kpis: [
       { etiqueta: 'Entradas', valor: eur(entradas) },
       { etiqueta: 'Salidas', valor: eur(salidas) },

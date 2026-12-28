@@ -756,6 +756,14 @@ describe('contrato de cifras', () => {
       // Con acceso a nóminas sale el texto del banco y se encuentra.
       const contable = await ejecutar('INT-25', 'contable', { texto: 'garcia' });
       expect(conceptos(contable)).toEqual(['TRANSF NOMINA GARCIA LOPEZ ANA']);
+      // T-07: guardada con ese texto, el historial la oculta a quien pierde Nóminas y se queda con Tesorería.
+      const guardada = contable.sinPermiso ? null : contable.permisoRequerido!;
+      expect(guardada).toBe('tesoreria:read;nominas:read');
+      const aMedida = (permisos: string[]) => construirContexto({ ...ROLES.contable, permisosPorEmpresa: { E1: permisos } }, 'E1', HOY);
+      expect(conservaPermiso(aMedida(['tesoreria:read']), guardada)).toBe(false);
+      expect(conservaPermiso(aMedida(['tesoreria:read', 'nominas:read']), guardada)).toBe(true);
+      // La que ya salió tapada solo pide Tesorería.
+      expect(!lectura.sinPermiso && lectura.permisoRequerido).toBe('tesoreria:read');
     } finally {
       movimientosDeMas = [];
       pagosDeNomina = [];
