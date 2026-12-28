@@ -3,9 +3,9 @@ import { sendOk } from '../utils/response';
 import { notFound } from '../utils/http-errors';
 import { booksService } from '../services/booksService';
 import { fiscalYearsService } from '../services/fiscalYears.service';
-import { assertAccesoEmpresa, leerArtefacto } from '../services/registroMercantil.helpers';
+import { assertAccesoEmpresa, exigirNominasParaDescargar, leerArtefacto } from '../services/registroMercantil.helpers';
 import { registrarAuditoria } from '../services/auditoria.service';
-import { TipoLibro } from '../domain/registroMercantil.model';
+import { LIBROS_CON_DATOS, TipoLibro } from '../domain/registroMercantil.model';
 
 export const booksController = {
   // POST /fiscal-years/:fyId/books/generate  body: { tipos: [...] }
@@ -31,6 +31,7 @@ export const booksController = {
     const libro = await booksService.obtener(req.params.bookId);
     if (!libro) throw notFound('Libro no encontrado.');
     assertAccesoEmpresa(req.user, libro.companyId);
+    if (LIBROS_CON_DATOS.includes(libro.type as TipoLibro)) exigirNominasParaDescargar(req.user, libro.companyId, 'libro');
     if (!libro.filePath) throw notFound('El libro aún no se ha generado (sin PDF).');
     const buf = await leerArtefacto(libro.filePath);
     await registrarAuditoria({ userId: req.user!.userId, companyId: libro.companyId, action: 'DOWNLOAD_BOOK', resourceType: 'LEGAL_BOOK', resourceId: libro.id });
