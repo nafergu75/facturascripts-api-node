@@ -1135,9 +1135,13 @@ model InvoicePayment {
   anulacionEntryId String?
   createdBy        String?
   createdAt        DateTime  @default(now())
+  /// D18: clave de idempotencia del cobro o pago (la genera la pantalla; null en los anteriores y en los de conciliacion).
+  claveIdempotencia String?  @db.VarChar(64)
 
   @@index([companyId, invoiceType, invoiceId])
   @@index([companyId, estado])
+  /// D18: un solo cobro o pago por empresa y clave (varios NULL no chocan).
+  @@unique([companyId, claveIdempotencia])
 }
 
 /// Línea de factura de gasto.

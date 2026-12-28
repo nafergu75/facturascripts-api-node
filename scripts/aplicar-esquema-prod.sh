@@ -166,6 +166,9 @@ MARCAS=(
   # SQL exacto en prisma/arreglos/2026-12-21-FIS-13.sql (aditivo, indice nuevo; la retirada
   # de la clave anterior es decision del propietario y va solo comentada en ese fichero).
   'FIS-13: y por tipo de operacion'
+  # D18: clave de idempotencia de cobros y pagos (columna nullable e indice unico).
+  # SQL exacto en prisma/arreglos/2026-12-28-D18.sql (aditivo).
+  'D18: clave de idempotencia del cobro o pago'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {
