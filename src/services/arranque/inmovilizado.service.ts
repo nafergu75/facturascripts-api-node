@@ -16,7 +16,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
@@ -260,9 +260,11 @@ export async function crearActivo(companyId: string, raw: unknown, userId: strin
   await prepararPlanEmpresa(companyId);
   const a = await prisma.$transaction(async (tx) => {
     await asegurarCuentasDelBien(tx, companyId, d);
-    return tx.activoFijo.create({ data: { companyId, ...d } });
+    const nuevo = await tx.activoFijo.create({ data: { companyId, ...d } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, no se da de alta el bien.
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'INMOVILIZADO_ALTA', resourceType: 'ActivoFijo', resourceId: nuevo.id, meta: { descripcion: d.descripcion, coste: d.coste } });
+    return nuevo;
   }, OPCIONES_TX);
-  await registrarAuditoria({ userId, companyId, action: 'INMOVILIZADO_ALTA', resourceType: 'ActivoFijo', resourceId: a.id, meta: { descripcion: d.descripcion, coste: d.coste } });
   return a;
 }
 
@@ -283,9 +285,11 @@ export async function actualizarActivo(companyId: string, id: string, raw: unkno
   await prepararPlanEmpresa(companyId);
   const a = await prisma.$transaction(async (tx) => {
     await asegurarCuentasDelBien(tx, companyId, d);
-    return tx.activoFijo.update({ where: { id }, data: d });
+    const cambiado = await tx.activoFijo.update({ where: { id }, data: d });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, la ficha no cambia.
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'INMOVILIZADO_CAMBIO', resourceType: 'ActivoFijo', resourceId: id, meta: { descripcion: d.descripcion } });
+    return cambiado;
   }, OPCIONES_TX);
-  await registrarAuditoria({ userId, companyId, action: 'INMOVILIZADO_CAMBIO', resourceType: 'ActivoFijo', resourceId: id, meta: { descripcion: d.descripcion } });
   return a;
 }
 
@@ -299,9 +303,12 @@ export async function darDeBaja(companyId: string, id: string, fechaRaw: unknown
   if (despues.length) {
     throw conflict(`Este bien ya tiene amortización apuntada después de la baja (${despues.map((d) => mesES(d.periodo)).join(', ')}). Anula antes esos meses.`);
   }
-  const r = await prisma.activoFijo.update({ where: { id }, data: { fechaBaja: fecha, activo: false } });
-  await registrarAuditoria({ userId, companyId, action: 'INMOVILIZADO_BAJA', resourceType: 'ActivoFijo', resourceId: id, meta: { fecha } });
-  return r;
+  return prisma.$transaction(async (tx) => {
+    const r = await tx.activoFijo.update({ where: { id }, data: { fechaBaja: fecha, activo: false } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, el bien sigue de alta.
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'INMOVILIZADO_BAJA', resourceType: 'ActivoFijo', resourceId: id, meta: { fecha } });
+    return r;
+  }, OPCIONES_TX);
 }
 
 // ---------------------------------------------------------------------------
