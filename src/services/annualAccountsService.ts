@@ -16,6 +16,8 @@ import { validarCuentasAnuales } from '../domain/validacionCuentasAnuales';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 import { avisosLiquidaciones } from './liquidaciones/avisosCierre';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { conReintentoConflicto } from '../utils/reintento';
 
 function ejercicioDe(fy: { label: string; fechaFin: string }): number {
   const n = Number(fy.label);
@@ -109,8 +111,10 @@ export const annualAccountsService = {
    * resultado y memoria) en JSON y en PDF/A. Las cifras salen de los asientos
    * POSTED; la memoria, ademas, de los datos de la empresa y de las notas del
    * ejercicio (ver memoria.service.ts).
+   * D37: la versión, el relevo de la anterior y el rastro (GENERATE_ANNUAL_ACCOUNTS) van en una
+   * transacción, con todo calculado y el PDF ya subido; si no se guarda, el PDF se borra.
    */
-  async generar(fyId: string, modelo: ModeloCuentas = 'PYME') {
+  async generar(fyId: string, modelo: ModeloCuentas = 'PYME', userId?: string) {
     if (!['PYME', 'ABREVIADO', 'NORMAL'].includes(modelo)) throw badRequest('modelo debe ser PYME, ABREVIADO o NORMAL.');
     const fy = await fiscalYearsService.obtener(fyId);
     const ejercicio = ejercicioDe(fy);
@@ -197,22 +201,41 @@ export const annualAccountsService = {
     const anterior = await prisma.annualAccounts.findFirst({ where: { fiscalYearId: fyId }, orderBy: { version: 'desc' } });
     const version = (anterior?.version ?? 0) + 1;
     const filePath = await guardarArtefacto(fy.companyId, fyId, `cuentas-anuales-${ejercicio}-v${version}.pdf`, pdf);
-    await prisma.annualAccounts.updateMany({ where: { fiscalYearId: fyId, isLatestVersion: true }, data: { isLatestVersion: false } });
-
-    const cuenta = await prisma.annualAccounts.create({
-      data: {
-        companyId: fy.companyId,
-        fiscalYearId: fyId,
-        version,
-        isLatestVersion: true,
-        modelo,
-        filePath,
-        dataJson: dataJson as unknown as Prisma.InputJsonValue,
-        hash,
-        // Con algun bloqueo se queda en borrador: no se puede anotar como presentada.
-        status: v.bloqueos.length ? 'DRAFT' : 'READY',
-      },
-    });
+    const guardar = () =>
+      prisma.$transaction(async (tx) => {
+        await tx.annualAccounts.updateMany({ where: { fiscalYearId: fyId, isLatestVersion: true }, data: { isLatestVersion: false } });
+        const fila = await tx.annualAccounts.create({
+          data: {
+            companyId: fy.companyId,
+            fiscalYearId: fyId,
+            version,
+            isLatestVersion: true,
+            modelo,
+            filePath,
+            dataJson: dataJson as unknown as Prisma.InputJsonValue,
+            hash,
+            // Con algun bloqueo se queda en borrador: no se puede anotar como presentada.
+            status: v.bloqueos.length ? 'DRAFT' : 'READY',
+          },
+        });
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: userId ?? 'SYSTEM',
+          companyId: fy.companyId,
+          action: 'GENERATE_ANNUAL_ACCOUNTS',
+          resourceType: 'ANNUAL_ACCOUNTS',
+          resourceId: fila.id,
+          meta: { modelo, status: fila.status, bloqueos: v.bloqueos.length },
+        });
+        return fila;
+      });
+    let cuenta: Awaited<ReturnType<typeof guardar>>;
+    try {
+      // Dos generaciones a la vez del mismo ejercicio pueden chocar en la base: la que pierde repite.
+      cuenta = await conReintentoConflicto(guardar);
+    } catch (e) {
+      await borrarFicheroSuelto(filePath, () => prisma.annualAccounts.count({ where: { filePath } }));
+      throw e;
+    }
 
     return {
       accountId: cuenta.id,
@@ -266,9 +289,13 @@ export const annualAccountsService = {
     return { notas, pendientes: memoria.pendientes, memoria };
   },
 
-  async guardarNotasMemoria(fyId: string, datos: Record<string, unknown>) {
+  /** D37: las notas y su rastro (UPDATE_MEMORIA_NOTES, sin el texto) van en una transacción. */
+  async guardarNotasMemoria(fyId: string, datos: Record<string, unknown>, userId?: string) {
     const notas = limpiarNotasMemoria(datos);
-    await prisma.fiscalYear.update({ where: { id: fyId }, data: { memoriaNotas: notas as unknown as Prisma.InputJsonValue } });
+    await prisma.$transaction(async (tx) => {
+      const fy = await tx.fiscalYear.update({ where: { id: fyId }, data: { memoriaNotas: notas as unknown as Prisma.InputJsonValue } });
+      await registrarAuditoriaEnTransaccion(tx, { userId: userId ?? 'SYSTEM', companyId: fy.companyId, action: 'UPDATE_MEMORIA_NOTES', resourceType: 'FISCAL_YEAR', resourceId: fy.id });
+    });
     return this.obtenerMemoria(fyId);
   },
 
