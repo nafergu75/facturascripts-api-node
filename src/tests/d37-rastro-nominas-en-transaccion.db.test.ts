@@ -10,6 +10,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
 import { randomBytes } from 'crypto';
+import { PrismaClient } from '@prisma/client';
 import { prisma } from '../config/database';
 import { authService } from '../services/auth.service';
 import * as auditoria from '../services/auditoria.service';
@@ -83,6 +84,13 @@ describeBd('D37: el rastro de las nóminas va en la misma transacción', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
+
+  /**
+   * La edición a medias va por su propia conexión, como si la atendiera otra instancia: en
+   * producción cada una tiene una sola y con el mismo cliente la petición no llegaría a leer.
+   */
+  const otroServidor = new PrismaClient();
+  afterAll(() => otroServidor.$disconnect());
 
   afterAll(async () => {
     if (!E) return;
@@ -366,7 +374,7 @@ describeBd('D37: el rastro de las nóminas va en la misma transacción', () => {
     const conBloqueo = new Promise<void>((r) => (bloqueada = r));
     const alConfirmar = new Promise<void>((r) => (confirmar = r));
     // La otra edición: tiene la fila bloqueada y aún no ha confirmado.
-    const otra = prisma.$transaction(
+    const otra = otroServidor.$transaction(
       async (tx) => {
         await tx.nomina.update({ where: { id }, data: { irpf: 320, liquido: 1553 } });
         bloqueada();
@@ -425,7 +433,7 @@ describeBd('D37: el rastro de las nóminas va en la misma transacción', () => {
     let confirmar!: () => void;
     const conBloqueo = new Promise<void>((r) => (bloqueada = r));
     const alConfirmar = new Promise<void>((r) => (confirmar = r));
-    const edicion = prisma.$transaction(
+    const edicion = otroServidor.$transaction(
       async (tx) => {
         await tx.nomina.update({ where: { id }, data: { irpf: 320, liquido: 1553 } });
         bloqueada();
