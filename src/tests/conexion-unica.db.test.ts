@@ -29,7 +29,7 @@ import { AccountingEngineController } from '../controllers/accounting-engine.con
 import { anularCobroFactura, registrarCobroFactura } from '../services/cobrosPagos.service';
 import { cambiarEstadoPeriodo } from '../services/periodos.service';
 
-jest.mock('../services/auditoria.service', () => ({ ...jest.requireActual('../services/auditoria.service'), registrarAuditoria: jest.fn() }));
+jest.mock('../services/auditoria.service', () => ({ ...(jest.requireActual('../services/auditoria.service') as object), registrarAuditoria: jest.fn() }));
 
 const COMPANY_ID = `una-conexion-${Date.now()}`;
 const motor = new AccountingEngineController();
