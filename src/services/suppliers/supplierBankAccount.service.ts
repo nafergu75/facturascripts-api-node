@@ -63,13 +63,14 @@ async function rastroCuenta(
   });
 }
 
-/** Desmarca la cuenta principal del proveedor y devuelve su IBAN (null si no habia ninguna). */
-async function desmarcarPrincipal(tx: TransaccionBD, supplierId: string): Promise<string | null> {
-  const anterior = await tx.supplierBankAccount.findFirst({ where: { supplierId, esPrincipal: true }, select: { iban: true } });
-  await tx.supplierBankAccount.updateMany({
-    where: { supplierId, esPrincipal: true },
-    data: { esPrincipal: false },
-  });
+/** Las cuentas principales del proveedor que no son `cuentaId`. Deberia haber una como mucho, pero puede haber datos antiguos con dos (G1-04). */
+const otrasPrincipales = (supplierId: string, cuentaId?: string) => ({ supplierId, esPrincipal: true, ...(cuentaId ? { id: { not: cuentaId } } : {}) });
+
+/** Desmarca la cuenta principal del proveedor (menos `cuentaId`, la que va a serlo) y devuelve su IBAN (null si no habia ninguna). */
+async function desmarcarPrincipal(tx: TransaccionBD, supplierId: string, cuentaId?: string): Promise<string | null> {
+  const where = otrasPrincipales(supplierId, cuentaId);
+  const anterior = await tx.supplierBankAccount.findFirst({ where, select: { iban: true } });
+  await tx.supplierBankAccount.updateMany({ where, data: { esPrincipal: false } });
   return anterior?.iban ?? null;
 }
 
@@ -173,9 +174,10 @@ export async function updateBankAccount(supplierId: string, accountId: string, d
   }
 
   const updated = await prisma.$transaction(async (tx) => {
-    // Si ahora es principal, desmarca otros
-    const pasaAPrincipal = !!data.esPrincipal && !account.esPrincipal;
-    const principalAnterior = pasaAPrincipal ? await desmarcarPrincipal(tx, String(supplierId)) : null;
+    // Si ahora es principal, desmarca otros (también si ya lo era y había otra marcada)
+    const pasaAPrincipal =
+      !!data.esPrincipal && (!account.esPrincipal || (await tx.supplierBankAccount.count({ where: otrasPrincipales(account.supplierId, account.id) })) > 0);
+    const principalAnterior = pasaAPrincipal ? await desmarcarPrincipal(tx, String(supplierId), account.id) : null;
 
     const cuenta = await tx.supplierBankAccount.update({
       where: { id: String(accountId) },
@@ -264,12 +266,11 @@ export async function setBankAccountPrincipal(supplierId: string, accountId: str
   });
   if (!account) throw notFound('Cuenta bancaria no encontrada.');
 
-  // Ya lo es: no cambia nada (ni se anota un cambio).
-  if (account.esPrincipal) return formatBankAccount(account);
-
   const updated = await prisma.$transaction(async (tx) => {
+    // Ya lo es, y es la única: no cambia nada (ni se anota un cambio).
+    if (account.esPrincipal && !(await tx.supplierBankAccount.count({ where: otrasPrincipales(account.supplierId, account.id) }))) return account;
     // Desmarca todas las demás y marca esta como principal
-    const principalAnterior = await desmarcarPrincipal(tx, String(supplierId));
+    const principalAnterior = await desmarcarPrincipal(tx, String(supplierId), account.id);
     const cuenta = await tx.supplierBankAccount.update({
       where: { id: String(accountId) },
       data: { esPrincipal: true },

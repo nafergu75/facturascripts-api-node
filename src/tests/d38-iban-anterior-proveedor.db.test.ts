@@ -140,6 +140,32 @@ describeBd('D38: el IBAN anterior del proveedor y su historial', () => {
     expect(await rastro(sup)).toHaveLength(4);
   }, 60_000);
 
+  it('G1-04: con dos cuentas marcadas como principales, marcar una de ellas desmarca la otra', async () => {
+    // Datos que el código anterior podía dejar así (dos altas principales a la vez, sin transacción).
+    const dosPrincipales = async () => {
+      const sup = await proveedor();
+      await cuenta(sup, IBAN_1);
+      const dos = await cuenta(sup, IBAN_2);
+      await prisma.supplierBankAccount.updateMany({ where: { supplierId: sup }, data: { esPrincipal: true } });
+      return { sup, dos };
+    };
+    const soloLaDos = [{ iban: IBAN_2, esPrincipal: true }, { iban: IBAN_1, esPrincipal: false }];
+
+    // Por el botón de principal y por la edición de la cuenta.
+    for (const [ruta, cuerpo] of [['/set-principal', {}], ['', { esPrincipal: true }]] as const) {
+      const { sup, dos } = await dosPrincipales();
+      const r = await e.pide('put', `/proveedores/${sup}/bank-accounts/${dos}${ruta}`, cuerpo);
+      expect(r.status).toBe(200);
+      expect(r.body.data.esPrincipal).toBe(true);
+      expect(await cuentasDe(sup)).toEqual(soloLaDos);
+      // Y consta: la que deja de serlo es la otra, no ella misma.
+      expect((await rastro(sup, 'CUENTA_PRINCIPAL_PROVEEDOR')).map((f) => f.meta)).toEqual([{ cuentaId: dos, ibanAnterior: TAPADO[IBAN_1], ibanNuevo: TAPADO[IBAN_2] }]);
+      // Repetirlo ya no cambia ni anota nada más.
+      expect((await e.pide('put', `/proveedores/${sup}/bank-accounts/${dos}${ruta}`, cuerpo)).status).toBe(200);
+      expect(await rastro(sup, 'CUENTA_PRINCIPAL_PROVEEDOR')).toHaveLength(1);
+    }
+  }, 60_000);
+
   it('B: el IBAN y la principal a la vez dejan una fila de cada; y quitar la principal también queda', async () => {
     const sup = await proveedor();
     await cuenta(sup, IBAN_1, true);
