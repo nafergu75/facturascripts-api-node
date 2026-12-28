@@ -1426,6 +1426,87 @@ function crearGasto(dto: unknown, opciones: OpcionesAlta & { contabilizar: 'POST
 // Corregir (PUT) y anular
 // ---------------------------------------------------------------------------
 
+/** D39: lo que el rastro compara de una factura de gasto antes y despues de corregirla. */
+interface FotoGasto {
+  supplierId: string;
+  numeroFacturaProveedor: string | null;
+  fechaEmision: string;
+  fechaRegistro: string | null;
+  fechaVencimiento: string;
+  tipoGasto: string;
+  estado: string;
+  baseTotal: unknown;
+  ivaTotal: unknown;
+  retencionTotal: unknown;
+  totalFactura: unknown;
+  tipoIvaIsp: number | null;
+  tipoIvaIntra: number | null;
+  observaciones: string | null;
+  lineas: Array<{
+    descripcion: string;
+    cantidad: unknown;
+    precioUnitario: unknown;
+    baseLine: unknown;
+    tipoIva: number;
+    ivaImporte: unknown;
+    tipoRetencion: number;
+    retencionImporte: unknown;
+    accountCode: string | null;
+    porcentajeDeducible?: number | null;
+    baseImportacion?: unknown;
+  }>;
+}
+
+const CAMPOS_TEXTO_GASTO = ['supplierId', 'numeroFacturaProveedor', 'fechaEmision', 'fechaRegistro', 'fechaVencimiento', 'tipoGasto', 'estado', 'tipoIvaIsp', 'tipoIvaIntra'] as const;
+const CAMPOS_IMPORTE_GASTO = ['baseTotal', 'ivaTotal', 'retencionTotal', 'totalFactura'] as const;
+/** Con mas lineas que estas por lado, el rastro guarda solo cuantas habia (el JSON no crece sin tope). */
+const MAX_LINEAS_RASTRO = 200;
+
+/** La linea para el rastro: sus numeros y su cuenta, sin la descripcion (texto libre). */
+const lineaDeRastro = (l: FotoGasto['lineas'][number]) => ({
+  cantidad: Number(l.cantidad),
+  precioUnitario: Number(l.precioUnitario),
+  baseLine: Number(l.baseLine),
+  tipoIva: l.tipoIva,
+  ivaImporte: Number(l.ivaImporte),
+  tipoRetencion: l.tipoRetencion,
+  retencionImporte: Number(l.retencionImporte),
+  accountCode: l.accountCode ?? null,
+  porcentajeDeducible: l.porcentajeDeducible ?? PORCENTAJE_DEDUCIBLE_DEFECTO,
+  baseImportacion: l.baseImportacion == null ? null : Number(l.baseImportacion),
+});
+
+/**
+ * D39: que habia antes y que quedo al corregir una factura de gasto. Solo lo que cambia:
+ * proveedor, numero, fechas, tipo, estado e importes con su valor, y las lineas (sus
+ * numeros y su cuenta) si alguna cambia. Las observaciones y la descripcion de las
+ * lineas son texto libre (pueden nombrar a personas): van solo por nombre en
+ * `camposSinDetalle`, como en la ficha de un trabajador.
+ */
+export function cambiosDeGasto(antes: FotoGasto, despues: FotoGasto): { cambios: Record<string, { antes: unknown; despues: unknown }>; camposSinDetalle?: string[] } {
+  const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
+  for (const c of CAMPOS_TEXTO_GASTO) {
+    const a = antes[c] ?? null;
+    const d = despues[c] ?? null;
+    if (a !== d) cambios[c] = { antes: a, despues: d };
+  }
+  for (const c of CAMPOS_IMPORTE_GASTO) {
+    if (aCentimos(Number(antes[c])) !== aCentimos(Number(despues[c]))) cambios[c] = { antes: Number(antes[c]), despues: Number(despues[c]) };
+  }
+  const la = antes.lineas.map(lineaDeRastro);
+  const ld = despues.lineas.map(lineaDeRastro);
+  if (JSON.stringify(la) !== JSON.stringify(ld)) {
+    cambios.lineas =
+      la.length > MAX_LINEAS_RASTRO || ld.length > MAX_LINEAS_RASTRO
+        ? { antes: { numeroDeLineas: la.length }, despues: { numeroDeLineas: ld.length } }
+        : { antes: la, despues: ld };
+  }
+  const sinDetalle: string[] = [];
+  if (antes.lineas.map((l) => l.descripcion).join('\n') !== despues.lineas.map((l) => l.descripcion).join('\n')) sinDetalle.push('lineas.descripcion');
+  if ((antes.observaciones ?? '') !== (despues.observaciones ?? '')) sinDetalle.push('observaciones');
+  return { cambios, ...(sinDetalle.length ? { camposSinDetalle: sinDetalle } : {}) };
+}
+
 /**
  * Modifica una factura de gasto. Sin pagos activos y con el periodo abierto:
  * se rehacen las lineas, la cabecera y su asiento (POSTED: el anterior pasa a
@@ -1571,14 +1652,15 @@ export async function editarGasto(
   try {
     r = await conReintentoSubcuenta(() => prisma.$transaction(async (tx) => {
       // D37: el rastro (y la marca del 303) van en esta misma transaccion, por cualquiera de sus tres salidas.
-      const conRastro = async (hecho: { asientoNuevo: string | null; supplierId: string }) => {
+      // D39: con lo que habia antes (`actual`, que bloquearSinCambios da por bueno) y lo que queda.
+      const conRastro = async (hecho: { asientoNuevo: string | null; supplierId: string }, guardada: FotoGasto) => {
         await registrarAuditoriaEnTransaccion(tx, {
           userId: ctx.userId ?? 'SYSTEM',
           companyId,
           action: 'EDITAR_FACTURA_GASTO',
           resourceType: 'ExpenseInvoice',
           resourceId: id,
-          meta: { asientoAnterior: asiento?.id ?? null, asientoNuevo: hecho.asientoNuevo },
+          meta: { asientoAnterior: asiento?.id ?? null, asientoNuevo: hecho.asientoNuevo, ...cambiosDeGasto(actual, guardada) },
         });
         if (nuevaMarca) await marcarRectificar303(companyId, id, nuevaMarca, ivaTotal, ctx.userId, tx);
         return hecho;
@@ -1623,7 +1705,7 @@ export async function editarGasto(
         include: { lineas: true },
       });
       if (rect) await guardarEnlaces(tx, companyId, id, rect.enlaces);
-      if (!asiento) return conRastro({ asientoNuevo: null, supplierId: supplier.id });
+      if (!asiento) return conRastro({ asientoNuevo: null, supplierId: supplier.id }, f);
 
       await borrarLibrosDeAsiento(tx, companyId, asiento.id);
       if (asiento.estado === 'POSTED') {
@@ -1643,7 +1725,7 @@ export async function editarGasto(
           tx,
         );
         if (rect) await crearCompensacionesAuto(tx, companyId, id, { fuera: rect.compensarFuera, userId: ctx.userId });
-        return conRastro({ asientoNuevo: nuevo.asientoId, supplierId: supplier.id });
+        return conRastro({ asientoNuevo: nuevo.asientoId, supplierId: supplier.id }, f);
       }
       // Borrador (o pendiente de revisar): se rehace con el mismo numero y estado.
       await tx.journalEntry.delete({ where: { id: asiento.id } });
@@ -1654,7 +1736,7 @@ export async function editarGasto(
         tx,
       );
       if (asiento.estado !== 'DRAFT') await tx.journalEntry.update({ where: { id: nuevo.asientoId }, data: { estado: asiento.estado } });
-      return conRastro({ asientoNuevo: nuevo.asientoId, supplierId: supplier.id });
+      return conRastro({ asientoNuevo: nuevo.asientoId, supplierId: supplier.id }, f);
     }, AISLAMIENTO_GASTO));
   } catch (e) {
     if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
@@ -2152,7 +2234,7 @@ async function listarGastos(companyId: string, filtros: FiltrosGastos = {}): Pro
  * sin contabilizar (PENDING, OVERDUE, CONFIRMED). Contabilizar y anular tienen
  * su propio camino.
  */
-async function cambiarEstado(companyId: string, id: string, nuevoEstado: unknown): Promise<GastoDetalle> {
+async function cambiarEstado(companyId: string, id: string, nuevoEstado: unknown, ctx: { userId?: string } = {}): Promise<GastoDetalle> {
   if (typeof nuevoEstado !== 'string' || !ESTADOS_SIN_CONTABILIZAR.includes(nuevoEstado)) {
     throw badRequest('Ese estado no se cambia a mano: para contabilizar usa Contabilizar, y para anular, Anular.', { campo: 'nuevoEstado' });
   }
@@ -2161,7 +2243,26 @@ async function cambiarEstado(companyId: string, id: string, nuevoEstado: unknown
   if (!ESTADOS_SIN_CONTABILIZAR.includes(factura.estado)) {
     throw conflict(`La factura está ${textoEstadoGasto(factura.estado).toLowerCase()}: su estado no se cambia a mano.`);
   }
-  await prisma.expenseInvoice.update({ where: { id }, data: { estado: nuevoEstado } });
+  // D39 y D37: el cambio y su rastro (que estado tenia y cual queda), juntos o ninguno.
+  await prisma.$transaction(async (tx) => {
+    // El «antes» se lee aqui dentro: es el que tenia justo antes de cambiarlo.
+    const ahora = await tx.expenseInvoice.findFirst({ where: { id, companyId }, select: { estado: true } });
+    if (!ahora) throw notFound('Factura de gasto no encontrada.');
+    if (!ESTADOS_SIN_CONTABILIZAR.includes(ahora.estado)) {
+      throw conflict(`La factura está ${textoEstadoGasto(ahora.estado).toLowerCase()}: su estado no se cambia a mano.`);
+    }
+    // Pedir el estado que ya tiene no cambia nada: no se anota.
+    if (ahora.estado === nuevoEstado) return;
+    await tx.expenseInvoice.update({ where: { id }, data: { estado: nuevoEstado } });
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: ctx.userId ?? 'SYSTEM',
+      companyId,
+      action: 'CAMBIAR_ESTADO_FACTURA_GASTO',
+      resourceType: 'ExpenseInvoice',
+      resourceId: id,
+      meta: { antes: ahora.estado, despues: nuevoEstado },
+    });
+  });
   return obtenerDetalle(companyId, id);
 }
 

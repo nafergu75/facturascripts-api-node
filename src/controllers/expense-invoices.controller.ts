@@ -138,6 +138,6 @@ export const expenseInvoicesController = {
    */
   cambiarEstado: asyncHandler(async (req, res) => {
     const { nuevoEstado } = (req.body ?? {}) as { nuevoEstado?: unknown };
-    sendOk(res, await expenseInvoicesService.cambiarEstado(req.companyId!, req.params.id, nuevoEstado));
+    sendOk(res, await expenseInvoicesService.cambiarEstado(req.companyId!, req.params.id, nuevoEstado, { userId: req.user?.userId }));
   }),
 };
