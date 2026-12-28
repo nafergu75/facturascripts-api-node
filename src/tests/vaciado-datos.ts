@@ -24,7 +24,7 @@ import { registrarCobroFactura } from '../services/cobrosPagos.service';
 import { crearEmpleado } from '../services/empleados.service';
 import { contabilizarNominas, crearNomina } from '../services/nominas.service';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
-import { letraNif } from '../utils/nif';
+import { controlCif, letraNif } from '../utils/nif';
 import { ordenDeRestauracion, clasificarTablas } from '../services/vaciadoProduccion/tablas';
 import { crearGastoSinAsiento, type CrearFacturaGastoDTO } from './ayuda-gasto-sin-asiento';
 
@@ -44,6 +44,11 @@ export interface DatosVaciado {
 }
 
 const motor = new AccountingEngineController();
+/** CIF de sociedad con control valido: la app no emite a un cliente español sin NIF valido (F5-04). */
+const cif = (serie: string, n: number) => {
+  const siete = `${serie}${String(n).padStart(6, '0')}`;
+  return `B${siete}${controlCif(siete).cifra}`;
+};
 const nif = (n: number) => `${String(n).padStart(8, '0')}${letraNif(n)}`;
 const linea = (precio: number) => ({ descripcion: 'Servicio de prueba', cantidad: 1, precioUnitario: precio, tipoIva: 21 });
 
@@ -58,8 +63,8 @@ async function guardar(almacen: string, clave: string, contenido: string): Promi
 async function datosDeEmpresa(companyId: string, n: number, almacen: string, ficheros: string[]): Promise<void> {
   await prisma.ajustesFiscales.upsert({ where: { companyId }, update: { inicioEnApp: '2026-01-01' }, create: { companyId, inicioEnApp: '2026-01-01' } });
   await asegurarPlanContableEmpresa(companyId);
-  const cliente = await prisma.customer.create({ data: { companyId, nombreFiscal: `Cliente ${n} SL`, nifCif: `B5${String(n).padStart(7, '0')}` } });
-  const proveedor = await prisma.supplier.create({ data: { companyId, nombreFiscal: `Proveedor ${n} SL`, nifCif: `B6${String(n).padStart(7, '0')}` } });
+  const cliente = await prisma.customer.create({ data: { companyId, nombreFiscal: `Cliente ${n} SL`, nifCif: cif('5', n) } });
+  const proveedor = await prisma.supplier.create({ data: { companyId, nombreFiscal: `Proveedor ${n} SL`, nifCif: cif('6', n) } });
   await prisma.supplierContact.create({ data: { supplierId: proveedor.id, nombre: 'Contacto' } });
   await prisma.supplierAudit.create({ data: { supplierId: proveedor.id, tipoAccion: 'create' } });
   const banco = await prisma.bankAccount.create({ data: { companyId, iban: `ES00000000000000000000${n}0`, subcuentaCodigo: `572000${n}` } });
@@ -211,8 +216,8 @@ export async function crearDatosVaciado(almacen: string): Promise<DatosVaciado> 
   await datosDeEmpresa(otra.id, 2, almacen, ficheros);
 
   // Usuarios que no son administradores globales.
-  const contable = await crearUsuario({ email: 'contable@vaciado.test', password: 'Contable-1234-abcd', companyId: otra.id, rol: 'contable' });
-  await crearUsuario({ email: 'ventas@vaciado.test', password: 'Ventas-1234-abcd', companyId: '1', rol: 'ventas' });
+  const contable = await crearUsuario({ email: 'contable@vaciado.test', password: 'Prueba-1234-abcd', companyId: otra.id, rol: 'contable' });
+  await crearUsuario({ email: 'ventas@vaciado.test', password: 'Prueba-5678-abcd', companyId: '1', rol: 'ventas' });
 
   // Sesiones cerradas, contadores de Carmen y auditoria de la plataforma.
   const manana = new Date(Date.now() + 86_400_000);

@@ -72,9 +72,9 @@ export const REGLAS: Record<string, { destino: Destino; motivo: string }> = {
     motivo: 'Se conservan los administradores globales que confirmes, con su contraseña. El resto de usuarios se borra.',
   },
   LimiteIntento: {
-    destino: 'VACIAR',
+    destino: 'PARCIAL',
     motivo:
-      'Contadores de intentos de login y de cambio de contraseña (caducan solos en minutos). Sin datos personales en claro; vaciarla solo reinicia los límites.',
+      'Contadores de intentos de login y de cambio de contraseña (caducan solos en minutos). Sin datos personales en claro; vaciarla solo reinicia los límites. Se borran todos los que haya; cualquier inicio de sesión posterior (también la prueba de acceso del final) crea otros, y eso no es un fallo.',
   },
   RevokedToken: {
     destino: 'PARCIAL',
@@ -279,6 +279,8 @@ export function condicionBorrado(t: Pick<Tabla, 'nombre' | 'destino'>, admins: r
   switch (t.nombre) {
     case 'User':
       return { sql: `${id('id')} NOT IN (${enAdmins})`, params: [...admins] };
+    case 'LimiteIntento':
+      return { sql: '1 = 1', params: [] };
     case 'RevokedToken':
       return { sql: `${id('userId')} NOT IN (${enAdmins})`, params: [...admins] };
     case 'CarmenContador':

@@ -321,6 +321,11 @@ d('vaciado de producción (base local de usar y tirar)', () => {
     expect(codigo).toBe(0);
     const ahora = await contarTodas(db, tablas);
     for (const t of tablas) {
+      // LimiteIntento: vuelven los de la copia, mas los que crean los inicios de sesion de las pruebas de acceso.
+      if (t.nombre === 'LimiteIntento') {
+        expect(ahora.get(t.nombre)).toBeGreaterThanOrEqual(antes.get(t.nombre) ?? 0);
+        continue;
+      }
       // AuditLog suma las marcas del vaciado y de la restauracion y el LOGIN de la prueba de acceso.
       const esperado = (antes.get(t.nombre) ?? 0) + (t.nombre === 'AuditLog' ? 3 : 0);
       expect([t.nombre, ahora.get(t.nombre)]).toEqual([t.nombre, esperado]);

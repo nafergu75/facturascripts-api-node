@@ -601,6 +601,9 @@ async function huerfanasDe(db: PrismaClient, t: Tabla, admins: readonly string[]
   switch (t.nombre) {
     case 'User':
       return contar(db, 'User', { sql: `${id('isGlobalAdmin')} = 0`, params: [] });
+    case 'LimiteIntento':
+      // Los crea cualquier inicio de sesion posterior al vaciado: no son restos.
+      return 0;
     case 'RevokedToken':
       return contar(db, 'RevokedToken', { sql: `${id('userId')} NOT IN ${usuarios}`, params: [] });
     case 'CarmenContador':
