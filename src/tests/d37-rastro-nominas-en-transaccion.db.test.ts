@@ -1,6 +1,6 @@
 /**
  * D37 (pieza de nóminas): el rastro de crear, editar, borrar, importar, contabilizar y anular
- * nóminas, y el de pagar y anular el pago de los líquidos y del 111,
+ * nóminas, y el de pagar y anular el pago de los líquidos, de los seguros sociales y del 111,
  * se graba DENTRO de la transacción de cada operación. Si el rastro no se puede escribir, la
  * operación no queda hecha; en el caso normal hay exactamente una fila, con el detalle de
  * siempre (los importes de la nómina incluidos).
@@ -55,6 +55,7 @@ function rastroCaido(accion: string): void {
 const rastro = (action: string) => prisma.auditLog.findMany({ where: { companyId: E, action }, orderBy: { timestamp: 'asc' } });
 const nomina = (id = nominaId) => prisma.nomina.findUnique({ where: { id } });
 const asientos = (estado?: string) => prisma.journalEntry.count({ where: { companyId: E, ...(estado ? { estado } : {}) } });
+const seguros = () => prisma.liquidacionSS.findFirst({ where: { companyId: E, ejercicio: 2026, mes: 1 } });
 
 /** La operación, con el rastro de esa acción caído: error y ninguna fila nueva. */
 async function conRastroCaido(accion: string, pedir: () => PromiseLike<{ status: number }>): Promise<void> {
@@ -226,6 +227,39 @@ describeBd('D37: el rastro de las nóminas va en la misma transacción', () => {
     expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'NOMINA', resourceId: '2026-01' });
     expect(filas[0].meta).toEqual({ motivo: 'Banco equivocado', nominas: 1, revertidos: r.body.data.asientosRevertidos, contraasientos: [] });
     expect(r.body.data.asientosRevertidos).toHaveLength(1);
+  }, 60_000);
+
+  it('pagar los seguros sociales: si el rastro falla, siguen pendientes; si no, una fila', async () => {
+    const pago = () => c.post(`${N}/seguros-sociales/2026/1/pago`, { fecha: '2026-02-27', cuentaBancariaId: banco, totalRlc: 730 });
+    const antes = await asientos();
+    await conRastroCaido('PAGAR_SEGUROS_SOCIALES', pago);
+    expect((await seguros())?.estado).not.toBe('PAGADA');
+    expect(await asientos()).toBe(antes);
+
+    const r = await pago();
+    expect(r.status).toBe(201);
+    expect((await seguros())?.estado).toBe('PAGADA');
+    const filas = await rastro('PAGAR_SEGUROS_SOCIALES');
+    expect(filas).toHaveLength(1);
+    expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'NOMINA', resourceId: '2026-01' });
+    expect(filas[0].meta).toEqual({ asiento: r.body.data.asiento.numero, importe: 730, diferencia: 3 });
+  }, 60_000);
+
+  it('anular el pago de los seguros sociales: si el rastro falla, siguen pagados; si no, una fila', async () => {
+    const anular = () => c.post(`${N}/seguros-sociales/2026/1/pago/anular`, { motivo: 'RLC equivocado' });
+    const anulados = await asientos('REVERSED');
+    await conRastroCaido('ANULAR_PAGO_SEGUROS_SOCIALES', anular);
+    expect((await seguros())?.estado).toBe('PAGADA');
+    expect(await asientos('REVERSED')).toBe(anulados);
+
+    const r = await anular();
+    expect(r.status).toBe(200);
+    expect((await seguros())?.estado).toBe('PENDIENTE');
+    const filas = await rastro('ANULAR_PAGO_SEGUROS_SOCIALES');
+    expect(filas).toHaveLength(1);
+    expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'NOMINA', resourceId: '2026-01' });
+    expect(filas[0].meta).toEqual({ motivo: 'RLC equivocado', revertido: r.body.data.asientoRevertido, contraasiento: null });
+    expect(r.body.data.asientoRevertido).toBeTruthy();
   }, 60_000);
 
   it('pagar el 111: si el rastro falla, sigue sin pagar; si no, una fila', async () => {

@@ -110,8 +110,7 @@ export const nominasConexionesController = {
   pagarSegurosSociales: asyncHandler(async (req, res) => {
     const ejercicio = ejercicioDe(req);
     const mes = mesDe(req);
-    const r = await pagarSegurosSociales(req.companyId!, ejercicio, mes, parsear(pagoSegurosSocialesSchema, req.body));
-    await auditar(req, 'PAGAR_SEGUROS_SOCIALES', `${ejercicio}-${String(mes).padStart(2, '0')}`, { asiento: r.asiento.numero, importe: r.importe, diferencia: r.diferencia });
+    const r = await pagarSegurosSociales(req.companyId!, ejercicio, mes, parsear(pagoSegurosSocialesSchema, req.body), { userId: req.user!.userId });
     sendOk(res, r, undefined, 201);
   }),
 
@@ -120,7 +119,6 @@ export const nominasConexionesController = {
     const mes = mesDe(req);
     const d = parsear(anularPagoSegurosSocialesSchema, req.body);
     const r = await anularPagoSegurosSociales(req.companyId!, ejercicio, mes, { ...d, userId: req.user?.userId });
-    await auditar(req, 'ANULAR_PAGO_SEGUROS_SOCIALES', `${ejercicio}-${String(mes).padStart(2, '0')}`, { motivo: d.motivo ?? null, revertido: r.asientoRevertido, contraasiento: r.contraasiento?.numero ?? null });
     sendOk(res, r);
   }),
 

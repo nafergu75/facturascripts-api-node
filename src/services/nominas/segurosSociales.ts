@@ -317,12 +317,14 @@ const refPagoSS = (asientoId: string) => `ss-pago:${asientoId}`;
 /**
  * Paga los seguros sociales de un mes: 476 (lo previsto) y la diferencia con
  * el RLC a la 642, la IT compensada a la 471, contra la cuenta de tesoreria.
+ * D37: con `actor`, el rastro va dentro de la transaccion: si no se graba, no se paga.
  */
 export async function pagarSegurosSociales(
   companyId: string,
   ejercicio: number,
   mes: number,
   opciones: MedioPago & { tipo?: string; totalRlc?: number; compensacionIt?: number },
+  actor?: { userId?: string },
 ) {
   const tipo = tipoValido(opciones.tipo);
   const previsto = await previstoSegurosSociales(companyId, ejercicio, mes);
@@ -414,6 +416,16 @@ export async function pagarSegurosSociales(
       const asientoId = String(creado.asiento.idasiento);
       await tx.liquidacionSS.update({ where: { id: fila.id }, data: { asientoPagoId: asientoId } });
       await conciliarMovimiento(tx, companyId, t, refPagoSS(asientoId));
+      if (actor?.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'PAGAR_SEGUROS_SOCIALES',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${mm(mes)}`,
+          meta: { asiento: String(creado.asiento.numero), importe: euros(rlc), diferencia: euros(diferencia) },
+        });
+      }
       return {
         ejercicio,
         mes,
@@ -465,6 +477,16 @@ export async function anularPagoSegurosSociales(
         data: { estado: 'PENDIENTE', asientoPagoId: null, fechaPago: null, cuentaPago: null },
       });
       if (u.count !== 1) throw conflict('Los seguros sociales han cambiado mientras tanto: vuelve a cargar el mes.');
+      if (opciones.userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId,
+          companyId,
+          action: 'ANULAR_PAGO_SEGUROS_SOCIALES',
+          resourceType: 'NOMINA',
+          resourceId: `${ejercicio}-${mm(mes)}`,
+          meta: { motivo: opciones.motivo ?? null, revertido: r.revertido, contraasiento: r.contraasiento?.numero ?? null },
+        });
+      }
       return { ejercicio, mes, tipo, asientoRevertido: r.revertido, contraasiento: r.contraasiento, movimientosDesconciliados: movimientos };
     }, OPCIONES_TX),
   );
