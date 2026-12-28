@@ -24,6 +24,8 @@ export const TEXTO_PAGO_NOMINAS = 'Pago de nóminas';
 const CUENTAS_DE_SUELDOS = ['640', '641', '465', '460'];
 const REF_PAGO = 'nominas-pago:';
 const REF_ASIENTO = 'asiento:';
+/** ¿Es una cuenta de sueldos (640, 641, 465, 460 o una subcuenta suya)? */
+export const esCuentaDeSueldos = (codigo: string): boolean => CUENTAS_DE_SUELDOS.some((c) => codigo.startsWith(c));
 const REFS_DE_SUELDOS = [REF_PAGO, ...CUENTAS_DE_SUELDOS.map((c) => `subcuenta:${c}`)];
 
 const sinTildes = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();

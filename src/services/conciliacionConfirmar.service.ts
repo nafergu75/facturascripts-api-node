@@ -11,6 +11,7 @@ import { conReintento, fechaAnulacionPara, OPCIONES_TX, revertirAsiento, type Re
 import { asegurarCuentas } from './nominas/plan';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
+import { esCuentaDeSueldos, idsMovimientosDeNomina, TEXTO_PAGO_NOMINAS } from './movimientosNomina';
 
 /** invoiceType del asiento de una conciliacion contra cuenta (invoiceId = id del movimiento). */
 export const TIPO_CONCILIACION_CUENTA = 'CONCILIACION_CUENTA';
@@ -158,7 +159,11 @@ export async function conciliarMovimientoConCuenta(
   }
 
   const importe = round2(Math.abs(mov.importe));
-  const desc = concepto ?? `Conciliacion ${mov.concepto}`.slice(0, 80);
+  // D23: el diario, el mayor y los apuntes los ve quien tiene Contabilidad sin Nominas, asi que el
+  // asiento de un pago de nomina no copia el texto del banco (puede llevar el nombre del trabajador).
+  // Quien tiene Nominas lo sigue leyendo en el movimiento.
+  const deNomina = concepto === undefined && (esCuentaDeSueldos(codigo) || (await idsMovimientosDeNomina(companyId, { id: movimientoId })).has(movimientoId));
+  const desc = concepto ?? `Conciliacion ${deNomina ? TEXTO_PAGO_NOMINAS : mov.concepto}`.slice(0, 80);
   // Abono (entrada): banco al debe, contrapartida al haber. Cargo: al reves.
   const lineas =
     mov.importe >= 0

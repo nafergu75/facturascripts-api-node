@@ -254,4 +254,45 @@ describeBd('D23: el texto de los pagos de nómina no sale sin permiso de Nómina
       expect(r.body.data.items[0].concepto).toBe('TRANSF NOMINA GARCIA LOPEZ ANA');
     }, 60_000);
   });
+
+  // T-03: el asiento de la conciliación copiaba el texto del banco, y el diario, el mayor y los
+  // apuntes lo enseñan con Contabilidad en lectura.
+  describe('el asiento de conciliar un pago de nómina contra una cuenta no copia el texto del banco', () => {
+    const INFORMES = (cuenta: string) => [
+      '/informes-contables/diario?ejercicio=2026',
+      `/informes-contables/mayor?ejercicio=2026&cuenta=${cuenta}`,
+      '/informes-contables/apuntes?ejercicio=2026',
+    ];
+    const descripcion = async (movId: string) =>
+      (await prisma.journalEntry.findFirstOrThrow({ where: { companyId: e.id, invoiceId: movId, estado: 'POSTED' }, select: { descripcion: true } })).descripcion;
+
+    it('contra una cuenta de sueldos (465)', async () => {
+      const id = await movimiento('2026-06-30', -1200, 'TRANSF NOMINA IBARRA LOPEZ ANA');
+      const r = await pide(tkTesorero, 'post', `/bancos/movimientos/${id}/conciliar-cuenta`, { subcuenta: '465' });
+      expect(r.status).toBe(201);
+      expect(r.text).not.toContain('IBARRA');
+      for (const ruta of INFORMES('465')) {
+        const inf = await pide(tkLector, 'get', ruta);
+        expect(inf.status).toBe(200);
+        expect(inf.text).toContain('Conciliacion Pago de nóminas');
+        expect(inf.text).not.toContain('IBARRA');
+      }
+    }, 60_000);
+
+    it('contra otra cuenta (555), si el movimiento está clasificado como Nóminas', async () => {
+      const { categoriaId } = await prisma.bankMovement.findUniqueOrThrow({ where: { id: m.categoria }, select: { categoriaId: true } });
+      const id = await movimiento('2026-07-31', -1250, 'TRANSF IBARRA LOPEZ ANA', { categoriaId: categoriaId! });
+      expect((await pide(tkTesorero, 'post', `/bancos/movimientos/${id}/conciliar-cuenta`, { subcuenta: '555' })).status).toBe(201);
+      expect(await descripcion(id)).toBe('Conciliacion Pago de nóminas');
+    }, 60_000);
+
+    it('los demás movimientos siguen llevando el texto del banco, y el concepto escrito a mano se respeta', async () => {
+      const comision = await movimiento('2026-08-03', -5, 'COMISION MANTENIMIENTO');
+      expect((await pide(tkTesorero, 'post', `/bancos/movimientos/${comision}/conciliar-cuenta`, { subcuenta: '555' })).status).toBe(201);
+      expect(await descripcion(comision)).toBe('Conciliacion COMISION MANTENIMIENTO');
+      const aMano = await movimiento('2026-08-31', -900, 'TRANSF IBARRA LOPEZ ANA');
+      expect((await pide(tkTesorero, 'post', `/bancos/movimientos/${aMano}/conciliar-cuenta`, { subcuenta: '465', concepto: 'Nómina de agosto' })).status).toBe(201);
+      expect(await descripcion(aMano)).toBe('Nómina de agosto');
+    }, 60_000);
+  });
 });
