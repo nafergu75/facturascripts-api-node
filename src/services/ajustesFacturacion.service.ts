@@ -53,9 +53,10 @@ import {
 import { PGC_BASE } from '../domain/pgc-model';
 import { badRequest } from '../utils/http-errors';
 import { errorDeValidacion } from '../utils/zod-errores';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import { problemaCuentasLinea } from './cuentasLinea.service';
-import { estadoSerieCeramica, prepararSerieCeramica, prepararSeriesDeCasillas, type CasillasSeries, type SerieCeramica } from './seriesSemilla.service';
+import { estadoSerieCeramica, prepararSerieCeramica, prepararSeriesDeCasillas, SERIE_B, type CasillasSeries, type SerieCeramica } from './seriesSemilla.service';
 import { logger } from '../config/logger';
 
 type Db = ClienteBD | TransaccionBD;
@@ -213,8 +214,12 @@ async function problemaCuentaIeepnr(companyId: string, cuenta: string): Promise<
   return null;
 }
 
-/** PUT: valida, aplica las reglas de la empresa y guarda (upsert). Solo cambia lo que llega. */
-export async function guardarAjustesFacturacion(companyId: string, userId: string, entrada: unknown): Promise<AjustesFacturacionResp> {
+/**
+ * PUT: valida, aplica las reglas de la empresa y guarda (upsert). Solo cambia lo que llega.
+ * D37: con `actor` (la persona que lo pide), el rastro UPDATE_AJUSTES_FACTURACION se graba en
+ * la misma transacción que los ajustes: si no se puede grabar, no cambian ni se crean series.
+ */
+export async function guardarAjustesFacturacion(companyId: string, userId: string, entrada: unknown, actor?: string): Promise<AjustesFacturacionResp> {
   const r = esquema.safeParse(entrada ?? {});
   if (!r.success) throw errorDeValidacion(r.error, MENSAJES);
   const cambios = r.data;
@@ -263,7 +268,21 @@ export async function guardarAjustesFacturacion(companyId: string, userId: strin
   }
 
   const datos = { ...nuevo, updatedBy: userId };
-  await prisma.ajustesFacturacion.upsert({ where: { companyId }, create: { companyId, ...datos }, update: datos });
+  // Si con «Vendo cerámica» se va a crear la serie B, queda dicho en el rastro. Se mira antes:
+  // la serie se crea después de guardar los ajustes, en sus propias escrituras.
+  const seCreaLaB = !!actor && nuevo.vendeCeramica && (await estadoSerieCeramica(companyId))?.estado === 'pendiente';
+  await prisma.$transaction(async (tx) => {
+    await tx.ajustesFacturacion.upsert({ where: { companyId }, create: { companyId, ...datos }, update: datos });
+    if (!actor) return;
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: actor,
+      companyId,
+      action: 'UPDATE_AJUSTES_FACTURACION',
+      resourceType: 'AJUSTES_FACTURACION',
+      resourceId: companyId,
+      meta: { campos: Object.keys((entrada ?? {}) as object), ...(seCreaLaB ? { serieCreada: SERIE_B.codigo } : {}) },
+    });
+  });
   // Las series de las casillas, si no existen, se crean ahora (despues de las de
   // siempre): con «Vendo ceramica», la B y la PB; con «Repercuto el IEEPNR», la PA.
   const casillas: CasillasSeries = { vendeCeramica: nuevo.vendeCeramica, repercuteIeepnr: nuevo.ieepnrRepercute };
