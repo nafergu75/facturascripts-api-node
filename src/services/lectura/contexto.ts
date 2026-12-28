@@ -11,6 +11,7 @@ import { hoyEspana } from '../../utils/fechas';
 import { redondear2 } from '../../utils/money';
 import { normalizarNif } from '../../utils/nif';
 import { numeroCompletoLeido } from '../income-invoices.service';
+import { restantePorOriginal } from '../rectificativasVenta.service';
 import { separarNumero } from '../ingresos-extractor.service';
 import { perfilEmpresa } from '../perfilEmpresa.service';
 import { fechaAbierta } from '../periodos.service';
@@ -31,6 +32,8 @@ export interface GastoDuplicado {
   coincide: { numero: true; proveedor: true; importe: boolean | null };
   mensaje: string;
 }
+/** D3: la duplicada con su estado, para el aviso de las validaciones (no sale en la respuesta del lector). */
+type GastoDuplicadoConEstado = GastoDuplicado & { estado: 'borrador' | null };
 /** La posible repetida que devuelve el lector de gastos (no bloquea). */
 export type GastoPosibleRepetida = PosibleRepetida & { mensaje: string };
 
@@ -60,22 +63,33 @@ const importeLeido = (total: number | null | undefined): number | null => (typeo
  * importe si es el mismo al centimo (null si no se leyo el total).
  */
 export async function gastoDuplicado(companyId: string, supplierId: string, numero: string | null, total?: number | null): Promise<GastoDuplicado | null> {
+  const d = await gastoDuplicadoConEstado(companyId, supplierId, numero, total);
+  if (!d) return null;
+  const { estado: _estado, ...resto } = d;
+  return resto;
+}
+
+async function gastoDuplicadoConEstado(companyId: string, supplierId: string, numero: string | null, total?: number | null): Promise<GastoDuplicadoConEstado | null> {
   if (!numero) return null;
   const f = await prisma.expenseInvoice.findFirst({
     where: { companyId, supplierId, numeroProveedorActivo: normalizarNumeroProveedor(numero) },
-    select: { id: true, numeroCompleto: true, numeroFacturaProveedor: true, totalFactura: true, supplier: { select: { nombreFiscal: true } } },
+    select: { id: true, numeroCompleto: true, numeroFacturaProveedor: true, totalFactura: true, estado: true, supplier: { select: { nombreFiscal: true } } },
   });
   if (!f) return null;
   const aqui = importeLeido(total);
   const grabada = aNumero(f.totalFactura);
+  // D3: la que dejo el lector sin contabilizar se avisa como «en borrador». Una anulada no llega aqui (no conserva el numero activo).
+  const estado = f.estado === 'DRAFT' ? ('borrador' as const) : null;
   const d: DuplicadoFactura = {
     numeroCompleto: f.numeroCompleto,
     facturaId: f.id,
     numero: f.numeroFacturaProveedor ?? numero,
     tercero: { tipo: 'proveedor', nombre: f.supplier.nombreFiscal, coincide: true },
     importe: { grabada, aqui },
+    estado,
   };
   return {
+    estado,
     facturaId: f.id,
     numeroCompleto: f.numeroCompleto,
     numeroFacturaProveedor: f.numeroFacturaProveedor,
@@ -138,7 +152,18 @@ export async function repeticionGasto(
   supplierId: string,
   datos: { numero: string | null; fecha: string | null; total: number | null | undefined; excluirFacturaId?: string | null },
 ): Promise<{ duplicada: GastoDuplicado | null; posibleRepetida: GastoPosibleRepetida | null }> {
-  const duplicada = await gastoDuplicado(companyId, supplierId, datos.numero, datos.total);
+  const r = await repeticionGastoConEstado(companyId, supplierId, datos);
+  if (!r.duplicada) return { duplicada: null, posibleRepetida: r.posibleRepetida };
+  const { estado: _estado, ...duplicada } = r.duplicada;
+  return { duplicada, posibleRepetida: r.posibleRepetida };
+}
+
+async function repeticionGastoConEstado(
+  companyId: string,
+  supplierId: string,
+  datos: { numero: string | null; fecha: string | null; total: number | null | undefined; excluirFacturaId?: string | null },
+): Promise<{ duplicada: GastoDuplicadoConEstado | null; posibleRepetida: GastoPosibleRepetida | null }> {
+  const duplicada = await gastoDuplicadoConEstado(companyId, supplierId, datos.numero, datos.total);
   return { duplicada, posibleRepetida: duplicada ? null : await gastoPosibleRepetida(companyId, supplierId, datos) };
 }
 
@@ -154,7 +179,7 @@ async function facturaDuplicada(
     const prov = await proveedorPorNif(companyId, l.emisor.nif.valor);
     if (!prov) return nada;
     const total = l.totales.totalAPagar.valor;
-    const r = await repeticionGasto(companyId, prov.id, { numero: l.numero.valor, fecha: l.fechaEmision.valor, total, excluirFacturaId });
+    const r = await repeticionGastoConEstado(companyId, prov.id, { numero: l.numero.valor, fecha: l.fechaEmision.valor, total, excluirFacturaId });
     const d = r.duplicada;
     return {
       factura: d
@@ -164,6 +189,7 @@ async function facturaDuplicada(
             numero: d.numeroFacturaProveedor ?? l.numero.valor,
             tercero: { tipo: 'proveedor', nombre: d.proveedor, coincide: true },
             importe: { grabada: d.total, aqui: importeLeido(total) },
+            estado: d.estado,
           }
         : null,
       posible: r.posibleRepetida,
@@ -180,9 +206,24 @@ async function facturaDuplicada(
   const tal = numeroCompletoLeido(l.numero.valor, clave.serie);
   const f = await prisma.incomeInvoice.findFirst({
     where: { companyId, OR: [clave, ...(tal ? [{ numeroCompleto: tal }] : [])] },
-    select: { id: true, numeroCompleto: true, totalFactura: true, totalFacturaDoc: true, customer: { select: { nombreFiscal: true, nifCif: true } } },
+    select: {
+      id: true,
+      numeroCompleto: true,
+      totalFactura: true,
+      totalFacturaDoc: true,
+      baseTotal: true,
+      ivaTotal: true,
+      esRectificativa: true,
+      customer: { select: { nombreFiscal: true, nifCif: true } },
+    },
   });
   if (!f?.numeroCompleto) return nada;
+  // D3: «anulada» solo si sus rectificativas la dejan a cero (el mismo criterio que la ficha de la factura).
+  const importes = { id: f.id, baseTotal: Number(f.baseTotal), ivaTotal: Number(f.ivaTotal), totalFactura: Number(f.totalFactura) };
+  const anulada =
+    !f.esRectificativa &&
+    Math.round(importes.totalFactura * 100) !== 0 &&
+    Math.round(((await restantePorOriginal(prisma, companyId, [importes])).get(f.id)?.total ?? 1) * 100) === 0;
   // El cliente se compara por NIF (sin el, no se dice nada de el); el importe, con el total leido
   // (el total a pagar o, si la grabada lleva retencion y se guardo el bruto, el de la factura).
   const nifLeido = l.receptor.nif.valor;
@@ -197,6 +238,7 @@ async function facturaDuplicada(
       numero: f.numeroCompleto,
       tercero: { tipo: 'cliente', nombre: f.customer.nombreFiscal, coincide: mismoCliente, aqui: l.receptor.nombre.valor },
       importe: { grabada, aqui },
+      estado: anulada ? 'anulada' : null,
     },
     posible: null,
   };

@@ -745,13 +745,15 @@ async function ivaIntracomunitarioFuera(
  * el importe de la que se intenta guardar (`totalNuevo`, el total a pagar) es el mismo o no (B8-DUP-03).
  */
 const errorDuplicada = (
-  f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; totalFactura: unknown; supplier: { nombreFiscal: string } },
+  f: { id: string; numeroCompleto: string; numeroFacturaProveedor: string | null; totalFactura: unknown; estado?: string; supplier: { nombreFiscal: string } },
   totalNuevo: number,
 ) => {
+  // D3: si la que ya consta la dejo el lector sin contabilizar, se dice.
+  const borrador = f.estado === 'DRAFT' ? ' (en borrador)' : '';
   const grabada = Number(f.totalFactura);
   const mismoImporte = aCentimos(totalNuevo) === aCentimos(grabada);
   const comparacion = mismoImporte ? 'Mismo importe.' : `El importe es distinto: ${importeTexto(totalNuevo)} aquí, ${importeTexto(grabada)} en la grabada.`;
-  return conflict(`Esta factura ya está registrada: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor}, de ${importeTexto(grabada)} (registro ${f.numeroCompleto}). ${comparacion}`, {
+  return conflict(`Esta factura ya está registrada${borrador}: ${f.supplier.nombreFiscal}, nº ${f.numeroFacturaProveedor}, de ${importeTexto(grabada)} (registro ${f.numeroCompleto}). ${comparacion}`, {
     campo: 'numeroFacturaProveedor',
     facturaId: f.id,
     coincide: { numero: true, proveedor: true, importe: mismoImporte },

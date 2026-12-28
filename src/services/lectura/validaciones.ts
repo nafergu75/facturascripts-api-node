@@ -57,6 +57,11 @@ export interface DuplicadoFactura {
   tercero?: { tipo: 'proveedor' | 'cliente'; nombre: string; coincide: boolean | null; aqui?: string | null };
   /** Total de la grabada y el leido (null si no se leyo). */
   importe?: { grabada: number; aqui: number | null };
+  /**
+   * D3: en que estado esta la grabada, cuando conviene decirlo. Gastos: 'borrador' (la dejo el
+   * lector y aun no se ha contabilizado). Ventas: 'anulada' (sus rectificativas la dejan a cero).
+   */
+  estado?: 'borrador' | 'anulada' | null;
 }
 
 /** Factura de gasto ya grabada del mismo proveedor, con el mismo importe y la misma fecha, y otro numero. */
@@ -677,7 +682,10 @@ export function mensajeDuplicada(d: DuplicadoFactura): string {
     else distintos.push(`el importe es distinto (${eur(i.aqui)} aquí, ${eur(i.grabada)} en la grabada)`);
   }
   // En ventas el numero de registro es el propio numero de la factura: no se repite.
-  const registro = d.numero && d.numero === d.numeroCompleto ? '' : ` (${d.numeroCompleto})`;
+  // D3: junto al registro, si la grabada esta en borrador o anulada.
+  const estado = d.estado === 'borrador' ? 'en borrador' : d.estado === 'anulada' ? 'anulada' : '';
+  const entre = [d.numero && d.numero === d.numeroCompleto ? '' : d.numeroCompleto, estado].filter(Boolean).join(', ');
+  const registro = entre ? ` (${entre})` : '';
   return `Esta factura ya está grabada${registro}: ${enumerar(iguales)}${distintos.length ? `; ${enumerar(distintos)}` : ''}.`;
 }
 

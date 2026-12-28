@@ -395,6 +395,24 @@ describe('V14-V22', () => {
     );
   });
 
+  it('V14 duplicada: dice si la grabada está en borrador o anulada (D3)', async () => {
+    const mensaje = async (factura: ContextoValidacion['duplicado']['factura']) =>
+      de((await validarLectura(deFixture('resultado-simple'), ctx({ duplicado: { factura, archivo: null } }))).validaciones, 'DUPLICADA')[0].mensaje;
+    const gasto = { numeroCompleto: 'G-7', numero: 'F2026/0012', tercero: { tipo: 'proveedor' as const, nombre: 'Nombre SL', coincide: true }, importe: { grabada: 1210, aqui: 1210 } };
+    expect(await mensaje({ ...gasto, estado: 'borrador' })).toBe(
+      'Esta factura ya está grabada (G-7, en borrador): número de factura repetido (F2026/0012), mismo proveedor (Nombre SL) y mismo importe (1.210,00 €).',
+    );
+    // Sin estado (o null), el texto de siempre.
+    expect(await mensaje({ ...gasto, estado: null })).toBe(
+      'Esta factura ya está grabada (G-7): número de factura repetido (F2026/0012), mismo proveedor (Nombre SL) y mismo importe (1.210,00 €).',
+    );
+    // Ventas: el registro es el propio número, así que el paréntesis lleva solo el estado.
+    const venta = { numeroCompleto: 'F2026/0012', numero: 'F2026/0012', importe: { grabada: 242, aqui: 242 }, tercero: { tipo: 'cliente' as const, nombre: 'Cliente SL', coincide: true } };
+    expect(await mensaje({ ...venta, estado: 'anulada' })).toBe(
+      'Esta factura ya está grabada (anulada): número de factura repetido (F2026/0012), mismo cliente (Cliente SL) y mismo importe (242,00 €).',
+    );
+  });
+
   it('POSIBLE_REPETIDA: «revisar», sin campo, y solo si no hay duplicada (B7-DUP)', async () => {
     const posible = { facturaId: 'f1', numeroCompleto: 'G-3', numeroFacturaProveedor: 'A-77', fecha: '2026-03-04', total: 1210, otras: 0, proveedor: 'Nombre SL' };
     const r = await validarLectura(deFixture('resultado-simple'), ctx({ duplicado: { factura: null, archivo: null, posible } }));
