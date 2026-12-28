@@ -150,7 +150,10 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
   describe('cerrar el ejercicio y deshacer el cierre', () => {
     const delCierre = (estado: string) => prisma.journalEntry.count({ where: { companyId: E, estado, origen: { in: ['REGULARIZACION', 'CIERRE', 'APERTURA'] } } });
     const ejercicio = (label: string) => prisma.fiscalYear.findFirst({ where: { companyId: E, label } });
-    const cerrar = () => c.post(`${R}/periodos/cierre?ejercicio=2026`);
+    // D10: este ejercicio lleva avisos que confirmar (IVA en la 472/477 e Impuesto sobre Sociedades sin apuntar, sea cual sea la fecha).
+    const cerrar = (cuerpo: object = { confirmoAvisos: true }) => c.post(`${R}/periodos/cierre?ejercicio=2026`, cuerpo);
+    const aConfirmar = async (): Promise<string[]> => (await c.get(`${R}/periodos/cierre?ejercicio=2026`)).body.data.avisosAConfirmar;
+    const mesesBloqueados = () => prisma.periodo.count({ where: { companyId: E, ejercicio: 2026, estado: { not: 'abierto' } } });
     const deshacer = () => c.delete(`${R}/periodos/cierre?ejercicio=2026`);
 
     beforeAll(async () => {
@@ -176,6 +179,31 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
       }
     }, 120_000);
 
+    it.each([[{}], [{ confirmoAvisos: false }], [{ confirmoAvisos: 'true' }], [{ confirmoAvisos: 1 }]])(
+      'D10: con avisos y sin confirmarlos (%j) no se cierra: 400 con la lista, nada tocado y el intento anotado',
+      async (cuerpo) => {
+        const avisos = await aConfirmar();
+        expect(avisos.some((a) => /^La 472 o la 477 tienen saldo/.test(a))).toBe(true);
+        expect(avisos.some((a) => /^No está apuntado el Impuesto sobre Sociedades de 2026/.test(a))).toBe(true);
+        const antes = (await rastro('CIERRE_EJERCICIO_BLOQUEADO')).length;
+
+        const r = await cerrar(cuerpo);
+        expect(r.status).toBe(400);
+        expect(r.body.details).toEqual({ codigo: 'CIERRE_AVISOS_SIN_CONFIRMAR', campo: 'confirmoAvisos', avisos });
+        expect(await delCierre('POSTED')).toBe(0);
+        expect(await ejercicio('2026')).toMatchObject({ estado: 'OPEN', asientosBloqueados: false, closingDate: null });
+        expect(await ejercicio('2027')).toBeNull();
+        // Se rechaza antes de bloquear los meses.
+        expect(await mesesBloqueados()).toBe(0);
+        expect(await rastro('CIERRE_EJERCICIO')).toHaveLength(0);
+        const intentos = await rastro('CIERRE_EJERCICIO_BLOQUEADO');
+        expect(intentos).toHaveLength(antes + 1);
+        expect((intentos[antes].meta as { motivo: string }).motivo).toMatch(/^Antes de cerrar, confirma que has visto estos avisos y que cierras igualmente: /);
+        await prisma.auditLog.deleteMany({ where: { companyId: E, action: 'CIERRE_EJERCICIO_BLOQUEADO' } });
+      },
+      120_000,
+    );
+
     it('si el rastro no se puede grabar, el ejercicio no se cierra', async () => {
       rastroCaido();
       const r = await cerrar();
@@ -191,7 +219,9 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
       expect(intentos[0]).toMatchObject({ userId: admin, resourceId: '2026', meta: { motivo: 'Fallo técnico al cerrar: no es un bloqueo del cierre.' } });
     }, 120_000);
 
-    it('con el rastro en pie cierra y deja una sola fila, con el resultado y los asientos', async () => {
+    it('con el rastro en pie cierra y deja una sola fila, con el resultado, los asientos y los avisos confirmados (D10)', async () => {
+      const avisos = await aConfirmar();
+      expect(avisos.length).toBeGreaterThanOrEqual(2);
       const r = await cerrar();
       expect(r.status).toBe(200);
       expect(await delCierre('POSTED')).toBe(3);
@@ -199,7 +229,7 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
       const filas = await rastro('CIERRE_EJERCICIO');
       expect(filas).toHaveLength(1);
       expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'EJERCICIO', resourceId: '2026' });
-      expect(filas[0].meta).toEqual({ resultadoEjercicio: 600, asientos: r.body.data.numeros });
+      expect(filas[0].meta).toEqual({ resultadoEjercicio: 600, asientos: r.body.data.numeros, confirmoAvisos: true, avisosConfirmados: avisos });
       expect(Object.keys(r.body.data.numeros).sort()).toEqual(['APERTURA', 'CIERRE', 'REGULARIZACION']);
       expect(await rastro('CIERRE_EJERCICIO_BLOQUEADO')).toHaveLength(1);
     }, 120_000);

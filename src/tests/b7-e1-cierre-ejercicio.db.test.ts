@@ -65,7 +65,8 @@ const delCierre = (estado: string) => prisma.journalEntry.findMany({ where: { co
 const meses = async (ejercicio: number) => (await prisma.periodo.findMany({ where: { companyId: E, ejercicio } })).map((p) => p.estado);
 const auditoria = async (accion: string) => prisma.auditLog.findMany({ where: { companyId: E, action: accion }, orderBy: { timestamp: 'asc' } });
 const ejercicio = async (label: string) => prisma.fiscalYear.findFirst({ where: { companyId: E, label } });
-const cerrar = (perfil: Perfil = 'admin') => c[perfil].post(`${R}/periodos/cierre?ejercicio=2026`);
+// D10: con la confirmación de los avisos (año sin terminar, IVA, Impuesto sobre Sociedades); sin ella el cierre da 400.
+const cerrar = (perfil: Perfil = 'admin') => c[perfil].post(`${R}/periodos/cierre?ejercicio=2026`, { confirmoAvisos: true });
 const deshacer = (perfil: Perfil = 'admin') => c[perfil].delete(`${R}/periodos/cierre?ejercicio=2026`);
 const vista = async (perfil: Perfil = 'admin') => (await c[perfil].get(`${R}/periodos/cierre?ejercicio=2026`)).body.data;
 

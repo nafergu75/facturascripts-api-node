@@ -61,7 +61,8 @@ const en2026 = { fecha: { gte: new Date('2026-01-01T00:00:00Z'), lt: new Date('2
 const desde2027 = { fecha: { gte: new Date('2027-01-01T00:00:00Z') } };
 const euros = (m: Map<string, number>) => Object.fromEntries([...m].filter(([, v]) => v !== 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, v / 100]));
 const delCierre = () => prisma.journalEntry.count({ where: { companyId: E, estado: 'POSTED', origen: { in: ['REGULARIZACION', 'CIERRE', 'APERTURA'] } } });
-const cerrar = () => c.admin.post(`${R}/periodos/cierre?ejercicio=2026`);
+// D10: con la confirmación de los avisos (año sin terminar, IVA, Impuesto sobre Sociedades); sin ella el cierre da 400.
+const cerrar = () => c.admin.post(`${R}/periodos/cierre?ejercicio=2026`, { confirmoAvisos: true });
 
 describeBd('B9-2-01: un asiento que entra mientras se cierra el ejercicio', () => {
   beforeAll(async () => {

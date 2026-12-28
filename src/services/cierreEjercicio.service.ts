@@ -142,6 +142,12 @@ export interface VistaCierre {
   cierreExistente: Array<{ id: string; numero: string; tipo: string; fecha: string }>;
   siguiente: { ejercicio: number; existe: boolean; apertura: { id: string; numero: string } | null; otrosAsientos: number; cerrado: boolean };
   avisos: string[];
+  /**
+   * D10: los avisos de `avisos` que hay que confirmar expresamente para cerrar («lo sé, cierro
+   * igualmente»): año sin terminar, Impuesto sobre Sociedades sin apuntar, IVA sin liquidar y la
+   * 129 con el resultado del año anterior. Vacía si no hay ninguno o si ya está cerrado.
+   */
+  avisosAConfirmar: string[];
   motivosBloqueo: string[];
   puedeCerrar: boolean;
   puedeDeshacer: boolean;
@@ -242,6 +248,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
   ]);
   const cerrado = existentes.length > 0 || fy?.estado === 'CLOSED';
   const avisos: string[] = [];
+  const avisosAConfirmar: string[] = [];
   const motivos: string[] = [];
 
   const periodosAbiertos = periodos.filter((p) => p.estado === 'abierto').length;
@@ -265,11 +272,13 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
   } else {
     // El cierre fecha sus asientos a 31-12 y bloquea los meses: si el año no ha acabado (el 31 incluido), se avisa. No bloquea.
     if (hoyEspana() <= `${ejercicio}-12-31`) {
-      avisos.push(`El ejercicio ${ejercicio} todavía no ha terminado: si cierras ahora, lo que falte hasta el 31/12 no se podrá apuntar sin deshacer el cierre.`);
+      avisosAConfirmar.push(`El ejercicio ${ejercicio} todavía no ha terminado: si cierras ahora, lo que falte hasta el 31/12 no se podrá apuntar sin deshacer el cierre.`);
     }
     const todos = await obtenerAsientosHastaFinDe(companyId, ejercicio);
     calculo = calcularAsientosCierre(todos, ejercicio);
-    avisos.push(...(await avisosLiquidaciones(companyId, ejercicio, saldosDelEjercicio(todos, ejercicio), calculo.resultado)));
+    // D10: estos (Impuesto sobre Sociedades, IVA y la 129) y el del año sin terminar piden casilla al cerrar.
+    avisosAConfirmar.push(...(await avisosLiquidaciones(companyId, ejercicio, saldosDelEjercicio(todos, ejercicio), calculo.resultado)));
+    avisos.push(...avisosAConfirmar);
     const codigos = [...new Set([...calculo.regularizacion, ...calculo.cierre].map((l) => l.cuenta))];
     const { nombres } = await analizarCuentas(companyId, codigos.map((codigo) => ({ codigo, nombre: '' })));
     const nombrar = (l: LineaCierre[]) => l.map((x) => ({ ...x, nombre: nombres.get(x.cuenta) ?? '' }));
@@ -357,6 +366,7 @@ export async function previsualizarCierre(companyId: string, ejercicio: number, 
     cierreExistente: existentes.map((e) => ({ id: e.id, numero: e.numeroAsiento, tipo: e.origen, fecha: e.fecha.toISOString().slice(0, 10) })),
     siguiente: { ejercicio: siguiente.ejercicio, existe: siguiente.existe, apertura: siguiente.apertura, otrosAsientos: siguiente.otrosAsientos, cerrado: siguiente.cerrado },
     avisos,
+    avisosAConfirmar,
     motivosBloqueo: motivos,
     puedeCerrar: motivos.length === 0,
     puedeDeshacer: motivoNoDeshacer === null,
@@ -412,11 +422,15 @@ const huellaLineas = (lineas: LineaCierre[] = []) => lineas.map((l) => `${l.cuen
  * hacerlo a mano mes a mes). Rechaza un segundo cierre del mismo ejercicio.
  * D37: el rastro (CIERRE_EJERCICIO, con `opciones.userId`) se graba dentro de la transaccion
  * del cierre: si no se puede grabar, el ejercicio no queda cerrado.
+ * D10: si la vista trae avisos que hay que confirmar (`avisosAConfirmar`) y `confirmoAvisos` es
+ * false, no se cierra (400, CIERRE_AVISOS_SIN_CONFIRMAR). La ruta lo pasa SIEMPRE (true solo
+ * si el cuerpo trae `confirmoAvisos: true`); sin el parámetro (llamadas internas) no se pide.
+ * Con `confirmoAvisos: true`, los avisos asumidos quedan en el detalle del rastro.
  */
 export async function ejecutarCierreEjercicio(
   companyId: string,
   ejercicio: number,
-  opciones: { reemplazarApertura?: boolean; userId?: string } = {},
+  opciones: { reemplazarApertura?: boolean; userId?: string; confirmoAvisos?: boolean } = {},
 ): Promise<ResultadoCierre> {
   const yaCerrado = await asientosDeCierre(companyId, ejercicio);
   if (yaCerrado.length) {
@@ -429,6 +443,16 @@ export async function ejecutarCierreEjercicio(
     if (!vista.bancos.cuadra) throw conflict(vista.motivosBloqueo.join(' '), { bancos: vista.bancos });
     throw badRequest(vista.motivosBloqueo.join(' '));
   }
+  // D10: antes de bloquear ningún mes. Un cierre rechazado por esto no deja nada tocado.
+  if (vista.avisosAConfirmar.length && opciones.confirmoAvisos === false) {
+    const uno = vista.avisosAConfirmar.length === 1;
+    throw badRequest(
+      `Antes de cerrar, confirma que has visto ${uno ? 'este aviso' : 'estos avisos'} y que cierras igualmente: ${vista.avisosAConfirmar.join(' ')}`,
+      { codigo: 'CIERRE_AVISOS_SIN_CONFIRMAR', campo: 'confirmoAvisos', avisos: vista.avisosAConfirmar },
+    );
+  }
+  // Lo que se da por visto: los avisos de la vista con la que se cierra (no los de la pantalla).
+  const avisosConfirmados = opciones.confirmoAvisos === true ? vista.avisosAConfirmar : [];
 
   for (const p of await listarPeriodos(companyId, ejercicio)) {
     if (p.estado === 'abierto') await cambiarEstadoPeriodo(companyId, ejercicio, p.mes, 'bloqueado');
@@ -511,7 +535,7 @@ export async function ejecutarCierreEjercicio(
       action: 'CIERRE_EJERCICIO',
       resourceType: 'EJERCICIO',
       resourceId: String(ejercicio),
-      meta: { resultadoEjercicio: vista.resultado, asientos },
+      meta: { resultadoEjercicio: vista.resultado, asientos, ...(avisosConfirmados.length ? { confirmoAvisos: true, avisosConfirmados } : {}) },
     });
     return { creados, fyId: fy.id };
   }, AISLAMIENTO_CIERRE).catch(async (e: unknown) => {
