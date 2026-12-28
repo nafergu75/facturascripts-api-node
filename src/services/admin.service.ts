@@ -23,6 +23,7 @@ import {
 import { HttpError, badRequest, conflict, notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
 import { validarNifEspanol } from '../utils/nif';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { esContrasenaComun, nucleoContrasena } from '../data/contrasenas-comunes';
 import { problemaCodigoPostal } from '../utils/geografia';
 import {
@@ -438,10 +439,15 @@ export function conCampo<T>(campo: string, fn: () => T): T {
   }
 }
 
-/** Renombra y/o activa-desactiva una empresa. Nunca borra datos. */
+/**
+ * Renombra y/o activa-desactiva una empresa. Nunca borra datos.
+ * D37: con `actorId`, el rastro (UPDATE_EMPRESA, con el antes y el despues) se graba en la
+ * misma transaccion que el cambio: si no se puede grabar, la empresa queda como estaba.
+ */
 export async function actualizarEmpresa(
   id: string,
   datos: { nombre?: unknown; activa?: unknown },
+  actorId?: string,
 ): Promise<{ antes: { nombre: string; activa: boolean }; despues: { nombre: string; activa: boolean } }> {
   const cambios: { name?: string; isActive?: boolean } = {};
   if (datos.nombre !== undefined) cambios.name = normalizarNombreEmpresa(datos.nombre);
@@ -449,10 +455,23 @@ export async function actualizarEmpresa(
   if (activa !== undefined) cambios.isActive = activa;
   if (Object.keys(cambios).length === 0) throw badRequest('No hay nada que cambiar: envía nombre o activa.');
 
-  const actual = await prisma.company.findUnique({ where: { id }, select: { name: true, isActive: true } });
-  if (!actual) throw notFound('Empresa no encontrada.');
-  const c = await prisma.company.update({ where: { id }, data: cambios, select: { name: true, isActive: true } });
-  return { antes: { nombre: actual.name, activa: actual.isActive }, despues: { nombre: c.name, activa: c.isActive } };
+  return prisma.$transaction(async (tx) => {
+    const actual = await tx.company.findUnique({ where: { id }, select: { name: true, isActive: true } });
+    if (!actual) throw notFound('Empresa no encontrada.');
+    const c = await tx.company.update({ where: { id }, data: cambios, select: { name: true, isActive: true } });
+    const r = { antes: { nombre: actual.name, activa: actual.isActive }, despues: { nombre: c.name, activa: c.isActive } };
+    if (actorId) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: actorId,
+        companyId: id,
+        action: 'UPDATE_EMPRESA',
+        resourceType: 'EMPRESA',
+        resourceId: id,
+        meta: { antes: r.antes, despues: r.despues },
+      });
+    }
+    return r;
+  });
 }
 
 // --- USUARIOS ---
@@ -597,6 +616,50 @@ export interface OpcionesAcceso {
    * con su fila bloqueada: lanza si quien da el acceso no puede darlo.
    */
   restablecerSiAccesoNuevo?: { actorId: string; comprobarEmpresas?: ComprobarEmpresas };
+  /**
+   * D37: quien hace el cambio. Con el, el rastro (dar, cambiar o quitar el acceso y, si se
+   * restablece la contrasena, UPDATE_USUARIO) se graba en la misma transaccion que el cambio.
+   */
+  actorId?: string;
+}
+
+/**
+ * D37: rastro de un cambio de usuario dentro de la transaccion del cambio. Solo QUE cambio:
+ * de la contrasena, que se restablecio, nunca cual es. Sin cambios no se anota nada.
+ * `companyId`: la empresa desde la que se hizo (Configuracion > Usuarios o dar un acceso).
+ */
+async function rastroCambioUsuario(
+  tx: TransaccionBD,
+  actorId: string,
+  userId: string,
+  email: string,
+  cambios: CambiosUsuario,
+  companyId?: string,
+): Promise<void> {
+  if (!Object.keys(cambios).length) return;
+  await registrarAuditoriaEnTransaccion(tx, {
+    userId: actorId,
+    companyId,
+    action: 'UPDATE_USUARIO',
+    resourceType: 'USUARIO',
+    resourceId: userId,
+    meta: { email, ...cambios },
+  });
+}
+
+/**
+ * D37: rastro de dar o cambiar un acceso (si cambio algo), dentro de su transaccion:
+ * ASIGNAR_USUARIO_EMPRESA, CAMBIAR_ROL_EMPRESA o CAMBIAR_PERMISOS_EMPRESA.
+ */
+async function rastroAcceso(tx: TransaccionBD, actorId: string, userId: string, companyId: string, r: AccesoAsignado): Promise<void> {
+  if (!r.cambiado) return;
+  const base = { targetUserId: userId, companyId, rol: r.rol, personalizado: r.personalizado, areas: r.areas };
+  const [action, meta] = !r.rolAnterior
+    ? ['ASIGNAR_USUARIO_EMPRESA', base]
+    : r.rolAnterior !== r.rol
+      ? ['CAMBIAR_ROL_EMPRESA', { ...base, rolAnterior: r.rolAnterior, areasAnteriores: r.areasAnteriores }]
+      : ['CAMBIAR_PERMISOS_EMPRESA', { ...base, personalizadoAntes: r.personalizadoAntes, areasAnteriores: r.areasAnteriores }];
+  await registrarAuditoriaEnTransaccion(tx, { userId: actorId, companyId, action: action as string, resourceType: 'MEMBERSHIP', resourceId: userId, meta });
 }
 
 /** Recibe las empresas en que entra la cuenta, leidas con su fila bloqueada. Lanza para deshacer. */
@@ -635,6 +698,9 @@ const errorEmpresaPruebasSoloAdmin = () =>
  *   servidor y la devuelve UNA vez en `contrasenaProvisional`.
  * - Sin la opcion: es obligatoria.
  * - Si la escribe el administrador, no se devuelve.
+ *
+ * D37: con `actorId`, el rastro (CREATE_USUARIO) se graba en la misma transaccion que el
+ * alta. Nunca la contrasena: solo que es provisional y si la genero el servidor.
  */
 export async function crearUsuario(
   datos: {
@@ -647,7 +713,7 @@ export async function crearUsuario(
     nombre?: unknown;
     telefono?: unknown;
   },
-  opciones: { generarSiFalta?: boolean; exigirNombre?: boolean } = {},
+  opciones: { generarSiFalta?: boolean; exigirNombre?: boolean; actorId?: string } = {},
 ): Promise<UsuarioConContrasena> {
   const email = conCampo('email', () => normalizarEmail(datos.email));
   // El nombre es opcional en la administracion global (altas antiguas sin el) y
@@ -696,7 +762,25 @@ export async function crearUsuario(
           data: { userId: creado.id, companyId, role: rol as Role, permisosPersonalizados: personalizados ?? Prisma.DbNull },
         });
       }
-      return tx.user.findUniqueOrThrow({ where: { id: creado.id }, select: SELECT_USUARIO });
+      const completo = await tx.user.findUniqueOrThrow({ where: { id: creado.id }, select: SELECT_USUARIO });
+      if (opciones.actorId) {
+        const alta = aUsuarioAdmin(completo);
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.actorId,
+          companyId: alta.empresas?.[0]?.companyId,
+          action: 'CREATE_USUARIO',
+          resourceType: 'USUARIO',
+          resourceId: alta.id,
+          after: {
+            email: alta.email,
+            esAdminGlobal: alta.esAdminGlobal,
+            contrasenaProvisional: true,
+            contrasenaGenerada: generar,
+            empresas: alta.empresas?.map((e) => ({ companyId: e.companyId, rol: e.rol, personalizado: e.personalizado, areas: e.areas })),
+          },
+        });
+      }
+      return completo;
     });
     const usuario: UsuarioConContrasena = aUsuarioAdmin(u);
     if (generar) usuario.contrasenaProvisional = password;
@@ -795,7 +879,7 @@ export async function asignarRol(
         create: { userId, companyId, role: rol as Role, permisosPersonalizados: columna },
       });
     }
-    return {
+    const resultado: AccesoAsignado = {
       rol,
       rolAnterior: anterior ? String(anterior.role) : null,
       personalizado: accesoPersonalizado(nuevo),
@@ -805,6 +889,13 @@ export async function asignarRol(
       cambiado,
       ...(restablecida ?? {}),
     };
+    // D37: el rastro, en esta misma transaccion. Primero el acceso y despues, si la hubo, la
+    // contrasena restablecida (AUT-02), con la empresa desde la que se dio el acceso.
+    if (opciones.actorId) {
+      await rastroAcceso(tx, opciones.actorId, userId, companyId, resultado);
+      if (restablecida) await rastroCambioUsuario(tx, opciones.actorId, userId, restablecida.emailUsuario, restablecida.cambiosUsuario, companyId);
+    }
+    return resultado;
   }, vigilar ? AISLAMIENTO_CUENTA : undefined);
 }
 
@@ -832,8 +923,9 @@ const ACTORES_DE_SCRIPT = ['script:rescatar-admin', 'script:hacer-admin-global']
  * que le puso contrasena segun la auditoria (el cambio que hace el propio
  * usuario no cuenta: pudo hacerlo el impostor).
  *
- * - Sin rastro en la auditoria: si (la opcion segura; la auditoria se escribe
- *   «a mejor esfuerzo» y una cuenta sembrada o antigua no lo tiene).
+ * - Sin rastro en la auditoria: si (la opcion segura; una cuenta sembrada o
+ *   antigua no lo tiene. Desde D37 el alta y el restablecimiento del panel
+ *   graban su rastro en la misma transaccion que el cambio).
  * - El ultimo fue quien da el acceso, un administrador global activo o el
  *   script de consola (rescate o nombrar administrador global): no... salvo
  *   que la cuenta tenga la provisional pendiente y exista otro administrador
@@ -888,7 +980,19 @@ export async function quitarAcceso(
     if (!m) throw notFound('Ese usuario no tiene acceso a esa empresa.');
     if (opciones.protegerUltimoAdmin && String(m.role) === 'admin') await comprobarQuedaAdminEmpresa(tx, companyId, userId);
     await tx.membership.delete({ where: { id: m.id } });
-    return { rolAnterior: String(m.role), personalizadoAntes: accesoPersonalizado(m) };
+    const r = { rolAnterior: String(m.role), personalizadoAntes: accesoPersonalizado(m) };
+    // D37: el rastro, en esta misma transaccion.
+    if (opciones.actorId) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: opciones.actorId,
+        companyId,
+        action: 'QUITAR_USUARIO_EMPRESA',
+        resourceType: 'MEMBERSHIP',
+        resourceId: userId,
+        meta: { targetUserId: userId, companyId, rolAnterior: r.rolAnterior, personalizadoAntes: r.personalizadoAntes },
+      });
+    }
+    return r;
   });
 }
 
@@ -937,6 +1041,10 @@ export interface CambiosUsuario {
  *   comprobacion bloquea las filas de los administradores (SELECT ... FOR
  *   UPDATE) para que dos administradores que se quitan el permiso el uno al
  *   otro a la vez no dejen la plataforma sin ninguno.
+ *
+ * D37: si algo cambia, el rastro (UPDATE_USUARIO, a nombre de `actorId`) se graba en la
+ * misma transaccion; `companyIdRastro` es la empresa desde la que se hizo (Configuracion >
+ * Usuarios). Si no se puede grabar, el usuario queda como estaba.
  */
 export async function actualizarUsuario(
   actorId: string,
@@ -950,7 +1058,7 @@ export async function actualizarUsuario(
     nombre?: unknown;
     telefono?: unknown;
   },
-  opciones: { comprobarEmpresas?: ComprobarEmpresas } = {},
+  opciones: { comprobarEmpresas?: ComprobarEmpresas; companyIdRastro?: string } = {},
 ): Promise<{ usuario: UsuarioAdmin; cambios: CambiosUsuario; contrasenaProvisional?: string }> {
   const activo = leerBooleano(datos.activo, 'activo');
   // Nombre: si viene, tiene que ser valido (no se borra); telefono: vacio lo borra.
@@ -1066,6 +1174,7 @@ export async function actualizarUsuario(
     const u = Object.keys(data).length
       ? await tx.user.update({ where: { id: userId }, data, select: SELECT_USUARIO })
       : await tx.user.findUniqueOrThrow({ where: { id: userId }, select: SELECT_USUARIO });
+    await rastroCambioUsuario(tx, actorId, userId, objetivo.email, cambios, opciones.companyIdRastro);
     return { usuario: aUsuarioAdmin(u), cambios, ...(generada ? { contrasenaProvisional: generada } : {}) };
   }, opciones.comprobarEmpresas ? AISLAMIENTO_CUENTA : undefined);
 }
