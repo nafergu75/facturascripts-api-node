@@ -2,7 +2,8 @@ import { Prisma, type InvoiceSeries } from '@prisma/client';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { SerieDocumento, TipoDocumentoSerie, TIPOS_DOCUMENTO_SERIE, esTipoDocumentoSerie } from '../domain/series.model';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { esClaveRepetida } from '../utils/reintento';
+import { conReintentoConflicto, esClaveRepetida } from '../utils/reintento';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { esEmpresaEspanola } from './perfilEmpresa.service';
 import { leerAjustesFacturacion } from './ajustesFacturacion.service';
 import { esSerieHistorica, sembrarSeries, tieneFacturasDeLaApp, type CasillasSeries } from './seriesSemilla.service';
@@ -228,6 +229,32 @@ const esP2002 = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestErro
  */
 const AISLAMIENTO_SERIES = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
+/** D37: quien crea o cambia la serie. Sin el (puesta en marcha y otros usos internos) no se deja rastro. */
+export interface ActorSerie {
+  userId: string;
+}
+
+/** B9-5-07: lo que se compara de una serie para dejar en la auditoria el antes y el despues. */
+const fotoSerie = (s: InvoiceSeries): Record<string, unknown> => ({
+  numeroSiguiente: s.ultimoNumero + 1,
+  activa: s.activa,
+  porDefecto: s.porDefecto,
+  plantilla: s.plantilla ?? null,
+  descripcion: s.descripcion,
+  observacionesDefecto: s.observacionesDefecto ?? null,
+});
+
+function cambiosDeSerie(antes: InvoiceSeries, despues: InvoiceSeries): Record<string, { antes: unknown; despues: unknown }> {
+  const a = fotoSerie(antes);
+  const d = fotoSerie(despues);
+  const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
+  for (const campo of Object.keys(d)) {
+    if (a[campo] !== d[campo]) cambios[campo] = { antes: a[campo], despues: d[campo] };
+  }
+  return cambios;
+}
+
+/** D37: con `actor`, el rastro (CREAR_SERIE) va en la misma transaccion que el alta. */
 export async function crearSerie(
   companyId: string,
   data: Pick<SerieDocumento, 'codigo' | 'descripcion' | 'tipoDocumento' | 'activa' | 'porDefecto'> & {
@@ -235,6 +262,7 @@ export async function crearSerie(
     plantilla?: unknown;
     observacionesDefecto?: unknown;
   },
+  actor?: ActorSerie,
 ): Promise<SerieDocumento> {
   const codigo = data.codigo?.trim().toUpperCase();
   if (!codigo) throw badRequest('El código de la serie es obligatorio.', { campo: 'codigo' });
@@ -258,9 +286,9 @@ export async function crearSerie(
   const dup = await prisma.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo } } });
   if (dup) throw conflict(`Ya existe la serie ${codigo}.`, { campo: 'codigo' });
 
-  if (porDefecto) await desmarcarOtrasPorDefecto(prisma, companyId, data.tipoDocumento);
-  try {
-    const serie = await prisma.invoiceSeries.create({
+  const crear = async (db: Tx | typeof prisma): Promise<InvoiceSeries> => {
+    if (porDefecto) await desmarcarOtrasPorDefecto(db, companyId, data.tipoDocumento);
+    return db.invoiceSeries.create({
       data: {
         companyId,
         codigo,
@@ -273,6 +301,31 @@ export async function crearSerie(
         ...(observacionesDefecto ? { observacionesDefecto } : {}),
       },
     });
+  };
+  try {
+    if (!actor) return aDominio(await crear(prisma), ctx);
+    // Dos altas predeterminadas a la vez pueden chocar al desmarcar las otras: se repite entera.
+    const serie = await conReintentoConflicto(() =>
+      prisma.$transaction(async (tx) => {
+        const creada = await crear(tx);
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'CREAR_SERIE',
+          resourceType: 'SERIE',
+          resourceId: creada.id,
+          meta: {
+            codigo: creada.codigo,
+            tipoDocumento: creada.tipoDocumento,
+            numeroInicial: creada.ultimoNumero + 1,
+            activa: creada.activa,
+            porDefecto: creada.porDefecto,
+            plantilla: creada.plantilla ?? null,
+          },
+        });
+        return creada;
+      }, AISLAMIENTO_SERIES),
+    );
     return aDominio(serie, ctx);
   } catch (e) {
     if (esP2002(e)) throw conflict(`Ya existe la serie ${codigo}.`, { campo: 'codigo' });
@@ -291,6 +344,8 @@ export async function crearSerie(
  *
  * La plantilla (null = automatica) y las observaciones por defecto solo valen
  * para lo que se cree o se guarde despues: las facturas emitidas conservan lo suyo.
+ *
+ * D37: con `actor`, el rastro (EDITAR_SERIE, con el antes y el despues) va en la misma transaccion.
  */
 export async function actualizarSerie(
   companyId: string,
@@ -300,6 +355,7 @@ export async function actualizarSerie(
     plantilla?: unknown;
     observacionesDefecto?: unknown;
   },
+  actor?: ActorSerie,
 ): Promise<SerieDocumento> {
   for (const campo of ['activa', 'porDefecto'] as const) {
     if (data[campo] !== undefined && typeof data[campo] !== 'boolean') {
@@ -369,7 +425,7 @@ export async function actualizarSerie(
     }
 
     if (data.porDefecto === true) await desmarcarOtrasPorDefecto(tx, companyId, actual.tipoDocumento, actual.id);
-    return tx.invoiceSeries.update({
+    const cambiada = await tx.invoiceSeries.update({
       where: { id: serieId },
       data: {
         ...(numeroInicial !== undefined ? { ultimoNumero: numeroInicial - 1, ultimaFecha: null } : {}),
@@ -381,6 +437,17 @@ export async function actualizarSerie(
         ...(observacionesDefecto !== undefined ? { observacionesDefecto } : {}),
       },
     });
+    if (actor) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: actor.userId,
+        companyId,
+        action: 'EDITAR_SERIE',
+        resourceType: 'SERIE',
+        resourceId: cambiada.id,
+        meta: { codigo: cambiada.codigo, tipoDocumento: cambiada.tipoDocumento, cambios: cambiosDeSerie(actual, cambiada) },
+      });
+    }
+    return cambiada;
   }, AISLAMIENTO_SERIES);
   return aDominio(serie, ctx);
 }
