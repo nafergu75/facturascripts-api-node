@@ -65,6 +65,10 @@ export const QUE_HACER_CONTABILIZAR: QueHacerFalloBD = {
   repetir: 'vuelve a pulsar «Contabilizar» dentro de un momento',
 };
 
+/** D13: por qué no se aprueba un borrador de amortización que ningún cálculo en vigor tiene. */
+const TEXTO_AMORTIZACION_SUELTA =
+  'Este asiento de amortización ya no pertenece a ningún cálculo en vigor: no se puede aprobar. Anúlalo con el botón «Anular» de este mismo asiento.';
+
 /** Que hacer si la base de datos falla al aprobar un asiento. */
 const QUE_HACER_APROBAR: QueHacerFalloBD = {
   resultado: 'El asiento sigue en borrador',
@@ -610,7 +614,7 @@ export class AccountingEngineController {
       // empresa. Uno suelto (de cuando dos cálculos seguidos creaban cada uno el suyo, B9-2-03) no
       // se aprueba: contaría el gasto dos veces.
       if (await esAmortizacionSuelta(companyId, asiento)) {
-        throw conflict('Este asiento de amortización ya no pertenece a ningún cálculo en vigor: no se puede aprobar. Anúlalo con el botón «Anular» de este mismo asiento.', {
+        throw conflict(TEXTO_AMORTIZACION_SUELTA, {
           codigo: 'AMORTIZACION_SIN_CALCULO',
         });
       }
@@ -878,6 +882,9 @@ export class AccountingEngineController {
       // Asiento manual (MC-01): se corrige mientras es borrador y se anula (borrador o contabilizado).
       const esManual = esAsientoManual(asiento);
       const enBorrador = ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado);
+      // D13: el borrador de amortización suelto no se aprueba; solo se anula.
+      const amortizacionSuelta = enBorrador && (await esAmortizacionSuelta(companyId, asiento));
+      if (amortizacionSuelta) errores.push(TEXTO_AMORTIZACION_SUELTA);
       const anuladoPor =
         asiento.invoiceType === TIPO_MANUAL_ANULADO
           ? await prisma.journalEntry.findFirst({
@@ -898,10 +905,10 @@ export class AccountingEngineController {
         esManual,
         permitidoEditar: esManual && ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
         // D13: también el borrador de amortización suelto, que no tiene otra salida.
-        permitidoAnular: esManual ? enBorrador || asiento.estado === 'POSTED' : enBorrador && (await esAmortizacionSuelta(companyId, asiento)),
+        permitidoAnular: esManual ? enBorrador || asiento.estado === 'POSTED' : amortizacionSuelta,
         ...(anuladoPor !== undefined ? { anuladoPor } : {}),
         // Lo mismo que acepta aprobarAsiento.
-        permitidoAprobar: ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
+        permitidoAprobar: enBorrador && !amortizacionSuelta,
         permitidoAjustar: ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
         ...(asiento.estado === 'SUSTITUIDO' ? { estadoTexto: ESTADO_SUSTITUIDO } : {}),
       };

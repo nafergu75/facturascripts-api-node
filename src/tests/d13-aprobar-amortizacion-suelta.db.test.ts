@@ -106,6 +106,16 @@ describeBd('D13: aprobar un borrador de amortización', () => {
     expect(await estado(id)).toBe('POSTED');
   });
 
+  it('el detalle no ofrece aprobar el suelto y dice por qué; el de un cálculo en vigor, sí (G3-4)', async () => {
+    const detalle = async (id: string) => (await e.pide('get', `/accounting/journal-entries/${id}`)).body;
+    const suelto = await borradorAmortizacion('11');
+    expect(await detalle(suelto)).toMatchObject({ permitidoAprobar: false, permitidoAnular: true, validaciones: { cuadrado: true, errores: [TEXTO] } });
+
+    const enVigor = await borradorAmortizacion('12');
+    await dotacion(enVigor, '2026-12');
+    expect(await detalle(enVigor)).toMatchObject({ permitidoAprobar: true, permitidoAnular: false, validaciones: { cuadrado: true, errores: [] } });
+  });
+
   describe('la salida que indica el mensaje: anular ese borrador', () => {
     const anular = (id: string): Promise<Respuesta> => e.pide('post', `/accounting/journal-entries/${id}/anular`, { motivo: 'Repetido' });
     const detalle = async (id: string) => (await e.pide('get', `/accounting/journal-entries/${id}`)).body;
