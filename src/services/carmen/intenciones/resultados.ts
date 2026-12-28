@@ -5,15 +5,16 @@
  * pantalla de Informes contables (asientos aprobados, sin regularización ni
  * cierre). D26: el total de gastos de personal (cuentas 64x, sin nombres) es un
  * dato contable y sale con Contabilidad en lectura, como en el informe. La
- * excepción: sin acceso a nóminas, si en el periodo (o en el mismo periodo del
- * año anterior, que es la otra columna) solo hay nóminas de un trabajador, ese
- * total sería su sueldo: no se enseña ni se ofrece la descarga del informe.
+ * excepción: sin acceso a nóminas, si en algún mes del periodo (o del mismo
+ * periodo del año anterior, que es la otra columna) solo hay nóminas de un
+ * trabajador, su sueldo sería ese total o se sacaría restando los demás meses:
+ * no se enseña ni se ofrece la descarga del informe.
  *
  * SOLO LECTURA: comprueba el permiso antes de llamar al servicio.
  */
 import { prisma } from '../../../config/database';
 import { informePerdidasGanancias } from '../../informesContables.service';
-import { unSoloTrabajadorConNomina } from '../../panel.service';
+import { algunMesConUnSoloTrabajador } from '../../panel.service';
 import { PERMISO_NOMINAS, tiene } from '../contexto';
 import { botonIntencion, eur, fechaES, plural, tabla } from '../plantillas';
 import { hastaHoy, resolverCodigoPeriodo } from '../huecos/periodo';
@@ -69,13 +70,13 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
   const avisos: string[] = [];
   if (sinAprobar === 1) avisos.push('Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.');
   else if (sinAprobar) avisos.push(`Hay ${plural(sinAprobar, 'asiento')} sin aprobar con fecha en ese periodo: no cuentan hasta que los apruebes.`);
-  // D26: sin acceso a nóminas, la fila de gastos de personal solo se quita si es el sueldo de un único trabajador.
+  // D26: sin acceso a nóminas, la fila de gastos de personal solo se quita si en algún mes hay un único trabajador.
   const meses = { mesDesde: Number(periodo.desde.slice(5, 7)), mesHasta: Number(hasta.slice(5, 7)) };
   // T-04: solo cuentan las nóminas devengadas en las fechas de la cifra (la de este mes se asienta el último día).
   const devengo = (anio: number) => ({ desde: `${anio}${periodo.desde.slice(4)}`, hasta: `${anio}${hasta.slice(4)}` });
   const sinPersonal =
     !ctx.puedeNominas &&
-    (await Promise.all([ejercicio, ejercicio - 1].map((anio) => unSoloTrabajadorConNomina(ctx.companyId, { anio, ...meses, devengo: devengo(anio) })))).some(Boolean);
+    (await Promise.all([ejercicio, ejercicio - 1].map((anio) => algunMesConUnSoloTrabajador(ctx.companyId, { anio, ...meses, devengo: devengo(anio) })))).some(Boolean);
   let filas = inf.tabla.filas;
   if (sinPersonal) {
     filas = filas.filter((f) => !String(f.celdas[0] ?? '').startsWith(`${PARTIDA_PERSONAL}. `));

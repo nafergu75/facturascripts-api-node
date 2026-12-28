@@ -24,9 +24,9 @@ import type { Request } from 'express';
  * Lo que ve del panel quien pregunta. El coste de las nominas sale con permiso de
  * Nominas o, desde D26, con Contabilidad en lectura: el total sin nombres es un dato
  * contable (Perdidas y ganancias ya lo da) y asi el resultado del panel coincide con el
- * del informe. Quien entra por Contabilidad sin Nominas lleva `nominasSoloTotal`: si en el
- * periodo solo hay nominas de un trabajador, el servicio se lo sigue ocultando (seria su
- * sueldo). Con solo Tesoreria, los gastos van sin nominas y `nominasIncluidas` lo dice
+ * del informe. Quien entra por Contabilidad sin Nominas lleva `nominasSoloTotal`: si en algun
+ * mes del periodo solo hay nominas de un trabajador, el servicio se lo sigue ocultando (seria
+ * su sueldo). Con solo Tesoreria, los gastos van sin nominas y `nominasIncluidas` lo dice
  * para que la pantalla avise.
  */
 const puede = (req: Request, companyId: string, permisos: string[]) => !!req.user && autorizado(req.user, companyId, permisos);

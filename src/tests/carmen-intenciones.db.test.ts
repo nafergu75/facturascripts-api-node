@@ -438,6 +438,14 @@ describe('cifras exactas con BD', () => {
       expect(lectura.descargas).toBeUndefined();
     });
 
+    it('T-01: con dos trabajadores en el año y un mes de uno solo tampoco sale: se sacaría restando los demás meses', async () => {
+      const id = await empresaConNominas([['Ana', 2026, 1, 2000], ['Ana', 2026, 2, 2000], ['Luis', 2026, 2, 1000]]);
+      const lectura = await resultado(id, ['solo_lectura']);
+      expect(partidas(lectura)).not.toContain(PERSONAL);
+      expect(lectura.descargas).toBeUndefined();
+      expect(partidas(await resultado(id, ['contable']))).toContain(PERSONAL);
+    });
+
     it('si en la cifra hay dos trabajadores sí sale, aunque la nómina de diciembre (aún fuera) sea de uno solo', async () => {
       const id = await empresaConNominas([['Ana', 2026, 11, 2000], ['Luis', 2026, 11, 1000], ['Ana', 2026, 12, 2000]]);
       const lectura = await resultado(id, ['solo_lectura']);

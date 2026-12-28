@@ -94,9 +94,9 @@ export interface OpcionesPanel {
    */
   incluirNominas: boolean;
   /**
-   * D26: quien mira no tiene permiso de Nóminas y solo puede ver el total. Si en el periodo
-   * hay nóminas de un único trabajador, ese total sería su sueldo: no se incluye, como si
-   * `incluirNominas` fuera false.
+   * D26: quien mira no tiene permiso de Nóminas y solo puede ver el total. Si en algún mes
+   * del periodo hay nóminas de un único trabajador, se vería (o se sacaría restando) su
+   * sueldo: no se incluye ninguna, como si `incluirNominas` fuera false.
    */
   nominasSoloTotal?: boolean;
   /**
@@ -126,26 +126,32 @@ function whereNominasPanel(companyId: string, p: Pick<PeriodoPanel, 'anio' | 'me
 }
 
 /**
- * D26: ¿hay en esos meses nóminas contabilizadas de UN solo trabajador? Entonces el total
- * de gastos de personal es su sueldo, y no se enseña a quien no tiene permiso de Nóminas.
+ * D26: ¿hay en el periodo algún mes con nóminas contabilizadas de UN solo trabajador? Entonces
+ * el gasto de personal de ese mes es su sueldo, y no se enseña a quien no tiene permiso de Nóminas.
+ *
+ * T-01: se mira mes a mes, y con uno así se oculta el periodo entero: el desglose por meses lo
+ * daría tal cual, y con el total del año y los demás meses se sacaría restando.
  *
  * `devengo` (AAAA-MM-DD, incluidas): solo las nóminas devengadas entre esas fechas, para una
  * cifra que corta a mitad de mes (T-04: la del mes en curso se asienta el último día).
  */
-export async function unSoloTrabajadorConNomina(
+export async function algunMesConUnSoloTrabajador(
   companyId: string,
   p: Pick<PeriodoPanel, 'anio' | 'mesDesde' | 'mesHasta'> & { devengo?: { desde: string; hasta: string } },
 ): Promise<boolean> {
   const where = { ...whereNominasPanel(companyId, p), ...(p.devengo && { fechaDevengo: { gte: p.devengo.desde, lte: p.devengo.hasta } }) };
-  const trabajadores = await prisma.nomina.groupBy({ by: ['empleadoId'], where });
-  return trabajadores.length === 1;
+  // Una fila por mes y trabajador, aunque tenga varias nóminas (la paga extra) en el mes.
+  const filas = await prisma.nomina.groupBy({ by: ['mes', 'empleadoId'], where });
+  const porMes = new Map<number, number>();
+  for (const f of filas) porMes.set(f.mes, (porMes.get(f.mes) ?? 0) + 1);
+  return [...porMes.values()].includes(1);
 }
 
 type NominasDelMes = Map<number, { centimos: number; nominas: number }>;
 
 /** Las nóminas que ve quien mira (ver OpcionesPanel) y si van incluidas en los gastos. */
 async function nominasVisibles(companyId: string, p: PeriodoPanel, op: OpcionesPanel): Promise<{ nominas: NominasDelMes; incluidas: boolean }> {
-  const oculto = !op.incluirNominas || (op.nominasSoloTotal === true && (await unSoloTrabajadorConNomina(companyId, p)));
+  const oculto = !op.incluirNominas || (op.nominasSoloTotal === true && (await algunMesConUnSoloTrabajador(companyId, p)));
   return oculto ? { nominas: new Map(), incluidas: false } : { nominas: await nominasPorMes(companyId, p), incluidas: true };
 }
 
