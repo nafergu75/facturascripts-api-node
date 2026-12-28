@@ -25,12 +25,14 @@ import type { Request } from 'express';
  * Nominas o, desde D26, con Contabilidad en lectura: el total sin nombres es un dato
  * contable (Perdidas y ganancias ya lo da) y asi el resultado del panel coincide con el
  * del informe. D22 (28-12-2026): sale siempre, tambien si en el mes solo hay un trabajador.
+ * Sin Nominas, una anulada con un contraasiento cuenta en los mismos meses que en los informes.
  * Con solo Tesoreria, los gastos van sin nominas y `nominasIncluidas` lo dice para que la
  * pantalla avise.
  */
 const puede = (req: Request, companyId: string, permisos: string[]) => !!req.user && autorizado(req.user, companyId, permisos);
 const opcionesPanel = (req: Request, companyId: string): OpcionesPanel => ({
   incluirNominas: puede(req, companyId, ['nominas:read', 'contabilidad:read']),
+  nominasComoEnInformes: !puede(req, companyId, ['nominas:read']),
   // AUTZB-04: el detalle por proveedor es de Compras; con solo Tesoreria no sale.
   incluirProveedores: puede(req, companyId, ['compras:read', 'contabilidad:read']),
 });

@@ -63,8 +63,12 @@ describe('tarjetas del panel con coste de personal, por perfil', () => {
     ['a medida: Contabilidad y Tesoreria', ['contabilidad:read', 'tesoreria:read']],
   ])('%s: con el total de las nominas, sin ninguna excepcion (D26 y D22)', async (_n, permisos) => {
     expect(await nominasEnElPanel(permisos)).toEqual({ estados: [200, 200, 200, 200], incluye: [true, true, true, true] });
-    // El servicio recibe lo mismo que con el permiso de Nominas.
-    expect(await opcionesDelPanel(permisos)).toEqual(await opcionesDelPanel(permisosDeRoles(['contable'])));
+    // El servicio recibe lo mismo que con el permiso de Nominas, salvo que las anuladas con un
+    // contraasiento cuentan en los mismos meses que en los informes (R2-FUGA-2).
+    const conNominas = await opcionesDelPanel(permisosDeRoles(['contable']));
+    for (const [, k] of RUTAS) expect(conNominas[k]).toMatchObject({ nominasComoEnInformes: false });
+    const esperado = Object.fromEntries(RUTAS.map(([, k]) => [k, { ...(conNominas[k] as object), nominasComoEnInformes: true }]));
+    expect(await opcionesDelPanel(permisos)).toEqual(esperado);
   });
 
   it.each([

@@ -204,6 +204,34 @@ describeBd('D22: contraasientos de nómina sin permiso de Nóminas', () => {
     }
   });
 
+  // R2-FUGA-2: el panel quitaba la nómina anulada de su mes y el informe la resta en el de la
+  // anulación: la diferencia entre los dos era el coste de esa persona.
+  it('el panel cuenta lo mismo que los informes: restándolos no sale la nómina anulada', async () => {
+    const P = '/movements/stats';
+    const personal = async (perfil: Perfil, mes: number) => {
+      const q = `anio=2026&mes=${mes}`;
+      const resumen = await ver(perfil, `${P}/summary?${q}`);
+      const [porMes] = (await ver(perfil, `${P}/by-month?${q}`)) as Array<{ gastoPersonal: number; expense: number }>;
+      const categoria = ((await ver(perfil, `${P}/by-category?${q}`)) as Array<{ clave: string; expense: number }>).find((c) => c.clave === 'personal');
+      const proveedor = ((await ver(perfil, `${P}/gastos-por-proveedor?${q}`)) as Array<{ id: string | null; total: number }>).find((x) => x.id === null);
+      // Las cuatro tarjetas dicen lo mismo.
+      expect([porMes.gastoPersonal, porMes.expense, categoria?.expense, proveedor?.total]).toEqual([resumen.gastoPersonal, resumen.totalExpense, resumen.gastoPersonal, resumen.gastoPersonal]);
+      return resumen.gastoPersonal as number;
+    };
+    const informe = async (mes: '05' | '06', fin: number) => {
+      const r = await ver('solo_lectura', `${INF}/perdidas-ganancias?desde=2026-${mes}-01&hasta=2026-${mes}-${fin}`);
+      return Math.abs((r.actual.partidas as Array<{ codigo: string; importe: number }>).find((x) => x.codigo === '6')!.importe);
+    };
+    const [mayo, junio] = [await personal('solo_lectura', 5), await personal('solo_lectura', 6)];
+    // En junio, además, el informe lleva los sueldos apuntados a mano: 90 - 33,33.
+    expect([cent((await informe('05', 31)) - mayo), cent((await informe('06', 30)) - junio)]).toEqual([0, 5667]);
+    expect([mayo, junio]).toEqual([3873.45, 3527.05]);
+    // En el año, las dos se compensan; y con Nóminas, cada mes como siempre.
+    const delAnio = async (perfil: Perfil) => (await ver(perfil, `${P}/summary?anio=2026`)).gastoPersonal;
+    expect([await delAnio('solo_lectura'), await delAnio('contable')]).toEqual([7400.5, 7400.5]);
+    expect([await personal('contable', 5), await personal('contable', 6)]).toEqual([2000, 5400.5]);
+  });
+
   it('la nota sale solo cuando ha pasado, en las cuentas que se piden y a quien se le compensa', async () => {
     const notas = async (perfil: Perfil, ruta: string) => ((await ver(perfil, `${INF}${ruta}`)).tabla.notas as string[]).join(' ');
     const todas = '&cuentaDesde=1&cuentaHasta=9';

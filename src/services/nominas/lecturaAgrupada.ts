@@ -175,7 +175,7 @@ const centimos = (n: number) => Math.round(n * 100);
  * «REV NOM-...») y la reversión automática («Reversión: ...», «REV-...»). Se piden
  * las dos cosas: un ajuste a mano no se compensa.
  */
-const esContraasiento = (a: AsientoInforme): boolean =>
+export const esContraasiento = (a: AsientoInforme): boolean =>
   /^(Anulación |Reversión: )/.test(a.concepto) && a.lineas.every((l) => /^REV[ -]/.test(l.referencia ?? ''));
 
 /** Las líneas de un contraasiento, restando en la columna del original: su Haber es menos Debe, y al revés. */
