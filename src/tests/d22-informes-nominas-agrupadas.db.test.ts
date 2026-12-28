@@ -170,7 +170,7 @@ describeBd('D22: informes contables sin permiso de Nóminas', () => {
       const [sc, sl] = await losDos(`/sumas-saldos?${p}&nivel=${nivel}`);
       expect([nivel, sl.totales, sl.cuadra]).toEqual([nivel, sc.totales, sc.cuadra]);
       // Sin el nombre: el del asiento agrupado es el oficial, porque el del apunte puede ser el de una persona.
-      const sinPersonal = (filas: Array<{ cuenta: string; nombre: string }>) => filas.filter((f) => !/^46[05]/.test(f.cuenta)).map(({ nombre: _n, ...f }) => f);
+      const sinPersonal = (filas: Array<{ cuenta: string; nombre: string }>) => filas.filter((f) => !/^(46[05]|64[01])/.test(f.cuenta)).map(({ nombre: _n, ...f }) => f);
       expect(sinPersonal(sl.filas)).toEqual(sinPersonal(sc.filas));
     }
     const [dc, dl] = await losDos(`/diario?${p}`);
@@ -178,7 +178,7 @@ describeBd('D22: informes contables sin permiso de Nóminas', () => {
     const sumas = (d: { cuentas: Array<{ cuenta: string; saldoInicial: number; totalDebe: number; totalHaber: number; saldoFinal: number }> }) => {
       const m: Record<string, number[]> = {};
       for (const c of d.cuentas) {
-        const k = /^46[05]/.test(c.cuenta) ? c.cuenta.slice(0, 3) : c.cuenta;
+        const k = /^(46[05]|64[01])/.test(c.cuenta) ? c.cuenta.slice(0, 3) : c.cuenta;
         const v = [c.saldoInicial, c.totalDebe, c.totalHaber, c.saldoFinal];
         m[k] = (m[k] ?? [0, 0, 0, 0]).map((x, i) => Math.round((x + v[i]) * 100) / 100);
       }

@@ -100,7 +100,7 @@ describeBd('D22: cierre, ejercicios anteriores y arranque sin permiso de Nómina
     ]);
     expect(deTrabajadores(l, 'CIERRE').map((x) => [x.cuenta, x.debe, x.haber])).toEqual([['460', 0, 1087.65], ['465', 3873.45, 50]]);
     // Lo demás no cambia.
-    const resto = (v: Vista) => ({ ...v, asientos: v.asientos.map((a) => ({ ...a, lineas: a.lineas.filter((x) => !/^46[05]/.test(x.cuenta)) })) });
+    const resto = (v: Vista) => ({ ...v, asientos: v.asientos.map((a) => ({ ...a, lineas: a.lineas.filter((x) => !/^(46[05]|64[01])/.test(x.cuenta)) })) });
     expect(resto(l)).toEqual(resto(c));
     expect(deTrabajadores(c, 'APERTURA')).toHaveLength(5);
   });

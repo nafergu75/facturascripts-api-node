@@ -583,7 +583,7 @@ export async function informeMayor(companyId: string, periodo: Periodo, filtroCu
     filas,
     notas: [
       'Saldo: deudor en positivo y acreedor en negativo; en cada fila, el saldo anterior más el Debe y menos el Haber. Movimientos por fecha de asiento. Sin asientos de regularización ni de cierre.',
-      // Si el filtro corta la 465 o la 460, no se sabe si «no hay movimientos»: se dice que no están incluidas.
+      // Si el filtro corta una cuenta de sueldos (465...), no se sabe si «no hay movimientos»: se dice que no están incluidas.
       ...(notaCortadas ? [notaCortadas] : cuentas.length ? [] : [sinMovimientos]),
       ...(fueraDelMayor.length ? [notaFueraDelMayor(fueraDelMayor, await simboloCuenta(companyId))] : []),
       ...notasNominas,

@@ -263,8 +263,8 @@ export interface OpcionesSumas {
    */
   cuentasSinMovimiento?: string[];
   /**
-   * D22: funde las filas de varias subcuentas en una (cuentaAgregada: las 465 y
-   * 460 de los trabajadores). La fila suma los saldos deudores y acreedores sin
+   * D22: funde las filas de varias subcuentas en una (cuentaAgregada: las 640,
+   * 641, 465 y 460 de los trabajadores). La fila suma los saldos deudores y acreedores sin
    * compensarlos, como los subtotales, para que los totales no cambien.
    */
   agregar?: (cuenta: string) => string;

@@ -172,7 +172,7 @@ describeBd('D22: listado y detalle de asientos sin permiso de Nóminas', () => {
   it('el detalle de un asiento agrupado: líneas por cuenta y nada que tocar', async () => {
     const d = await ver<Record<string, unknown> & { asiento: Item; lineas: Item['lineas'] }>('solo_lectura', '/nominas-2026-03-NOMINA-POSTED');
     expect(d.asiento).toMatchObject({ id: 'nominas-2026-03-NOMINA-POSTED', descripcion: 'Nóminas 03/2026 (agrupadas)', estado: 'POSTED' });
-    expect(d.lineas.map((l) => [l.accountCode, l.debe, l.haber])).toEqual([['640000', 4861.1, 0], ['465', 0, 4861.1]]);
+    expect(d.lineas.map((l) => [l.accountCode, l.debe, l.haber])).toEqual([['640', 4861.1, 0], ['465', 0, 4861.1]]);
     expect(new Set(d.lineas.map((l) => l.id)).size).toBe(2);
     expect(d).toMatchObject({ factura: null, validaciones: { cuadrado: true, errores: [] }, esManual: false, permitidoAprobar: false, permitidoAjustar: false, permitidoEditar: false, permitidoAnular: false });
     expect(rastrosEn(d)).toEqual([]);

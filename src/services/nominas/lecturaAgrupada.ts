@@ -2,10 +2,10 @@
  * D22: lo que ve de las nóminas quien tiene Contabilidad en lectura y NO Nóminas.
  *
  * Cada nómina tiene su propio asiento, con el número de cuenta del trabajador
- * (465...), así que el sueldo de una persona se podía seguir mes a mes en el
+ * (465... y, en el diario de una gestoría, también 640...), así que el sueldo de una persona se podía seguir mes a mes en el
  * diario, el mayor, los apuntes y los asientos. A ese lector le llegan
  * agrupados: un asiento por mes con las nóminas y otro con sus pagos, sin
- * trabajador, y todas las 465 (y las 460) en una sola cuenta.
+ * trabajador, y todas las 465 en una sola cuenta (y las 460, 640 y 641).
  *
  * Reglas:
  *  - Debe y Haber se suman por separado y en céntimos: los totales de un mes,
@@ -50,18 +50,18 @@ export type TipoAsientoNomina = (typeof TIPOS_ASIENTO_NOMINA)[number];
 
 /** Sueldos, indemnizaciones, remuneraciones pendientes y anticipos (las mismas que en movimientosNomina, D23). */
 const CUENTAS_DE_GASTO = ['640', '641'];
-const CUENTAS_POR_TRABAJADOR = ['465', '460'];
-const CUENTAS_DE_SUELDOS = [...CUENTAS_DE_GASTO, ...CUENTAS_POR_TRABAJADOR];
+/** Cada una puede tener una subcuenta por trabajador: para este lector se funden en la de tres dígitos. */
+const CUENTAS_DE_SUELDOS = [...CUENTAS_DE_GASTO, '465', '460'];
 
 const empiezaPor = (cuenta: string, prefijos: string[]) => prefijos.some((p) => cuenta.startsWith(p));
 
-/** Las 465 y 460 de más de tres dígitos, en '465' y '460'; las demás cuentas no cambian. */
+/** Las cuentas de sueldos (640, 641, 465 y 460), en la de tres dígitos; las demás no cambian. */
 export function cuentaAgregada(cuenta: string): string {
-  return empiezaPor(cuenta, CUENTAS_POR_TRABAJADOR) ? cuenta.slice(0, 3) : cuenta;
+  return empiezaPor(cuenta, CUENTAS_DE_SUELDOS) ? cuenta.slice(0, 3) : cuenta;
 }
 
 /**
- * Cuánto coge un filtro de cuentas de la 465 o la 460, contando todas sus
+ * Cuánto coge un filtro de una cuenta de sueldos (465...), contando todas sus
  * subcuentas: de 46500000 a 46599999 (o de 4650 a 4659) es entera.
  */
 function coberturaDelGrupo(grupo: string, f: FiltroCuentas): 'entera' | 'parte' | 'nada' {
@@ -73,19 +73,19 @@ function coberturaDelGrupo(grupo: string, f: FiltroCuentas): 'entera' | 'parte' 
 }
 
 /**
- * cuentaEnFiltro para quien ve las 465 y 460 en una sola cuenta: entran si el
+ * cuentaEnFiltro para quien ve cada cuenta de sueldos en una sola fila: entran si el
  * filtro las coge enteras. Con una parte no: ni la de un trabajador ni un total
  * que no es el de esas cuentas (lo dice notaDeCuentasCortadas).
  */
 export function cuentaAgregadaEnFiltro(cuenta: string, f: FiltroCuentas): boolean {
-  if (f.lista || !empiezaPor(cuenta, CUENTAS_POR_TRABAJADOR)) return cuentaEnFiltro(cuenta, f);
+  if (f.lista || !empiezaPor(cuenta, CUENTAS_DE_SUELDOS)) return cuentaEnFiltro(cuenta, f);
   return coberturaDelGrupo(cuenta.slice(0, 3), f) === 'entera';
 }
 
-/** Aviso si el filtro coge solo una parte de la 465 o la 460. Depende del filtro, no de si hay movimientos. */
+/** Aviso si el filtro coge solo una parte de una cuenta de sueldos. Depende del filtro, no de si hay movimientos. */
 export function notaDeCuentasCortadas(f: FiltroCuentas | undefined): string | null {
   if (!f || f.lista) return null;
-  const cortadas = CUENTAS_POR_TRABAJADOR.filter((g) => coberturaDelGrupo(g, f) === 'parte').sort();
+  const cortadas = CUENTAS_DE_SUELDOS.filter((g) => coberturaDelGrupo(g, f) === 'parte').sort();
   if (!cortadas.length) return null;
   const varias = cortadas.length > 1;
   return `Lo pedido coge solo una parte de la cuenta ${cortadas.join(' y de la ')}, que sin el permiso de Nóminas se ${varias ? 'ven' : 've'} en un solo total: no ${varias ? 'están incluidas' : 'está incluida'}. Para ${varias ? 'verlas, pídelas enteras' : `verla, pide la ${cortadas[0]} entera`}.`;
@@ -154,7 +154,7 @@ export interface OpcionesAgrupar {
   hasta: string;
   /**
    * SOLO para informes que no enseñan cuentas (balance y PyG): agrupa por mes sin
-   * fundir las 465 y 460, porque el balance clasifica cada una por su signo y el
+   * fundir las subcuentas, porque el balance clasifica cada una por su signo y el
    * total tiene que ser el mismo. Nunca para algo que saque la cuenta.
    */
   conservarCuentas?: boolean;
@@ -190,13 +190,13 @@ function sumarPorCuenta(lineas: LineaInforme[], clave: (cuenta: string) => strin
   return [...suma].map(([cuenta, s]) => ({ cuenta, nombre: nombreOficial(cuenta), debe: s.debe / 100, haber: s.haber / 100, referencia: null }));
 }
 
-/** Las 465 y 460 de un asiento que no es de nómina, fundidas en el sitio de la primera; lo demás, intacto. */
+/** Las cuentas de sueldos de un asiento que no es de nómina (apertura, regularización...), fundidas en el sitio de la primera; lo demás, intacto. */
 function fundirSubcuentas(lineas: LineaInforme[]): LineaInforme[] {
-  const fundidas = new Map(sumarPorCuenta(lineas.filter((l) => empiezaPor(l.cuenta, CUENTAS_POR_TRABAJADOR)), cuentaAgregada).map((l) => [l.cuenta, l]));
+  const fundidas = new Map(sumarPorCuenta(lineas.filter((l) => empiezaPor(l.cuenta, CUENTAS_DE_SUELDOS)), cuentaAgregada).map((l) => [l.cuenta, l]));
   if (!fundidas.size) return lineas;
   return lineas.flatMap((l) => {
     const cuenta = cuentaAgregada(l.cuenta);
-    if (!empiezaPor(cuenta, CUENTAS_POR_TRABAJADOR)) return [l];
+    if (!empiezaPor(cuenta, CUENTAS_DE_SUELDOS)) return [l];
     const una = fundidas.get(cuenta);
     fundidas.delete(cuenta);
     return una ? [una] : [];
@@ -205,14 +205,14 @@ function fundirSubcuentas(lineas: LineaInforme[]): LineaInforme[] {
 
 /**
  * Lo mismo para las listas que no son asientos (vista previa del cierre, saldos
- * de otro año...): las 465 y 460 en una fila, con el nombre oficial y los
+ * de otro año...): cada cuenta de sueldos en una fila, con el nombre oficial y los
  * importes sumados uno a uno; las demás filas, intactas.
  */
 export function fundirFilas<T extends object>(filas: T[], campos: { cuenta: keyof T; nombre: keyof T; importes: Array<keyof T> }): T[] {
   const fundidas = new Map<string, Record<string, unknown>>();
   return filas.flatMap((f) => {
     const cuenta = cuentaAgregada(String(f[campos.cuenta]));
-    if (!empiezaPor(cuenta, CUENTAS_POR_TRABAJADOR)) return [f];
+    if (!empiezaPor(cuenta, CUENTAS_DE_SUELDOS)) return [f];
     const una = fundidas.get(cuenta);
     const suma = Object.fromEntries(campos.importes.map((k) => [k, (centimos(Number(una?.[String(k)] ?? 0)) + centimos(Number(f[k] ?? 0))) / 100]));
     if (una) {
@@ -233,7 +233,7 @@ export type AsientoConEstado = AsientoInforme & { estado?: string };
  * Los asientos tal y como los ve quien no tiene Nóminas, por fecha: los de nómina
  * en un asiento por mes, tipo y (si lo llevan) estado, con fecha de fin de mes e
  * id «nominas-AAAA-MM-<tipo>[-<estado>]»; en los demás solo se funden las
- * subcuentas 465 y 460.
+ * subcuentas de sueldos.
  *
  * Los asientos de nómina de cada mes tienen que llegar TODOS (ver mesesCompletos).
  * Si hay una apertura a mitad de mes, lo anterior a ella va en un asiento aparte
@@ -366,7 +366,12 @@ export function sqlAsientoDeNomina(): Prisma.Sql {
       AND EXISTS (SELECT 1 FROM JournalEntryLine ls WHERE ls.entryId = e.id AND (${cuentas}))))`;
 }
 
-/** cuentaAgregada() en SQL, con la línea en el alias `l`. */
-export function sqlCuentaAgregada(): Prisma.Sql {
-  return Prisma.sql`(CASE WHEN l.accountCode LIKE '465%' OR l.accountCode LIKE '460%' THEN LEFT(l.accountCode, 3) ELSE l.accountCode END)`;
+/** Las líneas de una cuenta de sueldos en SQL (alias `l`): las que cuentaAgregada() funde. */
+export function sqlEsCuentaDeSueldos(): Prisma.Sql {
+  return Prisma.sql`(${Prisma.join(CUENTAS_DE_SUELDOS.map((c) => Prisma.sql`l.accountCode LIKE ${`${c}%`}`), ' OR ')})`;
+}
+
+/** Su nombre oficial en SQL (nombreOficial). Solo vale en las líneas de sqlEsCuentaDeSueldos(). */
+export function sqlNombreDeSueldos(): Prisma.Sql {
+  return Prisma.sql`(CASE LEFT(l.accountCode, 3) ${Prisma.join(CUENTAS_DE_SUELDOS.map((c) => Prisma.sql`WHEN ${c} THEN ${nombreOficial(c)}`), ' ')} ELSE '' END)`;
 }

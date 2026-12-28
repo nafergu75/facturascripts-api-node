@@ -192,11 +192,11 @@ describeBd('D22: apuntes contables sin permiso de Nóminas', () => {
     const { apuntes } = await ver('solo_lectura', 'ejercicio=2026');
     const resumen = (l: Apunte[]) => l.map((a) => [a.fecha, a.asiento, a.estado, a.cuenta, a.debe, a.haber]);
     expect(resumen(apuntes.slice(8))).toEqual([
-      ['2026-03-31', 'NOMINAS-2026-03', 'BORRADOR', '640000', 3873.45, 0],
+      ['2026-03-31', 'NOMINAS-2026-03', 'BORRADOR', '640', 3873.45, 0],
       ['2026-03-31', 'NOMINAS-2026-03', 'BORRADOR', '465', 0, 3873.45],
-      ['2026-03-31', 'NOMINAS-2026-03', 'BORRADOR', '640000', 3200.1, 0],
+      ['2026-03-31', 'NOMINAS-2026-03', 'BORRADOR', '640', 3200.1, 0],
       ['2026-03-31', 'NOMINAS-2026-03', 'BORRADOR', '465', 0, 3200.1],
-      ['2026-03-31', 'NOMINAS-2026-03', 'APROBADO', '640000', 6061.2, 0],
+      ['2026-03-31', 'NOMINAS-2026-03', 'APROBADO', '640', 6061.2, 0],
       ['2026-03-31', 'NOMINAS-2026-03', 'APROBADO', '642000', 1522.07, 0],
       ['2026-03-31', 'NOMINAS-2026-03', 'APROBADO', '465', 0, 5549.85],
       ['2026-03-31', 'NOMINAS-2026-03', 'APROBADO', '475101', 0, 511.35],
@@ -209,7 +209,7 @@ describeBd('D22: apuntes contables sin permiso de Nóminas', () => {
     const apertura = apuntes.slice(0, 4).map((a) => [a.concepto, a.cuenta, a.debe, a.haber]);
     expect(apertura).toEqual(expect.arrayContaining([['Apertura ejercicio 2026', '460', 100, 0], ['Apertura ejercicio 2026', '465', 0, 2487.65]]));
     expect(apuntes.find((a) => a.asiento === 'NOMINAS-2026-03' && a.estado === 'APROBADO')).toMatchObject({
-      id: 'nominas-2026-03-NOMINA-POSTED:640000',
+      id: 'nominas-2026-03-NOMINA-POSTED:640',
       asientoId: 'nominas-2026-03-NOMINA-POSTED',
       enlaceAsiento: '/dashboard/motor-contable/nominas-2026-03-NOMINA-POSTED',
       concepto: 'Nóminas 03/2026 (agrupadas)',
@@ -227,8 +227,8 @@ describeBd('D22: apuntes contables sin permiso de Nóminas', () => {
     expect(await cuantos('texto=nominas%2003/2026')).toHaveLength(5);
     expect(await cuantos('texto=PAGO-NOMINAS')).toHaveLength(3);
     expect(await cuantos('texto=%25')).toEqual([]);
-    expect(await cuantos('importeMin=6061.20&importeMax=6061.20')).toEqual(['NOMINAS-2026-03 640000']);
-    expect(await cuantos('cuenta=640')).toEqual(['NOMINAS-2026-03 640000']);
+    expect(await cuantos('importeMin=6061.20&importeMax=6061.20')).toEqual(['NOMINAS-2026-03 640']);
+    expect(await cuantos('cuenta=640')).toEqual(['NOMINAS-2026-03 640']);
   });
 
   it('en un mes cortado no sale nada de sus nóminas, y la fecha de inicio no lo aísla', async () => {

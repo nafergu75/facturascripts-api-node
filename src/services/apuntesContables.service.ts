@@ -17,21 +17,21 @@
  * de una cuenta o de un cliente ya no seria su saldo.
  *
  * D22: a quien no tiene el permiso de Nominas (verNominas = false) los asientos
- * de nomina no le salen: van al final del listado, agrupados por mes, y las 465
- * y 460 de la apertura y el cierre, en una sola linea. Los filtros se aplican
+ * de nomina no le salen: van al final del listado, agrupados por mes, y las
+ * cuentas de sueldos (640, 641, 465 y 460) de la apertura, la regularizacion y
+ * el cierre, en una sola linea cada una. Los filtros se aplican
  * sobre lo agrupado, para que buscando un importe o un texto no se encuentre la
  * nomina de una persona.
  */
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
-import { PGC_OFICIAL } from '../domain/pgc-oficial';
 import { badRequest } from '../utils/http-errors';
 import { validarEjercicio } from '../utils/anios';
 import { tipoAsiento, type TipoAsiento } from './contabilidadDatos.service';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { datosEmpresa, terceroParaMayor, type TerceroDelMayor } from './informesContables.service';
 import { aAsientoInforme } from './informesContables.calculo';
-import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, sqlAsientoDeNomina, sqlCuentaAgregada, whereParaAgrupar } from './nominas/lecturaAgrupada';
+import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, notaDeCuentasCortadas, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, sqlAsientoDeNomina, sqlEsCuentaDeSueldos, sqlNombreDeSueldos, whereParaAgrupar } from './nominas/lecturaAgrupada';
 import { MAX_DESCARGA, miles, type FormatoDescarga } from './topesDescarga';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -300,25 +300,24 @@ const aNumero = (v: unknown): number => {
 
 /**
  * Las lineas de los asientos (alias `l`). D22: sin el permiso de Nominas, las
- * 465 y 460 de cada asiento van sumadas en una linea por cuenta (Debe y Haber
+ * 640, 641, 465 y 460 de cada asiento van sumadas en una linea por cuenta (Debe y Haber
  * por separado), con el nombre oficial y sin la referencia: los del apunte
  * pueden ser de una persona.
  * Al hacerlo en el origen, los filtros, los totales y la pagina solo ven la suma.
  */
 function lineasSql(companyId: string, f: FiltroApuntes): Prisma.Sql {
   if (f.verNominas !== false) return Prisma.sql`JournalEntryLine l`;
-  const deTrabajador = Prisma.sql`(l.accountCode LIKE '465%' OR l.accountCode LIKE '460%')`;
-  const nombre = Prisma.sql`CASE WHEN l.accountCode LIKE '465%' THEN ${PGC_OFICIAL.get('465')?.nombre ?? ''} ELSE ${PGC_OFICIAL.get('460')?.nombre ?? ''} END`;
+  const deSueldos = sqlEsCuentaDeSueldos();
   // Solo las del periodo: la union se calcula entera antes de filtrar.
   const delPeriodo = Prisma.sql`l.companyId = ${companyId} AND l.entryId IN (
     SELECT p.id FROM JournalEntry p WHERE p.companyId = ${companyId} AND p.fecha >= ${inicioDia(f.periodo.desde)} AND p.fecha < ${diaSiguiente(f.periodo.hasta)})`;
   return Prisma.sql`(
     SELECT l.id, l.entryId, l.companyId, l.accountCode, l.accountName, l.debe, l.haber, l.referencia, l.createdAt
-    FROM JournalEntryLine l WHERE ${delPeriodo} AND NOT ${deTrabajador}
+    FROM JournalEntryLine l WHERE ${delPeriodo} AND NOT ${deSueldos}
     UNION ALL
-    SELECT MIN(l.id), l.entryId, l.companyId, ${sqlCuentaAgregada()}, MIN(${nombre}), SUM(l.debe), SUM(l.haber), NULL, MIN(l.createdAt)
-    FROM JournalEntryLine l WHERE ${delPeriodo} AND ${deTrabajador}
-    GROUP BY l.entryId, l.companyId, ${sqlCuentaAgregada()}) l`;
+    SELECT MIN(l.id), l.entryId, l.companyId, LEFT(l.accountCode, 3), MIN(${sqlNombreDeSueldos()}), SUM(l.debe), SUM(l.haber), NULL, MIN(l.createdAt)
+    FROM JournalEntryLine l WHERE ${delPeriodo} AND ${deSueldos}
+    GROUP BY l.entryId, l.companyId, LEFT(l.accountCode, 3)) l`;
 }
 
 async function filasSql(companyId: string, f: FiltroApuntes, limite: number, saltar: number): Promise<FilaSql[]> {
@@ -816,6 +815,7 @@ export async function informeApuntes(companyId: string, f: FiltroApuntes, format
     : `${p.nombre.charAt(0).toUpperCase()}${p.nombre.slice(1)} (del ${fechaES(p.desde)} al ${fechaES(p.hasta)})`;
   const filtro = textoFiltro(f, simbolo);
   const d = totales.diferencia;
+  const notaCortadas = f.verNominas === false ? notaDeCuentasCortadas({ cuenta: f.cuenta }) : null;
   const notas = [
     `Diferencia (Debe − Haber): ${num(Math.abs(d))}\u00a0${simbolo}${d > 0 ? ' de saldo deudor' : d < 0 ? ' de saldo acreedor' : ''}.`,
     `${QUE_ASIENTOS[f.estado]}, por fecha de asiento. Los asientos anulados no salen.`,
@@ -826,6 +826,7 @@ export async function informeApuntes(companyId: string, f: FiltroApuntes, format
       ? [`${totales.enBorrador === 1 ? 'Un apunte es' : `${totales.enBorrador} apuntes son`} de asientos en borrador, marcados con «(borrador)»: todavía no cuentan en el mayor ni en los informes hasta aprobarlos en el Motor contable.`]
       : []),
     ...(f.verNominas === false ? [`${NOTA_NOMINAS_AGRUPADAS} Van al final de la lista.`] : []),
+    ...(notaCortadas ? [notaCortadas] : []),
     ...(agrupadas.some((x) => x.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
     ...(f.tercero ? [`De ${f.tercero.nombre} salen los apuntes de su cuenta${f.tercero.subcuentas.length ? ` (${f.tercero.subcuentas.join(' y ')})` : ''}: sus facturas y lo cobrado o pagado. Las líneas de ventas, compras o IVA de sus facturas no salen.`] : []),
     ...(!apuntes.length ? ['No hay apuntes con este filtro.'] : []),

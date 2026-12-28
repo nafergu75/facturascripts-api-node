@@ -189,8 +189,8 @@ describe('qué es un asiento de nómina', () => {
 });
 
 describe('cuentas y meses', () => {
-  it('las subcuentas 465 y 460 se funden en la de tres dígitos; las demás no cambian', () => {
-    expect(['4650001', '4659999', '465', '460000', '460', '640000', '4300001', '466001'].map(cuentaAgregada)).toEqual(['465', '465', '465', '460', '460', '640000', '4300001', '466001']);
+  it('las subcuentas 640, 641, 465 y 460 se funden en la de tres dígitos; las demás no cambian', () => {
+    expect(['4650001', '4659999', '465', '460000', '460', '6400001', '640000', '6410002', '642000', '4300001', '466001'].map(cuentaAgregada)).toEqual(['465', '465', '465', '460', '460', '640', '640', '641', '642000', '4300001', '466001']);
   });
 
   it('meses completos de un periodo: desde el día 1 del primer mes hasta el fin del último mes entero', () => {
