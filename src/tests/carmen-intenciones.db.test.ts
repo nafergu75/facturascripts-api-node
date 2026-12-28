@@ -374,9 +374,11 @@ describe('cifras exactas con BD', () => {
     ]);
     expect(r.avisos).toEqual(['Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.']);
     expect(r.tabla?.filas.map((f) => f.celdas[0])).toContain('6. Gastos de personal');
-    // Sin acceso a nóminas (solo lectura): fuera los gastos de personal.
+    // D26: sin acceso a nóminas (solo lectura) también sale el total de los gastos de personal,
+    // como en Pérdidas y ganancias (esta empresa no tiene nóminas de un único trabajador).
     const lectura = cifras(await ejecutar('INT-18', {}, ['solo_lectura'], EMPRESA_PYG));
-    expect(lectura.tabla?.filas.map((f) => f.celdas[0])).not.toContain('6. Gastos de personal');
+    expect(lectura.tabla?.filas.map((f) => f.celdas[0])).toContain('6. Gastos de personal');
+    expect(lectura.avisos).toEqual(['Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.']);
     expect(lectura.kpis?.[1].valor).toBe('5.000,00 €');
   });
 

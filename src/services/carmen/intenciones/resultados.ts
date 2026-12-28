@@ -3,14 +3,17 @@
  *
  * Las cifras salen de informePerdidasGanancias, el mismo cálculo que la
  * pantalla de Informes contables (asientos aprobados, sin regularización ni
- * cierre). Sin acceso a nóminas no se enseñan los gastos de personal (cuentas
- * 64x; las 465 y 476 son de balance y no salen en la cuenta de resultados) ni
- * se ofrece la descarga del informe completo.
+ * cierre). D26: el total de gastos de personal (cuentas 64x, sin nombres) es un
+ * dato contable y sale con Contabilidad en lectura, como en el informe. La
+ * excepción: sin acceso a nóminas, si en el periodo (o en el mismo periodo del
+ * año anterior, que es la otra columna) solo hay nóminas de un trabajador, ese
+ * total sería su sueldo: no se enseña ni se ofrece la descarga del informe.
  *
  * SOLO LECTURA: comprueba el permiso antes de llamar al servicio.
  */
 import { prisma } from '../../../config/database';
 import { informePerdidasGanancias } from '../../informesContables.service';
+import { unSoloTrabajadorConNomina } from '../../panel.service';
 import { PERMISO_NOMINAS, tiene } from '../contexto';
 import { botonIntencion, eur, fechaES, plural, tabla } from '../plantillas';
 import { hastaHoy, resolverCodigoPeriodo } from '../huecos/periodo';
@@ -66,15 +69,19 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
   const avisos: string[] = [];
   if (sinAprobar === 1) avisos.push('Hay 1 asiento sin aprobar con fecha en ese periodo: no cuenta hasta que lo apruebes.');
   else if (sinAprobar) avisos.push(`Hay ${plural(sinAprobar, 'asiento')} sin aprobar con fecha en ese periodo: no cuentan hasta que los apruebes.`);
-  // Sin acceso a nóminas, fuera la fila de gastos de personal.
+  // D26: sin acceso a nóminas, la fila de gastos de personal solo se quita si es el sueldo de un único trabajador.
+  const meses = { mesDesde: Number(periodo.desde.slice(5, 7)), mesHasta: Number(hasta.slice(5, 7)) };
+  const sinPersonal =
+    !ctx.puedeNominas &&
+    (await Promise.all([ejercicio, ejercicio - 1].map((anio) => unSoloTrabajadorConNomina(ctx.companyId, { anio, ...meses })))).some(Boolean);
   let filas = inf.tabla.filas;
-  if (!ctx.puedeNominas) {
+  if (sinPersonal) {
     filas = filas.filter((f) => !String(f.celdas[0] ?? '').startsWith(`${PARTIDA_PERSONAL}. `));
     avisos.push('No te enseño los gastos de personal: hace falta acceso a nóminas en esta empresa.');
   }
-  // Con la fila de personal (o la descarga del informe completo), el historial la oculta si se pierde el acceso a nóminas.
-  const conPersonal = ctx.puedeNominas;
-  const permisoRequerido = conPersonal ? `contabilidad:read;${PERMISO_NOMINAS}` : 'contabilidad:read';
+  // Quien tiene acceso a nóminas ve siempre la fila de personal: el historial se la oculta si lo pierde
+  // (podría ser el sueldo de un único trabajador). A los demás les basta Contabilidad para lo que ven.
+  const permisoRequerido = ctx.puedeNominas ? `contabilidad:read;${PERMISO_NOMINAS}` : 'contabilidad:read';
   const kpis: Kpi[] = [
     { etiqueta: 'Cifra de negocios', valor: eur(cifra) },
     { etiqueta: 'Resultado', valor: eur(r), detalle: `${fechaES(periodo.desde)} a ${fechaES(hasta)}` },
@@ -93,7 +100,7 @@ export const cuentaDeResultados: Ejecutor = async (ctx, h) => {
       filas,
     ),
     enlaces: [{ texto: 'Ver en Informes contables', href: '/dashboard/informes?tipo=pyg' }],
-    ...(ctx.puedeNominas
+    ...(!sinPersonal
       ? {
           descargas: [
             { texto: 'Descargar en PDF', ruta: `/informes-contables/perdidas-ganancias?${consulta}&formato=pdf`, formato: 'pdf' as const },

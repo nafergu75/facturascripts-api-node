@@ -55,7 +55,7 @@ function app(permisos: string[], empresa = E1) {
   a.use(errorMiddleware);
   return a;
 }
-// Bloque 7 (A2): el coste de las nominas solo sale con el permiso de Nominas; con solo Contabilidad, sin el.
+// Bloque 7 (A2) y D26: el coste de las nominas sale con Nominas o con Contabilidad (a esta, solo el total y no si es de un unico trabajador).
 const CONTABLE = ['contabilidad:read', 'nominas:read'];
 const get = (ruta: string, permisos = CONTABLE, empresa = E1) => request(app(permisos, empresa)).get(`/movements${ruta}`);
 const datos = (r: request.Response) => r.body.data;
@@ -473,12 +473,36 @@ describe('permisos', () => {
     expect(proveedores.some((p) => p.id === null)).toBe(false);
   });
 
-  it('con solo Contabilidad en lectura (perfil Solo lectura) tampoco sale el coste de las nóminas', async () => {
+  // D26: el total (sin nombres) vuelve para quien tiene Contabilidad en lectura, y el resultado
+  // del panel coincide con Pérdidas y ganancias. En 2026 la empresa tiene nóminas de dos trabajadores.
+  it('con solo Contabilidad en lectura (perfil Solo lectura) sale el total de las nóminas', async () => {
     for (const permisos of [['contabilidad:read'], permisosDeRoles(['solo_lectura'])]) {
-      expect(datos(await get('/stats/summary?anio=2026', permisos))).toMatchObject({ totalIncome: 3300, totalExpense: 600, gastoPersonal: 0, nominas: 0, nominasIncluidas: false });
-      const categorias = datos(await get('/stats/by-category?anio=2026', permisos)) as Array<{ clave: string }>;
-      expect(categorias.some((c) => c.clave === 'personal')).toBe(false);
+      expect(datos(await get('/stats/summary?anio=2026', permisos))).toMatchObject({ totalIncome: 3300, totalExpense: 7250, gastoPersonal: 6650, nominas: 3, nominasIncluidas: true });
+      const meses = datos(await get('/stats/by-month?anio=2026', permisos)) as Array<{ expense: number; gastoPersonal: number }>;
+      expect(meses[1]).toMatchObject({ gastoPersonal: 4050 });
+      const categorias = datos(await get('/stats/by-category?anio=2026', permisos)) as Array<{ clave: string; total: number }>;
+      expect(categorias.find((c) => c.clave === 'personal')).toBeTruthy();
+      const proveedores = datos(await get('/stats/gastos-por-proveedor?anio=2026', permisos)) as Array<{ id: string | null; total: number }>;
+      expect(proveedores.find((p) => p.id === null)).toMatchObject({ total: 6650 });
     }
+  });
+
+  // D26, excepción: si en el periodo solo hay nóminas de UN trabajador, el total sería su sueldo.
+  it('con solo Contabilidad, un periodo con nóminas de un solo trabajador sigue sin el coste y lo dice', async () => {
+    const C = ['contabilidad:read'];
+    // Enero de 2026: solo cobra Ana.
+    expect(datos(await get('/stats/summary?anio=2026&mes=1', C))).toMatchObject({ gastoPersonal: 0, nominas: 0, nominasIncluidas: false });
+    const meses = datos(await get('/stats/by-month?anio=2026&mes=1', C)) as Array<{ gastoPersonal: number }>;
+    expect(meses[0]).toMatchObject({ gastoPersonal: 0 });
+    const categorias = datos(await get('/stats/by-category?anio=2026&mes=1', C)) as Array<{ clave: string }>;
+    expect(categorias.some((c) => c.clave === 'personal')).toBe(false);
+    const proveedores = datos(await get('/stats/gastos-por-proveedor?anio=2026&mes=1', C)) as Array<{ id: string | null }>;
+    expect(proveedores.some((p) => p.id === null)).toBe(false);
+    // La otra empresa solo tiene una trabajadora en todo el año.
+    expect(datos(await get('/stats/summary?anio=2026', C, E2))).toMatchObject({ gastoPersonal: 0, nominasIncluidas: false });
+    // Con Nóminas se ve igual que siempre, también con un solo trabajador.
+    expect(datos(await get('/stats/summary?anio=2026&mes=1'))).toMatchObject({ gastoPersonal: 2600, nominas: 1, nominasIncluidas: true });
+    expect(datos(await get('/stats/summary?anio=2026', CONTABLE, E2))).toMatchObject({ gastoPersonal: 6500, nominasIncluidas: true });
   });
 
   it('con Nóminas además de Tesorería, sí lo ve', async () => {

@@ -22,6 +22,8 @@ const lecturas: Record<string, (...a: unknown[]) => unknown> = {
           ...movimientosDeMas,
         ],
   'treasuryCategory.findMany': async () => [],
+  // D26: trabajadores distintos con nómina contabilizada en el periodo (una fila por trabajador).
+  'nomina.groupBy': async () => trabajadoresConNomina,
   'invoicePayment.count': async () => 4,
   // Sin facturas de 2026 pendientes (lo de 2026 se prueba con BD en arranque-carmen.db.test.ts).
   'partidaPendiente.findMany': async () => [],
@@ -44,6 +46,8 @@ const lecturas: Record<string, (...a: unknown[]) => unknown> = {
 /** D23: movimientos del banco añadidos a los dos de siempre, y cuáles de ellos son pago de nóminas. */
 let movimientosDeMas: Array<Record<string, unknown>> = [];
 let pagosDeNomina: Array<Record<string, unknown>> = [];
+/** D26: trabajadores con nómina en el periodo que devuelve el Prisma simulado. */
+let trabajadoresConNomina: Array<{ empleadoId: string }> = [];
 /** Rectificativas que devuelve el Prisma simulado al buscar las de una factura. */
 let rectificativas: Array<Record<string, unknown>> = [];
 /** Últimos argumentos de cada lectura (para mirar los filtros). */
@@ -301,13 +305,40 @@ describe('matriz de permisos', () => {
     expect(llamadas).toContain('expenseInvoice.findMany');
   });
 
-  it('INT-18: sin acceso a nóminas no salen los gastos de personal ni la descarga del informe', async () => {
+  // D26: el total de personal (sin nombres) es un dato contable: sale con Contabilidad en lectura.
+  it('INT-18 (D26): sin acceso a nóminas salen los gastos de personal y la descarga, como en Pérdidas y ganancias', async () => {
     const lectura = await ejecutar('INT-18', 'solo-lectura');
     if (lectura.sinPermiso) throw new Error('sin permiso');
-    expect(lectura.tabla?.filas.map((f) => f.celdas[0])).not.toContain('6. Gastos de personal');
-    expect(JSON.stringify(lectura.tabla)).not.toMatch(/Gastos de personal|-20000|-18000/);
-    expect(lectura.descargas).toBeUndefined();
-    expect(lectura.avisos).toEqual(expect.arrayContaining([expect.stringMatching(/nóminas/)]));
+    expect(lectura.tabla?.filas.map((f) => f.celdas[0])).toContain('6. Gastos de personal');
+    expect(lectura.descargas?.map((d) => d.formato)).toEqual(['pdf', 'xlsx']);
+    expect(lectura.avisos ?? []).not.toEqual(expect.arrayContaining([expect.stringMatching(/nóminas/)]));
+    // Lo que ve lo da Contabilidad: el historial no pide el acceso a nóminas.
+    expect(lectura.permisoRequerido).toBe('contabilidad:read');
+  });
+
+  // D26, excepción: con nóminas de un solo trabajador en el periodo, el total sería su sueldo.
+  it('INT-18 (D26): con nóminas de un solo trabajador, sin acceso a nóminas siguen sin salir los gastos de personal', async () => {
+    trabajadoresConNomina = [{ empleadoId: 'e1' }];
+    try {
+      const lectura = await ejecutar('INT-18', 'solo-lectura');
+      if (lectura.sinPermiso) throw new Error('sin permiso');
+      expect(lectura.tabla?.filas.map((f) => f.celdas[0])).not.toContain('6. Gastos de personal');
+      expect(JSON.stringify(lectura.tabla)).not.toMatch(/Gastos de personal|-20000|-18000/);
+      expect(lectura.descargas).toBeUndefined();
+      expect(lectura.avisos).toEqual(expect.arrayContaining([expect.stringMatching(/nóminas/)]));
+      expect(lectura.permisoRequerido).toBe('contabilidad:read');
+      // Se miran las nóminas contabilizadas del periodo y las del mismo periodo del año anterior (la otra columna).
+      const consultas = (argumentos['nomina.groupBy'] ?? []).map((a) => (a[0] as { where: { ejercicio: number } }).where.ejercicio);
+      expect(consultas.slice(-2).sort()).toEqual([2025, 2026]);
+      // Con acceso a nóminas se ve igual que siempre.
+      const contable = await ejecutar('INT-18', 'contable');
+      expect(!contable.sinPermiso && contable.tabla?.filas.map((f) => f.celdas[0])).toContain('6. Gastos de personal');
+    } finally {
+      trabajadoresConNomina = [];
+    }
+  });
+
+  it('INT-18: con acceso a nóminas, el historial pide también ese acceso', async () => {
     const contable = await ejecutar('INT-18', 'contable');
     if (contable.sinPermiso) throw new Error('sin permiso');
     expect(contable.tabla?.filas.map((f) => f.celdas[0])).toContain('6. Gastos de personal');
@@ -319,11 +350,10 @@ describe('matriz de permisos', () => {
     expect(conservaPermiso(construirContexto(ROLES['solo-lectura'], 'E1', HOY), 'contabilidad:read;nominas')).toBe(false);
     expect(construirContexto(ROLES['admin global'], 'E1', HOY).puedeNominas).toBe(true);
     expect(construirContexto(ROLES.ventas, 'E1', HOY).puedeNominas).toBe(false);
-    expect(lectura.permisoRequerido).toBe('contabilidad:read');
     expect(conservaPermiso(construirContexto(ROLES.contable, 'E1', HOY), contable.permisoRequerido!)).toBe(true);
     // Si pasa a solo lectura (sigue con contabilidad:read, pero sin nóminas), se oculta.
     expect(conservaPermiso(construirContexto(ROLES['solo-lectura'], 'E1', HOY), contable.permisoRequerido!)).toBe(false);
-    expect(conservaPermiso(construirContexto(ROLES['solo-lectura'], 'E1', HOY), lectura.permisoRequerido!)).toBe(true);
+    expect(conservaPermiso(construirContexto(ROLES['solo-lectura'], 'E1', HOY), 'contabilidad:read')).toBe(true);
   });
 
   it('el resumen (INT-39) solo enseña los bloques permitidos', async () => {

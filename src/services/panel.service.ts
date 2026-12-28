@@ -89,10 +89,16 @@ export function periodoPanel(q: { anio?: unknown; trimestre?: unknown; mes?: unk
 /** Lo que el panel incluye según quién mira. */
 export interface OpcionesPanel {
   /**
-   * El coste de las nóminas (dato de personal): solo con permiso de Nóminas.
+   * El coste de las nóminas: con permiso de Nóminas o (D26) con Contabilidad en lectura.
    * Sin él, los gastos van sin las nóminas y `nominasIncluidas` lo dice.
    */
   incluirNominas: boolean;
+  /**
+   * D26: quien mira no tiene permiso de Nóminas y solo puede ver el total. Si en el periodo
+   * hay nóminas de un único trabajador, ese total sería su sueldo: no se incluye, como si
+   * `incluirNominas` fuera false.
+   */
+  nominasSoloTotal?: boolean;
   /**
    * AUTZB-04: el detalle de los gastos por proveedor (dato de Compras): solo
    * con Compras o Contabilidad. Sin él (p. ej. solo Tesorería) no se leen las
@@ -115,8 +121,25 @@ const euros = (centimos: number) => Math.round(centimos) / 100;
 const centimosDe = (v: unknown) => aCentimos(Number(v ?? 0) || 0);
 
 /** Nóminas que cuentan: contabilizadas (pagadas o no) del año, por su mes de devengo. */
-function whereNominasPanel(companyId: string, p: PeriodoPanel): Prisma.NominaWhereInput {
+function whereNominasPanel(companyId: string, p: Pick<PeriodoPanel, 'anio' | 'mesDesde' | 'mesHasta'>): Prisma.NominaWhereInput {
   return { companyId, estado: { in: [...ESTADOS_CONTABILIZADOS] }, ejercicio: p.anio, mes: { gte: p.mesDesde, lte: p.mesHasta } };
+}
+
+/**
+ * D26: ¿hay en esos meses nóminas contabilizadas de UN solo trabajador? Entonces el total
+ * de gastos de personal es su sueldo, y no se enseña a quien no tiene permiso de Nóminas.
+ */
+export async function unSoloTrabajadorConNomina(companyId: string, p: Pick<PeriodoPanel, 'anio' | 'mesDesde' | 'mesHasta'>): Promise<boolean> {
+  const trabajadores = await prisma.nomina.groupBy({ by: ['empleadoId'], where: whereNominasPanel(companyId, p) });
+  return trabajadores.length === 1;
+}
+
+type NominasDelMes = Map<number, { centimos: number; nominas: number }>;
+
+/** Las nóminas que ve quien mira (ver OpcionesPanel) y si van incluidas en los gastos. */
+async function nominasVisibles(companyId: string, p: PeriodoPanel, op: OpcionesPanel): Promise<{ nominas: NominasDelMes; incluidas: boolean }> {
+  const oculto = !op.incluirNominas || (op.nominasSoloTotal === true && (await unSoloTrabajadorConNomina(companyId, p)));
+  return oculto ? { nominas: new Map(), incluidas: false } : { nominas: await nominasPorMes(companyId, p), incluidas: true };
 }
 
 /** Coste para la empresa y número de nóminas de cada mes del periodo, en céntimos. */
@@ -191,14 +214,14 @@ export interface ResumenPanel {
 }
 
 export async function resumenPanel(companyId: string, p: PeriodoPanel, op: OpcionesPanel): Promise<ResumenPanel> {
-  const [fiscal, nominas, perfil, movimientosManuales] = await Promise.all([
+  const [fiscal, visibles, perfil, movimientosManuales] = await Promise.all([
     // La misma suma que «IVA y retenciones del año»: así cuadran las dos.
     resumenFiscalPeriodo(companyId, p.desde, p.hasta),
-    op.incluirNominas ? nominasPorMes(companyId, p) : Promise.resolve(new Map<number, { centimos: number; nominas: number }>()),
+    nominasVisibles(companyId, p, op),
     perfilEmpresa(companyId),
     prisma.movement.count({ where: { companyId } }),
   ]);
-  const personal = sumaMapa(nominas);
+  const personal = sumaMapa(visibles.nominas);
   // Sin el IEEPNR que va a Hacienda (cuenta 47, si la empresa fuera contribuyente): no es un ingreso.
   const ingresos = aCentimos(fiscal.ventas.base) - aCentimos(fiscal.ventas.ieepnrHacienda);
   // Sin las compras de inmovilizado: no son un gasto del año.
@@ -220,7 +243,7 @@ export async function resumenPanel(companyId: string, p: PeriodoPanel, op: Opcio
     facturasInmovilizado: fiscal.gastos.facturasConInmovilizado,
     gastoPersonal: euros(personal.centimos),
     nominas: personal.nominas,
-    nominasIncluidas: op.incluirNominas,
+    nominasIncluidas: visibles.incluidas,
     movimientosManuales,
   };
 }
@@ -253,7 +276,7 @@ export async function porMesPanel(companyId: string, p: PeriodoPanel, op: Opcion
     ventasDelResumen(companyId, rango),
     prisma.expenseInvoice.groupBy({ by: ['fechaEmision'], where: whereGastosResumen(companyId, rango), _sum: { baseTotal: true }, _count: { _all: true } }),
     inmovilizadoDeGastos(companyId, rango),
-    op.incluirNominas ? nominasPorMes(companyId, p) : Promise.resolve(new Map<number, { centimos: number; nominas: number }>()),
+    nominasVisibles(companyId, p, op).then((v) => v.nominas),
   ]);
   const filas = new Map<number, { venta: number; nVenta: number; gasto: number; nGasto: number }>();
   for (let m = p.mesDesde; m <= p.mesHasta; m++) filas.set(m, { venta: 0, nVenta: 0, gasto: 0, nGasto: 0 });
@@ -328,7 +351,7 @@ export async function porCategoriaPanel(companyId: string, p: PeriodoPanel, op: 
     prisma.expenseInvoice.groupBy({ by: ['tipoGasto'], where: whereG, _sum: { baseTotal: true } }),
     // Sin las de inmovilizado: no son un gasto.
     prisma.expenseInvoiceLine.groupBy({ by: ['accountCode'], where: { NOT: [...SIN_CUENTA, { accountCode: { startsWith: PREFIJO_INMOVILIZADO } }], invoice: { is: whereG } }, _sum: { baseLine: true } }),
-    op.incluirNominas ? nominasPorMes(companyId, p) : Promise.resolve(new Map<number, { centimos: number; nominas: number }>()),
+    nominasVisibles(companyId, p, op).then((v) => v.nominas),
   ]);
   // Lo que cada tipo de gasto tiene en líneas con cuenta (también las de inmovilizado, para
   // que no caigan en la cuenta del tipo): el resto de su cabecera va a la cuenta del tipo.
@@ -423,7 +446,7 @@ export async function gastosPorProveedorPanel(companyId: string, p: PeriodoPanel
         })
       : Promise.resolve([]),
     conProveedores ? inmovilizadoDeGastos(companyId, rango) : Promise.resolve({ porFactura: [], base: 0, facturasSolo: 0 }),
-    op.incluirNominas ? nominasPorMes(companyId, p) : Promise.resolve(new Map<number, { centimos: number; nominas: number }>()),
+    nominasVisibles(companyId, p, op).then((v) => v.nominas),
   ]);
   // Sin las compras de inmovilizado; fuera el proveedor que solo tiene eso.
   const quitar = new Map<string, { centimos: number; facturas: number }>();
