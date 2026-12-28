@@ -120,4 +120,30 @@ describeBd('D22: una 642 por trabajador, sin permiso de Nóminas', () => {
     const [gc, gl] = [await ver('contable', `${INF}/perdidas-ganancias?ejercicio=2026`), await ver('solo_lectura', `${INF}/perdidas-ganancias?ejercicio=2026`)];
     expect(gl.actual).toEqual(gc.actual);
   });
+
+  // El pago a la Seguridad Social que crea la app es un total de la empresa. Si el recibo (RLC) no coincide
+  // al céntimo con lo previsto, la diferencia va a la 642: no por eso es un asiento de nómina.
+  it('el pago de los seguros sociales con unos céntimos de diferencia sale suelto, con su fecha, y también su anulación', async () => {
+    const pago = (fecha: string, descripcion: string, lineas: Linea[]) =>
+      prisma.journalEntry.create({
+        data: {
+          companyId: E, fecha: new Date(`${fecha}T00:00:00.000Z`), numeroAsiento: `SS-${++n}`, descripcion, origen: 'SEG_SOCIAL', invoiceType: 'SEG_SOCIAL', invoiceId: '2026-03-NORMAL', estado: 'POSTED',
+          lineas: { create: lineas.map(([accountCode, debe, haber]) => ({ accountCode, debe, haber, accountName: accountCode, companyId: E })) },
+        },
+      });
+    const { id } = await pago('2026-04-20', 'Seguros sociales 03/2026', [['4760000', 1066.66, 0], ['6420000', 0.37, 0], ['5720000', 0, 1067.03]]);
+    await pago('2026-05-10', 'Anulación Seguros sociales 03/2026', [['5720000', 1067.03, 0], ['6420000', 0, 0.37], ['4760000', 0, 1066.66]]);
+    for (const [desde, hasta] of [['2026-04-01', '2026-04-25'], ['2026-04-01', '2026-04-30'], ['2026-05-01', '2026-05-15']]) {
+      for (const ruta of [`${INF}/mayor?cuenta=572&desde=${desde}&hasta=${hasta}`, `${INF}/sumas-saldos?cuenta=572&desde=${desde}&hasta=${hasta}`, `${INF}/apuntes?cuenta=572&desde=${desde}&hasta=${hasta}`]) {
+        const [c, l] = [await ver('contable', ruta), await ver('solo_lectura', ruta)];
+        const nucleo = (r: { cuentas?: unknown; filas?: unknown; apuntes?: unknown }) => r.cuentas ?? r.apuntes ?? r.filas;
+        expect([ruta, nucleo(l)]).toEqual([ruta, nucleo(c)]);
+      }
+    }
+    const [lc, ll] = [await ver('contable', '/accounting/journal-entries?page=1&limit=50&origen=SEG_SOCIAL'), await ver('solo_lectura', '/accounting/journal-entries?page=1&limit=50&origen=SEG_SOCIAL')];
+    expect([lc.total, ll.total]).toEqual([2, 2]);
+    await ver('solo_lectura', `/accounting/journal-entries/${id}`);
+    // Y la 642 sigue en una sola cuenta también aquí.
+    expect(JSON.stringify(await ver('solo_lectura', `${INF}/diario?desde=2026-04-01&hasta=2026-04-25`))).not.toMatch(/6420000/);
+  });
 });

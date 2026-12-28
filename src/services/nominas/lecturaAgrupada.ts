@@ -61,6 +61,9 @@ const CUENTAS_DE_GASTO = ['640', '641', '642'];
 /** Cada una puede tener una subcuenta por trabajador: para este lector se funden en la de tres dígitos. */
 const CUENTAS_DE_SUELDOS = [...CUENTAS_DE_GASTO, '465', '460'];
 
+/** El pago de los seguros sociales y su anulación, como los crea segurosSociales.ts. */
+const ORIGEN_SEG_SOCIAL = 'SEG_SOCIAL';
+
 const empiezaPor = (cuenta: string, prefijos: string[]) => prefijos.some((p) => cuenta.startsWith(p));
 
 /** Las cuentas de sueldos (640, 641, 642, 465 y 460), en la de tres dígitos; las demás no cambian. */
@@ -104,10 +107,12 @@ export function notaDeCuentasCortadas(f: FiltroCuentas | undefined): string | nu
  * su contraasiento) y cualquier asiento normal con una cuenta de sueldos (a
  * mano, del diario de la gestoría o de conciliar el banco). La apertura, la
  * regularización y el cierre no: en ellos solo se funden las subcuentas.
+ * Tampoco el pago de los seguros sociales que crea la app (SEG_SOCIAL): es un
+ * total de la empresa, aunque lleve a la 642 unos céntimos de diferencia.
  */
 export function esAsientoDeNomina(a: Pick<AsientoInforme, 'invoiceType' | 'origen' | 'tipo' | 'lineas'>): boolean {
   if (tipoPropio(a)) return true;
-  return a.tipo === 'NORMAL' && a.lineas.some((l) => empiezaPor(l.cuenta, CUENTAS_DE_SUELDOS));
+  return a.tipo === 'NORMAL' && a.origen !== ORIGEN_SEG_SOCIAL && a.lineas.some((l) => empiezaPor(l.cuenta, CUENTAS_DE_SUELDOS));
 }
 
 /** Cuentas que no lleva una nómina ni su pago: capital, inmovilizado, existencias, proveedores, clientes, IVA, compras y ventas. */
@@ -331,6 +336,8 @@ export function leerIdAgrupado(id: string): IdAgrupado | null {
 // Apertura, regularización y cierre, como tipoAsiento() de contabilidadDatos.service:
 // por el origen o, en los asientos antiguos, por el principio del concepto.
 const ORIGENES_ESPECIALES = ['APERTURA', 'APERTURA_AJUSTE', 'REGULARIZACION', 'CIERRE', 'CIERRE_AUTOMATICO', 'HISTORICO_APERTURA', 'HISTORICO_REGULARIZACION', 'HISTORICO_CIERRE'];
+/** Los que no van en el grupo aunque lleven una cuenta de sueldos (como en esAsientoDeNomina). */
+const ORIGENES_FUERA_DEL_GRUPO = [...ORIGENES_ESPECIALES, ORIGEN_SEG_SOCIAL];
 const CONCEPTOS_ESPECIALES = ['apertura ejercicio', 'regularizacion ejercicio', 'regularización ejercicio', 'cierre ejercicio', 'cierre contable'];
 
 const TIPOS = [...TIPOS_ASIENTO_NOMINA] as string[];
@@ -338,13 +345,13 @@ const TIPOS = [...TIPOS_ASIENTO_NOMINA] as string[];
 const lineaDe = (cuentas: string[]): Prisma.JournalEntryLineWhereInput => ({ OR: cuentas.map((c) => ({ accountCode: { startsWith: c } })) });
 const lineaDeSueldosWhere = () => lineaDe(CUENTAS_DE_SUELDOS);
 
-function especialWhere(): Prisma.JournalEntryWhereInput {
+function fueraDelGrupoWhere(): Prisma.JournalEntryWhereInput {
   // En TiDB la comparación distingue mayúsculas: el concepto, en minúsculas, con la inicial mayúscula y en
   // MAYÚSCULAS. Y Prisma no tiene TRIM: cada uno, también con un espacio delante (con dos o más no se reconoce).
   const conceptos = CONCEPTOS_ESPECIALES.flatMap((c) => [c, c.charAt(0).toUpperCase() + c.slice(1), c.toUpperCase()]).flatMap((c) => [c, ` ${c}`]);
   return {
     OR: [
-      { origen: { in: ORIGENES_ESPECIALES } },
+      { origen: { in: ORIGENES_FUERA_DEL_GRUPO } },
       { AND: [{ NOT: { origen: { startsWith: 'HISTORICO' } } }, { OR: conceptos.map((c) => ({ descripcion: { startsWith: c } })) }] },
     ],
   };
@@ -352,7 +359,7 @@ function especialWhere(): Prisma.JournalEntryWhereInput {
 
 /** Condición de Prisma sobre JournalEntry: los asientos de nómina. */
 export function whereAsientoDeNomina(): Prisma.JournalEntryWhereInput {
-  return { OR: [{ invoiceType: { in: TIPOS } }, { origen: { in: TIPOS } }, { AND: [{ NOT: especialWhere() }, { lineas: { some: lineaDeSueldosWhere() } }] }] };
+  return { OR: [{ invoiceType: { in: TIPOS } }, { origen: { in: TIPOS } }, { AND: [{ NOT: fueraDelGrupoWhere() }, { lineas: { some: lineaDeSueldosWhere() } }] }] };
 }
 
 /** Condición de Prisma sobre JournalEntry: esAsientoMixto(). */
@@ -361,7 +368,7 @@ export function whereAsientoMixto(): Prisma.JournalEntryWhereInput {
     AND: [
       { OR: [{ invoiceType: null }, { invoiceType: { notIn: TIPOS } }] },
       { origen: { notIn: TIPOS } },
-      { NOT: especialWhere() },
+      { NOT: fueraDelGrupoWhere() },
       { lineas: { some: lineaDeSueldosWhere() } },
       { lineas: { some: lineaDe(CUENTAS_AJENAS) } },
     ],
@@ -378,7 +385,7 @@ export function whereNoAsientoDeNomina(): Prisma.JournalEntryWhereInput {
     AND: [
       { OR: [{ invoiceType: null }, { invoiceType: { notIn: TIPOS } }] },
       { origen: { notIn: TIPOS } },
-      { OR: [especialWhere(), { lineas: { none: lineaDeSueldosWhere() } }] },
+      { OR: [fueraDelGrupoWhere(), { lineas: { none: lineaDeSueldosWhere() } }] },
     ],
   };
 }
@@ -406,7 +413,7 @@ export function sqlAsientoDeNomina(): Prisma.Sql {
   const conceptos = Prisma.join(CONCEPTOS_ESPECIALES.map((c) => Prisma.sql`LOWER(TRIM(e.descripcion)) LIKE ${`${c}%`}`), ' OR ');
   const cuentas = Prisma.join(CUENTAS_DE_SUELDOS.map((c) => Prisma.sql`ls.accountCode LIKE ${`${c}%`}`), ' OR ');
   return Prisma.sql`(COALESCE(e.invoiceType, '') IN (${Prisma.join(TIPOS)}) OR COALESCE(e.origen, '') IN (${Prisma.join(TIPOS)})
-    OR (NOT (COALESCE(e.origen, '') IN (${Prisma.join(ORIGENES_ESPECIALES)}) OR (COALESCE(e.origen, '') NOT LIKE 'HISTORICO%' AND (${conceptos})))
+    OR (NOT (COALESCE(e.origen, '') IN (${Prisma.join(ORIGENES_FUERA_DEL_GRUPO)}) OR (COALESCE(e.origen, '') NOT LIKE 'HISTORICO%' AND (${conceptos})))
       AND EXISTS (SELECT 1 FROM JournalEntryLine ls WHERE ls.entryId = e.id AND (${cuentas}))))`;
 }
 
