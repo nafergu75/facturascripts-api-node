@@ -4,7 +4,8 @@
  * Sale de los asientos aprobados de su subcuenta propia (430N; 400N y 410N),
  * con el mismo calculo que el Mayor de clientes y proveedores
  * (informeDetalleTercero). Solo con contabilidad:read: el saldo contable y los
- * movimientos son datos de contabilidad. SOLO LECTURA.
+ * movimientos son datos de contabilidad. D22: sin acceso a nóminas, los asientos
+ * de nómina van agrupados por mes, como en la pantalla. SOLO LECTURA.
  */
 import { informeDetalleTercero } from '../../informesContables.service';
 import type { ColumnaInforme } from '../../informesContables.documentos';
@@ -54,7 +55,7 @@ export const saldoContableTercero: Ejecutor = async (ctx, h) => {
   }
   const rol = t.rol;
   const anio = Number(ctx.hoy.slice(0, 4));
-  const r = await informeDetalleTercero(ctx.companyId, rol === 'cliente' ? 'clientes' : 'proveedores', { desde: `${anio}-01-01`, hasta: ctx.hoy, ejercicio: anio }, t.id);
+  const r = await informeDetalleTercero(ctx.companyId, rol === 'cliente' ? 'clientes' : 'proveedores', { desde: `${anio}-01-01`, hasta: ctx.hoy, ejercicio: anio }, t.id, { verNominas: ctx.puedeNominas });
   const ter = r.tercero as typeof r.tercero & { subcuentas?: string[] };
   const subcuentas = ter.subcuentas?.length ? ter.subcuentas : ter.cuentas;
   const hoy = fechaES(ctx.hoy);

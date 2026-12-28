@@ -437,7 +437,7 @@ describe('contrato de cifras', () => {
   it('INT-07: el saldo contable es el de informeDetalleTercero, con su subcuenta y sin IA', async () => {
     const r = await ejecutar('INT-07', 'contable');
     if (!conCifras(r) || r.sinPermiso) throw new Error('sin cifras');
-    expect(mockDetalle).toHaveBeenCalledWith('E1', 'clientes', { desde: '2026-01-01', hasta: HOY, ejercicio: 2026 }, 'c1');
+    expect(mockDetalle).toHaveBeenCalledWith('E1', 'clientes', { desde: '2026-01-01', hasta: HOY, ejercicio: 2026 }, 'c1', { verNominas: true });
     expect(r.entendido).toBe('Saldo contable de CONSTRUCCIONES PÉREZ SL a 07/10/2026');
     expect(r.texto).toBe(
       'Según la contabilidad, CONSTRUCCIONES PÉREZ SL te debe 1.331,00 € a 07/10/2026. Subcuenta 43000001. Sale de los asientos aprobados de su subcuenta; los borradores no cuentan.',
@@ -460,7 +460,7 @@ describe('contrato de cifras', () => {
     });
     const r = await ejecutar('INT-07', 'admin', { terceroId: 'p1', rol: 'proveedor' });
     if (r.sinPermiso) throw new Error('sin permiso');
-    expect(mockDetalle).toHaveBeenCalledWith('E1', 'proveedores', expect.any(Object), 'p1');
+    expect(mockDetalle).toHaveBeenCalledWith('E1', 'proveedores', expect.any(Object), 'p1', { verNominas: true });
     expect(r.texto).toMatch(/^Según la contabilidad, le debes 302,50 € a IBERDROLA CLIENTES SAU a 07\/10\/2026\. Subcuentas 40000001 y 41000001\./);
     mockDetalle.mockClear();
     const ventasSin = construirContexto(ROLES.ventas, 'E1', HOY);

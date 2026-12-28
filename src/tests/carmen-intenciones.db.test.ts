@@ -539,6 +539,25 @@ describe('cifras exactas con BD', () => {
     expect(contable.avisos).toBeUndefined();
   });
 
+  it('D22: sin acceso a nóminas, INT-07 no lista la nómina de una persona pagada por la cuenta de un proveedor', async () => {
+    const { id, apunte, preguntar } = await empresaConUnaNominaEsteMes('prov');
+    const s = await prisma.supplier.create({ data: { companyId: id, nombreFiscal: 'Gestoría Inventada SL', nifCif: `B74${String(SUF).slice(-6)}`, subcuenta410: '4100001' } });
+    await apunte('2026-09-10', 'Factura gestoría', [['623', 121, 0], ['4100001', 0, 121]], 'AJUSTE_MANUAL');
+    await apunte('2026-09-30', 'Nómina 09/2026 Fulano', [['640', 1873.45, 0], ['4100001', 0, 1873.45]], 'AJUSTE_MANUAL');
+    await apunte('2026-09-30', 'Nómina 09/2026 Mengano', [['640', 1000, 0], ['4100001', 0, 1000]], 'AJUSTE_MANUAL');
+    olvidarIndices();
+    const h: HuecosResueltos = { terceroId: s.id, rol: 'proveedor' };
+
+    const suyo = await informeDetalleTercero(id, 'proveedores', { desde: '2026-01-01', hasta: HOY, ejercicio: 2026 }, s.id, { verNominas: false });
+    const lectura = await preguntar('INT-07', ['solo_lectura'], h);
+    expect(JSON.stringify(lectura)).not.toMatch(/Fulano|Mengano|1873\.45/);
+    expect(lectura.tabla?.filas).toHaveLength(suyo.tercero.movimientos.length);
+    // El mes está completo: el saldo es el mismo que el del contable.
+    const contable = await preguntar('INT-07', ['contable'], h);
+    expect(contable.tabla?.filas).toHaveLength(3);
+    expect(lectura.kpis?.[0].valor).toBe(contable.kpis?.[0].valor);
+  });
+
   it('INT-28: el 303 guardado manda; si no hay, calcularModelo303 del trimestre', async () => {
     const calc = await calcularModelo303(EMPRESA, { ejercicio: 2026, periodo: '3T', tipo: 'trimestral', fechaInicio: '2026-07-01', fechaFin: '2026-09-30' });
     expect([calc.totalCuotaDevengada, calc.totalCuotaDeducible, calc.resultadoFinal]).toEqual([525, 52.5, 472.5]);
