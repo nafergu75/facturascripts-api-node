@@ -194,6 +194,17 @@ describe('D22: la 465 fundida con mas de 500 diferencias', () => {
     expect(r.totalDiferencias).toBe(502);
   });
 
+  // FUS-3: la 465 de tres cifras va en la misma fila que las de los trabajadores y se contaba aparte.
+  it('la 465 general y las de los trabajadores son una sola diferencia', () => {
+    const general = [fila('465', 'Sueldos a pagar', -5), fila('4650001', 'Fulano Uno', -1), fila('4650002', 'Mengana Dos', -2)];
+    const una = { subcuenta: '465', nombre: 'Remuneraciones pendientes de pago', anterior: 0, nuevo: -8, diferencia: -8, movimientos2027: 0 };
+    expect(vistaParaLector(vistaDe(analisis({ comparacion: general })), SIN).repeticion).toMatchObject({ diferencias: [una], totalDiferencias: 1 });
+    // Tambien si la general va detras de las 500 primeras, y sin trabajadores se queda como estaba.
+    const lejos = vistaParaLector(vistaDe(analisis({ comparacion: [fila('4000001', 'Proveedor Uno', -1), ...clientes, ...general] })), SIN).repeticion!;
+    expect([lejos.diferencias.at(-1), lejos.totalDiferencias]).toEqual([una, 501]);
+    expect(vistaParaLector(vistaDe(analisis({ comparacion: general.slice(0, 1) })), SIN).repeticion).toMatchObject({ diferencias: [{ subcuenta: '465', nuevo: -5 }], totalDiferencias: 1 });
+  });
+
   it('con Nominas, las 500 primeras y su total, sin ningun dato de mas', () => {
     expect(vistaParaLector(vista, CON).repeticion).toEqual({
       modo: 'REEMPLAZAR',

@@ -92,10 +92,12 @@ const fundirDiferencias = (filas: Diferencias): Diferencias =>
 
 /**
  * Las 465 y 460 de TODAS las diferencias, ya fundidas, y cuántas eran. Se guardan con el resumen
- * porque este solo lleva las 500 primeras: fundir esas daría una suma a medias.
+ * porque este solo lleva las 500 primeras: fundir esas daría una suma a medias. Si hay subcuentas
+ * de trabajadores, la general de tres cifras va en su misma fila y cuenta con ellas.
  */
 export function trabajadoresDe(comparacion: Diferencias): NonNullable<Repeticion['trabajadores']> {
-  const suyas = comparacion.filter((d) => esDeTrabajador(d.subcuenta));
+  const grupos = new Set(comparacion.filter((d) => esDeTrabajador(d.subcuenta)).map((d) => cuentaAgregada(d.subcuenta)));
+  const suyas = comparacion.filter((d) => grupos.has(cuentaAgregada(d.subcuenta)));
   return { filas: fundirDiferencias(suyas), cuantas: suyas.length };
 }
 
@@ -103,7 +105,8 @@ function repeticionParaLector({ trabajadores, ...r }: Repeticion, lector: Lector
   if (lector.verNominas) return r;
   // Un borrador guardado antes de tener ese dato: se funde lo que cabía en las 500.
   const suyas = trabajadores ?? trabajadoresDe(r.diferencias);
-  const diferencias = fundirDiferencias([...r.diferencias.filter((d) => !esDeTrabajador(d.subcuenta)), ...suyas.filas]).sort((a, b) => a.subcuenta.localeCompare(b.subcuenta));
+  const fundidas = new Set(suyas.filas.map((f) => f.subcuenta));
+  const diferencias = fundirDiferencias([...r.diferencias.filter((d) => !fundidas.has(cuentaAgregada(d.subcuenta))), ...suyas.filas]).sort((a, b) => a.subcuenta.localeCompare(b.subcuenta));
   return { ...r, diferencias, totalDiferencias: r.totalDiferencias - suyas.cuantas + suyas.filas.length };
 }
 
