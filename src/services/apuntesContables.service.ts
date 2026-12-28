@@ -15,14 +15,23 @@
  * del diario de la gestoria) no salen salvo que se pidan (incluirCierre), como
  * en el diario: dejan las cuentas a cero el 31-12 y, con ellos, la diferencia
  * de una cuenta o de un cliente ya no seria su saldo.
+ *
+ * D22: a quien no tiene el permiso de Nominas (verNominas = false) los asientos
+ * de nomina no le salen: van al final del listado, agrupados por mes, y las 465
+ * y 460 de la apertura y el cierre, en una sola linea. Los filtros se aplican
+ * sobre lo agrupado, para que buscando un importe o un texto no se encuentre la
+ * nomina de una persona.
  */
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
+import { PGC_OFICIAL } from '../domain/pgc-oficial';
 import { badRequest } from '../utils/http-errors';
 import { validarEjercicio } from '../utils/anios';
 import { tipoAsiento, type TipoAsiento } from './contabilidadDatos.service';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { datosEmpresa, terceroParaMayor, type TerceroDelMayor } from './informesContables.service';
+import { aAsientoInforme } from './informesContables.calculo';
+import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, NOTA_NOMINAS_AGRUPADAS, sqlAsientoDeNomina, sqlCuentaAgregada, whereAsientoDeNomina } from './nominas/lecturaAgrupada';
 import { MAX_DESCARGA, miles, type FormatoDescarga } from './topesDescarga';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -232,6 +241,7 @@ function condiciones(companyId: string, f: FiltroApuntes, opts: { todosLosTipos?
     Prisma.sql`e.fecha < ${diaSiguiente(f.periodo.hasta)}`,
     Prisma.sql`e.estado IN (${Prisma.join(ESTADOS[f.estado])})`,
   ];
+  if (f.verNominas === false) partes.push(Prisma.sql`NOT ${sqlAsientoDeNomina()}`);
   if (!f.incluirCierre && !opts.todosLosTipos) partes.push(Prisma.sql`NOT ${ES_CIERRE}`);
   if (f.cuenta) partes.push(Prisma.sql`l.accountCode LIKE ${`${f.cuenta}%`}`);
   if (f.tercero) partes.push(condicionTercero(companyId, f.tercero));
@@ -288,11 +298,34 @@ const aNumero = (v: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+/**
+ * Las lineas de los asientos (alias `l`). D22: sin el permiso de Nominas, las
+ * 465 y 460 de cada asiento van sumadas en una linea por cuenta (Debe y Haber
+ * por separado), con el nombre oficial y sin la referencia: los del apunte
+ * pueden ser de una persona.
+ * Al hacerlo en el origen, los filtros, los totales y la pagina solo ven la suma.
+ */
+function lineasSql(companyId: string, f: FiltroApuntes): Prisma.Sql {
+  if (f.verNominas !== false) return Prisma.sql`JournalEntryLine l`;
+  const deTrabajador = Prisma.sql`(l.accountCode LIKE '465%' OR l.accountCode LIKE '460%')`;
+  const nombre = Prisma.sql`CASE WHEN l.accountCode LIKE '465%' THEN ${PGC_OFICIAL.get('465')?.nombre ?? ''} ELSE ${PGC_OFICIAL.get('460')?.nombre ?? ''} END`;
+  // Solo las del periodo: la union se calcula entera antes de filtrar.
+  const delPeriodo = Prisma.sql`l.companyId = ${companyId} AND l.entryId IN (
+    SELECT p.id FROM JournalEntry p WHERE p.companyId = ${companyId} AND p.fecha >= ${inicioDia(f.periodo.desde)} AND p.fecha < ${diaSiguiente(f.periodo.hasta)})`;
+  return Prisma.sql`(
+    SELECT l.id, l.entryId, l.companyId, l.accountCode, l.accountName, l.debe, l.haber, l.referencia, l.createdAt
+    FROM JournalEntryLine l WHERE ${delPeriodo} AND NOT ${deTrabajador}
+    UNION ALL
+    SELECT MIN(l.id), l.entryId, l.companyId, ${sqlCuentaAgregada()}, MIN(${nombre}), SUM(l.debe), SUM(l.haber), NULL, MIN(l.createdAt)
+    FROM JournalEntryLine l WHERE ${delPeriodo} AND ${deTrabajador}
+    GROUP BY l.entryId, l.companyId, ${sqlCuentaAgregada()}) l`;
+}
+
 async function filasSql(companyId: string, f: FiltroApuntes, limite: number, saltar: number): Promise<FilaSql[]> {
   return prisma.$queryRaw<FilaSql[]>`
     SELECT l.id, l.accountCode AS cuenta, l.accountName AS nombreApunte, l.debe, l.haber, l.referencia,
            e.id AS asientoId, e.fecha, e.numeroAsiento, e.descripcion, e.estado, e.origen, e.invoiceId, e.invoiceType
-    FROM JournalEntryLine l
+    FROM ${lineasSql(companyId, f)}
     JOIN JournalEntry e ON e.id = l.entryId
     WHERE ${condiciones(companyId, f)}
     ${ORDEN}
@@ -325,7 +358,7 @@ async function totalesSql(companyId: string, f: FiltroApuntes): Promise<TotalesA
            COALESCE(SUM(CASE WHEN ${sale} THEN l.haber ELSE 0 END), 0) AS haber,
            COALESCE(SUM(CASE WHEN ${sale} AND e.estado <> 'POSTED' THEN 1 ELSE 0 END), 0) AS borradores,
            COALESCE(SUM(CASE WHEN ${ES_CIERRE} THEN 1 ELSE 0 END), 0) AS deCierre
-    FROM JournalEntryLine l
+    FROM ${lineasSql(companyId, f)}
     JOIN JournalEntry e ON e.id = l.entryId
     WHERE ${condiciones(companyId, f, { todosLosTipos: true })}`;
   const debe = round2(aNumero(r?.debe));
@@ -564,6 +597,76 @@ async function completar(companyId: string, filas: FilaSql[]): Promise<Apunte[]>
 }
 
 // ---------------------------------------------------------------------------
+// Nominas agrupadas por mes (D22)
+// ---------------------------------------------------------------------------
+
+/** Sin mayusculas ni tildes: «nominas» encuentra «Nóminas 03/2026 (agrupadas)». */
+const paraBuscar = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/**
+ * Los apuntes de las nominas y sus pagos para quien no tiene el permiso de
+ * Nominas: uno por mes, estado y cuenta, por fecha. El filtro se aplica DESPUES
+ * de agrupar. Un mes sale entero o no sale (mesesCompletos), empiece donde
+ * empiece el periodo.
+ */
+async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<Apunte[]> {
+  const meses = f.verNominas === false ? mesesCompletos(f.periodo.desde, f.periodo.hasta) : null;
+  if (!meses) return [];
+  const asientos = await prisma.journalEntry.findMany({
+    where: {
+      AND: [{ companyId, estado: { in: ESTADOS[f.estado] }, fecha: { gte: inicioDia(meses.desde), lt: diaSiguiente(meses.hasta) } }, whereAsientoDeNomina()],
+    },
+    include: { lineas: true },
+  });
+  const buscado = f.texto && paraBuscar(f.texto);
+  return agruparNominasParaLector(asientos.map((e) => ({ ...aAsientoInforme(e), estado: e.estado })), { hasta: f.periodo.hasta })
+    .filter((a) => leerIdAgrupado(a.id) && (!buscado || paraBuscar(`${a.concepto}\n${a.numero}`).includes(buscado)))
+    .flatMap((a) =>
+      a.lineas
+        .filter((l) => {
+          const importe = Math.max(Math.abs(l.debe), Math.abs(l.haber));
+          return (!f.cuenta || l.cuenta.startsWith(f.cuenta))
+            && (!f.tercero || f.tercero.subcuentas.includes(l.cuenta))
+            && (f.importeMin === undefined || importe >= f.importeMin)
+            && (f.importeMax === undefined || importe <= f.importeMax);
+        })
+        .map((l): Apunte => ({
+          id: `${a.id}:${l.cuenta}`,
+          fecha: a.fecha,
+          asientoId: a.id,
+          asiento: a.numero,
+          estado: a.estado === 'POSTED' ? 'APROBADO' : 'BORRADOR',
+          tipoAsiento: a.tipo,
+          enlaceAsiento: `/dashboard/motor-contable/${a.id}`,
+          cuenta: l.cuenta,
+          nombreCuenta: l.nombre,
+          concepto: a.concepto,
+          referencia: null,
+          debe: l.debe,
+          haber: l.haber,
+          documento: a.invoiceType === 'NOMINA_PAGO'
+            ? { tipo: 'PAGO_NOMINAS', texto: 'Pago de nóminas del mes (agrupado)', enlace: null }
+            : { tipo: 'NOMINA', texto: 'Nóminas del mes (agrupadas)', enlace: null },
+          tercero: null,
+        })),
+    );
+}
+
+/** Los totales de la base mas los de las nominas agrupadas. */
+function sumarNominas(t: TotalesApuntes, nominas: Apunte[]): TotalesApuntes {
+  const debe = round2(nominas.reduce((s, a) => s + a.debe, t.debe));
+  const haber = round2(nominas.reduce((s, a) => s + a.haber, t.haber));
+  return {
+    ...t,
+    apuntes: t.apuntes + nominas.length,
+    debe,
+    haber,
+    diferencia: round2(debe - haber),
+    enBorrador: t.enBorrador + nominas.filter((a) => a.estado === 'BORRADOR').length,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Listado paginado
 // ---------------------------------------------------------------------------
 
@@ -588,12 +691,17 @@ export function paginaDeConsulta(q: Record<string, unknown>): Required<OpcionesP
 export async function listarApuntes(companyId: string, f: FiltroApuntes, opciones: OpcionesPagina = {}) {
   const porPagina = Math.min(Math.max(1, opciones.porPagina ?? POR_PAGINA), MAX_POR_PAGINA);
   const pagina = Math.max(1, opciones.pagina ?? 1);
-  const [totales, filas, movimientosAntiguos] = await Promise.all([
+  const saltar = (pagina - 1) * porPagina;
+  const [enBase, filas, nominas, movimientosAntiguos] = await Promise.all([
     totalesSql(companyId, f),
-    filasSql(companyId, f, porPagina, (pagina - 1) * porPagina),
+    filasSql(companyId, f, porPagina, saltar),
+    apuntesDeNominas(companyId, f),
     // Si la empresa tiene movimientos anotados a mano (tabla Movement), la pantalla enseña el enlace a «Movimientos antiguos».
     prisma.movement.count({ where: { companyId } }),
   ]);
+  const totales = sumarNominas(enBase, nominas);
+  // Las nominas agrupadas van detras del ultimo apunte de la base: completan la pagina en la que se acaban.
+  const deNominas = nominas.slice(Math.max(0, saltar - enBase.apuntes), Math.max(0, saltar + porPagina - enBase.apuntes));
   return {
     periodo: f.periodo,
     filtro: {
@@ -609,7 +717,7 @@ export async function listarApuntes(companyId: string, f: FiltroApuntes, opcione
     porPagina,
     paginas: Math.max(1, Math.ceil(totales.apuntes / porPagina)),
     totales,
-    apuntes: await completar(companyId, filas),
+    apuntes: [...(await completar(companyId, filas)), ...deNominas],
     movimientosAntiguos,
   };
 }
@@ -676,9 +784,10 @@ async function simboloCuenta(companyId: string): Promise<string> {
 
 /** Todos los apuntes del filtro como TablaInforme (Fecha, Asiento, Cuenta, Nombre de la cuenta, Concepto, Debe y Haber, y el total). */
 export async function informeApuntes(companyId: string, f: FiltroApuntes, formato: FormatoDescarga = 'xlsx') {
-  const totales = await totalesSql(companyId, f);
+  const [enBase, nominas] = await Promise.all([totalesSql(companyId, f), apuntesDeNominas(companyId, f)]);
+  const totales = sumarNominas(enBase, nominas);
   if (totales.apuntes > MAX_DESCARGA[formato]) throw demasiados(totales.apuntes, formato);
-  const apuntes = await completar(companyId, totales.apuntes ? await filasSql(companyId, f, MAX_DESCARGA[formato], 0) : []);
+  const apuntes = [...(await completar(companyId, enBase.apuntes ? await filasSql(companyId, f, MAX_DESCARGA[formato], 0) : [])), ...nominas];
   const simbolo = await simboloCuenta(companyId);
 
   const filas: FilaInforme[] = apuntes.map((a) => ({
@@ -705,6 +814,7 @@ export async function informeApuntes(companyId: string, f: FiltroApuntes, format
     ...(totales.enBorrador
       ? [`${totales.enBorrador === 1 ? 'Un apunte es' : `${totales.enBorrador} apuntes son`} de asientos en borrador, marcados con «(borrador)»: todavía no cuentan en el mayor ni en los informes hasta aprobarlos en el Motor contable.`]
       : []),
+    ...(f.verNominas === false ? [`${NOTA_NOMINAS_AGRUPADAS} Van al final de la lista.`] : []),
     ...(f.tercero ? [`De ${f.tercero.nombre} salen los apuntes de su cuenta${f.tercero.subcuentas.length ? ` (${f.tercero.subcuentas.join(' y ')})` : ''}: sus facturas y lo cobrado o pagado. Las líneas de ventas, compras o IVA de sus facturas no salen.`] : []),
     ...(!apuntes.length ? ['No hay apuntes con este filtro.'] : []),
   ];
