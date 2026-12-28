@@ -1072,18 +1072,30 @@ export class AccountingEngineController {
             `No se puede ajustar un asiento en estado ${ahora.estado}. Solo se pueden ajustar asientos en DRAFT o PENDING_REVIEW.`
           );
         }
+        // D39: la línea tal como está ahora, ya con el asiento bloqueado: es el «antes» del rastro.
+        const anterior = await tx.journalEntryLine.findFirst({ where: { id: lineId, entryId: journalEntryId, companyId } });
+        if (!anterior) throw notFound(`Línea ${lineId} no pertenece a este asiento.`);
         const actualizada = await tx.journalEntryLine.update({
           where: { id: lineId },
           data,
         });
+        const foto = (l: typeof actualizada) => ({ accountCode: l.accountCode, accountName: l.accountName, debe: Number(l.debe), haber: Number(l.haber) });
         // D37: el rastro, en la misma transacción. Si no se puede grabar, la línea no cambia.
+        // D39: además de lo pedido (`cambios`), de qué asiento era y qué había antes y después.
         await registrarAuditoriaEnTransaccion(tx, {
           userId,
           companyId,
           action: 'AJUSTAR_LINEA_ASIENTO',
           resourceType: 'JournalEntryLine',
           resourceId: lineId,
-          meta: { cambios },
+          meta: {
+            cambios,
+            journalEntryId,
+            numeroAsiento: asiento.numeroAsiento,
+            origen: asiento.origen,
+            antes: foto(anterior),
+            despues: foto(actualizada),
+          },
         });
         return actualizada;
       });
