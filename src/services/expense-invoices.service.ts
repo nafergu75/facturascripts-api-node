@@ -45,7 +45,7 @@ import { partidaDeFacturaProveedor } from './arranque/partidas.service';
 
 import { archivarGastoSinRomper } from './archivoFacturas.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { datosProveedor, type DatosProveedor } from './proveedores.service';
 import { logCreate } from './suppliers/supplierAudit.service';
 import {
@@ -582,15 +582,18 @@ export const avisoRectificar303 = (b: BloqueoPeriodo) =>
  * presentado: recuerda la rectificativa del 303 y los asientos que hay que
  * hacer a mano (seccion 11 de la especificacion).
  */
-export async function marcarRectificar303(companyId: string, facturaId: string, b: BloqueoPeriodo, cuota: number, userId?: string): Promise<void> {
-  await registrarAuditoria({
+export async function marcarRectificar303(companyId: string, facturaId: string, b: BloqueoPeriodo, cuota: number, userId?: string, tx?: TransaccionBD): Promise<void> {
+  const fila = {
     userId: userId ?? 'SYSTEM',
     companyId,
     action: 'RECTIFICAR_303_PENDIENTE',
     resourceType: 'ExpenseInvoice',
     resourceId: facturaId,
     meta: { modelo: '303', ejercicio: b.ejercicio, periodo: b.periodo, cuota, aviso: avisoRectificar303(b) },
-  });
+  };
+  // D37: con `tx` (alta y correccion de gastos) la marca va en la transaccion de la factura.
+  if (tx) await registrarAuditoriaEnTransaccion(tx, fila);
+  else await registrarAuditoria(fila);
 }
 
 /**
@@ -1214,6 +1217,11 @@ export interface OpcionesAlta {
   userId?: string;
   /** Texto que va delante de las observaciones (p. ej. la confianza del lector). */
   prefijoObservaciones?: string;
+  /**
+   * D37: anotaciones del rastro sobre la factura que se graban en la misma transaccion
+   * del alta, despues de la del alta (p. ej. LECTOR_NO_ES_RECTIFICATIVA del lector).
+   */
+  rastroExtra?: Array<{ action: string; meta?: Record<string, unknown> }>;
 }
 
 export interface ResultadoAlta {
@@ -1354,6 +1362,19 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
         const { asientoId } = await contabilizarFacturaGasto(companyId, f.id, datos, tx);
         // Un abono en firme resta de lo pendiente de su original (las del lector, al aprobar el asiento).
         if (rect && opciones.contabilizar === 'POSTED') await crearCompensacionesAuto(tx, companyId, f.id, { fuera: rect.compensarFuera, userId: opciones.userId });
+        // D37: el rastro va en esta misma transaccion. Si no se puede grabar, la factura no queda registrada.
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId ?? 'SYSTEM',
+          companyId,
+          action: opciones.contabilizar === 'POSTED' ? 'ALTA_FACTURA_GASTO' : 'ALTA_FACTURA_GASTO_LECTOR',
+          resourceType: 'ExpenseInvoice',
+          resourceId: f.id,
+          meta: { asientoId, proveedorCreado: !prov.existente, ...(rect ? { rectificativa: { tipo: rect.tipo, causa: rect.causa, rectifica: rect.rectifica } } : {}) },
+        });
+        for (const extra of opciones.rastroExtra ?? []) {
+          await registrarAuditoriaEnTransaccion(tx, { userId: opciones.userId ?? 'SYSTEM', companyId, action: extra.action, resourceType: 'ExpenseInvoice', resourceId: f.id, meta: extra.meta });
+        }
+        if (confirmado303) await marcarRectificar303(companyId, f.id, confirmado303, ivaTotal, opciones.userId, tx);
         return { id: f.id, asientoId, supplierId: supplier.id };
       }, AISLAMIENTO_GASTO);
     } catch (e) {
@@ -1380,15 +1401,6 @@ export async function registrarGasto(companyId: string, cuerpo: unknown, opcione
   }
   // Queda registrada en el archivo de su trimestre (sin original). No bloqueante.
   await archivarGastoSinRomper(companyId, resultado.id);
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: opciones.contabilizar === 'POSTED' ? 'ALTA_FACTURA_GASTO' : 'ALTA_FACTURA_GASTO_LECTOR',
-    resourceType: 'ExpenseInvoice',
-    resourceId: resultado.id,
-    meta: { asientoId: resultado.asientoId, proveedorCreado, ...(rect ? { rectificativa: { tipo: rect.tipo, causa: rect.causa, rectifica: rect.rectifica } } : {}) },
-  });
-  if (confirmado303) await marcarRectificar303(companyId, resultado.id, confirmado303, ivaTotal, opciones.userId);
   const factura = await obtenerDetalle(companyId, grabada.id).catch((e: unknown) => {
     throw errorFalloBD(e, QUE_HACER_GASTO_YA_REGISTRADO, `leer la factura de gasto ${grabada.id} recién registrada`, { facturaYaRegistradaId: grabada.id }) ?? e;
   });
@@ -1553,9 +1565,24 @@ export async function editarGasto(
   const fechasQueBloquear = [...new Set([fechaNueva, ...(enModelos ? [fechaContableGasto(actual)] : [])])].sort();
   for (const fecha of fechasQueBloquear) await prepararBloqueoFecha(companyId, fecha);
 
+  // Confirmado ahora (no lo estaba para ese 303): marca en AuditLog y aviso, como en el alta.
+  const nuevaMarca = confirmado303 && marca303 !== actual.rectificar303ConfirmadoEn ? confirmado303 : null;
   let r: { asientoNuevo: string | null; supplierId: string };
   try {
     r = await conReintentoSubcuenta(() => prisma.$transaction(async (tx) => {
+      // D37: el rastro (y la marca del 303) van en esta misma transaccion, por cualquiera de sus tres salidas.
+      const conRastro = async (hecho: { asientoNuevo: string | null; supplierId: string }) => {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: ctx.userId ?? 'SYSTEM',
+          companyId,
+          action: 'EDITAR_FACTURA_GASTO',
+          resourceType: 'ExpenseInvoice',
+          resourceId: id,
+          meta: { asientoAnterior: asiento?.id ?? null, asientoNuevo: hecho.asientoNuevo },
+        });
+        if (nuevaMarca) await marcarRectificar303(companyId, id, nuevaMarca, ivaTotal, ctx.userId, tx);
+        return hecho;
+      };
       // Lo primero: si cerraron o bloquearon uno de esos meses despues de comprobarlos, no se toca nada.
       for (const fecha of fechasQueBloquear) await bloquearYComprobarFechaAbierta(tx, companyId, fecha);
       // Lo comprobado arriba se vuelve a mirar con la factura (y, en un abono, sus originales) bloqueada.
@@ -1596,7 +1623,7 @@ export async function editarGasto(
         include: { lineas: true },
       });
       if (rect) await guardarEnlaces(tx, companyId, id, rect.enlaces);
-      if (!asiento) return { asientoNuevo: null, supplierId: supplier.id };
+      if (!asiento) return conRastro({ asientoNuevo: null, supplierId: supplier.id });
 
       await borrarLibrosDeAsiento(tx, companyId, asiento.id);
       if (asiento.estado === 'POSTED') {
@@ -1616,7 +1643,7 @@ export async function editarGasto(
           tx,
         );
         if (rect) await crearCompensacionesAuto(tx, companyId, id, { fuera: rect.compensarFuera, userId: ctx.userId });
-        return { asientoNuevo: nuevo.asientoId, supplierId: supplier.id };
+        return conRastro({ asientoNuevo: nuevo.asientoId, supplierId: supplier.id });
       }
       // Borrador (o pendiente de revisar): se rehace con el mismo numero y estado.
       await tx.journalEntry.delete({ where: { id: asiento.id } });
@@ -1627,7 +1654,7 @@ export async function editarGasto(
         tx,
       );
       if (asiento.estado !== 'DRAFT') await tx.journalEntry.update({ where: { id: nuevo.asientoId }, data: { estado: asiento.estado } });
-      return { asientoNuevo: nuevo.asientoId, supplierId: supplier.id };
+      return conRastro({ asientoNuevo: nuevo.asientoId, supplierId: supplier.id });
     }, AISLAMIENTO_GASTO));
   } catch (e) {
     if (esDuplicado(e, 'numeroProveedorActivo')) throw await duplicadaTrasCarrera(companyId, prov.existente?.id ?? null, numeroActivo, totalFactura);
@@ -1636,17 +1663,6 @@ export async function editarGasto(
   }
 
   if (!prov.existente) await logCreate(r.supplierId, ctx.usuarioEmail, 'Proveedor creado al modificar una factura de gasto');
-  await registrarAuditoria({
-    userId: ctx.userId ?? 'SYSTEM',
-    companyId,
-    action: 'EDITAR_FACTURA_GASTO',
-    resourceType: 'ExpenseInvoice',
-    resourceId: id,
-    meta: { asientoAnterior: asiento?.id ?? null, asientoNuevo: r.asientoNuevo },
-  });
-  // Confirmado ahora (no lo estaba para ese 303): marca en AuditLog y aviso, como en el alta.
-  const nuevaMarca = confirmado303 && marca303 !== actual.rectificar303ConfirmadoEn ? confirmado303 : null;
-  if (nuevaMarca) await marcarRectificar303(companyId, id, nuevaMarca, ivaTotal, ctx.userId);
   const detalle = await obtenerDetalle(companyId, id);
   const avisos = [
     ...(rect?.avisos ?? v.avisos ?? []),
@@ -1810,17 +1826,18 @@ export async function anularGasto(
         anulacionAsientoId: contra,
       },
     });
+    // D37: el rastro va en esta misma transaccion. Si no se puede grabar, la factura no queda anulada.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: ctx.userId ?? 'SYSTEM',
+      companyId,
+      action: 'ANULAR_FACTURA_GASTO',
+      resourceType: 'ExpenseInvoice',
+      resourceId: id,
+      meta: { motivo, asientoAnulado: asiento?.id ?? null, contraasiento: contra },
+    });
     return contra;
   }, AISLAMIENTO_GASTO);
 
-  await registrarAuditoria({
-    userId: ctx.userId ?? 'SYSTEM',
-    companyId,
-    action: 'ANULAR_FACTURA_GASTO',
-    resourceType: 'ExpenseInvoice',
-    resourceId: id,
-    meta: { motivo, asientoAnulado: asiento?.id ?? null, contraasiento: contraId },
-  });
   return { factura: await obtenerDetalle(companyId, id), contraasiento: !!contraId, asientoAnulacionId: contraId };
 }
 

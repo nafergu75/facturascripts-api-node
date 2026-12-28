@@ -28,7 +28,7 @@ import { esFechaReal } from '../schemas/factura-gasto.schemas';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, fechaAbierta, prepararBloqueoFecha } from './periodos.service';
 import { aplicadoPorFactura, recalcularEstadoPagoGasto } from './cobrosPagos.service';
 import { cuentaProveedorDeFactura } from './rectificativasGasto.service';
-import { registrarAuditoria } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { partidasDeCompensacion, pendientePorPartida, recalcularEstadoPartidas } from './arranque/partidas.service';
 
 type Db = TransaccionBD | typeof prisma;
@@ -391,17 +391,18 @@ export async function aplicarAbono(
       await recalcularEstadoPagoGasto(tx, companyId, abono.id);
       if (factura) await recalcularEstadoPagoGasto(tx, companyId, factura.id);
       await recalcularEstadoPartidas(tx, companyId, await partidasTocadas(tx, companyId, c));
+      // D37: el rastro va en esta misma transaccion. Si no se puede grabar, el abono no queda aplicado.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: ctx.userId ?? 'SYSTEM',
+        companyId,
+        action: 'APLICAR_ABONO_GASTO',
+        resourceType: 'CompensacionGasto',
+        resourceId: c.id,
+        meta: { abonoId, facturaId: factura?.id ?? null, numeroFuera },
+      });
       return c.id;
     }, AISLAMIENTO_COMPENSACION),
   );
-  await registrarAuditoria({
-    userId: ctx.userId ?? 'SYSTEM',
-    companyId,
-    action: 'APLICAR_ABONO_GASTO',
-    resourceType: 'CompensacionGasto',
-    resourceId: id,
-    meta: { abonoId, facturaId: factura?.id ?? null, numeroFuera },
-  });
   return (await compensacionesDe(companyId, abono.id)).find((c) => c.id === id)!;
 }
 
@@ -433,9 +434,10 @@ export async function anularCompensacion(companyId: string, abonoId: string, com
       }
       await bloquear(tx, [c.abonoId, ...(c.facturaId ? [c.facturaId] : [])]);
       await anularEnTx(tx, companyId, c, fecha);
+      // D37: el rastro va en esta misma transaccion. Si no se puede grabar, la aplicacion sigue activa.
+      await registrarAuditoriaEnTransaccion(tx, { userId: ctx.userId ?? 'SYSTEM', companyId, action: 'ANULAR_APLICACION_ABONO_GASTO', resourceType: 'CompensacionGasto', resourceId: c.id, meta: { abonoId } });
     }, AISLAMIENTO_COMPENSACION),
   );
-  await registrarAuditoria({ userId: ctx.userId ?? 'SYSTEM', companyId, action: 'ANULAR_APLICACION_ABONO_GASTO', resourceType: 'CompensacionGasto', resourceId: c.id, meta: { abonoId } });
   return compensacionesDe(companyId, abonoId);
 }
 
