@@ -1136,7 +1136,7 @@ export function generarPlantillaNominas(): Buffer {
   XLSX.utils.book_append_sheet(wb, hoja, 'Nóminas');
   const instrucciones = [
     ['Una fila por trabajador y nómina. Importes en euros, con coma o punto decimal.'],
-    ['Obligatorias: NIF, Total devengado y Líquido a percibir. Si falta una columna de importe, se toma 0.'],
+    ['Obligatorias: NIF, Total devengado, Líquido a percibir, SS trabajador, IRPF y SS empresa (con 0 si no hay importe). Si falta otra columna de importe, se toma 0.'],
     ['Mes: 01/2026, 2026-01 o "enero 2026". Si no hay columna Mes, se indica al importar.'],
     ['Tipo: ordinaria (por defecto), extra, atrasos, finiquito o complementaria.'],
     ['Cuadre de cada fila: devengado (incluida la especie) - SS trabajador - IRPF - especie - embargos - anticipos - otras deducciones = líquido (1 céntimo de margen).'],
