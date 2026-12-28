@@ -1589,6 +1589,23 @@ function exigirLimiteSimplificada(
   }
 }
 
+/**
+ * D1: una factura normal (no rectificativa) no se emite con el total o la base en
+ * negativo: eso es un abono y va como rectificativa. Se mira la cabecera, no cada
+ * linea (un descuento en negativo dentro de una factura positiva vale). El cero pasa.
+ * Los borradores y las proformas no pasan por aqui: se guardan como antes.
+ */
+function exigirImporteNoNegativo(esRectificativa: boolean, importes: { baseTotal: unknown; totalFactura: unknown }): void {
+  if (esRectificativa) return;
+  if (aCentimos(Number(importes.baseTotal)) < 0 || aCentimos(Number(importes.totalFactura)) < 0) {
+    throw badRequest(
+      'El importe de la factura es negativo: una factura normal no puede ser un abono. ' +
+        'Si devuelves o descuentas algo de una factura ya emitida, haz una rectificativa. Mientras tanto puedes guardarla como borrador.',
+      { codigo: 'IMPORTE_NEGATIVO', campo: 'lineas' },
+    );
+  }
+}
+
 /** Limite general de una simplificada (art. 4.1.a del RD 1619/2012), con el IVA incluido. */
 export const LIMITE_GENERAL_SIMPLIFICADA = 400;
 
@@ -2235,6 +2252,8 @@ async function prepararAlta(
   // Rectificativa por diferencias: no por encima de lo que queda de cada original (se repite dentro de la transaccion).
   if (cierre && bloque!.forma === 'I') await exigirLimites(prisma, dto.companyId, plan!.originalesApp, partesDe(cierre.enlaces), interno.excluirId);
   if (emiteLaApp) exigirLimiteSimplificada(tipoFactura, perfil, importes.cuenta);
+  // Con `emitida` y no `emiteLaApp`: tambien las que registra el lector.
+  if (emitida) exigirImporteNoNegativo(esRectificativa, importes.cuenta);
   const serie = serieAntes ?? (await resolverLaSerie());
   if (!serieAntes && emiteLaApp) exigirSerieValidaAeat(serie.codigo);
 
@@ -3053,6 +3072,8 @@ export const incomeInvoicesService = {
     // Rectificativa: la parte de cada original, ni de otra rectificativa ni por
     // encima de lo que queda de cada original (se repite en la transaccion).
     const cuenta = importes ? importes.cuenta : { baseTotal: actual.baseTotal, ivaTotal: actual.ivaTotal, retencionTotal: actual.retencionTotal, totalFactura: actual.totalFactura };
+    // D1: antes de numerar; el borrador sigue guardado.
+    exigirImporteNoNegativo(actual.esRectificativa, cuenta);
     const cierre = planRect
       ? cerrarPlan(
           planRect,
