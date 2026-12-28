@@ -152,6 +152,23 @@ describeBd('D39: el rastro de gastos dice qué había antes y qué quedó', () =
       expect(await filasDe('CAMBIAR_ESTADO_FACTURA_GASTO', f.id)).toHaveLength(0);
     });
 
+    it('G1-03: si otra operación la contabiliza mientras tanto, espera a que acabe y no pisa su estado', async () => {
+      const f = await anterior('DD');
+      let avisar = (): void => undefined;
+      const cambiada = new Promise<void>((ok) => { avisar = ok; });
+      // La otra operación tiene la factura cambiada a contabilizada y aún sin confirmar cuando llega el cambio a mano.
+      const otra = prisma.$transaction(async (tx) => {
+        await tx.expenseInvoice.update({ where: { id: f.id }, data: { estado: 'ACCOUNTED' } });
+        avisar();
+        await new Promise((ok) => setTimeout(ok, 1500));
+      }, { timeout: 20_000 });
+      await Promise.race([cambiada, otra]);
+      const [r] = await Promise.all([patchEstado(f.id, 'CONFIRMED'), otra]);
+      expect(r.status).toBe(409);
+      expect((await prisma.expenseInvoice.findUniqueOrThrow({ where: { id: f.id } })).estado).toBe('ACCOUNTED');
+      expect(await filasDe('CAMBIAR_ESTADO_FACTURA_GASTO', f.id)).toHaveLength(0);
+    });
+
     it('los rechazos de siempre no dejan fila', async () => {
       const f = await anterior('DC');
       expect((await patchEstado(f.id, 'ACCOUNTED')).status).toBe(400);

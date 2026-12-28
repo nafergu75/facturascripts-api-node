@@ -2261,6 +2261,8 @@ async function cambiarEstado(companyId: string, id: string, nuevoEstado: unknown
   }
   // D39 y D37: el cambio y su rastro (que estado tenia y cual queda), juntos o ninguno.
   await prisma.$transaction(async (tx) => {
+    // La factura, bloqueada: si otra operacion la esta contabilizando, se espera a que acabe (G1-03).
+    await tx.$queryRaw`SELECT id FROM ExpenseInvoice WHERE id = ${id} FOR UPDATE`;
     // El «antes» se lee aqui dentro: es el que tenia justo antes de cambiarlo.
     const ahora = await tx.expenseInvoice.findFirst({ where: { id, companyId }, select: { estado: true } });
     if (!ahora) throw notFound('Factura de gasto no encontrada.');
@@ -2278,7 +2280,7 @@ async function cambiarEstado(companyId: string, id: string, nuevoEstado: unknown
       resourceId: id,
       meta: { antes: ahora.estado, despues: nuevoEstado },
     });
-  });
+  }, AISLAMIENTO_GASTO);
   return obtenerDetalle(companyId, id);
 }
 
