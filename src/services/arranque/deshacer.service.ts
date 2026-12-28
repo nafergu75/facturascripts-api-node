@@ -25,7 +25,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import type { CreadoPorPlan } from '../puestaEnMarcha/planAnterior';
 import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
 import { AISLAMIENTO_CARGA } from './aislamiento';
@@ -363,17 +363,18 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
     // La carga queda deshecha y la que sustituyo vuelve.
     await tx.cargaArranque.update({ where: { id: c.id }, data: { estado: 'DESHECHA' } });
     if (creado.sustituyeA) await tx.cargaArranque.updateMany({ where: { id: String(creado.sustituyeA), estado: 'SUSTITUIDA' }, data: { estado: 'CONFIRMADA' } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, la carga sigue como estaba.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId,
+      companyId,
+      action: 'ARRANQUE_DESHECHA',
+      resourceType: 'CargaArranque',
+      resourceId: c0.id,
+      meta: { version: c0.version, estado: c0.estado, acciones: plan0.acciones, fichasBorradas, devolverAsientos2026: !!opciones.devolverAsientos2026 },
+    });
     return { fichasBorradas };
   }, AISLAMIENTO_CARGA);
 
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'ARRANQUE_DESHECHA',
-    resourceType: 'CargaArranque',
-    resourceId: c0.id,
-    meta: { version: c0.version, estado: c0.estado, acciones: plan0.acciones, fichasBorradas: hecho.fichasBorradas, devolverAsientos2026: !!opciones.devolverAsientos2026 },
-  });
   return {
     ...plan0,
     hecho: `Carga ${c0.version} deshecha${plan0.vuelveVersion ? `: vuelve a estar vigente la versión ${plan0.vuelveVersion}` : ''}.${hecho.fichasBorradas ? ` ${varios(hecho.fichasBorradas, 'ficha borrada', 'fichas borradas')}.` : ''}`,

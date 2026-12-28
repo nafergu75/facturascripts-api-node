@@ -6,12 +6,12 @@
  * crear las series de 2027 y volver 2026 a la app.
  */
 import { Prisma } from '@prisma/client';
-import { prisma } from '../../config/database';
+import { prisma, type TransaccionBD } from '../../config/database';
 import { FILTRO_ASIENTOS_APERTURA } from '../../domain/asientosCierre';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
-import { registrarAuditoria } from '../auditoria.service';
-import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
+import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../auditoria.service';
+import { OPCIONES_TX, rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
 import { AISLAMIENTO_CARGA } from './aislamiento';
 import { actualizarSerie, crearSerie, listarSeries } from '../series.service';
 import { EJERCICIO_ARRANQUE, type VistaCarga } from './analisis.service';
@@ -67,7 +67,6 @@ export interface ComprobacionesArranque extends ResultadoComprobaciones {
 
 /** A4 en vivo de la carga vigente; sin carga vigente, las del borrador; sin nada, null. */
 export async function comprobacionesArranque(companyId: string, ejercicio = EJERCICIO_ARRANQUE): Promise<ComprobacionesArranque | null> {
-  const anio = ejercicio - 1;
   const vigente = await cargaVigente(companyId, ejercicio);
   if (!vigente) {
     const borrador = await prisma.cargaArranque.findFirst({ where: { companyId, ejercicio, estado: { in: ['BORRADOR', 'APLICANDO'] } }, orderBy: { version: 'desc' } });
@@ -84,6 +83,16 @@ export async function comprobacionesArranque(companyId: string, ejercicio = EJER
       resultadoDeclarado: vista.resultadoDeclarado ?? ajustesDe(borrador).resultadoDeclarado ?? null,
     };
   }
+  return comprobacionesDeCarga(vigente);
+}
+
+/**
+ * A4 en vivo de una carga ya importada. La última fase de la importación la pide antes de
+ * abrir su transacción, con la carga todavía APLICANDO: solo le falta el cambio de estado.
+ */
+export async function comprobacionesDeCarga(vigente: CargaFila): Promise<ComprobacionesArranque> {
+  const { companyId, ejercicio } = vigente;
+  const anio = ejercicio - 1;
   const resumen = resumenDe(vigente);
   const base = resumen.confirmacion?.comprobaciones ?? { puntos: [], excluidos: [] };
   const vivos = await puntosVivos(companyId, ejercicio, {
@@ -127,14 +136,20 @@ async function exigirVigente(companyId: string, ejercicio: number): Promise<Carg
 /**
  * Cambia el resumen de la carga vigente con la fila bloqueada (SELECT ... FOR UPDATE):
  * `cambiar` recibe el resumen recien leido y devuelve el nuevo, asi dos guardados a la
- * vez (bancos, datos fiscales, avisos aceptados) no se pisan.
+ * vez (bancos, datos fiscales, avisos aceptados) no se pisan. `rastro` graba la auditoría en
+ * la misma transacción, ya con el resumen cambiado (D37): si falla, el resumen no cambia.
  */
-async function conCargaBloqueada(id: string, cambiar: (resumen: ReturnType<typeof resumenDe>, fila: CargaFila) => ReturnType<typeof resumenDe>): Promise<void> {
+async function conCargaBloqueada(
+  id: string,
+  cambiar: (resumen: ReturnType<typeof resumenDe>, fila: CargaFila) => ReturnType<typeof resumenDe>,
+  rastro: (tx: TransaccionBD) => Promise<void>,
+): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM CargaArranque WHERE id = ${id} FOR UPDATE`;
     const fila = await tx.cargaArranque.findUniqueOrThrow({ where: { id } });
     if (fila.estado !== 'CONFIRMADA') throw conflict('La carga ha cambiado: vuelve a cargar la página.');
     await tx.cargaArranque.update({ where: { id }, data: { resumen: json(cambiar(resumenDe(fila), fila)) } });
+    await rastro(tx);
   }, AISLAMIENTO_CARGA);
 }
 
@@ -150,11 +165,14 @@ export async function aceptarAviso(companyId: string, ejercicioRaw: unknown, cla
   if (punto.nivel !== 'FALTA') throw conflict(punto.nivel === 'ERROR' ? 'Un error no se puede aceptar: hay que corregirlo.' : 'Ese punto no hace falta aceptarlo.');
   // Se relee la carga bloqueada y solo se toca su lista de avisos aceptados: si a la vez
   // alguien guarda los bancos o los datos fiscales, no se pisa lo suyo.
-  await conCargaBloqueada(c.id, (resumen) => ({
-    ...resumen,
-    avisosAceptados: [...(resumen.avisosAceptados ?? []).filter((a) => a.clave !== clave), { clave, motivo: motivo.slice(0, 300), userId, en: new Date().toISOString() }],
-  }));
-  await registrarAuditoria({ userId, companyId, action: 'ARRANQUE_AVISO_ACEPTADO', resourceType: 'CargaArranque', resourceId: c.id, meta: { clave, motivo, texto: punto.texto } });
+  await conCargaBloqueada(
+    c.id,
+    (resumen) => ({
+      ...resumen,
+      avisosAceptados: [...(resumen.avisosAceptados ?? []).filter((a) => a.clave !== clave), { clave, motivo: motivo.slice(0, 300), userId, en: new Date().toISOString() }],
+    }),
+    (tx) => registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ARRANQUE_AVISO_ACEPTADO', resourceType: 'CargaArranque', resourceId: c.id, meta: { clave, motivo, texto: punto.texto } }),
+  );
   return comprobacionesArranque(companyId, ejercicio);
 }
 
@@ -189,7 +207,7 @@ export async function guardarBancos(companyId: string, ejercicioRaw: unknown, ra
       }
     }
   }
-  const r = await prisma.$transaction(async (tx) => {
+  await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM CargaArranque WHERE id = ${c0.id} FOR UPDATE`;
     const c = await tx.cargaArranque.findUniqueOrThrow({ where: { id: c0.id } });
     if (c.estado !== 'CONFIRMADA') throw conflict('La carga ha cambiado: vuelve a cargar la página.');
@@ -201,9 +219,9 @@ export async function guardarBancos(companyId: string, ejercicioRaw: unknown, ra
       where: { id: c.id },
       data: { anterior: json(anterior), creado: json(creado), resumen: json({ ...resumen, bancos: { ...(resumen.bancos ?? {}), ...bancos } }) },
     });
-    return hecho;
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, los bancos no cambian.
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ARRANQUE_BANCOS', resourceType: 'CargaArranque', resourceId: c0.id, meta: { bancos, ...hecho } });
   }, AISLAMIENTO_CARGA);
-  await registrarAuditoria({ userId, companyId, action: 'ARRANQUE_BANCOS', resourceType: 'CargaArranque', resourceId: c0.id, meta: { bancos, ...r } });
   return comprobacionesArranque(companyId, ejercicio);
 }
 
@@ -222,12 +240,15 @@ export async function guardarDatosFiscales(companyId: string, ejercicioRaw: unkn
   let datosFiscales: DatosFiscales = {};
   let resultadoDeclarado: number | null = null;
   // Solo se tocan los datos fiscales y el resultado, sobre el resumen releido con la carga bloqueada.
-  await conCargaBloqueada(c.id, (resumen, fila) => {
-    datosFiscales = limpiarDatosFiscales(raw, resumen.datosFiscales ?? {});
-    resultadoDeclarado = declarado !== undefined ? declarado : (resumen.resultadoDeclarado ?? ajustesDe(fila).resultadoDeclarado ?? null);
-    return { ...resumen, datosFiscales, resultadoDeclarado };
-  });
-  await registrarAuditoria({ userId, companyId, action: 'ARRANQUE_DATOS_FISCALES', resourceType: 'CargaArranque', resourceId: c.id, meta: { datosFiscales, resultadoDeclarado } });
+  await conCargaBloqueada(
+    c.id,
+    (resumen, fila) => {
+      datosFiscales = limpiarDatosFiscales(raw, resumen.datosFiscales ?? {});
+      resultadoDeclarado = declarado !== undefined ? declarado : (resumen.resultadoDeclarado ?? ajustesDe(fila).resultadoDeclarado ?? null);
+      return { ...resumen, datosFiscales, resultadoDeclarado };
+    },
+    (tx) => registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ARRANQUE_DATOS_FISCALES', resourceType: 'CargaArranque', resourceId: c.id, meta: { datosFiscales, resultadoDeclarado } }),
+  );
   return comprobacionesArranque(companyId, ejercicio);
 }
 
@@ -286,7 +307,10 @@ export async function volverLlevanzaApp(companyId: string, ejercicioRaw: unknown
   if (cargas) throw conflict(`Hay una contabilidad de ${anio} traída de la gestoría: deshaz antes la carga.`);
   const fy = await prisma.fiscalYear.findFirst({ where: { companyId, label: String(anio) } });
   if (!fy || fy.llevanza !== 'EXTERNA') throw conflict(`${anio} ya se lleva en la app.`);
-  await prisma.fiscalYear.update({ where: { id: fy.id }, data: { llevanza: 'APP' } });
-  await registrarAuditoria({ userId, companyId, action: 'ARRANQUE_LLEVANZA', resourceType: 'FiscalYear', resourceId: fy.id, meta: { anio, de: 'EXTERNA', a: 'APP' } });
+  await prisma.$transaction(async (tx) => {
+    await tx.fiscalYear.update({ where: { id: fy.id }, data: { llevanza: 'APP' } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, el año sigue en la gestoría.
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ARRANQUE_LLEVANZA', resourceType: 'FiscalYear', resourceId: fy.id, meta: { anio, de: 'EXTERNA', a: 'APP' } });
+  }, OPCIONES_TX);
   return { anio, llevanza: 'APP', texto: `${anio} vuelve a llevarse en la app: ya se puede apuntar con fecha de ${anio}.` };
 }
