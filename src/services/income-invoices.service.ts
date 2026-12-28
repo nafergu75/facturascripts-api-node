@@ -1845,11 +1845,14 @@ export interface RastroDelLector {
   adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
 }
 
+/** Con mas lineas que estas, el rastro guarda solo cuantas hay (el JSON no crece sin tope), como en gastos. */
+const MAX_LINEAS_RASTRO = 200;
+
 /**
  * D39: lo que importa de un borrador para dejar anotado que habia antes y que quedo
  * al modificarlo: cabecera fiscal, que rectifica (si es rectificativa), totales (en la
- * moneda de cuenta) y lineas. Sin las observaciones (texto libre que puede llevar datos
- * personales).
+ * moneda de cuenta) y lineas (sus numeros y su cuenta). Sin las observaciones ni la
+ * descripcion de las lineas (texto libre que puede llevar datos personales).
  */
 function fotoVenta(f: FacturaConLineas, rectificativa: RectificativaDeRastro | null): Record<string, unknown> {
   const n = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -1873,16 +1876,18 @@ function fotoVenta(f: FacturaConLineas, rectificativa: RectificativaDeRastro | n
     retencion: n(f.retencionTotal),
     total: n(f.totalFactura),
     totalDoc: n(f.totalFacturaDoc),
-    lineas: f.lineas.map((l) => ({
-      descripcion: l.descripcion,
-      cantidad: l.cantidad,
-      precioUnitario: n(l.precioUnitario),
-      descuentoPorcentaje: l.descuentoPorcentaje,
-      tipoIva: l.tipoIva,
-      tipoRetencion: l.tipoRetencion,
-      cuenta: l.accountCode ?? null,
-      base: n(l.baseLine),
-    })),
+    lineas:
+      f.lineas.length > MAX_LINEAS_RASTRO
+        ? { numeroDeLineas: f.lineas.length }
+        : f.lineas.map((l) => ({
+            cantidad: l.cantidad,
+            precioUnitario: n(l.precioUnitario),
+            descuentoPorcentaje: l.descuentoPorcentaje,
+            tipoIva: l.tipoIva,
+            tipoRetencion: l.tipoRetencion,
+            cuenta: l.accountCode ?? null,
+            base: n(l.baseLine),
+          })),
   };
 }
 
@@ -1897,7 +1902,7 @@ async function rectificativaDeRastro(tx: Tx, f: FacturaConLineas): Promise<Recti
 }
 
 /** Textos libres (pueden nombrar a personas): si cambian, en el rastro consta solo su nombre. */
-const TEXTOS_SOLO_NOMBRE = ['motivoRectificacion', 'descripcionOperacion'] as const;
+const TEXTOS_SOLO_NOMBRE = ['motivoRectificacion', 'descripcionOperacion', 'observaciones'] as const;
 
 /**
  * D39: la fila de «modificar un borrador» (o una proforma), con el antes y el despues, en la
@@ -1913,6 +1918,8 @@ async function rastroModificacion(
 ): Promise<void> {
   if (!actor) return;
   const camposSinDetalle: string[] = TEXTOS_SOLO_NOMBRE.filter((c) => (antes[c] ?? '') !== (despues[c] ?? ''));
+  const descripciones = (f: FacturaConLineas) => f.lineas.map((l) => l.descripcion).join('\n');
+  if (descripciones(antes) !== descripciones(despues)) camposSinDetalle.push('lineas.descripcion');
   await rastroVenta(tx, actor, {
     companyId: antes.companyId,
     accion: antes.estadoDocumento === ESTADO_PROFORMA ? 'MODIFICAR_PROFORMA' : 'MODIFICAR_BORRADOR_FACTURA',

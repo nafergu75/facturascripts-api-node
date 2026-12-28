@@ -72,10 +72,11 @@ describeBd('D39: modificar y duplicar un borrador de venta dejan rastro con el a
 
     expect(r.status).toBe(200);
     const meta = await unaFila('MODIFICAR_BORRADOR_FACTURA', b.id);
-    expect(meta.antes).toMatchObject({ cliente: e.clienteId, base: 100, iva: 21, total: 121, lineas: [{ descripcion: 'Servicio', cantidad: 1, precioUnitario: 100, tipoIva: 21 }] });
-    expect(meta.despues).toMatchObject({ cliente: e.clienteId, base: 50, iva: 10.5, total: 60.5, lineas: [{ descripcion: 'Servicio rebajado', cantidad: 1, precioUnitario: 50, tipoIva: 21 }] });
+    expect(meta.antes).toMatchObject({ cliente: e.clienteId, base: 100, iva: 21, total: 121, lineas: [{ cantidad: 1, precioUnitario: 100, tipoIva: 21 }] });
+    expect(meta.despues).toMatchObject({ cliente: e.clienteId, base: 50, iva: 10.5, total: 60.5, lineas: [{ cantidad: 1, precioUnitario: 50, tipoIva: 21 }] });
     expect(meta.antes.lineas).toHaveLength(1);
     expect(meta.despues.lineas).toHaveLength(1);
+    expect(meta.camposSinDetalle).toEqual(['lineas.descripcion']);
   });
 
   it('modificar solo la cabecera (la fecha): el antes y el después la recogen', async () => {
@@ -148,6 +149,36 @@ describeBd('D39: modificar y duplicar un borrador de venta dejan rastro con el a
     // Texto libre: solo consta que cambió.
     expect(meta.camposSinDetalle).toEqual(['descripcionOperacion']);
     expect(JSON.stringify(meta)).not.toContain('Persona Inventada');
+  });
+
+  it('la descripción de las líneas y las observaciones (texto libre) no se copian al rastro: si cambian, consta solo su nombre', async () => {
+    const texto = 'Tratamiento de Persona Inventada, DNI 00000000T';
+    const b = await creada({ borrador: true, lineas: [{ ...linea(100), descripcion: texto }] });
+
+    // Solo el precio: los números de la línea, sin su descripción.
+    expect((await e.pide('put', `/income-invoices/${b.id}`, { lineas: [{ ...linea(90), descripcion: texto }] })).status).toBe(200);
+    const meta = await unaFila('MODIFICAR_BORRADOR_FACTURA', b.id);
+    expect(meta).toMatchObject({ antes: { lineas: [{ precioUnitario: 100 }] }, despues: { lineas: [{ precioUnitario: 90 }] } });
+    expect(JSON.stringify(meta)).not.toMatch(/00000000T|Persona Inventada/);
+    expect(meta).not.toHaveProperty('camposSinDetalle');
+
+    // Los textos: constan por su nombre.
+    const r = await e.pide('put', `/income-invoices/${b.id}`, { lineas: [{ ...linea(90), descripcion: `${texto}, segunda sesión` }], observaciones: 'Paga Persona Inventada' });
+    expect(r.status).toBe(200);
+    const todas = await filas('MODIFICAR_BORRADOR_FACTURA', b.id);
+    expect(todas).toHaveLength(2);
+    expect(JSON.stringify(todas.map((f) => f.meta))).not.toMatch(/00000000T|Persona Inventada/);
+    expect(todas.map((f) => (f.meta as Record<string, unknown>).camposSinDetalle)).toContainEqual(['observaciones', 'lineas.descripcion']);
+  });
+
+  it('con más de 200 líneas el rastro guarda solo cuántas hay', async () => {
+    const muchas = (precio: number) => Array.from({ length: 201 }, () => linea(precio));
+    const b = await creada({ borrador: true, lineas: muchas(1) });
+
+    expect((await e.pide('put', `/income-invoices/${b.id}`, { lineas: muchas(2) })).status).toBe(200);
+
+    const meta = await unaFila('MODIFICAR_BORRADOR_FACTURA', b.id);
+    expect(meta).toMatchObject({ antes: { base: 201, lineas: { numeroDeLineas: 201 } }, despues: { base: 402, lineas: { numeroDeLineas: 201 } } });
   });
 
   it('duplicar: una fila DUPLICAR_FACTURA_INGRESO sobre la copia, con la original', async () => {
