@@ -272,8 +272,16 @@ export const annualAccountsService = {
     return this.obtenerMemoria(fyId);
   },
 
+  /**
+   * Versiones de las cuentas del ejercicio. G5-R3 (D11): de un borrador no sale el XML del XBRL,
+   * que tampoco se descarga; `dataJson.tieneXbrl` dice si lo tiene guardado (la pantalla lo avisa).
+   */
   async listar(fyId: string) {
-    return prisma.annualAccounts.findMany({ where: { fiscalYearId: fyId }, orderBy: { version: 'desc' } });
+    const versiones = await prisma.annualAccounts.findMany({ where: { fiscalYearId: fyId }, orderBy: { version: 'desc' } });
+    return versiones.map((c) => {
+      const datos = c.dataJson as Prisma.JsonObject | null;
+      return c.status === 'DRAFT' && datos ? { ...c, dataJson: { ...datos, xbrl: null, tieneXbrl: !!datos.xbrl } } : c;
+    });
   },
 
   async obtener(id: string) {

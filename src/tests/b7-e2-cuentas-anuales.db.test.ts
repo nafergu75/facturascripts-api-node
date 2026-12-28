@@ -235,6 +235,21 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect(await prisma.auditLog.count({ where: { companyId: A, action: 'DOWNLOAD_ANNUAL_ACCOUNTS_XBRL' } })).toBe(0);
       expect((await como('lectura').get(`/annual-accounts/${v.memoria}/download`)).status).toBe(200);
     });
+
+    it('G5-R3: el listado de versiones tampoco devuelve el XML del borrador, solo si lo tiene', async () => {
+      for (const quien of ['lectura', 'contable', 'admin']) {
+        const r = await como(quien).get(`/fiscal-years/${fyA}/annual-accounts`);
+        expect(r.status).toBe(200);
+        const c = (r.body.data as Array<{ id: string; status: string; dataJson: Record<string, unknown> }>).find((x) => x.id === v.memoria)!;
+        expect(c.status).toBe('DRAFT');
+        expect(r.text).not.toContain('xbrli:xbrl');
+        expect(c.dataJson).toMatchObject({ xbrl: null, tieneXbrl: true });
+        // Lo demás de la versión sigue saliendo: la pantalla enseña los bloqueos.
+        expect(c.dataJson.bloqueos).toEqual((await datosDe(v.memoria)).bloqueos);
+      }
+      // Lo guardado no cambia.
+      expect((await datosDe(v.memoria)).xbrl).toEqual(expect.stringContaining('<xbrli:xbrl'));
+    });
   });
 
   describe('c) forzar «lista» con la memoria incompleta', () => {
