@@ -147,7 +147,7 @@ export interface OpcionesAgrupar {
 }
 
 /** Nombre del plan oficial: el del apunte puede llevar el nombre de una persona. */
-const nombreOficial = (cuenta: string): string => PGC_OFICIAL.get(cuenta.slice(0, 3))?.nombre ?? '';
+export const nombreOficial = (cuenta: string): string => PGC_OFICIAL.get(cuenta.slice(0, 3))?.nombre ?? '';
 
 const centimos = (n: number) => Math.round(n * 100);
 

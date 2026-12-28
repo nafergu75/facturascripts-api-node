@@ -20,7 +20,7 @@ const mockVista = {
     partidasQueSiguen: 0,
     activosQueSiguen: 0,
   },
-  comprobaciones: { nivel: 'CORRECTO', mensaje: '', puntos: [], excluidos: [] },
+  comprobaciones: { nivel: 'CORRECTO', mensaje: '', puntos: [] as unknown[], excluidos: [] },
 };
 const mockCarga = { id: 'c1', version: 2, tipo: 'PROVISIONAL', estado: 'BORRADOR', ficheros: [] };
 jest.mock('../services/arranque/cargas.service', () => ({
@@ -28,6 +28,31 @@ jest.mock('../services/arranque/cargas.service', () => ({
   estadoArranque: async () => ({ ejercicio: 2027, llevanzaAnterior: 'APP', vigente: null, aplicando: null, borrador: { ...mockCarga, vista: mockVista }, versiones: [] }),
   subirYAnalizar: async () => ({ carga: mockCarga, vista: mockVista, avisos: [] }),
   reanalizar: async () => ({ carga: mockCarga, vista: mockVista, avisos: [] }),
+}));
+
+// Los puntos salen del analisis de verdad; aqui, los dos que llevan una linea por subcuenta.
+const mockPuntos = [
+  {
+    clave: 'sys:heredados',
+    nivel: 'INFO',
+    texto: '4 cuentas se pagan o se cobran en los primeros meses de 2027 (impuestos, sueldos...).',
+    detalle: [
+      '4650001 Fulano Uno (-1.500,11 €): Sueldos de diciembre pendientes de pagar.',
+      '4650002 Fulano Dos (-1.400,22 €): Sueldos de diciembre pendientes de pagar.',
+      '4750000 HP acreedora por IVA (-300,00 €): IVA del 4T a ingresar.',
+    ],
+  },
+  { clave: 'diario:sumas-saldos', nivel: 'FALTA', texto: 'El diario no coincide.', detalle: ['4600007: diario 10,00 €, sumas y saldos 20,00 €'] },
+  { clave: 'x', nivel: 'AVISO', texto: 'Sin detalle.' },
+];
+const mockComprobaciones = { nivel: 'FALTAN_DATOS', mensaje: '', puntos: mockPuntos, excluidos: [], carga: mockCarga, aceptados: [], completado: false, deBorrador: false };
+const mockNada = { si: false };
+jest.mock('../services/arranque/seguimiento.service', () => ({
+  ...jest.requireActual('../services/arranque/seguimiento.service'),
+  comprobacionesArranque: async () => (mockNada.si ? null : mockComprobaciones),
+  aceptarAviso: async () => mockComprobaciones,
+  guardarBancos: async () => mockComprobaciones,
+  guardarDatosFiscales: async () => mockComprobaciones,
 }));
 
 import arranqueRoutes from '../routes/arranque.routes';
@@ -59,4 +84,46 @@ describe.each(VISTAS)('D22: %s sin el permiso de Nominas', (_n, vista) => {
   it('con Nominas sale todo igual', async () => {
     expect(await vista(CON)).toEqual(mockVista);
   });
+});
+
+type Comprobaciones = Pick<typeof mockComprobaciones, 'puntos'>;
+const COMPROBACIONES: Array<[string, (permisos: string[]) => Promise<Comprobaciones>]> = [
+  ['GET comprobaciones', async (p) => (await request(app(p)).get('/arranque/2027/comprobaciones').expect(200)).body.data],
+  ['aceptar un aviso', async (p) => (await request(app([...p, 'admin:empresa'])).post('/arranque/2027/avisos/x/aceptar').send({ motivo: 'm' }).expect(200)).body.data],
+  ['guardar los bancos', async (p) => (await request(app(p)).put('/arranque/2027/bancos').send({}).expect(200)).body.data],
+  ['guardar los datos fiscales', async (p) => (await request(app(p)).put('/arranque/2027/datos-fiscales').send({}).expect(200)).body.data],
+  ...VISTAS.map(([n, vista]): [string, (permisos: string[]) => Promise<Comprobaciones>] => [
+    `${n} (sus comprobaciones)`,
+    async (p) => {
+      mockVista.comprobaciones.puntos = mockPuntos;
+      try {
+        return (await vista(p)).comprobaciones as Comprobaciones;
+      } finally {
+        mockVista.comprobaciones.puntos = [];
+      }
+    },
+  ]),
+];
+
+describe.each(COMPROBACIONES)('D22: %s sin el permiso de Nominas', (_n, pedir) => {
+  it('el detalle no lleva el saldo de ningun trabajador', async () => {
+    const { puntos } = await pedir(SIN);
+    expect(puntos).toEqual([
+      {
+        ...mockPuntos[0],
+        detalle: ['465 Remuneraciones pendientes de pago: el detalle por trabajador está en Nóminas.', mockPuntos[0].detalle![2]],
+      },
+      { ...mockPuntos[1], detalle: ['460 Anticipos de remuneraciones: el detalle por trabajador está en Nóminas.'] },
+      mockPuntos[2],
+    ]);
+  });
+
+  it('con Nominas sale todo igual', async () => {
+    expect((await pedir(CON)).puntos).toEqual(mockPuntos);
+  });
+});
+
+it('D22: sin nada que comprobar, las comprobaciones siguen siendo null', async () => {
+  mockNada.si = true;
+  expect((await request(app(SIN)).get('/arranque/2027/comprobaciones').expect(200)).body.data).toBeNull();
 });
