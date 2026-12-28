@@ -2,7 +2,8 @@
  * B9-5-11: quitar el control de cuadre de bancos previo al cierre (o subir la tolerancia)
  * no dejaba fila en AuditLog: el cierre posterior sí se audita, pero no constaba que antes
  * se desactivó el control ni quién lo hizo. Tiene que quedar con el antes y el después.
- * Solo el rastro: los permisos de la ruta no cambian.
+ * D14: desde entonces la ruta es del administrador de la empresa y el margen va de 0 a 5 euros
+ * (por eso el margen de la prueba es 2 y no 500); lo fija d14-cuadre-config-solo-admin.db.test.ts.
  * App REAL (token con su sesión, empresa de la ruta y authorize). Necesita MySQL.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
@@ -45,11 +46,11 @@ describeBd('B9-5-11: cambiar el control de cuadre de bancos previo al cierre dej
   }, 60_000);
 
   it('subir la tolerancia también queda, con lo que había', async () => {
-    const r = await e.pide('put', '/cuadre-bancos/config', { toleranciaCuadre: 500 });
+    const r = await e.pide('put', '/cuadre-bancos/config', { toleranciaCuadre: 2 });
     expect(r.status).toBe(200);
     expect((await rastro()).pop()?.meta).toEqual({
       antes: { exigirCuadreBancos: false, toleranciaCuadre: 0.01 },
-      despues: { exigirCuadreBancos: false, toleranciaCuadre: 500 },
+      despues: { exigirCuadreBancos: false, toleranciaCuadre: 2 },
     });
   }, 60_000);
 

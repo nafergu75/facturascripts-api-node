@@ -5,6 +5,7 @@ import { calcularCuadreBancos } from '../services/cuadreBancos.service';
 import { enmascararIban } from '../utils/iban';
 import { obtenerCierreConfig, actualizarCierreConfig } from '../services/cierreConfig.service';
 import { validarEjercicio } from '../utils/anios';
+import { MENSAJE_TOLERANCIA_CUADRE, toleranciaCuadreValida } from '../domain/cuadreBancos.model';
 
 /** Ejercicio de la consulta: de 1990 al año que viene (hora de España). */
 const parseEjercicio = (raw: unknown): number => validarEjercicio(raw);
@@ -39,8 +40,9 @@ export const cuadreBancosController = {
     if (body.exigirCuadreBancos !== undefined && typeof body.exigirCuadreBancos !== 'boolean') {
       throw badRequest('exigirCuadreBancos debe ser booleano.');
     }
-    if (body.toleranciaCuadre !== undefined && !Number.isFinite(Number(body.toleranciaCuadre))) {
-      throw badRequest('toleranciaCuadre debe ser numerico.');
+    // D14: el margen nuevo, solo un número entre 0 y 5 euros (ni texto, ni nulo).
+    if (body.toleranciaCuadre !== undefined && !toleranciaCuadreValida(body.toleranciaCuadre)) {
+      throw badRequest(MENSAJE_TOLERANCIA_CUADRE, { campo: 'toleranciaCuadre' });
     }
     // B9-5-11: lo que habia, solo para el rastro (una lectura de la fila; si falla, el cambio sigue).
     const antes = await obtenerCierreConfig(req.companyId!).catch(() => undefined);
@@ -49,7 +51,7 @@ export const cuadreBancosController = {
       req.companyId!,
       {
         exigirCuadreBancos: body.exigirCuadreBancos,
-        toleranciaCuadre: body.toleranciaCuadre !== undefined ? Number(body.toleranciaCuadre) : undefined,
+        toleranciaCuadre: body.toleranciaCuadre,
       },
       { userId: req.user!.userId, antes },
     );

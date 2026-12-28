@@ -71,22 +71,22 @@ describeBd('D37: el rastro del cierre va dentro de la transacción de la operaci
 
     it('si el rastro no se puede grabar, el ajuste no cambia', async () => {
       rastroCaido();
-      const r = await c.put(`${R}/cuadre-bancos/config`, { exigirCuadreBancos: true, toleranciaCuadre: 500 });
+      const r = await c.put(`${R}/cuadre-bancos/config`, { exigirCuadreBancos: true, toleranciaCuadre: 2 });
       expect(r.status).toBeGreaterThanOrEqual(500);
       expect(await config()).toEqual({ exigirCuadreBancos: false, toleranciaCuadre: 0.01 });
       expect(await rastro('UPDATE_CIERRE_CONFIG')).toHaveLength(0);
     }, 60_000);
 
     it('con el rastro en pie cambia y deja una sola fila, con el antes y el después', async () => {
-      const r = await c.put(`${R}/cuadre-bancos/config`, { toleranciaCuadre: 500 });
+      const r = await c.put(`${R}/cuadre-bancos/config`, { toleranciaCuadre: 2 });
       expect(r.status).toBe(200);
-      expect(await config()).toEqual({ exigirCuadreBancos: false, toleranciaCuadre: 500 });
+      expect(await config()).toEqual({ exigirCuadreBancos: false, toleranciaCuadre: 2 });
       const filas = await rastro('UPDATE_CIERRE_CONFIG');
       expect(filas).toHaveLength(1);
       expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'CIERRE_CONFIG', resourceId: E });
       expect(filas[0].meta).toEqual({
         antes: { exigirCuadreBancos: false, toleranciaCuadre: 0.01 },
-        despues: { exigirCuadreBancos: false, toleranciaCuadre: 500 },
+        despues: { exigirCuadreBancos: false, toleranciaCuadre: 2 },
       });
       // Se deja como estaba para los casos del cierre.
       await prisma.companyCierreConfig.update({ where: { companyId: E }, data: { toleranciaCuadre: 0.01 } });
