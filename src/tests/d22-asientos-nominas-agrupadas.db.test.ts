@@ -191,6 +191,21 @@ describeBd('D22: listado y detalle de asientos sin permiso de Nóminas', () => {
     expect(await ver('solo_lectura', `/${ids.compra}`)).toEqual(await ver('contable', `/${ids.compra}`));
   });
 
+  it('una nómina anulada para corregirla no sale: su grupo sería el importe de esa persona', async () => {
+    await nomina('anulada', '2026-03-31', '4650002', 1873.45, { estado: 'REVERSED' });
+    try {
+      const id = 'nominas-2026-03-NOMINA-REVERSED';
+      const todo = await ver<{ items: Item[]; total: number }>('solo_lectura', '?page=1&limit=50');
+      expect([todo.total, idsDe(todo.items).includes(id)]).toEqual([7, false]);
+      expect(idsDe(await ver<Item[]>('solo_lectura', ''))).not.toContain(id);
+      expect(await ver('solo_lectura', '?page=1&limit=50&estado=REVERSED')).toMatchObject({ items: [], total: 0 });
+      expect((await pedir('solo_lectura', `/${id}`)).status).toBe(404);
+      expect((await ver<{ total: number }>('contable', '?page=1&limit=50&estado=REVERSED')).total).toBe(1);
+    } finally {
+      await prisma.journalEntry.delete({ where: { id: ids.anulada } });
+    }
+  });
+
   it('con una apertura a mitad de mes, los informes y el listado llevan a los mismos asientos', async () => {
     await nomina('junio1', '2026-06-10', '4650001', 700);
     await asiento('aperturaJunio', '2026-06-15', 'Apertura ejercicio 2026', [['5720001', 700, 0], ['4650001', 0, 700]], { origen: 'APERTURA' });
