@@ -2,7 +2,7 @@ import { Router, type RequestHandler } from 'express';
 import multer from 'multer';
 import { nominasController as c } from '../controllers/nominas.controller';
 import { nominasConexionesController as x } from '../controllers/nominasConexiones.controller';
-import { authorize } from '../middleware/authorize.middleware';
+import { authorize, soloCalculo } from '../middleware/authorize.middleware';
 import { soloEmpresaEspanolaEnEuros as espanola } from '../middleware/nominasEmpresa.middleware';
 import { badRequest, HttpError } from '../utils/http-errors';
 
@@ -84,7 +84,8 @@ router.post('/resumen', authorize('nominas:write'), c.resumenObsoleto);
 
 router.post('/importar/subidas', authorize('nominas:write'), espanola, trozo.single('trozo'), c.subirTrozo);
 router.delete('/importar/subidas/:subidaId', authorize('nominas:write'), c.descartarSubida);
-router.post('/importar/vista-previa', authorize('nominas:write'), espanola, subida.single('archivo'), c.vistaPrevia);
+// La vista previa no guarda nada (soloCalculo, D31); subir trozos e importar, sí.
+router.post('/importar/vista-previa', soloCalculo(authorize('nominas:write')), espanola, subida.single('archivo'), c.vistaPrevia);
 router.post('/importar', authorize('nominas:write'), espanola, subida.single('archivo'), c.importar);
 
 router.get('/periodos/:ejercicio/:mes', authorize('nominas:read'), c.periodo);

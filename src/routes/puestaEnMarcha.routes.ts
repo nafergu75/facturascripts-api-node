@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { puestaEnMarchaController as c } from '../controllers/puestaEnMarcha.controller';
-import { authorize } from '../middleware/authorize.middleware';
+import { authorize, soloCalculo } from '../middleware/authorize.middleware';
 import { badRequest } from '../utils/http-errors';
 
 /**
@@ -35,20 +35,23 @@ router.get('/', authorize('contabilidad:read'), c.estado);
 router.post('/subidas', authorize('contabilidad:write'), trozo.single('trozo'), c.subirTrozo);
 router.delete('/subidas/:subidaId', authorize('contabilidad:write'), c.descartarSubida);
 
-router.post('/apertura/vista-previa', authorize('contabilidad:write'), subida.single('archivo'), c.vistaApertura);
+// Las vistas previas no guardan nada del fichero: van con soloCalculo y siguen
+// funcionando en una empresa desactivada (D31). Como mucho rellenan lo mismo que
+// una consulta (los 12 periodos del año, el plan base de la empresa).
+router.post('/apertura/vista-previa', soloCalculo(authorize('contabilidad:write')), subida.single('archivo'), c.vistaApertura);
 router.post('/apertura', authorize('contabilidad:write'), subida.single('archivo'), c.confirmarApertura);
 router.delete('/apertura', authorize('contabilidad:write'), c.anularApertura);
 
-router.post('/diario/vista-previa', authorize('contabilidad:write'), subida.single('archivo'), c.vistaDiario);
+router.post('/diario/vista-previa', soloCalculo(authorize('contabilidad:write')), subida.single('archivo'), c.vistaDiario);
 router.post('/diario', authorize('contabilidad:write'), subida.single('archivo'), c.confirmarDiario);
 router.delete('/diario', authorize('contabilidad:write'), c.anularDiario);
 
-router.post('/comparativo/vista-previa', authorize('contabilidad:write'), subida.single('archivo'), c.vistaComparativo);
+router.post('/comparativo/vista-previa', soloCalculo(authorize('contabilidad:write')), subida.single('archivo'), c.vistaComparativo);
 router.post('/comparativo', authorize('contabilidad:write'), subida.single('archivo'), c.confirmarComparativo);
 router.delete('/comparativo/:ejercicio', authorize('contabilidad:write'), c.borrarComparativo);
 
 // Plan contable del ejercicio anterior (todas sus cuentas y subcuentas) y enlace de las de clientes y proveedores.
-router.post('/plan/vista-previa', authorize('contabilidad:write'), subida.single('archivo'), c.vistaPlan);
+router.post('/plan/vista-previa', soloCalculo(authorize('contabilidad:write')), subida.single('archivo'), c.vistaPlan);
 router.post('/plan', authorize('contabilidad:write'), subida.single('archivo'), c.confirmarPlan);
 router.get('/plan/sin-enlazar', authorize('contabilidad:read'), c.sinEnlazar);
 router.post('/plan/enlazar', authorize('contabilidad:write'), c.enlazar);

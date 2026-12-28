@@ -13,7 +13,8 @@ import { logger } from '../config/logger';
  *    authMiddleware los sustituye en cada peticion.
  * 3. Adjunta el companyId normalizado a req.companyId.
  * 4. Si es el admin global en una empresa de la que no es miembro, comprueba
- *    que existe (404 si no).
+ *    que existe (404 si no). Si esta desactivada, entra, pero la peticion queda
+ *    marcada (req.empresaDesactivada) y authorize solo le deja consultar (D31).
  *
  * Requiere que authMiddleware se haya ejecutado antes (necesita req.user).
  */
@@ -48,9 +49,14 @@ export const companyScope: RequestHandler = (req, _res, next) => {
   // de la BD (sesionDeBd).
   if (req.user.esAdminGlobal && !req.user.companies.includes(companyId)) {
     prisma.company
-      .findUnique({ where: { id: companyId }, select: { id: true } })
+      .findUnique({ where: { id: companyId }, select: { id: true, isActive: true } })
       .then(
-        (c) => (c ? next() : next(notFound('Esa empresa no existe.', { companyId }))),
+        (c) => {
+          if (!c) return next(notFound('Esa empresa no existe.', { companyId }));
+          // `=== false`: un simulacro de pruebas que no traiga el campo cuenta como activa.
+          if (c.isActive === false) req.empresaDesactivada = true;
+          next();
+        },
         // Sin poder comprobarla no se sigue con un id sin verificar (la BD
         // estara caida y la ruta fallaria igual). then(ok, error) y no .catch:
         // asi no se recogen los errores del resto de la cadena.

@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
-import { authorize } from '../middleware/authorize.middleware';
+import { authorize, soloCalculo } from '../middleware/authorize.middleware';
 import { limiteCompartido } from '../middleware/rate-limit.middleware';
 import { CORREOS_USUARIO } from '../services/limite-compartido.service';
 import { usuariosEmpresaController as c } from '../controllers/usuariosEmpresa.controller';
@@ -71,7 +71,8 @@ const correosPorUsuario = limiteCompartido({
 
 router.get('/', authorize('admin:empresa'), c.listar);
 router.get('/catalogo', authorize('admin:empresa'), c.catalogo);
-router.post('/comprobar-correo', authorize('admin:empresa'), correosPorUsuario, validarCuerpo(esquemaComprobar), c.comprobarCorreo);
+// Solo consulta si el correo ya tiene cuenta: no guarda nada (soloCalculo, D31).
+router.post('/comprobar-correo', soloCalculo(authorize('admin:empresa')), correosPorUsuario, validarCuerpo(esquemaComprobar), c.comprobarCorreo);
 router.post('/', authorize('admin:empresa'), correosPorUsuario, validarCuerpo(esquemaAlta), c.alta);
 router.put('/:userId', authorize('admin:empresa'), validarCuerpo(esquemaEdicion), c.editar);
 router.post('/:userId/contrasena-provisional', authorize('admin:empresa'), validarCuerpo(esquemaVacio), c.nuevaContrasena);

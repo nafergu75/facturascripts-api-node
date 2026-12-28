@@ -1,7 +1,10 @@
 jest.mock('../config/database', () => ({
-  prisma: { company: { findUnique: jest.fn(async ({ where }: { where: { id: string } }) => (where.id === 'NO-EXISTE' ? null : { id: where.id })) } },
+  prisma: { company: { findUnique: jest.fn(async ({ where }: { where: { id: string } }) => 
+    where.id === 'NO-EXISTE' ? null : where.id === 'DESACTIVADA' ? { id: where.id, isActive: false } : where.id === 'ACTIVA' ? { id: where.id, isActive: true } : { id: where.id },
+  ) } },
 }));
 
+import * as autorizacion from '../middleware/authorize.middleware';
 import { authorize } from '../middleware/authorize.middleware';
 import { companyScope } from '../middleware/companyScope.middleware';
 import type { AuthUser } from '../types/express';
@@ -58,5 +61,73 @@ describe('Multiempresa - companyScope', () => {
   });
   it('usuario normal accede a su empresa', () => {
     expect(correr(companyScope, contable, { companyId: '1' }).err).toBeUndefined();
+  });
+});
+
+// D31: en una empresa desactivada solo se puede consultar, también el administrador global.
+describe('Empresa desactivada - companyScope la marca', () => {
+  type ReqMarcada = { companyId?: string; empresaDesactivada?: boolean };
+  it('el administrador global entra, y la peticion queda marcada como de empresa desactivada', async () => {
+    const { req, err } = await correrAsync(global, { companyId: 'DESACTIVADA' });
+    expect(err).toBeUndefined();
+    expect(req.companyId).toBe('DESACTIVADA');
+    expect((req as ReqMarcada).empresaDesactivada).toBe(true);
+  });
+  it('una empresa activa, o un simulacro que no trae isActive, no se marca', async () => {
+    expect(((await correrAsync(global, { companyId: 'ACTIVA' })).req as ReqMarcada).empresaDesactivada).toBeUndefined();
+    expect(((await correrAsync(global, { companyId: '99' })).req as ReqMarcada).empresaDesactivada).toBeUndefined();
+  });
+});
+
+describe('Empresa desactivada - authorize corta las escrituras', () => {
+  type Handler = ReturnType<typeof authorize>;
+  type Err = { statusCode?: number; message?: string; details?: { codigo?: string } } | undefined;
+  /** Pasa una peticion del administrador global por el middleware y devuelve el error (o undefined). */
+  const pasar = (mw: Handler, method: string, extra: Record<string, unknown> = { empresaDesactivada: true }): Err => {
+    let err: Err;
+    mw({ user: global, companyId: 'DESACTIVADA', method, params: {}, query: {}, body: {}, ...extra } as never, {} as never, ((e?: unknown) => { err = e as Err; }) as never);
+    return err;
+  };
+  // Los dos ayudantes nuevos, por nombre: si no existen la prueba falla, no revienta el fichero.
+  const { soloCalculo, soloConsultaSiDesactivada } = autorizacion as unknown as { soloCalculo?: (h: Handler) => Handler; soloConsultaSiDesactivada?: Handler };
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('%s con permiso de escritura: 409 EMPRESA_DESACTIVADA', (metodo) => {
+    for (const mw of [authorize('ventas:write'), authorize('admin:empresa'), authorize('config:write'), authorize('compras:write', 'contabilidad:write')]) {
+      const err = pasar(mw, metodo);
+      expect(`${err?.statusCode} ${err?.details?.codigo}`).toBe('409 EMPRESA_DESACTIVADA');
+      expect(err?.message).toBe('Esta empresa está desactivada: solo se puede consultar. Reactívala desde Administración para volver a trabajar en ella.');
+    }
+  });
+  it('las consultas pasan: GET con cualquier permiso', () => {
+    for (const metodo of ['GET', 'HEAD', 'OPTIONS']) {
+      expect(pasar(authorize('ventas:write'), metodo)).toBeUndefined();
+      expect(pasar(authorize('admin:empresa'), metodo)).toBeUndefined();
+    }
+  });
+  it('un POST que pide un permiso de lectura pasa (vistas previas con permiso de lectura)', () => {
+    expect(pasar(authorize('impuestos:read'), 'POST')).toBeUndefined();
+    expect(pasar(authorize('compras:read', 'compras:write'), 'POST')).toBeUndefined();
+  });
+  it('un POST marcado como solo calculo pasa, pero sigue pidiendo su permiso', () => {
+    expect(typeof soloCalculo).toBe('function');
+    expect(pasar(soloCalculo!(authorize('contabilidad:write')), 'POST')).toBeUndefined();
+    // La marca no regala el permiso: a quien no lo tiene, 403 como siempre.
+    const next = jest.fn();
+    soloCalculo!(authorize('contabilidad:write'))({ user: { ...contable, roles: ['ventas'] }, companyId: '1', method: 'POST' } as never, {} as never, next);
+    expect((next.mock.calls[0][0] as Err)?.statusCode).toBe(403);
+  });
+  it('con la empresa activa nada cambia', () => {
+    for (const metodo of ['POST', 'PUT', 'PATCH', 'DELETE']) expect(pasar(authorize('ventas:write'), metodo, {})).toBeUndefined();
+  });
+  it('las rutas de plataforma (sin empresa) no llevan la marca: admin:global pasa', () => {
+    expect(pasar(authorize('admin:global'), 'PATCH', { companyId: undefined })).toBeUndefined();
+  });
+  it('soloConsultaSiDesactivada (rutas sin authorize, como Carmen): 409 al escribir, y deja consultar', () => {
+    expect(typeof soloConsultaSiDesactivada).toBe('function');
+    const err = pasar(soloConsultaSiDesactivada!, 'POST');
+    expect(`${err?.statusCode} ${err?.details?.codigo}`).toBe('409 EMPRESA_DESACTIVADA');
+    expect(pasar(soloConsultaSiDesactivada!, 'DELETE')?.statusCode).toBe(409);
+    expect(pasar(soloConsultaSiDesactivada!, 'GET')).toBeUndefined();
+    expect(pasar(soloConsultaSiDesactivada!, 'POST', {})).toBeUndefined();
   });
 });
