@@ -40,6 +40,8 @@ export interface AsientoInforme {
   /** Fecha de creacion (ISO): desempata el orden dentro del dia y turno (MC-06). */
   creado?: string;
   lineas: LineaInforme[];
+  /** D22: cuentas de un asiento de nominas agrupado en las que ha restado un contraasiento (lecturaAgrupada). */
+  compensadas?: string[];
 }
 
 /** Asiento tal y como sale de Prisma (JournalEntry + lineas). */
@@ -640,6 +642,8 @@ export interface MovimientoTercero {
   debe: number;
   haber: number;
   saldo: number;
+  /** D22: el importe lleva restado un contraasiento de nomina (AsientoInforme.compensadas). */
+  compensado?: true;
 }
 
 export interface SaldoTercero {
@@ -700,6 +704,7 @@ export function calcularMayorTerceros(
         debe: round2(l.debe),
         haber: round2(l.haber),
         saldo: 0,
+        ...(a.compensadas?.includes(l.cuenta) ? { compensado: true as const } : {}),
       });
     }
   }

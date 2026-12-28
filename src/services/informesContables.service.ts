@@ -43,7 +43,7 @@ import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from 
 import { GASTO_VIGENTE, fechaContableGasto } from '../domain/factura-gasto.model';
 import { partidasPendientesA } from './arranque/partidas.service';
 import { ordenesDeAsientos } from './numeroAsiento.service';
-import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, notaDeCuentasCortadas, NOTA_NOMINAS_AGRUPADAS, type LectorContable } from './nominas/lecturaAgrupada';
+import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, notaDeAnuladas, notaDeCuentasCortadas, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, type LectorContable } from './nominas/lecturaAgrupada';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -449,7 +449,8 @@ export async function informeSumasYSaldos(companyId: string, periodo: Periodo, n
   const agrupa = opciones.lector?.verNominas === false;
   const nombre = await nombrador(companyId, todos);
   const ocultar = opciones.ocultarSinMovimiento ?? true;
-  const r = calcularSumasYSaldos(movimientosDelPeriodo(todos, periodo), nivel, nombre, {
+  const mov = movimientosDelPeriodo(todos, periodo);
+  const r = calcularSumasYSaldos(mov, nivel, nombre, {
     filtro: opciones.filtro,
     cuentasSinMovimiento: nivel === 'subcuenta' && !ocultar ? await subcuentasDelPlan(companyId) : undefined,
     ...(agrupa ? { agregar: cuentaAgregada, enFiltro: cuentaAgregadaEnFiltro } : {}),
@@ -493,6 +494,7 @@ export async function informeSumasYSaldos(companyId: string, periodo: Periodo, n
       ...(r.cuadra || queCuentas ? [] : ['Atención: las sumas no cuadran. Revisa los asientos.']),
       ...(notaCortadas ? [notaCortadas] : []),
       ...notasNominas,
+      ...notaDeAnuladas(mov.asientos, (c) => !opciones.filtro || cuentaAgregadaEnFiltro(c, opciones.filtro)),
     ],
     fichero: `sumas_y_saldos_${queCuentas ? `${queCuentas.replace(/\D+/g, '-')}_` : ''}${periodo.desde}_${periodo.hasta}`.replace(/-+_/g, '_'),
   };
@@ -526,7 +528,8 @@ export async function informeMayor(companyId: string, periodo: Periodo, filtroCu
   const { asientos: todos, notas: notasNominas } = await cargarParaLector(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde), lector);
   const nombre = await nombrador(companyId, todos);
   const agrupa = lector?.verNominas === false;
-  const cuentas = calcularMayor(movimientosDelPeriodo(todos, periodo), filtro, nombre, agrupa ? cuentaAgregadaEnFiltro : undefined);
+  const mov = movimientosDelPeriodo(todos, periodo);
+  const cuentas = calcularMayor(mov, filtro, nombre, agrupa ? cuentaAgregadaEnFiltro : undefined);
   const notaCortadas = agrupa ? notaDeCuentasCortadas(filtro) : null;
 
   // Columnas: Fecha, Asiento, Concepto, Referencia, Debe, Haber y Saldo. Cada
@@ -584,6 +587,7 @@ export async function informeMayor(companyId: string, periodo: Periodo, filtroCu
       ...(notaCortadas ? [notaCortadas] : cuentas.length ? [] : [sinMovimientos]),
       ...(fueraDelMayor.length ? [notaFueraDelMayor(fueraDelMayor, await simboloCuenta(companyId))] : []),
       ...notasNominas,
+      ...notaDeAnuladas(mov.asientos, (c) => cuentaAgregadaEnFiltro(c, filtro)),
     ],
     fichero: `libro_mayor_${tercero ? tercero.nombre : (filtro.cuenta ?? `${filtro.desde ?? ''}-${filtro.hasta ?? ''}`)}_${periodo.desde}_${periodo.hasta}`,
   };
@@ -626,6 +630,7 @@ export async function informeDiario(companyId: string, periodo: Periodo, incluir
       incluirCierre ? 'Incluye los asientos de regularización y de cierre.' : 'Sin asientos de regularización ni de cierre.',
       'Nº: número correlativo del asiento en el ejercicio, por fecha y orden de creación. Referencia: el identificador del asiento en la aplicación.',
       ...notasNominas,
+      ...notaDeAnuladas(asientos),
     ],
     fichero: `libro_diario_${periodo.desde}_${periodo.hasta}`,
   };
@@ -871,6 +876,7 @@ export async function informeMayorTerceros(companyId: string, tipo: TipoTercero,
       tipo === 'clientes'
         ? 'Pendiente s/ facturas: importe de las facturas emitidas menos sus cobros registrados, para cruzarlo con el saldo contable. De un año que llevó la gestoría cuentan las facturas que dejó pendientes de cobro.'
         : 'Pendiente s/ facturas: importe de las facturas recibidas menos sus pagos y abonos aplicados, para cruzarlo con el saldo contable. De un año que llevó la gestoría cuentan las facturas que dejó pendientes de pago.',
+      ...(terceros.some((t) => t.movimientos.some((m) => m.compensado)) ? [NOTA_NOMINAS_ANULADAS] : []),
     ],
     fichero: `${TITULO_TERCEROS[tipo].toLowerCase()}_${periodo.desde}_${periodo.hasta}`,
   };
@@ -997,6 +1003,7 @@ export async function informeDetalleTercero(companyId: string, tipo: TipoTercero
       ? 'Saldo positivo: lo que nos debe. En cada fila, el saldo anterior más el Debe y menos el Haber.'
       : 'Saldo positivo: lo que le debemos. En cada fila, el saldo anterior más el Haber y menos el Debe.',
     ...(t.cuentas.length ? [`Cuentas: ${t.cuentas.join(', ')}.`] : t.subcuentas.length ? [`Subcuenta: ${t.subcuentas.join(', ')} (sin movimientos).`] : []),
+    ...(t.movimientos.some((m) => m.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
   ];
   if (t.id !== SIN_IDENTIFICAR && !t.id.startsWith('subcuenta:')) {
     const de = tipo === 'clientes' ? 'cobro' : 'pago';

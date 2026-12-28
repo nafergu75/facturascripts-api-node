@@ -31,7 +31,7 @@ import { tipoAsiento, type TipoAsiento } from './contabilidadDatos.service';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { datosEmpresa, terceroParaMayor, type TerceroDelMayor } from './informesContables.service';
 import { aAsientoInforme } from './informesContables.calculo';
-import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, NOTA_NOMINAS_AGRUPADAS, sqlAsientoDeNomina, sqlCuentaAgregada, whereParaAgrupar } from './nominas/lecturaAgrupada';
+import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, sqlAsientoDeNomina, sqlCuentaAgregada, whereParaAgrupar } from './nominas/lecturaAgrupada';
 import { MAX_DESCARGA, miles, type FormatoDescarga } from './topesDescarga';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -435,6 +435,12 @@ export interface Apunte {
   tercero: TerceroApunte | null;
 }
 
+/** Apunte de las nominas agrupadas; `compensado`, si lleva restado un contraasiento (para la nota de la descarga). */
+interface ApunteDeNominas {
+  apunte: Apunte;
+  compensado: boolean;
+}
+
 /** «2026-03» -> «marzo de 2026». */
 function mesDeClave(clave: string | null): string {
   const m = /^(\d{4})-(\d{2})/.exec(clave ?? '');
@@ -609,7 +615,7 @@ const paraBuscar = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLo
  * de agrupar. Un mes sale entero o no sale (mesesCompletos), empiece donde
  * empiece el periodo.
  */
-async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<Apunte[]> {
+async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<ApunteDeNominas[]> {
   const meses = f.verNominas === false ? mesesCompletos(f.periodo.desde, f.periodo.hasta) : null;
   if (!meses) return [];
   const asientos = await prisma.journalEntry.findMany({
@@ -630,24 +636,27 @@ async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<Ap
             && (f.importeMin === undefined || importe >= f.importeMin)
             && (f.importeMax === undefined || importe <= f.importeMax);
         })
-        .map((l): Apunte => ({
-          id: `${a.id}:${l.cuenta}`,
-          fecha: a.fecha,
-          asientoId: a.id,
-          asiento: a.numero,
-          estado: a.estado === 'POSTED' ? 'APROBADO' : 'BORRADOR',
-          tipoAsiento: a.tipo,
-          enlaceAsiento: `/dashboard/motor-contable/${a.id}`,
-          cuenta: l.cuenta,
-          nombreCuenta: l.nombre,
-          concepto: a.concepto,
-          referencia: null,
-          debe: l.debe,
-          haber: l.haber,
-          documento: a.invoiceType === 'NOMINA_PAGO'
-            ? { tipo: 'PAGO_NOMINAS', texto: 'Pago de nóminas del mes (agrupado)', enlace: null }
-            : { tipo: 'NOMINA', texto: 'Nóminas del mes (agrupadas)', enlace: null },
-          tercero: null,
+        .map((l): ApunteDeNominas => ({
+          compensado: a.compensadas?.includes(l.cuenta) ?? false,
+          apunte: {
+            id: `${a.id}:${l.cuenta}`,
+            fecha: a.fecha,
+            asientoId: a.id,
+            asiento: a.numero,
+            estado: a.estado === 'POSTED' ? 'APROBADO' : 'BORRADOR',
+            tipoAsiento: a.tipo,
+            enlaceAsiento: `/dashboard/motor-contable/${a.id}`,
+            cuenta: l.cuenta,
+            nombreCuenta: l.nombre,
+            concepto: a.concepto,
+            referencia: null,
+            debe: l.debe,
+            haber: l.haber,
+            documento: a.invoiceType === 'NOMINA_PAGO'
+              ? { tipo: 'PAGO_NOMINAS', texto: 'Pago de nóminas del mes (agrupado)', enlace: null }
+              : { tipo: 'NOMINA', texto: 'Nóminas del mes (agrupadas)', enlace: null },
+            tercero: null,
+          },
         })),
     );
 }
@@ -692,13 +701,14 @@ export async function listarApuntes(companyId: string, f: FiltroApuntes, opcione
   const porPagina = Math.min(Math.max(1, opciones.porPagina ?? POR_PAGINA), MAX_POR_PAGINA);
   const pagina = Math.max(1, opciones.pagina ?? 1);
   const saltar = (pagina - 1) * porPagina;
-  const [enBase, filas, nominas, movimientosAntiguos] = await Promise.all([
+  const [enBase, filas, agrupadas, movimientosAntiguos] = await Promise.all([
     totalesSql(companyId, f),
     filasSql(companyId, f, porPagina, saltar),
     apuntesDeNominas(companyId, f),
     // Si la empresa tiene movimientos anotados a mano (tabla Movement), la pantalla enseña el enlace a «Movimientos antiguos».
     prisma.movement.count({ where: { companyId } }),
   ]);
+  const nominas = agrupadas.map((x) => x.apunte);
   const totales = sumarNominas(enBase, nominas);
   // Las nominas agrupadas van detras del ultimo apunte de la base: completan la pagina en la que se acaban.
   const deNominas = nominas.slice(Math.max(0, saltar - enBase.apuntes), Math.max(0, saltar + porPagina - enBase.apuntes));
@@ -784,7 +794,8 @@ async function simboloCuenta(companyId: string): Promise<string> {
 
 /** Todos los apuntes del filtro como TablaInforme (Fecha, Asiento, Cuenta, Nombre de la cuenta, Concepto, Debe y Haber, y el total). */
 export async function informeApuntes(companyId: string, f: FiltroApuntes, formato: FormatoDescarga = 'xlsx') {
-  const [enBase, nominas] = await Promise.all([totalesSql(companyId, f), apuntesDeNominas(companyId, f)]);
+  const [enBase, agrupadas] = await Promise.all([totalesSql(companyId, f), apuntesDeNominas(companyId, f)]);
+  const nominas = agrupadas.map((x) => x.apunte);
   const totales = sumarNominas(enBase, nominas);
   if (totales.apuntes > MAX_DESCARGA[formato]) throw demasiados(totales.apuntes, formato);
   const apuntes = [...(await completar(companyId, enBase.apuntes ? await filasSql(companyId, f, MAX_DESCARGA[formato], 0) : [])), ...nominas];
@@ -815,6 +826,7 @@ export async function informeApuntes(companyId: string, f: FiltroApuntes, format
       ? [`${totales.enBorrador === 1 ? 'Un apunte es' : `${totales.enBorrador} apuntes son`} de asientos en borrador, marcados con «(borrador)»: todavía no cuentan en el mayor ni en los informes hasta aprobarlos en el Motor contable.`]
       : []),
     ...(f.verNominas === false ? [`${NOTA_NOMINAS_AGRUPADAS} Van al final de la lista.`] : []),
+    ...(agrupadas.some((x) => x.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
     ...(f.tercero ? [`De ${f.tercero.nombre} salen los apuntes de su cuenta${f.tercero.subcuentas.length ? ` (${f.tercero.subcuentas.join(' y ')})` : ''}: sus facturas y lo cobrado o pagado. Las líneas de ventas, compras o IVA de sus facturas no salen.`] : []),
     ...(!apuntes.length ? ['No hay apuntes con este filtro.'] : []),
   ];

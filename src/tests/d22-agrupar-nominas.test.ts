@@ -112,6 +112,52 @@ describe('agruparNominasParaLector', () => {
   });
 });
 
+// FUGA-4: al anular UNA nómina de un mes bloqueado, su contraasiento cae en otro mes. Sin compensarlo,
+// el Haber de la 640 y el Debe de la 465 de ese mes serían el sueldo de esa persona.
+describe('contraasientos de nómina', () => {
+  const contra = (de: AsientoInforme, fecha: string, extra: Partial<AsientoInforme> = {}): AsientoInforme => ({
+    ...de, id: `rev-${de.id}`, fecha, concepto: `Anulación ${de.concepto} (${de.numero})`, ...extra,
+    lineas: de.lineas.map((x) => ({ ...x, debe: x.haber, haber: x.debe, referencia: `REV ${de.numero}` })),
+  });
+  const JUNIO = [nomina('j1', '2026-06-30', '4650001', 2000, 600, 300, 1700), nomina('j3', '2026-06-30', '4650003', 1200.1, 360.03, 24, 1176.1)];
+  const deCuenta = (as: AsientoInforme[], cuenta: string) =>
+    as.flatMap((a) => a.lineas).filter((x) => x.cuenta.startsWith(cuenta)).map((x) => [x.debe, x.haber]);
+
+  it('restan en la misma columna que el original: el importe de la persona no queda aislado', () => {
+    const todos = [...JUNIO, contra(NOMINAS[1], '2026-06-10')];
+    const g = agruparNominasParaLector(todos, { hasta: '2026-06-30' });
+    expect(g).toHaveLength(1);
+    expect(deCuenta(g, '640')).toEqual([[1326.65, 0]]); // 3.200,10 - 1.873,45
+    expect(deCuenta(g, '465')).toEqual([[0, 1190]]); // 2.876,10 - 1.686,10
+    expect(JSON.stringify(g)).not.toMatch(/1873\.45|1686\.1/);
+    // El saldo de cada cuenta es el mismo y el asiento sigue cuadrado.
+    for (const c of ['', '640', '642', '465', '4751', '476']) expect([c, cent(g, 'debe', c) - cent(g, 'haber', c)]).toEqual([c, cent(todos, 'debe', c) - cent(todos, 'haber', c)]);
+    expect(cent(g, 'debe')).toBe(cent(g, 'haber'));
+    expect(g[0].compensadas?.map((c) => c.slice(0, 3)).sort()).toEqual(['465', '475', '476', '640', '642']);
+  });
+
+  it('también el de un pago, el de un asiento manual y con las cuentas sin fundir', () => {
+    const pagoJunio = { ...PAGO, id: 'p2', fecha: '2026-06-05' };
+    const uno = asiento('u1', '2026-05-05', 'Pago nóminas 04/2026', [l('4650002', 555.55, 0), l('5720001', 0, 555.55)], { origen: 'NOMINA_PAGO', invoiceType: 'NOMINA_PAGO' });
+    const g = agruparNominasParaLector([pagoJunio, contra(uno, '2026-06-12')], { hasta: '2026-06-30' });
+    expect([deCuenta(g, '465'), deCuenta(g, '572')]).toEqual([[[4006.65, 0]], [[0, 4006.65]]]);
+    const manual = asiento('m1', '2026-05-05', 'Paga Fulano', [l('640000', 555.55, 0), l('5720001', 0, 555.55)]);
+    const m = agruparNominasParaLector([...JUNIO, contra(manual, '2026-06-12', { invoiceType: 'MANUAL_ANULACION' })], { hasta: '2026-06-30' });
+    expect(deCuenta(m, '640')).toEqual([[2644.55, 0]]);
+    const c = agruparNominasParaLector([...JUNIO, contra(NOMINAS[1], '2026-06-10')], { hasta: '2026-06-30', conservarCuentas: true });
+    expect(deCuenta(c, '640')).toEqual([[1326.65, 0]]);
+  });
+
+  it('no se compensa nada más: ni un ajuste a mano, aunque su referencia empiece por REV, ni lo que no es de nómina', () => {
+    const ajuste = asiento('ab', '2026-06-10', 'Regularizar sueldos', [l('465', 100, 0, '', 'REV 1'), l('640000', 0, 100, '', 'REV 1')]);
+    const g = agruparNominasParaLector([...JUNIO, ajuste], { hasta: '2026-06-30' });
+    expect(deCuenta(g, '640')).toEqual([[3200.1, 100]]);
+    expect(g[0].compensadas).toBeUndefined();
+    const venta = contra(VENTA, '2026-06-10');
+    expect(agruparNominasParaLector([venta], { hasta: '2026-06-30' })).toEqual([venta]);
+  });
+});
+
 describe('qué es un asiento de nómina', () => {
   const manual = (cuenta: string, extra: Partial<AsientoInforme> = {}) => asiento('m', '2026-03-10', 'Paga de Fulano de Tal', [l(cuenta, 100, 0, 'Fulano de Tal'), l('572000', 0, 100, 'Fulano de Tal')], extra);
 

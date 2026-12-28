@@ -10,6 +10,11 @@
  * Reglas:
  *  - Debe y Haber se suman por separado y en céntimos: los totales de un mes,
  *    un trimestre o un año completos son los mismos que ve quien tiene Nóminas.
+ *  - La excepción son los contraasientos (anular una nómina de un mes bloqueado):
+ *    restan en la misma columna que el original. Sin eso, el Haber de la 640 de
+ *    ese mes sería el sueldo de una persona. Los saldos y el resultado no
+ *    cambian; las sumas de Debe y Haber son menores y el informe lo dice
+ *    (notaDeAnuladas).
  *  - Un mes solo sale si el periodo llega a su último día. Si no, pidiendo día a
  *    día se aislaría un finiquito.
  *  - Por defecto NO se agrupa nada (cierre, cuentas anuales, impuestos): las
@@ -31,6 +36,14 @@ export interface LectorContable {
 /** Aviso de los informes cuando hay nóminas y quien lee no tiene el permiso. */
 export const NOTA_NOMINAS_AGRUPADAS =
   'Las nóminas y sus pagos salen agrupados por mes, sin el detalle por trabajador (está en Nóminas), y solo cuentan los meses que el periodo incluye hasta su último día.';
+
+/** Aviso cuando en lo que se enseña se ha compensado algún contraasiento de nómina (ver notaDeAnuladas). */
+export const NOTA_NOMINAS_ANULADAS =
+  'Hay nóminas o pagos anulados con un contraasiento en otro mes: aquí restan en la misma columna que el original, así que el Debe y el Haber suman menos que los asientos uno a uno. Los saldos y el resultado son los mismos.';
+
+/** NOTA_NOMINAS_ANULADAS si en alguna de las cuentas que se enseñan (`entra`) se ha compensado algo; si no, nada. */
+export const notaDeAnuladas = (asientos: AsientoInforme[], entra: (cuenta: string) => boolean = () => true): string[] =>
+  asientos.some((a) => a.compensadas?.some(entra)) ? [NOTA_NOMINAS_ANULADAS] : [];
 
 export const TIPOS_ASIENTO_NOMINA = ['NOMINA', 'NOMINA_PAGO'] as const;
 export type TipoAsientoNomina = (typeof TIPOS_ASIENTO_NOMINA)[number];
@@ -152,6 +165,18 @@ export const nombreOficial = (cuenta: string): string => PGC_OFICIAL.get(cuenta.
 
 const centimos = (n: number) => Math.round(n * 100);
 
+/**
+ * ¿Es el contraasiento de otro? Lo dicen el concepto y la referencia de sus
+ * líneas, tal como los escriben anularNominas y revertirAsiento («Anulación ...»,
+ * «REV NOM-...») y la reversión automática («Reversión: ...», «REV-...»). Se piden
+ * las dos cosas: un ajuste a mano no se compensa.
+ */
+const esContraasiento = (a: AsientoInforme): boolean =>
+  /^(Anulación |Reversión: )/.test(a.concepto) && a.lineas.every((l) => /^REV[ -]/.test(l.referencia ?? ''));
+
+/** Las líneas de un contraasiento, restando en la columna del original: su Haber es menos Debe, y al revés. */
+const enSuColumna = (lineas: LineaInforme[]): LineaInforme[] => lineas.map((l) => ({ ...l, debe: -l.haber, haber: -l.debe }));
+
 /** Una línea por cuenta, con Debe y Haber sumados por separado (sin compensar). */
 function sumarPorCuenta(lineas: LineaInforme[], clave: (cuenta: string) => string): LineaInforme[] {
   const suma = new Map<string, { debe: number; haber: number }>();
@@ -237,6 +262,7 @@ export function agruparNominasParaLector(asientos: AsientoConEstado[], opciones:
     const { mes, tipo, estado, corte } = leerIdAgrupado(id)!;
     const [anio, m] = mes.split('-');
     const pago = tipo === 'NOMINA_PAGO';
+    const anulaciones = reales.filter(esContraasiento);
     salida.push({
       id,
       fecha: corte ?? finDeMes(mes),
@@ -248,7 +274,8 @@ export function agruparNominasParaLector(asientos: AsientoConEstado[], opciones:
       origen: tipo,
       ...(estado ? { estado } : {}),
       // Primero el Debe y después por cuenta, como un asiento cualquiera.
-      lineas: sumarPorCuenta(reales.flatMap((a) => a.lineas), clave).sort((a, b) => Number(!a.debe) - Number(!b.debe) || a.cuenta.localeCompare(b.cuenta)),
+      lineas: sumarPorCuenta(reales.flatMap((a) => (anulaciones.includes(a) ? enSuColumna(a.lineas) : a.lineas)), clave).sort((a, b) => Number(!a.debe) - Number(!b.debe) || a.cuenta.localeCompare(b.cuenta)),
+      ...(anulaciones.length ? { compensadas: [...new Set(anulaciones.flatMap((a) => a.lineas.map((l) => clave(l.cuenta))))] } : {}),
     });
   }
   return salida.sort((a, b) => a.fecha.localeCompare(b.fecha));
