@@ -23,7 +23,7 @@ import { aCentimos, importeTexto } from '../../utils/money';
 import { hoyEspana } from '../../utils/fechas';
 import { conReintento, esClaveRepetida } from '../../utils/reintento';
 import { CLAVE_IDEMPOTENCIA } from '../../schemas/entradas.schemas';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
@@ -755,6 +755,8 @@ export async function liquidarPartida(
       });
       if (movimiento) await tx.bankMovement.update({ where: { id: movimiento.id }, data: { referencia: `partida:${pago.id}` } });
       await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(inicial, r2(liquidado + importe)) } });
+      // D37: el rastro va en esta misma transaccion: si no se puede escribir, no queda el cobro ni su asiento.
+      await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'PARTIDA_LIQUIDADA', resourceType: 'PartidaPendiente', resourceId: partidaId, meta: { pagoId: pago.id, movimientoId: opciones.movimientoId ?? null } });
       return { id: pago.id, repetido: false };
     }, AISLAMIENTO_PARTIDAS),
   );
@@ -771,7 +773,6 @@ export async function liquidarPartida(
   }
   if (hecho.repetido) return yaRegistrada(hecho.id);
   const pagoId = hecho.id;
-  await registrarAuditoria({ userId, companyId, action: 'PARTIDA_LIQUIDADA', resourceType: 'PartidaPendiente', resourceId: partidaId, meta: { pagoId, movimientoId: opciones.movimientoId ?? null } });
   const partida = await detallePartida(companyId, partidaId, tipos);
   return { liquidacion: partida.liquidaciones.find((l) => l.id === pagoId)!, partida };
 }
@@ -834,9 +835,10 @@ export async function anularLiquidacion(
       if (original) await soltarMovimientosDeAsiento(tx, companyId, original.id);
       const liquidado = (await liquidadoPorPartida(tx, companyId, [f.id])).get(f.id) ?? 0;
       if (f.estado !== 'ANULADA') await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(Number(f.importePendiente), liquidado) } });
+      // D37: el rastro, en la misma transaccion que la anulacion.
+      await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'PARTIDA_LIQUIDACION_ANULADA', resourceType: 'PartidaPendiente', resourceId: f.id, meta: { pagoId, contraasiento: !abierto } });
     }, AISLAMIENTO_PARTIDAS),
   );
-  await registrarAuditoria({ userId, companyId, action: 'PARTIDA_LIQUIDACION_ANULADA', resourceType: 'PartidaPendiente', resourceId: f.id, meta: { pagoId, contraasiento: !abierto } });
   return { partida: await detallePartida(companyId, f.id, tipos), contraasiento: !abierto };
 }
 
