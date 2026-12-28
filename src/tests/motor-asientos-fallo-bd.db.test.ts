@@ -19,7 +19,8 @@ import { prisma } from '../config/database';
 import { accountingEngineRoutes } from '../routes/accounting-engine.routes';
 import { errorMiddleware } from '../middleware/error.middleware';
 
-jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn() }));
+// D37: el rastro de ajustar una línea va ahora dentro de la transacción.
+jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn(), registrarAuditoriaEnTransaccion: jest.fn() }));
 
 const COMPANY_ID = `motor-fallo-bd-${Date.now()}`;
 let asientoId: string;

@@ -14,7 +14,7 @@ import { Prisma } from '@prisma/client';
 import type { PaginationParams } from '../utils/pagination';
 import { diaCompleto, MAX_LISTADO_SIN_PAGINAR } from '../utils/listadoAsientos';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
-import { registrarAuditoria } from '../services/auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../services/auditoria.service';
 import { accountingEngineService, desgloseIvaPorTipo } from '../services/accounting-engine.service';
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { nombresDeCuentas } from '../services/cuentasLinea.service';
@@ -393,18 +393,18 @@ export class AccountingEngineController {
           // PAID, OVERDUE): contabilizarla no lo cambia. Antes se ponia ACCOUNTED y
           // la factura dejaba de verse como pendiente de cobro.
 
+          // D37: el rastro, en la misma transacción que el asiento. Si no se puede grabar, no hay asiento.
+          await registrarAuditoriaEnTransaccion(tx, {
+            userId: 'SYSTEM',
+            companyId,
+            action: 'CONTABILIZAR_FACTURA_INGRESO_AUTO',
+            resourceType: 'IncomeInvoice',
+            resourceId: invoiceId,
+            meta: { journalEntryId: asiento.asientoId, modo: mode },
+          });
+
           return asiento;
         });
-      });
-
-      // Auditoría
-      await registrarAuditoria({
-        userId: 'SYSTEM',
-        companyId,
-        action: 'CONTABILIZAR_FACTURA_INGRESO_AUTO',
-        resourceType: 'IncomeInvoice',
-        resourceId: invoiceId,
-        meta: { journalEntryId: result.asientoId, modo: mode },
       });
 
       return {
@@ -537,18 +537,18 @@ export class AccountingEngineController {
             tx,
           );
 
+          // D37: el rastro, en la misma transacción que el asiento y la marca de la factura.
+          await registrarAuditoriaEnTransaccion(tx, {
+            userId: 'SYSTEM',
+            companyId,
+            action: 'CONTABILIZAR_FACTURA_GASTO_AUTO',
+            resourceType: 'ExpenseInvoice',
+            resourceId: invoiceId,
+            meta: { journalEntryId: asiento.asientoId, modo: mode },
+          });
+
           return asiento;
         });
-      });
-
-      // Auditoría
-      await registrarAuditoria({
-        userId: 'SYSTEM',
-        companyId,
-        action: 'CONTABILIZAR_FACTURA_GASTO_AUTO',
-        resourceType: 'ExpenseInvoice',
-        resourceId: invoiceId,
-        meta: { journalEntryId: result.asientoId, modo: mode },
       });
 
       return {
@@ -769,19 +769,18 @@ export class AccountingEngineController {
           // Un abono del lector resta de lo pendiente de su original al aprobarlo.
           if (asiento.invoiceId) await crearCompensacionesAuto(tx, companyId, asiento.invoiceId, { userId });
         }
+        // D37: el rastro, en la misma transacción. Si no se puede grabar, el asiento sigue sin aprobar.
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId,
+          companyId,
+          action: 'APROBAR_ASIENTO',
+          resourceType: 'JournalEntry',
+          resourceId: journalEntryId,
+          meta: { observaciones },
+        });
       }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
       if (confirmado303 && gasto && asiento.invoiceId) await marcarRectificar303(companyId, asiento.invoiceId, confirmado303, Number(gasto.ivaTotal), userId);
-
-      // Auditoría
-      await registrarAuditoria({
-        userId,
-        companyId,
-        action: 'APROBAR_ASIENTO',
-        resourceType: 'JournalEntry',
-        resourceId: journalEntryId,
-        meta: { observaciones },
-      });
 
       return {
         journalEntryId,
@@ -1073,20 +1072,20 @@ export class AccountingEngineController {
             `No se puede ajustar un asiento en estado ${ahora.estado}. Solo se pueden ajustar asientos en DRAFT o PENDING_REVIEW.`
           );
         }
-        return tx.journalEntryLine.update({
+        const actualizada = await tx.journalEntryLine.update({
           where: { id: lineId },
           data,
         });
-      });
-
-      // Auditoría
-      await registrarAuditoria({
-        userId,
-        companyId,
-        action: 'AJUSTAR_LINEA_ASIENTO',
-        resourceType: 'JournalEntryLine',
-        resourceId: lineId,
-        meta: { cambios },
+        // D37: el rastro, en la misma transacción. Si no se puede grabar, la línea no cambia.
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId,
+          companyId,
+          action: 'AJUSTAR_LINEA_ASIENTO',
+          resourceType: 'JournalEntryLine',
+          resourceId: lineId,
+          meta: { cambios },
+        });
+        return actualizada;
       });
 
       return {
