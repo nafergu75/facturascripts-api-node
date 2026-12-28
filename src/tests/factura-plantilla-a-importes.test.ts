@@ -101,7 +101,8 @@ describe('plantilla A: importes de NZ004_26', () => {
     expect([r.totales.ivaTotal, r.totales.totalFactura]).toEqual([300.41, 1730.91]);
     expect(cuotaDeBase(1430.5, 21)).toBe(300.41);
     expect(cuotaDeBase(-1430.5, 21, true)).toBe(-300.41);
-    expect(cuotaDeBase(-1430.5, 21)).toBe(-300.4);
+    // A-1: antes, sin `simetrico`, daba -300,40 (mitad hacia arriba). Ahora el negativo es siempre el espejo del positivo.
+    expect(cuotaDeBase(-1430.5, 21)).toBe(-300.41);
     expect(cuotaDeBase(7152.63, 21)).toBe(1502.05);
     expect(cuotaDeBase(100, 5.5)).toBe(5.5);
   });

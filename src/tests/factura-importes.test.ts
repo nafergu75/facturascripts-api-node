@@ -6,6 +6,7 @@ import {
   calcularImportesFactura,
   calcularLineasDoc,
   convertirLineas,
+  cuotaDeBase,
   lineasEspejo,
   repartirCentimos,
   totalesDeLineas,
@@ -16,13 +17,24 @@ import { redondear2 } from '../utils/money';
 
 /**
  * El calculo de siempre (copia de income-invoices.service antes de las divisas), con
- * el redondeo de D2: el de siempre salvo en los empates de medio centimo, que suben.
+ * el redondeo que se le pase: la regla vigente (A-1) o la de D2.
  */
-function calcularTotalesAntiguo(lineas: LineaEntrada[]) {
-  const round2 = (n: number): number => {
-    const r = Math.round(Number((n * 100).toPrecision(15))) / 100;
-    return r === 0 ? 0 : r;
-  };
+/**
+ * La regla vigente (A-1): la de D2 en positivo y, en negativo, el signo por el redondeo
+ * del valor absoluto (mitad lejos de cero).
+ */
+const reglaVigente = (n: number): number => {
+  const r = (Math.sign(n) * Math.round(Number((Math.abs(n) * 100).toPrecision(15)))) / 100;
+  return r === 0 ? 0 : r;
+};
+
+/** La regla de D2 tal como quedó al principio: mitad hacia arriba, también en negativo (-0,525 daba -0,52). */
+const reglaD2 = (n: number): number => {
+  const r = Math.round(Number((n * 100).toPrecision(15))) / 100;
+  return r === 0 ? 0 : r;
+};
+
+function calcularTotalesAntiguo(lineas: LineaEntrada[], round2: (n: number) => number = reglaVigente) {
   let baseTotal = 0;
   let ivaTotal = 0;
   let retencionTotal = 0;
@@ -207,7 +219,8 @@ describe('rectificativa total: lineas espejo', () => {
   });
 });
 
-describe('redondeo simétrico (solo en las rectificativas)', () => {
+// A-1: el redondeo simétrico ya no es solo de las rectificativas; `simetrico` no cambia nada.
+describe('redondeo simétrico (en todas las facturas; `simetrico` ya no cambia nada)', () => {
   // Solo lineas en positivo: las facturaAleatoria pueden traer alguna con cantidad -1.
   const enPositivo = (ls: LineaEntrada[]) => ls.map((l) => ({ ...l, cantidad: Math.abs(l.cantidad) }));
 
@@ -221,9 +234,10 @@ describe('redondeo simétrico (solo en las rectificativas)', () => {
     }
   });
 
-  it('-2,50 € al 21 % da -0,53 de IVA (el de siempre daba -0,52)', () => {
+  it('-2,50 € al 21 % da -0,53 de IVA, con y sin `simetrico`', () => {
     const l = [linea(-2.5)];
-    expect(calcularImportesFactura(l, { tipoCambio: 1, mismaMoneda: true }).doc.ivaTotal).toBe(-0.52);
+    // A-1: antes, sin `simetrico`, daba -0,52 (mitad hacia arriba) y no anulaba el 0,53 de una línea de +2,50.
+    expect(calcularImportesFactura(l, { tipoCambio: 1, mismaMoneda: true }).doc.ivaTotal).toBe(-0.53);
     expect(calcularImportesFactura(l, { tipoCambio: 1, mismaMoneda: true, simetrico: true }).doc).toEqual({ baseTotal: -2.5, ivaTotal: -0.53, retencionTotal: 0, totalFactura: -3.03 });
   });
 
@@ -274,12 +288,66 @@ describe('D2 (B9-3-01): los empates de medio céntimo suben', () => {
     expect(doc(linea(33.3)).ivaTotal).toBe(6.99);
   });
 
-  it('en negativo sin simétrico se conserva la convención de siempre (mitad hacia arriba)', () => {
-    expect(doc(linea(-2.5)).ivaTotal).toBe(-0.52);
-    expect(doc(linea(-21.5)).ivaTotal).toBe(-4.51);
+  // A-1: esta prueba fijaba «-0,525 → -0,52» y «-4,515 → -4,51» (mitad hacia arriba en negativo).
+  // Con esa convención y D2, una línea de 21,50 (IVA 4,52) y su descuento de -21,50 (IVA -4,51)
+  // dejaban un céntimo de IVA. Ahora la mitad va lejos de cero y el negativo es el espejo del positivo.
+  it('en negativo, la mitad va lejos de cero también sin `simetrico`: -0,525 → -0,53 y -4,515 → -4,52', () => {
+    expect(doc(linea(-2.5)).ivaTotal).toBe(-0.53);
+    expect(doc(linea(-21.5)).ivaTotal).toBe(-4.52);
   });
 
   it('en negativo con simétrico (rectificativas): -21,50 al 21 % son -4,52', () => {
     expect(doc(linea(-21.5), true).ivaTotal).toBe(-4.52);
+  });
+});
+
+// A-1: con D2 el positivo subía en el empate (21,50 al 21 % = 4,52) y su espejo negativo
+// no (-4,515 daba -4,51): una línea y su descuento en negativo dejaban un céntimo de IVA.
+// Regla única: mitad lejos de cero, también en las facturas normales.
+describe('A-1: una línea y su espejo negativo se anulan al céntimo', () => {
+  const normal = (lineas: LineaEntrada[], extra: { cuotaPorTipo?: boolean } = {}) => calcularImportesFactura(lineas, { tipoCambio: 1, mismaMoneda: true, ...extra });
+  const CERO = { baseTotal: 0, ivaTotal: 0, retencionTotal: 0, totalFactura: 0 };
+
+  it('100,00 + 21,50 − 21,50 al 21 %: IVA 21,00 y total 121,00', () => {
+    expect(calcularLineasDoc([linea(100), linea(21.5), linea(-21.5)]).totales).toEqual({ baseTotal: 100, ivaTotal: 21, retencionTotal: 0, totalFactura: 121 });
+  });
+
+  it('21,50 − 21,50 al 21 %: 0 / 0 / 0', () => {
+    expect(calcularLineasDoc([linea(21.5), linea(-21.5)]).totales).toEqual(CERO);
+  });
+
+  it('retención y base de línea: 33,30 − 33,30 al 15 % y 2,135 − 2,135 se anulan', () => {
+    expect(normal([linea(33.3, 21, { tipoRetencion: 15 }), linea(-33.3, 21, { tipoRetencion: 15 })]).doc).toEqual(CERO);
+    expect(normal([linea(2.135), linea(-2.135)]).doc).toEqual(CERO);
+  });
+
+  it('plantilla A (cuota por tipo): −1.430,50 al 21 % son −300,41, como 1.430,50 da 300,41', () => {
+    expect(cuotaDeBase(1430.5, 21)).toBe(300.41);
+    expect(cuotaDeBase(-1430.5, 21)).toBe(-300.41);
+    expect(normal([linea(-1430.5)], { cuotaPorTipo: true }).doc.ivaTotal).toBe(-300.41);
+  });
+
+  it('2.000 facturas aleatorias: con el espejo negativo de todas sus líneas, base, IVA, retención y total quedan a 0 (documento y cuenta)', () => {
+    const r = aleatorio(20261228);
+    for (let k = 0; k < 2000; k++) {
+      const lineas = facturaAleatoria(r).map((l) => (r() < 0.3 ? { ...l, precioUnitario: Math.round(l.precioUnitario * 100) / 100 + 0.005 } : l));
+      const conEspejo = [...lineas, ...lineas.map((l) => ({ ...l, cantidad: -l.cantidad }))];
+      const cuotaPorTipo = k % 3 === 0;
+      const enDivisa = k % 4 === 0;
+      const res = calcularImportesFactura(conEspejo, { tipoCambio: enDivisa ? 1.149 : 1, mismaMoneda: !enDivisa, cuotaPorTipo });
+      expect(res.doc).toEqual(CERO);
+      expect(res.cuenta).toEqual(CERO);
+    }
+  });
+
+  it('2.000 facturas aleatorias sin negativos: dan lo mismo que con la regla de D2 (mitad hacia arriba)', () => {
+    const r = aleatorio(28122026);
+    for (let k = 0; k < 2000; k++) {
+      const lineas = facturaAleatoria(r).map((l) => ({ ...l, cantidad: Math.abs(l.cantidad), ...(r() < 0.3 ? { precioUnitario: Math.round(l.precioUnitario * 100) / 100 + 0.005 } : {}) }));
+      const d2 = calcularTotalesAntiguo(lineas, reglaD2);
+      const nuevo = normal(lineas);
+      expect(nuevo.doc).toEqual({ baseTotal: d2.baseTotal, ivaTotal: d2.ivaTotal, retencionTotal: d2.retencionTotal, totalFactura: d2.totalFactura });
+      nuevo.lineas.forEach((l, i) => expect(l.doc).toEqual({ ...d2.lineasConTotales[i], precioUnitario: lineas[i].precioUnitario }));
+    }
   });
 });

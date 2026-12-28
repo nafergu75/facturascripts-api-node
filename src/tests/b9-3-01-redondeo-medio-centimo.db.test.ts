@@ -17,6 +17,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { prisma } from '../config/database';
+import { aplicarEnvases } from '../services/income-invoices.service';
 import { BD_DE_PRUEBAS, empresaDePrueba, type EmpresaDePrueba } from './b9-ayuda-ventas';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
@@ -27,8 +28,11 @@ type Importes = { base: number; iva: number; retencion: number; total: number };
 type Linea = { cantidad: number; precioUnitario: number; tipoIva: number; tipoRetencion?: number };
 
 /** Guarda un borrador de una línea por la ruta y devuelve los importes grabados. */
-async function importesDe(l: Linea): Promise<Importes> {
-  const r = await e.pide('post', '/income-invoices', { customer: { id: e.clienteId }, borrador: true, lineas: [{ descripcion: 'Servicio', ...l }] });
+const importesDe = (l: Linea): Promise<Importes> => importesDeLineas([l]);
+
+/** Guarda un borrador con esas líneas por la ruta y devuelve los importes grabados. */
+async function importesDeLineas(lineas: Linea[]): Promise<Importes> {
+  const r = await e.pide('post', '/income-invoices', { customer: { id: e.clienteId }, borrador: true, lineas: lineas.map((l) => ({ descripcion: 'Servicio', ...l })) });
   expect(r.status).toBe(201);
   const f = await prisma.incomeInvoice.findUniqueOrThrow({ where: { id: r.body.data.invoice.id } });
   return { base: Number(f.baseTotal), iva: Number(f.ivaTotal), retencion: Number(f.retencionTotal), total: Number(f.totalFactura) };
@@ -82,5 +86,31 @@ describeBd('B9-3-01: redondeo de medio céntimo en ventas', () => {
 
   it('base de línea: 1 × 2,135 son 2,14', () => {
     expect(guardado.base2135!.base).toBe(2.14);
+  });
+
+  // A-1: con D2, el positivo subía en el empate y su espejo negativo no (-4,515 daba -4,51):
+  // una línea y su descuento en negativo por el mismo importe dejaban un céntimo de IVA.
+  // Ahora la mitad va lejos de cero también en las facturas normales y se anulan.
+  it('A-1: 100,00 + 21,50 − 21,50 al 21 % se guarda con IVA 21,00 y total 121,00', async () => {
+    const f = await importesDeLineas([
+      { cantidad: 1, precioUnitario: 100, tipoIva: 21 },
+      { cantidad: 1, precioUnitario: 21.5, tipoIva: 21 },
+      { cantidad: 1, precioUnitario: -21.5, tipoIva: 21 },
+    ]);
+    expect(f).toEqual({ base: 100, iva: 21, retencion: 0, total: 121 });
+  });
+
+  it('A-1: 21,50 − 21,50 al 21 % se guarda con 0 / 0 / 0', async () => {
+    const f = await importesDeLineas([
+      { cantidad: 1, precioUnitario: 21.5, tipoIva: 21 },
+      { cantidad: -1, precioUnitario: 21.5, tipoIva: 21 },
+    ]);
+    expect(f).toEqual({ base: 0, iva: 0, retencion: 0, total: 0 });
+  });
+
+  it('A-1: plantilla A, el IEEPNR de +0,1 kg y de −0,1 kg se anulan (0,05 y −0,05) en una factura normal', () => {
+    const l = (signo: 1 | -1) => ({ descripcion: 'Envase', cantidad: signo * 10, precioUnitario: 1, tipoIva: 21, kgPlastico: signo * 0.1 });
+    const { lineas } = aplicarEnvases([l(1), l(-1)], { plantilla: 'A', repercute: true, tipo: 0.45, moneda: 'EUR', simetrico: false });
+    expect(lineas.map((x) => x.ieepnrImporte)).toEqual([0.05, -0.05]);
   });
 });

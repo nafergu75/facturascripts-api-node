@@ -893,7 +893,11 @@ export interface OpcionesEnvases {
   /** EUR por kg: el de los ajustes o, en una rectificativa de una factura de la app, el de la original. */
   tipo: number;
   moneda: string;
-  /** Rectificativa: redondeo simetrico del IEEPNR. */
+  /**
+   * Era el redondeo simetrico del IEEPNR solo en las rectificativas. Desde A-1 el IEEPNR se redondea siempre con la
+   * mitad lejos de cero (-0,1 kg da -0,05, como 0,1 kg da 0,05), para que una linea y su espejo negativo se anulen
+   * tambien en una factura normal. Ya no cambia nada; se conserva porque quien llama lo sigue pasando.
+   */
   simetrico: boolean;
   /**
    * Rectificativa por diferencias: admite lineas de 0 uds con kg, que corrigen
@@ -962,7 +966,7 @@ export function aplicarEnvases(lineas: LineaEntrada[], o: OpcionesEnvases): { li
         );
       }
     }
-    const ieepnrImporte = recalcular ? (o.repercute ? calcularIeepnr(l.kgPlastico, o.tipo, { simetrico: o.simetrico }) : 0) : Number(l.ieepnrImporte ?? 0);
+    const ieepnrImporte = recalcular ? (o.repercute ? calcularIeepnr(l.kgPlastico, o.tipo, { simetrico: true }) : 0) : Number(l.ieepnrImporte ?? 0);
     return { ...l, ieepnrImporte };
   });
   const conIeepnr = out.findIndex((l) => aCentimos(Number(l.ieepnrImporte ?? 0)) !== 0);
@@ -2289,7 +2293,7 @@ async function prepararAlta(
     : await resolverTipoCambio({ monedaCuenta: perfil.monedaCuenta, moneda, devengo, manual: dto.tipoCambio, definitivo: emite });
   if (emite && tipo.tipoCambio === null) throw badRequest(mensajeSinTipo(moneda, devengo));
 
-  // Las rectificativas redondean con signo (simetrico): -0,525 da -0,53, como la original da 0,53.
+  // El redondeo es con signo en todas las facturas (A-1): -0,525 da -0,53, como 0,525 da 0,53.
   const importes =
     espejo ??
     calcularImportesFactura(lineas, { tipoCambio: tipo.tipoCambio, mismaMoneda: moneda === perfil.monedaCuenta, simetrico: esRectificativa, cuotaPorTipo: ivaPorTipo(plantilla) });
