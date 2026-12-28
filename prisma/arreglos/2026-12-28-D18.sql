@@ -2,7 +2,8 @@
 -- idempotencia de cobros y pagos. La pantalla manda una clave por cada cobro o
 -- pago (POST .../income-invoices/:id/cobros, .../expense-invoices/:id/pagos y
 -- .../arranque/partidas/:id/liquidar) y el servidor devuelve el ya creado si se repite.
--- NO APLICADO en produccion (TiDB, base `conta`). Anotar aqui la fecha al aplicarlo.
+-- APLICADO en produccion (TiDB, base `conta`) el 28-12-2026, a mano por el
+-- propietario en el editor SQL de TiDB Cloud, antes de fusionar la PR #24.
 --
 -- Es lo que saca `prisma migrate diff`, escrito con IF NOT EXISTS:
 -- scripts/aplicar-arreglos-datos.sh ejecuta todos los .sql en cada despliegue y

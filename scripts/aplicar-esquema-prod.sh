@@ -169,6 +169,9 @@ MARCAS=(
   # D18: clave de idempotencia de cobros y pagos (columna nullable e indice unico).
   # SQL exacto en prisma/arreglos/2026-12-28-D18.sql (aditivo).
   'D18: clave de idempotencia del cobro o pago'
+  # D38: empresa en el historial de proveedores (columna nullable e indice).
+  # SQL exacto en prisma/arreglos/2026-12-28-D38.sql (aditivo).
+  'D38: empresa del proveedor'
 )
 for marca in "${MARCAS[@]}"; do
   grep -q "$marca" prisma/schema.prisma || {
