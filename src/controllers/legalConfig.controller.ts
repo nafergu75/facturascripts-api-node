@@ -1,10 +1,12 @@
 import { asyncHandler } from '../utils/async-handler';
 import { sendMessage, sendOk } from '../utils/response';
-import { cambiosDeLegalConfig, legalConfigService } from '../services/legalConfig.service';
-import { registrarAuditoria } from '../services/auditoria.service';
+import { legalConfigService } from '../services/legalConfig.service';
 import { autorizado } from '../services/rbac.service';
 
-/** Rutas montadas bajo /companies/:companyId/legal-config (companyScope puebla req.companyId). */
+/**
+ * Rutas montadas bajo /companies/:companyId/legal-config (companyScope puebla req.companyId).
+ * D37: el rastro de cada cambio lo graba el servicio dentro de su transaccion.
+ */
 export const legalConfigController = {
   obtener: asyncHandler(async (req, res) => {
     sendOk(res, await legalConfigService.obtener(req.companyId!));
@@ -17,15 +19,6 @@ export const legalConfigController = {
       esAdministrador: autorizado(req.user!, req.companyId, ['admin:empresa']),
       // Solo el admin global ve que otra empresa tiene el NIF (AUTZB-02).
       esAdminGlobal: req.user!.esAdminGlobal === true,
-    });
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_LEGAL_CONFIG',
-      resourceType: 'LEGAL_CONFIG',
-      resourceId: cfg.id,
-      // B9-5-06: que campos cambiaron, con su antes y su despues (no viaja en la respuesta).
-      meta: cambiosDeLegalConfig(cfg) as Record<string, unknown> | undefined,
     });
     sendOk(res, cfg);
   }),
@@ -44,28 +37,13 @@ export const legalConfigController = {
 
   /** PUT /logo — sube o cambia el logo (campo de formulario "logo"). */
   guardarLogo: asyncHandler(async (req, res) => {
-    await legalConfigService.guardarLogo(req.companyId!, req.file?.buffer);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_COMPANY_LOGO',
-      resourceType: 'LEGAL_CONFIG',
-      resourceId: req.companyId!,
-    });
+    await legalConfigService.guardarLogo(req.companyId!, req.file?.buffer, { userId: req.user!.userId });
     sendMessage(res, 'Logo guardado.');
   }),
 
   /** DELETE /logo — quita el logo. */
   borrarLogo: asyncHandler(async (req, res) => {
-    if (await legalConfigService.borrarLogo(req.companyId!)) {
-      await registrarAuditoria({
-        userId: req.user!.userId,
-        companyId: req.companyId,
-        action: 'DELETE_COMPANY_LOGO',
-        resourceType: 'LEGAL_CONFIG',
-        resourceId: req.companyId!,
-      });
-    }
+    await legalConfigService.borrarLogo(req.companyId!, { userId: req.user!.userId });
     sendMessage(res, 'Logo eliminado.');
   }),
 };

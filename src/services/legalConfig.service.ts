@@ -7,6 +7,7 @@ import { esCodigoPais, problemaCodigoPostal } from '../utils/geografia';
 import { esPaisEspana } from '../domain/perfil-empresa.model';
 import { esPaisUe } from '../domain/tipo-operacion.model';
 import { monedasCuentaPermitidas, validarMonedaCuenta } from '../domain/divisas';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 
 export { esPaisEspana };
 export { esEmpresaEspanola, monedaDeCuenta, perfilEmpresa } from './perfilEmpresa.service';
@@ -376,10 +377,10 @@ function sinLogo<T extends { logo?: unknown; logoMime?: string | null }>(cfg: T)
 }
 
 /**
- * B9-5-06: lo que cambio en una actualizacion, para la auditoria. Va APARTE de la respuesta
- * (no es un campo de la configuracion): el controlador lo pide con la configuracion devuelta.
+ * B9-5-06: lo que cambio en una actualizacion, para la auditoria (no va en la respuesta: no es
+ * un campo de la configuracion).
  */
-export interface CambiosLegalConfig {
+interface CambiosLegalConfig {
   cambios: Record<string, { antes: unknown; despues: unknown }>;
   /** Telefono, correo, persona de contacto y direccion: solo el nombre del campo, nunca el valor. */
   camposSinDetalle?: string[];
@@ -392,8 +393,6 @@ const FILA_SIN_LOGO = Object.fromEntries(
     .map((c) => [c.name, true]),
 ) as Record<Exclude<keyof Prisma.LegalConfigSelect, 'logo' | 'logoMime'>, true>;
 const SIN_DETALLE = new Set(['telefono', 'email', 'personaContacto', 'domicilioSocial', 'codigoPostal']);
-const cambiosPorConfig = new WeakMap<object, CambiosLegalConfig>();
-export const cambiosDeLegalConfig = (cfg: object): CambiosLegalConfig | undefined => cambiosPorConfig.get(cfg);
 
 /** Compara lo guardado con lo que habia, solo en los campos que se han escrito. Nunca lanza. */
 function compararLegalConfig(antes: Record<string, unknown> | null, escrito: Record<string, unknown>, despues: Record<string, unknown>): CambiosLegalConfig | undefined {
@@ -466,6 +465,9 @@ export const legalConfigService = {
    *   a la nueva en la misma transaccion.
    * Lo que ya estaba guardado y no se toca no se vuelve a comprobar: una
    * empresa antigua puede seguir guardando el resto de sus datos.
+   *
+   * D37: con `quien.userId`, el rastro (UPDATE_LEGAL_CONFIG, con lo que cambio) se graba en la
+   * misma transaccion: si no se puede grabar, los datos se quedan como estaban.
    */
   async actualizar(
     companyId: string,
@@ -630,18 +632,27 @@ export const legalConfigService = {
       if (cambiaMoneda) {
         await db.bankAccount.updateMany({ where: { companyId, moneda: monedaActual }, data: { moneda: limpio.monedaCuenta } });
       }
+      if (quien.userId) {
+        await registrarAuditoriaEnTransaccion(db, {
+          userId: quien.userId,
+          companyId,
+          action: 'UPDATE_LEGAL_CONFIG',
+          resourceType: 'LEGAL_CONFIG',
+          resourceId: cfg.id,
+          // B9-5-06: que campos cambiaron, con su antes y su despues.
+          meta: compararLegalConfig(actual, limpio as Record<string, unknown>, cfg as Record<string, unknown>) as Record<string, unknown> | undefined,
+        });
+      }
       return cfg;
     };
-    const conMoneda = async <T extends { logo?: unknown; logoMime?: string | null }>(cfg: T) => {
-      const respuesta = { ...sinLogo(cfg), monedaCuentaEditable: !(await tieneDocumentos(companyId)) };
-      const cambios = compararLegalConfig(actual, limpio as Record<string, unknown>, cfg as Record<string, unknown>);
-      if (cambios) cambiosPorConfig.set(respuesta, cambios);
-      return respuesta;
-    };
+    const conMoneda = async <T extends { logo?: unknown; logoMime?: string | null }>(cfg: T) => ({
+      ...sinLogo(cfg),
+      monedaCuentaEditable: !(await tieneDocumentos(companyId)),
+    });
     if (!cambiaNif || !limpio.nif) {
-      // Sin NIF nuevo: una transaccion solo si tambien hay que pasar las cuentas bancarias
-      // de moneda o dejar el rastro del cambio de forma juridica.
-      return conMoneda(cambiaMoneda || cambiaForma ? await prisma.$transaction((tx) => guardar(tx)) : await guardar(prisma));
+      // Sin NIF nuevo: una transaccion solo si tambien hay que dejar el rastro o pasar las
+      // cuentas bancarias de moneda.
+      return conMoneda(quien.userId || cambiaMoneda || cambiaForma ? await prisma.$transaction((tx) => guardar(tx)) : await guardar(prisma));
     }
     // NIF nuevo: se comprueba que este libre y se guarda en la misma transaccion.
     const nifNuevo = limpio.nif;
@@ -655,16 +666,31 @@ export const legalConfigService = {
     );
   },
 
-  /** Guarda el logo de la empresa (PNG o JPG, hasta 1 MB). */
-  async guardarLogo(companyId: string, fichero: Buffer | undefined) {
+  /** Guarda el logo de la empresa (PNG o JPG, hasta 1 MB). D37: con `actor`, y su rastro en la misma transaccion. */
+  async guardarLogo(companyId: string, fichero: Buffer | undefined, actor?: { userId: string }) {
     if (!fichero?.length) throw badRequest('Elige una imagen PNG o JPG.');
     if (fichero.length > LOGO_MAX) throw badRequest('El logo no puede pasar de 1 MB.');
     const mime = tipoImagen(fichero);
     if (!mime) throw badRequest('El logo tiene que ser una imagen PNG o JPG.');
-    await prisma.legalConfig.upsert({
-      where: { companyId },
-      update: { logo: fichero, logoMime: mime },
-      create: { companyId, logo: fichero, logoMime: mime },
+    const guardar = (db: TransaccionBD) =>
+      db.legalConfig.upsert({
+        where: { companyId },
+        update: { logo: fichero, logoMime: mime },
+        create: { companyId, logo: fichero, logoMime: mime },
+      });
+    if (!actor) {
+      await guardar(prisma);
+      return;
+    }
+    await prisma.$transaction(async (tx) => {
+      await guardar(tx);
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: actor.userId,
+        companyId,
+        action: 'UPDATE_COMPANY_LOGO',
+        resourceType: 'LEGAL_CONFIG',
+        resourceId: companyId,
+      });
     });
   },
 
@@ -673,9 +699,26 @@ export const legalConfigService = {
     return cfg?.logo && cfg.logoMime ? { bytes: Buffer.from(cfg.logo), mime: cfg.logoMime } : null;
   },
 
-  /** Devuelve si habia logo que quitar (para no anotar en el rastro un borrado que no ocurrio). */
-  async borrarLogo(companyId: string): Promise<boolean> {
-    const r = await prisma.legalConfig.updateMany({ where: { companyId, logo: { not: null } }, data: { logo: null, logoMime: null } });
-    return r.count > 0;
+  /**
+   * Quita el logo y devuelve si lo habia. D37: con `actor`, el rastro va en la misma
+   * transaccion, y solo si habia logo que quitar.
+   */
+  async borrarLogo(companyId: string, actor?: { userId: string }): Promise<boolean> {
+    const quitar = async (db: TransaccionBD) =>
+      (await db.legalConfig.updateMany({ where: { companyId, logo: { not: null } }, data: { logo: null, logoMime: null } })).count > 0;
+    if (!actor) return quitar(prisma);
+    return prisma.$transaction(async (tx) => {
+      const habia = await quitar(tx);
+      if (habia) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor.userId,
+          companyId,
+          action: 'DELETE_COMPANY_LOGO',
+          resourceType: 'LEGAL_CONFIG',
+          resourceId: companyId,
+        });
+      }
+      return habia;
+    });
   },
 };
