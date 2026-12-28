@@ -9,6 +9,7 @@ import { facturasPorCobrar, type FacturaPorCobrar } from '../../cobrosClientes.s
 import { totalCobradoEntre } from '../../cobrosPagos.service';
 import { obtenerResumen } from '../../treasury.service';
 import { idsMovimientosDeNomina, TEXTO_PAGO_NOMINAS } from '../../movimientosNomina';
+import { whereNoAsientoDeNomina } from '../../nominas/lecturaAgrupada';
 import { resumenFiscalPeriodo } from '../../resumenFiscal.service';
 import { plano } from '../../../utils/texto';
 import type { ColumnaInforme } from '../../informesContables.documentos';
@@ -224,9 +225,16 @@ export const cobradoEnPeriodo: Ejecutor = async (ctx, h) => {
 
 const ESTADOS_ASIENTO: Record<string, string> = { DRAFT: 'Borrador', PENDING_REVIEW: 'Pendiente de revisión' };
 
+/** D22: sin acceso a nóminas, sus asientos no se cuentan ni se listan (la descripción lleva al trabajador), y se dice. */
+const asientosVisibles = (ctx: CarmenCtx) => ({ AND: [{ companyId: ctx.companyId }, ...(ctx.puedeNominas ? [] : [whereNoAsientoDeNomina()])] });
+const SIN_NOMINAS = 'sin contar los de nóminas';
+
 export const asientosPendientes: Ejecutor = async (ctx) => {
   if (!tiene(ctx, 'contabilidad:read')) return { sinPermiso: true, area: 'contabilidad' };
-  const where = { companyId: ctx.companyId };
+  const where = asientosVisibles(ctx);
+  // El historial oculta la lista completa a quien pierde el acceso a nóminas.
+  const permisoRequerido = ctx.puedeNominas ? `contabilidad:read;${PERMISO_NOMINAS}` : 'contabilidad:read';
+  const aparte = ctx.puedeNominas ? '' : `, ${SIN_NOMINAS}`;
   const [borradores, pendientes, antiguos] = await Promise.all([
     prisma.journalEntry.count({ where: { ...where, estado: 'DRAFT' } }),
     prisma.journalEntry.count({ where: { ...where, estado: 'PENDING_REVIEW' } }),
@@ -241,14 +249,15 @@ export const asientosPendientes: Ejecutor = async (ctx) => {
   const entendido = `Asientos sin aprobar a ${fechaES(ctx.hoy)}`;
   const enlaces = [{ texto: 'Ir a Motor contable', href: '/dashboard/motor-contable' }];
   if (!total) {
-    return { entendido, texto: 'No tienes asientos sin aprobar: todo lo contabilizado ya cuenta en los informes.', permisoRequerido: 'contabilidad:read', enlaces };
+    const texto = ctx.puedeNominas ? 'No tienes asientos sin aprobar: todo lo contabilizado ya cuenta en los informes.' : `No tienes asientos sin aprobar${aparte}.`;
+    return { entendido, texto, permisoRequerido, enlaces };
   }
   return {
     entendido,
     texto:
-      `Tienes ${plural(total, 'asiento sin aprobar', 'asientos sin aprobar')}: ${plural(borradores, 'borrador', 'borradores')} y ${plural(pendientes, 'pendiente', 'pendientes')} de revisión. ` +
+      `Tienes ${plural(total, 'asiento sin aprobar', 'asientos sin aprobar')}${aparte}: ${plural(borradores, 'borrador', 'borradores')} y ${plural(pendientes, 'pendiente', 'pendientes')} de revisión. ` +
       'No salen en el balance ni en la cuenta de resultados hasta que los apruebes.',
-    permisoRequerido: 'contabilidad:read',
+    permisoRequerido,
     kpis: [
       { etiqueta: 'Borradores', valor: borradores.toLocaleString('es-ES') },
       { etiqueta: 'Pendientes de revisión', valor: pendientes.toLocaleString('es-ES') },
@@ -446,9 +455,9 @@ export const resumenEmpresa: Ejecutor = async (ctx) => {
   if (tiene(ctx, 'contabilidad:read')) {
     permisos.add('contabilidad:read');
     tareas.push(
-      prisma.journalEntry.count({ where: { companyId: ctx.companyId, estado: { in: ['DRAFT', 'PENDING_REVIEW'] } } }).then((n) => {
-        kpi(6, { etiqueta: 'Asientos sin aprobar', valor: n.toLocaleString('es-ES') });
-        if (n) frases.push([6, `Hay ${plural(n, 'asiento sin aprobar', 'asientos sin aprobar')}.`]);
+      prisma.journalEntry.count({ where: { ...asientosVisibles(ctx), estado: { in: ['DRAFT', 'PENDING_REVIEW'] } } }).then((n) => {
+        kpi(6, { etiqueta: 'Asientos sin aprobar', valor: n.toLocaleString('es-ES'), ...(ctx.puedeNominas ? {} : { detalle: SIN_NOMINAS }) });
+        if (n) frases.push([6, `Hay ${plural(n, 'asiento sin aprobar', 'asientos sin aprobar')}${ctx.puedeNominas ? '' : `, ${SIN_NOMINAS}`}.`]);
       }),
     );
   }

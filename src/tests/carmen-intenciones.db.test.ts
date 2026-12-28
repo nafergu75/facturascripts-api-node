@@ -454,6 +454,47 @@ describe('cifras exactas con BD', () => {
     });
   });
 
+  it('D22: sin acceso a nóminas, INT-23 y el resumen no cuentan ni listan los asientos de nómina, y lo dicen', async () => {
+    const id = `carmen-d22-${SUF}`;
+    await prisma.company.create({ data: { id, name: id, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
+    const borrador = (numeroAsiento: string, descripcion: string, cuenta: string, origen: string, estado = 'DRAFT') =>
+      prisma.journalEntry.create({
+        data: {
+          companyId: id,
+          fecha: new Date('2026-09-30T00:00:00Z'),
+          numeroAsiento,
+          descripcion,
+          origen,
+          estado,
+          lineas: { create: [{ accountCode: cuenta, accountName: cuenta, debe: 1873.45, haber: 0, companyId: id }, { accountCode: '572', accountName: 'Bancos', debe: 0, haber: 1873.45, companyId: id }] },
+        },
+      });
+    await borrador('NOM-1', 'Nómina 09/2026 - trabajador 4650002', '640000', 'NOMINA');
+    await borrador('AJ-1', 'Anticipo Fulano de Tal', '4600007', 'AJUSTE_MANUAL', 'PENDING_REVIEW');
+    const preguntar = async (intencion: string, roles: string[]) => {
+      const user: AuthUser = { userId: `u-${SUF}`, roles, rolesPorEmpresa: { [id]: roles }, companies: [id] };
+      return cifras(await intencionPorId(intencion)!.ejecutar(construirContexto(user, id, HOY), {}));
+    };
+    const sinNada = await preguntar('INT-23', ['solo_lectura']);
+    expect(sinNada.texto).toMatch(/^No tienes asientos sin aprobar, sin contar los de nóminas/);
+    expect(sinNada.texto).not.toContain('todo lo contabilizado');
+
+    await borrador('AJ-2', 'Material de oficina', '629000', 'AJUSTE_MANUAL');
+    const lectura = await preguntar('INT-23', ['solo_lectura']);
+    expect(lectura.texto).toMatch(/^Tienes 1 asiento sin aprobar, sin contar los de nóminas: 1 borrador y 0 pendientes de revisión\./);
+    expect(lectura.kpis?.map((k) => k.valor)).toEqual(['1', '0']);
+    expect(lectura.tabla?.filas.map((f) => f.celdas[1])).toEqual(['AJ-2']);
+    expect(lectura.permisoRequerido).toBe('contabilidad:read');
+    expect((await preguntar('INT-39', ['solo_lectura'])).kpis).toContainEqual({ etiqueta: 'Asientos sin aprobar', valor: '1', detalle: 'sin contar los de nóminas' });
+
+    const contable = await preguntar('INT-23', ['contable']);
+    expect(contable.texto).toMatch(/^Tienes 3 asientos sin aprobar: 2 borradores y 1 pendiente de revisión\./);
+    expect(contable.tabla?.filas).toHaveLength(3);
+    // El historial se lo oculta si pierde el acceso a nóminas.
+    expect(contable.permisoRequerido).toBe('contabilidad:read;nominas:read');
+    expect((await preguntar('INT-39', ['contable'])).kpis).toContainEqual({ etiqueta: 'Asientos sin aprobar', valor: '3' });
+  });
+
   it('INT-28: el 303 guardado manda; si no hay, calcularModelo303 del trimestre', async () => {
     const calc = await calcularModelo303(EMPRESA, { ejercicio: 2026, periodo: '3T', tipo: 'trimestral', fechaInicio: '2026-07-01', fechaFin: '2026-09-30' });
     expect([calc.totalCuotaDevengada, calc.totalCuotaDeducible, calc.resultadoFinal]).toEqual([525, 52.5, 472.5]);
