@@ -423,7 +423,7 @@ export async function pagarSegurosSociales(
           action: 'PAGAR_SEGUROS_SOCIALES',
           resourceType: 'NOMINA',
           resourceId: `${ejercicio}-${mm(mes)}`,
-          meta: { asiento: String(creado.asiento.numero), importe: euros(rlc), diferencia: euros(diferencia) },
+          meta: { tipo, asiento: String(creado.asiento.numero), importe: euros(rlc), diferencia: euros(diferencia) },
         });
       }
       return {
@@ -484,7 +484,7 @@ export async function anularPagoSegurosSociales(
           action: 'ANULAR_PAGO_SEGUROS_SOCIALES',
           resourceType: 'NOMINA',
           resourceId: `${ejercicio}-${mm(mes)}`,
-          meta: { motivo: opciones.motivo ?? null, revertido: r.revertido, contraasiento: r.contraasiento?.numero ?? null },
+          meta: { tipo, motivo: opciones.motivo ?? null, revertido: r.revertido, contraasiento: r.contraasiento?.numero ?? null },
         });
       }
       return { ejercicio, mes, tipo, asientoRevertido: r.revertido, contraasiento: r.contraasiento, movimientosDesconciliados: movimientos };

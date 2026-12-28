@@ -242,7 +242,7 @@ describeBd('D37: el rastro de las nóminas va en la misma transacción', () => {
     const filas = await rastro('PAGAR_SEGUROS_SOCIALES');
     expect(filas).toHaveLength(1);
     expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'NOMINA', resourceId: '2026-01' });
-    expect(filas[0].meta).toEqual({ asiento: r.body.data.asiento.numero, importe: 730, diferencia: 3 });
+    expect(filas[0].meta).toEqual({ tipo: 'NORMAL', asiento: r.body.data.asiento.numero, importe: 730, diferencia: 3 });
   }, 60_000);
 
   it('anular el pago de los seguros sociales: si el rastro falla, siguen pagados; si no, una fila', async () => {
@@ -258,8 +258,26 @@ describeBd('D37: el rastro de las nóminas va en la misma transacción', () => {
     const filas = await rastro('ANULAR_PAGO_SEGUROS_SOCIALES');
     expect(filas).toHaveLength(1);
     expect(filas[0]).toMatchObject({ userId: admin, resourceType: 'NOMINA', resourceId: '2026-01' });
-    expect(filas[0].meta).toEqual({ motivo: 'RLC equivocado', revertido: r.body.data.asientoRevertido, contraasiento: null });
+    expect(filas[0].meta).toEqual({ tipo: 'NORMAL', motivo: 'RLC equivocado', revertido: r.body.data.asientoRevertido, contraasiento: null });
     expect(r.body.data.asientoRevertido).toBeTruthy();
+  }, 60_000);
+
+  // G6-R6: la complementaria comparte mes (y resourceId) con la normal: el rastro dice cuál es.
+  it('pagar y anular los seguros sociales complementarios: el rastro lleva el tipo', async () => {
+    const pagados = (await rastro('PAGAR_SEGUROS_SOCIALES')).length;
+    const anulados = (await rastro('ANULAR_PAGO_SEGUROS_SOCIALES')).length;
+    const ruta = `${N}/seguros-sociales/2026/1/pago`;
+    const pago = await c.post(ruta, { tipo: 'COMPLEMENTARIA', fecha: '2026-02-27', cuentaBancariaId: banco, totalRlc: 80 });
+    expect(pago.status).toBe(201);
+    const anulacion = await c.post(`${ruta}/anular`, { tipo: 'COMPLEMENTARIA', motivo: 'Era de otro mes' });
+    expect(anulacion.status).toBe(200);
+
+    const filasPago = (await rastro('PAGAR_SEGUROS_SOCIALES')).slice(pagados);
+    const filasAnulacion = (await rastro('ANULAR_PAGO_SEGUROS_SOCIALES')).slice(anulados);
+    expect(filasPago.map((f) => f.meta)).toEqual([{ tipo: 'COMPLEMENTARIA', asiento: pago.body.data.asiento.numero, importe: 80, diferencia: 80 }]);
+    expect(filasAnulacion.map((f) => f.meta)).toEqual([
+      { tipo: 'COMPLEMENTARIA', motivo: 'Era de otro mes', revertido: anulacion.body.data.asientoRevertido, contraasiento: null },
+    ]);
   }, 60_000);
 
   it('pagar el 111: si el rastro falla, sigue sin pagar; si no, una fila', async () => {
