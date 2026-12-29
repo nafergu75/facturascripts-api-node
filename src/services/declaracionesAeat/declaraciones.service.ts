@@ -698,15 +698,18 @@ export async function guardarRegistros(
 
 /**
  * Cancela la complementaria o sustitutiva en curso: queda anulada (su número
- * no se reutiliza) y ModeloImpuesto vuelve a lo presentado.
+ * no se reutiliza) y ModeloImpuesto vuelve a lo presentado. Pedida varias veces a
+ * la vez, solo una la cancela (y deja rastro); las demás reciben el mismo 400 que
+ * si llegaran después.
  */
 export async function cancelarRectificacion(companyId: string, userId: string, codigo: string, ejercicio: number, periodo: string): Promise<void> {
   configModelo(codigo);
   await prisma.$transaction(async (tx) => {
     const vivas = await tx.declaracionAeat.findMany({ where: { ...delPeriodo(companyId, codigo, ejercicio, periodo), estado: { not: 'anulada' } }, orderBy: { secuencia: 'asc' } });
     const enCurso = vivas.find((d) => d.estado === 'preparada');
-    if (!enCurso) throw badRequest(`No hay ninguna declaración del ${codigo} en preparación.`);
-    await tx.declaracionAeat.update({ where: { id: enCurso.id }, data: { estado: 'anulada' } });
+    // Con el estado en la condición: si otra petición a la vez ya la ha cancelado, aquí no cambia ninguna.
+    const canceladas = enCurso ? (await tx.declaracionAeat.updateMany({ where: { id: enCurso.id, estado: 'preparada' }, data: { estado: 'anulada' } })).count : 0;
+    if (!canceladas) throw badRequest(`No hay ninguna declaración del ${codigo} en preparación.`);
     const ultima = vivas.filter((d) => d.estado === 'presentada').pop();
     if (ultima) {
       const f = datosDe(ultima).fila ?? {};
@@ -721,7 +724,8 @@ export async function cancelarRectificacion(companyId: string, userId: string, c
 
 /**
  * «No presentado»: la última presentada queda anulada (se marcó por error) y
- * ModeloImpuesto vuelve a la anterior presentada o a vigente.
+ * ModeloImpuesto vuelve a la anterior presentada o a vigente. Si otra petición a
+ * la vez ya lo ha hecho, no cambia nada ni deja rastro.
  */
 export async function anularUltimaPresentacion(companyId: string, userId: string, codigo: string, ejercicio: number, periodo: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
@@ -729,15 +733,20 @@ export async function anularUltimaPresentacion(companyId: string, userId: string
     if (vivas.some((d) => d.estado === 'preparada')) throw conflict('Hay una complementaria o sustitutiva en preparación: cancélala antes.');
     const presentadas = vivas.filter((d) => d.estado === 'presentada');
     const ultima = presentadas.pop();
-    if (ultima) await tx.declaracionAeat.update({ where: { id: ultima.id }, data: { estado: 'anulada' } });
+    if (ultima) {
+      const { count } = await tx.declaracionAeat.updateMany({ where: { id: ultima.id, estado: 'presentada' }, data: { estado: 'anulada' } });
+      if (!count) return;
+    }
     const anterior = presentadas.pop();
     const f = anterior ? datosDe(anterior).fila ?? {} : null;
-    await tx.modeloImpuesto.updateMany({
-      where: delPeriodo(companyId, codigo, ejercicio, periodo),
+    const fila = await tx.modeloImpuesto.updateMany({
+      // Sin historial (presentado de antes de tenerlo) solo cuenta si la fila seguía presentada.
+      where: { ...delPeriodo(companyId, codigo, ejercicio, periodo), ...(ultima ? {} : { estado: 'presentado' }) },
       data: f
         ? { estado: 'presentado', casillas: (f.casillas ?? {}) as Prisma.InputJsonValue, datos: (f.datos ?? {}) as Prisma.InputJsonValue }
         : { estado: 'vigente' },
     });
+    if (!ultima && !fila.count) return;
     await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: `NO_PRESENTADO_${codigo}`, resourceType: 'modelo_fiscal', resourceId: `${codigo}-${ejercicio}-${periodo}` });
   });
 }
