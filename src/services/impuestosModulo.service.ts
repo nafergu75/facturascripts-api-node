@@ -564,11 +564,11 @@ async function cargarFila(companyId: string, modeloId: string): Promise<FilaMode
 }
 
 /**
- * Transaccion que cambia filas de ModeloImpuesto. READ COMMITTED: tras esperar el bloqueo de la
+ * Transaccion que cambia filas de ModeloImpuesto (tambien la de los ajustes fiscales). READ COMMITTED: tras esperar el bloqueo de la
  * fila se relee lo ultimo confirmado (en TiDB una lectura normal veria la foto del inicio). Se repite
  * entera si otra peticion a la vez ha creado la misma fila o la base la aborta para dejar pasar a otra.
  */
-const enTransaccion = <T>(fn: (tx: TransaccionBD) => Promise<T>): Promise<T> =>
+export const enTransaccion = <T>(fn: (tx: TransaccionBD) => Promise<T>): Promise<T> =>
   conReintentoConflicto(() => conReintento(() => prisma.$transaction(fn, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })));
 
 /**

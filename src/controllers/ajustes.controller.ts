@@ -2,7 +2,6 @@ import { autorizado } from '../services/rbac.service';
 import { enmascararIban } from '../utils/iban';
 import { asyncHandler } from '../utils/async-handler';
 import { sendMessage, sendOk } from '../utils/response';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { guardarAjustesFacturacion, obtenerAjustesFacturacion } from '../services/ajustesFacturacion.service';
 import { guardarAjustesFiscales, obtenerAjustesFiscales, previsualizarAjustesFiscales } from '../services/ajustesFiscales.service';
 import { borrarImagenFactura, guardarImagenFactura, leerTipoImagenFactura, obtenerImagenFactura } from '../services/imagenesFactura.service';
@@ -52,16 +51,7 @@ export const ajustesController = {
   }),
 
   guardarFiscales: asyncHandler(async (req, res) => {
-    const r = await guardarAjustesFiscales(req.companyId!, req.user!.userId, req.body);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_AJUSTES_FISCALES',
-      resourceType: 'AJUSTES_FISCALES',
-      resourceId: req.companyId,
-      meta: { periodicidadIva: r.periodicidadIva, redeme: r.redeme, sii: r.sii, granEmpresa: r.granEmpresa, cambiosCalendario: r.cambiosCalendario },
-    });
-    sendOk(res, r);
+    sendOk(res, await guardarAjustesFiscales(req.companyId!, req.user!.userId, req.body, undefined, req.user!.userId));
   }),
 
   vistaPreviaFiscales: asyncHandler(async (req, res) => {
