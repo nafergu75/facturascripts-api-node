@@ -14,6 +14,8 @@
 import { prisma } from '../config/database';
 import { notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
+import { aCentimos } from '../utils/money';
+import { repartoDeCobros, type VentaParaCobros } from './cobrosClientes.service';
 import { calcularPendiente, cobradoPorFactura } from './cobrosPagos.service';
 import { saldosDelEjercicio, tipoAsiento, type AsientoSimple } from './contabilidadDatos.service';
 import { fuenteEjercicioAnterior } from './fuenteEjercicioAnterior';
@@ -739,10 +741,10 @@ export async function pendientesSegunFacturas(companyId: string, tipo: TipoTerce
       ? (
           await prisma.incomeInvoice.findMany({
             where: { companyId, estadoDocumento: 'FINAL', fechaEmision: { lte: hasta, ...(finExterna ? { gt: finExterna } : {}) } },
-            select: { id: true, customerId: true, numeroCompleto: true, fechaEmision: true, fechaVencimiento: true, totalFactura: true, estado: true },
+            select: { id: true, customerId: true, numeroCompleto: true, fechaEmision: true, fechaVencimiento: true, totalFactura: true, estado: true, facturaOriginalId: true, tipoRectificativa: true },
             orderBy: { fechaEmision: 'asc' },
           })
-        ).map(({ customerId, ...f }) => ({ ...f, terceroId: customerId }))
+        ).map(({ customerId, ...f }) => ({ ...f, totalFactura: Number(f.totalFactura), terceroId: customerId }))
       : (
           await prisma.expenseInvoice.findMany({
             where: { companyId, ...GASTO_VIGENTE, fechaEmision: { lte: hasta } },
@@ -753,14 +755,30 @@ export async function pendientesSegunFacturas(companyId: string, tipo: TipoTerce
           // Con la gestoria: fuera las que se contabilizaron en un año que llevo ella.
           .filter((f) => !finExterna || fechaContableGasto(f) > finExterna)
           .map(({ supplierId, estadoPago, fechaRegistro: _r, ...f }) => ({ ...f, terceroId: supplierId, estado: estadoPago }));
-  const deFacturas = facturas
-    .map((f) => {
+  const deFacturas = (tipo === 'clientes' ? ventasConPendiente(facturas as VentaDelMayor[], cobrado) : facturas.map((f) => {
       const total = Number(f.totalFactura);
       return { ...f, totalFactura: total, importePendiente: calcularPendiente(tipoDoc, total, f.estado, cobrado.get(f.id) ?? 0) };
     })
-    .filter((f) => f.importePendiente !== 0);
+  ).filter((f) => f.importePendiente !== 0);
   if (!finExterna) return deFacturas;
   return [...deFacturas, ...(await partidasComoFacturas(companyId, tipo, hasta))];
+}
+
+type VentaDelMayor = VentaParaCobros & Omit<FacturaPendiente, 'importePendiente'>;
+
+/**
+ * Lo pendiente de cada venta para cruzarlo con el mayor. Una sustituida no sale:
+ * cuenta su sustituta, con lo cobrado a las dos (en negativo si se cobro de mas),
+ * como en los asientos, donde la sustituta lleva solo la diferencia.
+ */
+function ventasConPendiente(ventas: VentaDelMayor[], cobrado: Map<string, number>): FacturaPendiente[] {
+  const { sustituta, propio, heredado } = repartoDeCobros(ventas, cobrado);
+  return ventas
+    .filter((f) => !sustituta.has(f.id))
+    .map(({ facturaOriginalId: _o, tipoRectificativa: _t, ...f }) => ({
+      ...f,
+      importePendiente: (aCentimos(f.totalFactura) - propio(f as VentaDelMayor, cobrado) - heredado(f.id, cobrado)) / 100,
+    }));
 }
 
 /** Fin del ultimo ejercicio que llevo la gestoria y acabo antes de `hasta` (null si no hay). */

@@ -492,6 +492,44 @@ export async function partidasPendientesA(companyId: string, tipo: TipoPartida, 
     .filter((p) => aCentimos(p.pendiente) !== 0);
 }
 
+/**
+ * Ventas de la app que la gestoria trajo como pendientes de cobro: lo cobrado en
+ * su partida (todo y hasta `hoy`, sin contar abonos) y lo que queda en ella a
+ * `hoy`, en la moneda de la partida. Solo lee.
+ */
+export async function ventasEnPartidas(
+  companyId: string,
+  hoy: string,
+): Promise<Array<{ incomeInvoiceId: string; moneda: string; cobrado: number; cobradoHastaHoy: number; pendiente: number }>> {
+  const filas = await prisma.partidaPendiente.findMany({
+    where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { not: null } },
+    select: { id: true, incomeInvoiceId: true, importePendiente: true, moneda: true },
+  });
+  if (!filas.length) return [];
+  const ids = filas.map((f) => f.id);
+  const cobros = (hasta?: string) =>
+    prisma.invoicePayment.groupBy({
+      by: ['invoiceId'],
+      where: { companyId, invoiceType: 'PARTIDA', estado: 'ACTIVO', invoiceId: { in: ids }, ...(hasta ? { fecha: { lte: hasta } } : {}) },
+      _sum: { importe: true },
+    });
+  const [todos, hastaHoy, liquidado] = await Promise.all([cobros(), cobros(hoy), liquidadoPorPartida(prisma, companyId, ids, hoy)]);
+  const porId = (c: typeof todos) => new Map(c.map((x) => [x.invoiceId, Number(x._sum.importe ?? 0)]));
+  const [de, deHoy] = [porId(todos), porId(hastaHoy)];
+  return filas.map((f) => ({
+    incomeInvoiceId: f.incomeInvoiceId!,
+    moneda: f.moneda,
+    cobrado: de.get(f.id) ?? 0,
+    cobradoHastaHoy: deHoy.get(f.id) ?? 0,
+    pendiente: r2(Number(f.importePendiente) - (liquidado.get(f.id) ?? 0)),
+  }));
+}
+
+/** Lo que han descontado los abonos de cada partida hasta `hasta` (nunca mas de lo que quedaba en ella). */
+export async function descontadoEnPartidas(companyId: string, ids: string[], hasta?: string): Promise<Map<string, number>> {
+  return (await liquidadoYAbonos(prisma, companyId, ids, hasta)).abonos;
+}
+
 /** Lo pendiente de 2026 por tipo, para los resumenes (Carmen, panel): numero de partidas abiertas e importe. */
 export async function resumenPendiente(companyId: string): Promise<{ cobros: { abiertas: number; pendiente: number }; pagos: { abiertas: number; pendiente: number } }> {
   const filas = await prisma.partidaPendiente.findMany({

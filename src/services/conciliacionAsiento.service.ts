@@ -219,6 +219,8 @@ async function ventasPendientes(companyId: string, hasta: string, monedaCuenta: 
   for (const f of base) {
     const x = ficha.get(f.id);
     if (!x || enPartida.has(f.id) || sustituidas.has(f.id) || (x.moneda ?? monedaCuenta) !== monedaCuenta) continue;
+    // Una sustituta cobrada de mas no es un abono: lo que sobra no se devuelve desde aqui.
+    if (abonos && f.totalFactura >= 0) continue;
     let pendiente = f.importePendiente;
     if (abonos) pendiente = -(aFavor.get(f.id) ?? 0);
     // La sustituta: lo cobrado a su original cuenta como cobrado.

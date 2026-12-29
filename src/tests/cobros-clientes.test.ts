@@ -3,7 +3,7 @@
  * vencido, cobros parciales, cobradas del año, rectificativas y proximas.
  */
 import { describe, it, expect } from '@jest/globals';
-import { resumirCobrosClientes, type FacturaVentaCobro } from '../services/cobrosClientes.service';
+import { cobrosDeVentas, resumirCobrosClientes, type FacturaVentaCobro } from '../services/cobrosClientes.service';
 import { anioEspana, hoyEspana } from '../utils/fechas';
 
 const HOY = '2026-10-07';
@@ -304,5 +304,30 @@ describe('rectificativas con enlaces (varias originales, sustituta, periodo)', (
     const rappel = factura({ totalFactura: -50, tipoRectificativa: 'I', partes: [{ originalId: null, total: -50 }] });
     const deFuera = factura({ totalFactura: -30, tipoRectificativa: 'I', partes: [{ originalId: null, total: -30 }] });
     expect(resumir([a, rappel, deFuera]).pendientes).toEqual({ numero: 1, importe: 1000 });
+  });
+});
+
+describe('sustituta que nace cobrada (PAID sin cobros propios)', () => {
+  const O = () => factura({ totalFactura: 1210, estado: 'PAID' });
+  const S = (o: FacturaVentaCobro, total = 1210) => factura({ totalFactura: total, estado: 'PAID', tipoRectificativa: 'S', facturaOriginalId: o.id });
+  const mapa = (d: Record<string, number>) => new Map(Object.entries(d));
+
+  it('si el cobro de la original tiene fecha futura, hoy sigue pendiente', () => {
+    const o = O();
+    const s = S(o);
+    expect(cobrosDeVentas([o, s], mapa({ [o.id]: 1210 }), new Map()).get(s.id)).toMatchObject({ cobrado: 0, pendiente: 121000 });
+  });
+
+  it('cadena de sustituciones: el cobro de la primera cuenta una vez', () => {
+    const o = O();
+    const s1 = S(o);
+    const s2 = S(s1, 968);
+    expect(cobrosDeVentas([o, s1, s2], mapa({ [o.id]: 1210 })).get(s2.id)).toMatchObject({ cobrado: 121000, pendiente: 0 });
+  });
+
+  it('marcada cobrada a mano de verdad (la original, a medias): cobrada entera, sin sumar de más', () => {
+    const o = { ...O(), estado: 'PENDING' };
+    const s = S(o, 968);
+    expect(cobrosDeVentas([o, s], mapa({ [o.id]: 500 })).get(s.id)).toMatchObject({ cobrado: 96800, pendiente: 0 });
   });
 });
