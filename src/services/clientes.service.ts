@@ -233,11 +233,11 @@ function errorClienteRepetido(ya: { id: string; nombreFiscal: string }) {
 }
 
 /**
- * Busca clientes por texto libre (nombre fiscal, NIF, email) sobre Prisma.
+ * Busca clientes por texto libre (nombre fiscal, NIF, email) sobre Prisma. Con `soloActivos`, sin los desactivados.
  */
-export async function buscarClientes(companyId: ID, query: string, limit = 20): Promise<ClienteResumen[]> {
+export async function buscarClientes(companyId: ID, query: string, limit = 20, soloActivos = false): Promise<ClienteResumen[]> {
   const q = (query ?? '').trim();
-  const where: Record<string, unknown> = { companyId: String(companyId) };
+  const where: Record<string, unknown> = { companyId: String(companyId), ...(soloActivos ? { activo: true } : {}) };
   if (q) {
     where.OR = [
       { nombreFiscal: { contains: q } },
