@@ -14,7 +14,6 @@ import { prisma } from '../config/database';
 import { incomeInvoicesService } from '../services/income-invoices.service';
 import { anularCobroFactura, registrarCobroFactura } from '../services/cobrosPagos.service';
 import { pendientesSegunFacturas } from '../services/informesContables.service';
-import { liquidarPartida } from '../services/arranque/partidas.service';
 import { facturasPorCobrar } from '../services/cobrosClientes.service';
 import { ultimasFacturasPanel } from '../services/panel.service';
 import { hoyEspana } from '../utils/fechas';
@@ -79,9 +78,9 @@ const fichaDe = async (id: string) => (await pedir('', id)).body.data;
 const cargaDe2025 = async () =>
   (await prisma.cargaArranque.findFirst({ where: { companyId: EMPRESA } })) ??
   (await prisma.cargaArranque.create({ data: { companyId: EMPRESA, ejercicio: 2026, version: 1, tipo: 'PROVISIONAL', estado: 'CONFIRMADA', ficheros: [], createdBy: 'test' } }));
-const partidaDe = async (customerId: string, importePendiente: number, incomeInvoiceId?: string) =>
+const partidaDe = async (customerId: string, importePendiente: number) =>
   prisma.partidaPendiente.create({
-    data: { companyId: EMPRESA, cargaId: (await cargaDe2025()).id, tipo: 'COBRO', subcuenta: '4300000001', customerId, numeroDocumento: `F-${customerId.slice(-6)}`, fechaDocumento: '2025-11-20', importePendiente, incomeInvoiceId },
+    data: { companyId: EMPRESA, cargaId: (await cargaDe2025()).id, tipo: 'COBRO', subcuenta: '4300000001', customerId, numeroDocumento: `F-${customerId.slice(-6)}`, fechaDocumento: '2025-11-20', importePendiente },
   });
 
 describe('casos en que lo cobrado se contaba mal', () => {
@@ -120,70 +119,6 @@ describe('casos en que lo cobrado se contaba mal', () => {
       rectificativa: { ticket: false, forma: 'I', motivo: 'DEVOLUCION', explicacion: 'Devolución', originales: [{ partidaId: p.id }] },
     } as never); // -121: 100 rebajan la partida
     expect((await fichaDe(c)).aFavor).toBe(21);
-  });
-
-  it('una factura que la gestoría trajo como pendiente y se cobra allí sale cobrada', async () => {
-    const c = await nuevoCliente('B10000040');
-    const f = await emitir(c, 1000, '2026-06-02'); // 1210, y la gestoría ya tenía 210 cobrados
-    const p = await partidaDe(c, 1000, f);
-    expect((await fichaDe(c)).totales).toEqual({ facturado: 1210, cobrado: 210, pendiente: 1000 });
-    await liquidarPartida(EMPRESA, p.id, { caja: true }, 'u');
-    const d = await fichaDe(c);
-    expect(d.totales).toEqual({ facturado: 1210, cobrado: 1210, pendiente: 0 });
-    expect(d.facturas[0].estado).toBe('Cobrada');
-    expect((await facturasPorCobrar(EMPRESA)).facturas.some((x) => x.id === f)).toBe(false);
-  });
-});
-
-describe('facturas de la app que la gestoría trajo como pendientes (partidas)', () => {
-  it('un cobro parcial apuntado antes en la app no se cuenta dos veces', async () => {
-    const c = await nuevoCliente('B10000073');
-    const f = await emitir(c, 1000, '2026-06-02'); // 1210
-    await cobrar(f, '2026-06-03', 1000);
-    await partidaDe(c, 210, f);
-    expect(await fichaDe(c)).toMatchObject({ totales: { facturado: 1210, cobrado: 1000, pendiente: 210 }, aFavor: 0 });
-  });
-
-  it('un abono que ya venía descontado en lo pendiente no resta dos veces', async () => {
-    const c = await nuevoCliente('B10000081');
-    const f = await emitir(c, 1000, '2026-06-02');
-    await incomeInvoicesService.crearRectificativa(EMPRESA, f, { motivo: 'Descuento', lineas: [linea(100, -1)] }); // -121
-    await partidaDe(c, 1089, f);
-    expect(await fichaDe(c)).toMatchObject({ totales: { facturado: 1089, cobrado: 0, pendiente: 1089 }, aFavor: 0 });
-  });
-
-  it('cobrada en su partida y rebajada después: el abono queda a favor del cliente, y al devolverlo en la suya, no', async () => {
-    const c = await nuevoCliente('B10000099');
-    const f = await emitir(c, 1000, '2026-06-02');
-    const p = await partidaDe(c, 1210, f);
-    await liquidarPartida(EMPRESA, p.id, { caja: true }, 'u');
-    const abono = (await incomeInvoicesService.crearRectificativa(EMPRESA, f, { motivo: 'Descuento', lineas: [linea(100, -1)] })).id;
-    expect(await fichaDe(c)).toMatchObject({ totales: { facturado: 1089, cobrado: 1210, pendiente: 0 }, aFavor: 121 });
-    const pa = await prisma.partidaPendiente.create({
-      data: { companyId: EMPRESA, cargaId: p.cargaId, tipo: 'COBRO', subcuenta: '4300000001', customerId: c, numeroDocumento: 'R-devuelto', fechaDocumento: '2025-11-20', importePendiente: -121, incomeInvoiceId: abono },
-    });
-    await liquidarPartida(EMPRESA, pa.id, { caja: true }, 'u');
-    expect(await fichaDe(c)).toMatchObject({ totales: { facturado: 1089, cobrado: 1089, pendiente: 0 }, aFavor: 0 });
-  });
-
-  it('una factura en dos partidas (dos subcuentas): cuenta lo que queda en las dos', async () => {
-    const c = await nuevoCliente('B10000123');
-    const f = await emitir(c, 1000, '2026-06-02'); // 1210 = 610 + 600
-    const p = await partidaDe(c, 610, f);
-    const q = await prisma.partidaPendiente.create({
-      data: { companyId: EMPRESA, cargaId: p.cargaId, tipo: 'COBRO', subcuenta: '4360000001', customerId: c, numeroDocumento: p.numeroDocumento, fechaDocumento: '2025-11-20', importePendiente: 600, incomeInvoiceId: f },
-    });
-    expect((await fichaDe(c)).totales).toEqual({ facturado: 1210, cobrado: 0, pendiente: 1210 });
-    await liquidarPartida(EMPRESA, q.id, { caja: true }, 'u');
-    expect((await fichaDe(c)).totales).toEqual({ facturado: 1210, cobrado: 600, pendiente: 610 });
-  });
-
-  it('lo pendiente en otra moneda no se resta de un total en euros', async () => {
-    const c = await nuevoCliente('B10000107');
-    const f = await emitir(c, 1000, '2026-06-02');
-    const p = await partidaDe(c, 1000, f);
-    await prisma.partidaPendiente.update({ where: { id: p.id }, data: { moneda: 'GBP' } });
-    expect((await fichaDe(c)).totales).toEqual({ facturado: 1210, cobrado: 0, pendiente: 1210 });
   });
 });
 

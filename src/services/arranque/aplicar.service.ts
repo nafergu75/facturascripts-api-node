@@ -32,6 +32,7 @@ import { aplicarBancos, saldos572 } from './bancos.service';
 import { claveActivo, clavePartida } from './definitiva';
 import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
+import { recalcularEstadoPartidas } from './partidas.service';
 
 export const FASES = ['EJERCICIOS', 'PLAN_Y_TERCEROS', 'HISTORICO', 'APERTURA', 'CARTERA', 'INMOVILIZADO', 'BANCOS', 'COMPARATIVO', 'FINAL'] as const;
 export type Fase = (typeof FASES)[number];
@@ -493,6 +494,9 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
     sinDetalle: p.sinDetalle,
   }));
   for (let i = 0; i < filas.length; i += 1000) await tx.partidaPendiente.createMany({ data: filas.slice(i, i + 1000) });
+  // Las de una factura de la app que ya tiene abonos de este ejercicio no empiezan enteras.
+  const conFactura = await tx.partidaPendiente.findMany({ where: { companyId: c.companyId, cargaId: c.id, tipo: 'COBRO', incomeInvoiceId: { not: null } }, select: { id: true } });
+  await recalcularEstadoPartidas(tx, c.companyId, conFactura.map((p) => p.id));
   creado.partidas = filas.length;
   const cobros = filas.filter((f) => f.tipo === 'COBRO').length;
   const textoSiguen = siguen.size ? `; ${varios(siguen.size, 'factura con cobros o pagos sigue', 'facturas con cobros o pagos siguen')} como estaban` : '';

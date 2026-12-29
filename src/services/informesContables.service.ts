@@ -15,7 +15,7 @@ import { prisma } from '../config/database';
 import { notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
 import { aCentimos } from '../utils/money';
-import { repartoDeCobros, type VentaParaCobros } from './cobrosClientes.service';
+import { repartoDeCobros, type VentaParaCobros } from './repartoCobrosVenta';
 import { calcularPendiente, cobradoPorFactura } from './cobrosPagos.service';
 import { saldosDelEjercicio, tipoAsiento, type AsientoSimple } from './contabilidadDatos.service';
 import { fuenteEjercicioAnterior } from './fuenteEjercicioAnterior';
@@ -43,7 +43,7 @@ import {
 } from './informesContables.calculo';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { GASTO_VIGENTE, fechaContableGasto } from '../domain/factura-gasto.model';
-import { partidasPendientesA } from './arranque/partidas.service';
+import { partidasPendientesA, rebajadoPorRectificativa } from './arranque/partidas.service';
 import { ordenesDeAsientos } from './numeroAsiento.service';
 import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, esAsientoMixto, grupoVacio, notaDeAnuladas, notaDeCuentasCortadas, NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, type LectorContable } from './nominas/lecturaAgrupada';
 
@@ -755,7 +755,7 @@ export async function pendientesSegunFacturas(companyId: string, tipo: TipoTerce
           // Con la gestoria: fuera las que se contabilizaron en un año que llevo ella.
           .filter((f) => !finExterna || fechaContableGasto(f) > finExterna)
           .map(({ supplierId, estadoPago, fechaRegistro: _r, ...f }) => ({ ...f, terceroId: supplierId, estado: estadoPago }));
-  const deFacturas = (tipo === 'clientes' ? ventasConPendiente(facturas as VentaDelMayor[], await cobradoPorFactura(companyId, tipoDoc), cobrado) : facturas.map((f) => {
+  const deFacturas = (tipo === 'clientes' ? ventasConPendiente(facturas as VentaDelMayor[], await cobradoPorFactura(companyId, tipoDoc), cobrado, finExterna ? await conLaGestoria(companyId, facturas as VentaDelMayor[], finExterna, hasta) : undefined) : facturas.map((f) => {
       const total = Number(f.totalFactura);
       return { ...f, totalFactura: total, importePendiente: calcularPendiente(tipoDoc, total, f.estado, cobrado.get(f.id) ?? 0) };
     })
@@ -772,14 +772,44 @@ type VentaDelMayor = VentaParaCobros & Omit<FacturaPendiente, 'importePendiente'
  * como en los asientos, donde la sustituta lleva solo la diferencia. `cobrado`: hasta la fecha del
  * mayor; `cobradoTodo` solo sirve para no tomar por cobrada a mano una que se cobró después.
  */
-function ventasConPendiente(ventas: VentaDelMayor[], cobradoTodo: Map<string, number>, cobrado: Map<string, number>): FacturaPendiente[] {
+function ventasConPendiente(ventas: VentaDelMayor[], cobradoTodo: Map<string, number>, cobrado: Map<string, number>, gestoria?: ConLaGestoria): FacturaPendiente[] {
   const { sustituta, propio, heredado } = repartoDeCobros(ventas, cobradoTodo);
   return ventas
     .filter((f) => !sustituta.has(f.id))
-    .map(({ facturaOriginalId: _o, tipoRectificativa: _t, ...f }) => ({
-      ...f,
-      importePendiente: (aCentimos(f.totalFactura) - propio(f as VentaDelMayor, cobrado) - heredado(f.id, cobrado)) / 100,
-    }));
+    .map(({ facturaOriginalId, tipoRectificativa: _t, ...f }) => {
+      const original = gestoria?.originales.get(facturaOriginalId ?? '');
+      // Sustituye a una de un año de la gestoria: como en su asiento, solo la diferencia.
+      const debe =
+        original !== undefined && _t === 'S'
+          ? aCentimos(f.totalFactura) - original - aCentimos(cobrado.get(f.id) ?? 0)
+          : aCentimos(f.totalFactura) - propio(f as VentaDelMayor, cobrado) - heredado(f.id, cobrado);
+      return { ...f, importePendiente: (debe + (gestoria?.rebajado.get(f.id) ?? 0)) / 100 };
+    });
+}
+
+/** Lo que hace falta para no contar dos veces lo que ya esta en las partidas de la gestoria, en centimos. */
+interface ConLaGestoria {
+  /** Total de las originales de años de la gestoria, mas lo que se les cobro en la app despues (rebaja el saldo). */
+  originales: Map<string, number>;
+  /** Lo que cada rectificativa ya ha rebajado de una partida: la partida sale sin ello. */
+  rebajado: Map<string, number>;
+}
+
+async function conLaGestoria(companyId: string, ventas: VentaDelMayor[], finExterna: string, hasta: string): Promise<ConLaGestoria> {
+  const ids = [...new Set(ventas.filter((f) => f.tipoRectificativa === 'S').map((f) => f.facturaOriginalId).filter((x): x is string => !!x))];
+  const [originales, cobros, rebajado] = await Promise.all([
+    ids.length ? prisma.incomeInvoice.findMany({ where: { companyId, id: { in: ids }, fechaEmision: { lte: finExterna } }, select: { id: true, totalFactura: true } }) : [],
+    ids.length
+      ? prisma.invoicePayment.groupBy({
+          by: ['invoiceId'],
+          where: { companyId, invoiceType: 'INGRESO', estado: 'ACTIVO', invoiceId: { in: ids }, fecha: { gt: finExterna, lte: hasta } },
+          _sum: { importe: true },
+        })
+      : [],
+    rebajadoPorRectificativa(companyId, hasta, { conFicha: true }),
+  ]);
+  const cobrado = new Map(cobros.map((c) => [c.invoiceId, aCentimos(Number(c._sum.importe ?? 0))]));
+  return { originales: new Map(originales.map((o) => [o.id, aCentimos(Number(o.totalFactura)) + (cobrado.get(o.id) ?? 0)])), rebajado };
 }
 
 /** Fin del ultimo ejercicio que llevo la gestoria y acabo antes de `hasta` (null si no hay). */

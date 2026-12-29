@@ -223,8 +223,11 @@ async function ventasPendientes(companyId: string, hasta: string, monedaCuenta: 
     if (abonos && f.totalFactura >= 0) continue;
     let pendiente = f.importePendiente;
     if (abonos) pendiente = -(aFavor.get(f.id) ?? 0);
-    // La sustituta: lo cobrado a su original cuenta como cobrado.
-    else if (x.esRectificativa && x.tipoRectificativa === 'S') pendiente = (await listarCobros(companyId, 'INGRESO', f.id)).importePendiente;
+    // La sustituta: lo cobrado a su original cuenta como cobrado. Lo que queda en un pendiente de la gestoria se cobra alli.
+    else if (x.esRectificativa && x.tipoRectificativa === 'S') {
+      const r = await listarCobros(companyId, 'INGRESO', f.id);
+      pendiente = Math.min(r.importePendiente, r.enPendienteDeGestoria?.cobrableAqui ?? Infinity);
+    }
     out.push({ id: f.id, tipoOrigen: 'factura_ingreso', numero: f.numeroCompleto ?? '', numeroProveedor: null, tercero: x.customer.nombreFiscal, fecha: f.fechaEmision, total: f.totalFactura, pendiente });
   }
   return out;
