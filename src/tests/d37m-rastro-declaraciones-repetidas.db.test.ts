@@ -4,8 +4,9 @@
  *
  * App REAL con sesión y permisos. Necesita MySQL. Datos inventados. Los casos van en orden.
  */
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { prisma } from '../config/database';
+import * as auditoria from '../services/auditoria.service';
 import { anularUltimaPresentacion, registrarPresentacion } from '../services/declaracionesAeat/declaraciones.service';
 import { empresaConAdmin, filas, limpiarEmpresas, type EmpresaConAdmin } from './d37h-ayuda';
 import { Y } from './b9-2-02-r3-ayuda';
@@ -73,4 +74,44 @@ describe('D37: las declaraciones, pedidas varias veces a la vez, dejan un solo r
     expect((await fila('115')).estado).toBe('vigente');
     expect(await filas(s.E, 'NO_PRESENTADO_115')).toHaveLength(1);
   });
+
+  // R4: la que presenta lee la complementaria aún «preparada», porque la cancelación no ha confirmado.
+  it('presentar una complementaria que otra persona está cancelando: queda cancelada y la presentación recibe un 409', async () => {
+    const DE = [s.E, s.admin, '111', Y, '2T'] as const;
+    const instantanea = { fila: { casillas: {}, datos: {} }, casillas: {}, resultado: 0, importes: {}, registros: null } as never;
+    const del2T = async () => (await prisma.declaracionAeat.findMany({ where: { companyId: s.E, codigo: '111', ejercicio: Y, periodo: '2T' }, orderBy: { secuencia: 'asc' } })).map((d) => [d.secuencia, d.tipo, d.estado]);
+    await registrarPresentacion(...DE, { numero: '1112025000011', fecha: `${Y}-07-15` }, instantanea);
+    expect((await s.c.post(`/companies/${s.E}/tax-models/111/declaraciones/rectificacion`, { ejercicio: Y, periodo: '2T', tipo: 'C' })).status).toBe(201);
+    const presentadas = (await filas(s.E, 'MARCAR_111_PRESENTADO')).length;
+    const canceladas = (await filas(s.E, 'CANCELAR_RECTIFICACION_111')).length;
+
+    const grabar = auditoria.registrarAuditoriaEnTransaccion;
+    let avisar = () => {};
+    const dentro = new Promise<void>((r) => (avisar = r));
+    const espia = jest.spyOn(auditoria, 'registrarAuditoriaEnTransaccion').mockImplementation(async (tx, linea) => {
+      if (linea.action === 'CANCELAR_RECTIFICACION_111') {
+        avisar();
+        await new Promise((r) => setTimeout(r, 1_500));
+      }
+      await grabar(tx, linea);
+    });
+    try {
+      const [cancelada, presentada] = await Promise.all([
+        s.c.delete(`/companies/${s.E}/tax-models/111/declaraciones/rectificacion?ejercicio=${Y}&periodo=2T`).then((r) => r.status),
+        dentro.then(() => registrarPresentacion(...DE, { numero: '1112025000012', fecha: `${Y}-07-16` }, instantanea)).then(
+          () => 200,
+          (e: { statusCode?: number }) => e.statusCode,
+        ),
+      ]);
+      expect(cancelada).toBe(200);
+      expect(await del2T()).toEqual([[1, 'N', 'presentada'], [2, 'C', 'anulada']]);
+      expect(presentada).toBe(409);
+    } finally {
+      espia.mockRestore();
+    }
+    expect(await filas(s.E, 'CANCELAR_RECTIFICACION_111')).toHaveLength(canceladas + 1);
+    expect(await filas(s.E, 'MARCAR_111_PRESENTADO')).toHaveLength(presentadas);
+    const { estado } = await prisma.modeloImpuesto.findFirstOrThrow({ where: { companyId: s.E, codigo: '111', ejercicio: Y, periodo: '2T' } });
+    expect(estado).toBe('presentado');
+  }, 60_000);
 });

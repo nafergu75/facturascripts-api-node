@@ -452,7 +452,8 @@ export function justificanteDe(
  * Marca como presentada la declaración en curso (o la normal, si no hay
  * ninguna preparada) con su instantánea, y deja ModeloImpuesto 'presentado'
  * con la fila del modelo. 409 si el periodo ya está presentado y no se está
- * preparando otra. Las informativas sin número reciben uno aquí.
+ * preparando otra, o si otra petición a la vez la ha cancelado o presentado ya. Las
+ * informativas sin número reciben uno aquí.
  */
 export async function registrarPresentacion(
   companyId: string,
@@ -493,8 +494,12 @@ export async function registrarPresentacion(
         presentadoPor: userId,
         presentadoEn: ahora,
       };
+      // R4: con el estado en la condición: si otra petición a la vez la ha cancelado (o presentado), no se pisa.
+      if (enCurso && !(await tx.declaracionAeat.updateMany({ where: { id: enCurso.id, estado: 'preparada' }, data: comun })).count) {
+        throw conflict(`La declaración del ${codigo} que estabas presentando ha cambiado mientras tanto: vuelve a cargar la página.`);
+      }
       const guardada = enCurso
-        ? await tx.declaracionAeat.update({ where: { id: enCurso.id }, data: comun })
+        ? await tx.declaracionAeat.findUniqueOrThrow({ where: { id: enCurso.id } })
         : await tx.declaracionAeat.create({
             data: { ...delPeriodo(companyId, codigo, ejercicio, periodo), secuencia: await siguienteSecuencia(tx, companyId, codigo, ejercicio, periodo), tipo: 'N', creadoPor: userId, ...comun },
           });
