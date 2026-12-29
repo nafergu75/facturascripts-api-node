@@ -4,12 +4,11 @@
  * no quedaba rastro de quién los había subido (el remitente es texto libre del cuerpo).
  *
  * Por el camino real: la app entera con el token del usuario. Necesita MySQL.
- * El caso con adjuntos sustituye solo el servicio que guarda y lee el archivo, para no
- * lanzar la lectura (OCR) en segundo plano desde una prueba.
+ * El caso con adjuntos los manda en XML: la lectura en segundo plano no llama a ninguna IA.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from '@jest/globals';
 import { prisma } from '../config/database';
-import { incomeReaderService } from '../services/income-reader.service';
+import { deleteObject } from '../utils/storage';
 import { BD_DE_PRUEBAS, empresaDePrueba, type EmpresaDePrueba } from './b9-ayuda-ventas';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
@@ -28,7 +27,6 @@ describeBd('B9-1-03: auditoría del email-hook del lector', () => {
   }, 120_000);
 
   afterEach(async () => {
-    jest.restoreAllMocks();
     await prisma.auditLog.deleteMany({ where: { companyId: e.id, action: 'PROCESAR_DOCUMENTOS_EMAIL' } });
   });
 
@@ -47,19 +45,24 @@ describeBd('B9-1-03: auditoría del email-hook del lector', () => {
   });
 
   it('y deja anotados los documentos que ha creado', async () => {
-    const creados = ['doc-b9-1-03-a', 'doc-b9-1-03-b'].map((id) => ({ id, companyId: e.id, sourceType: 'EMAIL_FORWARD', originalFileName: `${id}.pdf`, status: 'UPLOADED', uploadedAt: new Date() }));
-    jest.spyOn(incomeReaderService, 'procesarDesdeEmail').mockResolvedValue(creados as never);
-
     const r = await e.pide('post', '/income-reader/email-hook', {
       readerEmail: LECTOR,
       remitente: 'quien-sea@test.local',
-      adjuntos: creados.map((d) => ({ buffer: Buffer.from('factura de mentira').toString('base64'), nombre: d.originalFileName, mimetype: 'application/pdf' })),
+      adjuntos: ['a', 'b'].map((n) => ({ buffer: Buffer.from('<Facturae><InvoiceNumber>1</InvoiceNumber></Facturae>').toString('base64'), nombre: `b9-1-03-${n}.xml`, mimetype: 'application/xml' })),
     });
     expect(r.status).toBe(201);
     expect(r.body.data.cantidad).toBe(2);
 
     const a = await ultimaAuditoria();
     expect(a?.userId).toBe(usuarioId);
-    expect(a?.meta).toMatchObject({ cantidad: 2, documentIds: ['doc-b9-1-03-a', 'doc-b9-1-03-b'] });
+    const ids = r.body.data.documents.map((d: { id: string }) => d.id);
+    expect(a?.meta).toMatchObject({ cantidad: 2, documentIds: ids });
+
+    // Que la lectura termine antes de borrar la empresa, y sin dejar los ficheros.
+    const guardados = () => prisma.incomeReaderDocument.findMany({ where: { id: { in: ids } } });
+    for (let i = 0; i < 100 && (await guardados()).some((d) => ['UPLOADED', 'PROCESSING'].includes(d.status)); i++) await new Promise((ok) => setTimeout(ok, 50));
+    const docs = await guardados();
+    expect(docs).toHaveLength(2);
+    for (const d of docs) await deleteObject(d.storagePath);
   });
 });

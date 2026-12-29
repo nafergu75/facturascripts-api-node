@@ -34,11 +34,14 @@ import type { ActorVenta, RastroDelLector } from './income-invoices.service';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { randomUUID as uuid } from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
-import { prisma } from '../config/database';
+import type { IncomeReaderDocument, Prisma } from '@prisma/client';
+import { prisma, type TransaccionBD } from '../config/database';
 import { hoyEspana } from '../utils/fechas';
 import { logger } from '../config/logger';
 import { config } from '../config/env';
 import { putObject, getObject } from '../utils/storage';
+import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { archivarVentaSinRomper } from './archivoFacturas.service';
 import { paisDelCliente } from '../domain/tipo-operacion.model';
 import { crearClienteConSubcuenta } from './terceros/subcuentas';
@@ -457,6 +460,62 @@ async function procesarDocumentoEnBackground(documentId: string, companyId: stri
   }
 }
 
+/** Un documento recién subido, tal como se devuelve. */
+function documentoSubido(d: { id: string; companyId: string; sourceType: string; originalFileName: string; status: string; uploadedAt: Date }): IncomeReaderDocumentResp {
+  return { id: d.id, companyId: d.companyId, sourceType: d.sourceType, originalFileName: d.originalFileName, status: d.status, uploadedAt: d.uploadedAt };
+}
+
+/** Lanza la lectura sin esperarla. Solo con el documento ya confirmado en la base. */
+function leerEnSegundoPlano(documentId: string, companyId: string, buffer: Buffer, mimeType: string): void {
+  procesarDocumentoEnBackground(documentId, companyId, buffer, mimeType).catch((err) => logger.error(`income-reader: fallo en segundo plano del documento ${documentId}`, err));
+}
+
+/** El fichero de una subida que no ha quedado guardada (su nombre es propio de esa subida). */
+const borrarSiNadieLoUsa = (storagePath: string) => borrarFicheroSuelto(storagePath, () => prisma.incomeReaderDocument.count({ where: { storagePath } }));
+
+/** D37: el rastro de una operación sobre un documento, en su misma transacción. */
+async function rastroDocumento(tx: TransaccionBD, userId: string, companyId: string, action: string, resourceId: string | undefined, meta: Record<string, unknown>): Promise<void> {
+  await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action, resourceType: 'INCOME_READER_DOCUMENT', resourceId, meta });
+}
+
+/**
+ * Subida desde el móvil o la web. El fichero va antes; el documento y su rastro, en una transacción
+ * (D37): si no se guardan, el fichero se borra y no se lanza la lectura.
+ */
+async function subirDocumento(
+  companyId: string,
+  userId: string,
+  archivo: { buffer: Buffer; originalname: string; mimetype: string },
+  origen: { sourceType: 'MOBILE_CAMERA' | 'WEB_UPLOAD'; accion: string },
+): Promise<IncomeReaderDocumentResp> {
+  const storagePath = await guardarArchivo(archivo.buffer, archivo.originalname, archivo.mimetype);
+  let documento;
+  try {
+    documento = await prisma.$transaction(async (tx) => {
+      const creado = await tx.incomeReaderDocument.create({
+        data: {
+          companyId,
+          userId,
+          sourceType: origen.sourceType,
+          originalFileName: archivo.originalname,
+          mimeType: archivo.mimetype,
+          fileSize: archivo.buffer.length,
+          storagePath,
+          status: 'UPLOADED',
+          uploadedAt: new Date(),
+        },
+      });
+      await rastroDocumento(tx, userId, companyId, origen.accion, creado.id, { fileName: archivo.originalname, mimeType: archivo.mimetype });
+      return creado;
+    });
+  } catch (e) {
+    await borrarSiNadieLoUsa(storagePath);
+    throw e;
+  }
+  leerEnSegundoPlano(documento.id, companyId, archivo.buffer, archivo.mimetype);
+  return documentoSubido(documento);
+}
+
 export const incomeReaderService = {
   /**
    * POST /api/income-reader/mobile-upload
@@ -467,35 +526,7 @@ export const incomeReaderService = {
     userId: string,
     archivo: { buffer: Buffer; originalname: string; mimetype: string },
   ): Promise<IncomeReaderDocumentResp> {
-    // Guardar archivo
-    const storagePath = await guardarArchivo(archivo.buffer, archivo.originalname, archivo.mimetype);
-
-    // Crear documento en BD con estado UPLOADED
-    const documento = await prisma.incomeReaderDocument.create({
-      data: {
-        companyId,
-        userId,
-        sourceType: 'MOBILE_CAMERA',
-        originalFileName: archivo.originalname,
-        mimeType: archivo.mimetype,
-        fileSize: archivo.buffer.length,
-        storagePath,
-        status: 'UPLOADED',
-        uploadedAt: new Date(),
-      },
-    });
-
-    // Encolar procesamiento en background
-    procesarDocumentoEnBackground(documento.id, companyId, archivo.buffer, archivo.mimetype).catch((err) => logger.error(`income-reader: fallo en segundo plano del documento ${documento.id}`, err));
-
-    return {
-      id: documento.id,
-      companyId: documento.companyId,
-      sourceType: documento.sourceType,
-      originalFileName: documento.originalFileName,
-      status: documento.status,
-      uploadedAt: documento.uploadedAt,
-    };
+    return subirDocumento(companyId, userId, archivo, { sourceType: 'MOBILE_CAMERA', accion: 'SUBIR_DOCUMENTO_LECTOR_MOVIL' });
   },
 
   /**
@@ -507,35 +538,7 @@ export const incomeReaderService = {
     userId: string,
     archivo: { buffer: Buffer; originalname: string; mimetype: string },
   ): Promise<IncomeReaderDocumentResp> {
-    // Guardar archivo
-    const storagePath = await guardarArchivo(archivo.buffer, archivo.originalname, archivo.mimetype);
-
-    // Crear documento en BD con estado UPLOADED
-    const documento = await prisma.incomeReaderDocument.create({
-      data: {
-        companyId,
-        userId,
-        sourceType: 'WEB_UPLOAD',
-        originalFileName: archivo.originalname,
-        mimeType: archivo.mimetype,
-        fileSize: archivo.buffer.length,
-        storagePath,
-        status: 'UPLOADED',
-        uploadedAt: new Date(),
-      },
-    });
-
-    // Encolar procesamiento en background
-    procesarDocumentoEnBackground(documento.id, companyId, archivo.buffer, archivo.mimetype).catch((err) => logger.error(`income-reader: fallo en segundo plano del documento ${documento.id}`, err));
-
-    return {
-      id: documento.id,
-      companyId: documento.companyId,
-      sourceType: documento.sourceType,
-      originalFileName: documento.originalFileName,
-      status: documento.status,
-      uploadedAt: documento.uploadedAt,
-    };
+    return subirDocumento(companyId, userId, archivo, { sourceType: 'WEB_UPLOAD', accion: 'SUBIR_DOCUMENTO_LECTOR_WEB' });
   },
 
   /**
@@ -548,9 +551,8 @@ export const incomeReaderService = {
     readerEmail: string,
     remitente: string,
     adjuntos: Array<{ buffer: Buffer; nombre: string; mimetype: string }>,
+    actor?: string,
   ): Promise<IncomeReaderDocumentResp[]> {
-    const resultados: IncomeReaderDocumentResp[] = [];
-
     // Validar que el readerEmail está configurado para esta empresa
     const config = await prisma.readerEmailConfig.findFirst({
       where: { companyId, readerEmail, isReaderEmailActive: true },
@@ -560,40 +562,59 @@ export const incomeReaderService = {
       throw badRequest(`Email del lector no configurado o inactivo para esta empresa.`);
     }
 
-    // Procesar cada adjunto
-    for (const [posicion, adjunto] of adjuntos.entries()) {
+    // Los ficheros, antes de la transacción. El que no se puede guardar se salta y siguen los demás.
+    const subidos: Array<{ buffer: Buffer; mimetype: string; storagePath: string; data: Prisma.IncomeReaderDocumentUncheckedCreateInput }> = [];
+    const avisarDelFallo = (posicion: number, err: unknown) => logger.error(`income-reader: error procesando el adjunto ${posicion + 1} de ${adjuntos.length} del correo`, err);
+    for (const [posicion, { buffer, nombre, mimetype }] of adjuntos.entries()) {
       try {
-        const storagePath = await guardarArchivo(adjunto.buffer, adjunto.nombre, adjunto.mimetype);
-
-        const documento = await prisma.incomeReaderDocument.create({
-          data: {
-            companyId,
-            sourceType: 'EMAIL_FORWARD',
-            originalFileName: adjunto.nombre,
-            mimeType: adjunto.mimetype,
-            fileSize: adjunto.buffer.length,
-            storagePath,
-            status: 'UPLOADED',
-            uploadedAt: new Date(),
-          },
-        });
-
-        // Encolar procesamiento
-        procesarDocumentoEnBackground(documento.id, companyId, adjunto.buffer, adjunto.mimetype).catch((err) => logger.error(`income-reader: fallo en segundo plano del documento ${documento.id}`, err));
-
-        resultados.push({
-          id: documento.id,
-          companyId: documento.companyId,
-          sourceType: documento.sourceType,
-          originalFileName: documento.originalFileName,
-          status: documento.status,
-          uploadedAt: documento.uploadedAt,
+        const storagePath = await guardarArchivo(buffer, nombre, mimetype);
+        subidos.push({
+          buffer,
+          mimetype,
+          storagePath,
+          data: { companyId, sourceType: 'EMAIL_FORWARD', originalFileName: nombre, mimeType: mimetype, fileSize: buffer.length, storagePath, status: 'UPLOADED', uploadedAt: new Date() },
         });
       } catch (err) {
-        logger.error(`income-reader: error procesando el adjunto ${posicion + 1} de ${adjuntos.length} del correo`, err);
+        avisarDelFallo(posicion, err);
       }
     }
 
+    // D37: los documentos del correo y su rastro van juntos: o quedan todos con él, o ninguno.
+    let documentos: Array<IncomeReaderDocument | null>;
+    try {
+      documentos = await prisma.$transaction(async (tx) => {
+        const creados: Array<IncomeReaderDocument | null> = [];
+        for (const [i, { data }] of subidos.entries()) {
+          creados.push(
+            await tx.incomeReaderDocument.create({ data }).catch((err: unknown) => {
+              // Un dato que no cabe (P2000) solo descarta ese adjunto: la base no deshace lo demás.
+              if ((err as { code?: string })?.code !== 'P2000') throw err;
+              avisarDelFallo(i, err);
+              return null;
+            }),
+          );
+        }
+        if (actor) {
+          const documentIds = creados.flatMap((d) => (d ? [d.id] : []));
+          await rastroDocumento(tx, actor, companyId, 'PROCESAR_DOCUMENTOS_EMAIL', undefined, { origen: 'email-hook', cantidad: documentIds.length, remitente, documentIds });
+        }
+        return creados;
+      });
+    } catch (e) {
+      for (const { storagePath } of subidos) await borrarSiNadieLoUsa(storagePath);
+      throw e;
+    }
+
+    const resultados: IncomeReaderDocumentResp[] = [];
+    for (const [i, documento] of documentos.entries()) {
+      const { buffer, mimetype, storagePath } = subidos[i];
+      if (!documento) {
+        await borrarSiNadieLoUsa(storagePath);
+        continue;
+      }
+      leerEnSegundoPlano(documento.id, companyId, buffer, mimetype);
+      resultados.push(documentoSubido(documento));
+    }
     return resultados;
   },
 
@@ -791,6 +812,16 @@ export const incomeReaderService = {
       customerId = nuevoCliente.id;
     }
 
+    // D37: el documento queda verificado, con su rastro, en la misma transaccion que la factura.
+    const verificado = (facturaId: string) => ({ where: { id: documentId }, data: { status: 'VERIFIED', linkedInvoiceId: facturaId, verifiedAt: new Date() } });
+    const delLector = (quien: ActorVenta): RastroDelLector => ({
+      meta: { origen: 'lector', documentId },
+      enTransaccion: async (tx, f) => {
+        await tx.incomeReaderDocument.update(verificado(f.id));
+        await rastroDocumento(tx, quien.userId, companyId, 'VERIFICAR_DOCUMENTO_LECTOR', documentId, { linkedInvoiceId: f.id });
+      },
+    });
+
     // Crear factura de ingreso
     // Origen lector: la fiscalidad avisa en vez de rechazar (y en una empresa no
     // espanola quita el IVA que el OCR pone por defecto).
@@ -808,18 +839,11 @@ export const incomeReaderService = {
       // El numero se guarda tal como se leyo (con sus ceros y su separador).
       { origen: 'lector', numeroLeido: String(parsed.numero) },
       // D37: con quien lo registra, el rastro del alta va en su transaccion (sin rastro, no queda la factura).
-      ...((actor ? [actor, { meta: { origen: 'lector', documentId } }] : []) as [ActorVenta?, RastroDelLector?]),
+      ...((actor ? [actor, delLector(actor)] : []) as [ActorVenta?, RastroDelLector?]),
     );
 
-    // Actualizar documento como verificado
-    await prisma.incomeReaderDocument.update({
-      where: { id: documentId },
-      data: {
-        status: 'VERIFIED',
-        linkedInvoiceId: factura.id,
-        verifiedAt: new Date(),
-      },
-    });
+    // Sin usuario (llamadas internas) no hay rastro: el documento, después, como antes.
+    if (!actor) await prisma.incomeReaderDocument.update(verificado(factura.id));
 
     // Archivo por trimestres: se guarda el original subido (no bloqueante).
     await archivarVentaSinRomper(companyId, factura.id);
@@ -836,7 +860,7 @@ export const incomeReaderService = {
    * POST /api/income-reader/:id/reject
    * Rechazar un documento.
    */
-  async rechazar(companyId: string, id: string, motivo?: string): Promise<IncomeReaderDocumentResp> {
+  async rechazar(companyId: string, id: string, motivo?: string, actor?: string): Promise<IncomeReaderDocumentResp> {
     const documento = await prisma.incomeReaderDocument.findFirst({
       where: { id, companyId },
     });
@@ -846,12 +870,16 @@ export const incomeReaderService = {
     }
     exigirDocumentoDeEsteLector(documento);
 
-    const actualizado = await prisma.incomeReaderDocument.update({
-      where: { id },
-      data: {
-        status: 'REJECTED',
-        rejectionReason: motivo || 'Rechazado por el usuario',
-      },
+    const actualizado = await prisma.$transaction(async (tx) => {
+      const rechazado = await tx.incomeReaderDocument.update({
+        where: { id },
+        data: {
+          status: 'REJECTED',
+          rejectionReason: motivo || 'Rechazado por el usuario',
+        },
+      });
+      if (actor) await rastroDocumento(tx, actor, companyId, 'RECHAZAR_DOCUMENTO_LECTOR', id, { motivo: motivo || 'No especificado' });
+      return rechazado;
     });
 
     return {
@@ -889,12 +917,28 @@ export const incomeReaderService = {
   async actualizarConfig(
     companyId: string,
     readerEmail: string,
-    isActive: boolean = true,
+    isActive?: boolean,
+    actor?: string,
   ): Promise<{ readerEmail: string; isActive: boolean }> {
-    const config = await prisma.readerEmailConfig.upsert({
-      where: { companyId },
-      update: { readerEmail, isReaderEmailActive: isActive },
-      create: { companyId, readerEmail, isReaderEmailActive: isActive },
+    const isReaderEmailActive = isActive ?? true;
+    const config = await prisma.$transaction(async (tx) => {
+      const guardada = await tx.readerEmailConfig.upsert({
+        where: { companyId },
+        update: { readerEmail, isReaderEmailActive },
+        create: { companyId, readerEmail, isReaderEmailActive },
+      });
+      if (actor) {
+        // B9-5-15: de la direccion de correo, solo el nombre del campo.
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: actor,
+          companyId,
+          action: 'UPDATE_LECTOR_CONFIG',
+          resourceType: 'READER_EMAIL_CONFIG',
+          resourceId: companyId,
+          meta: { activo: guardada.isReaderEmailActive, campos: isActive === undefined ? ['readerEmail'] : ['readerEmail', 'isActive'] },
+        });
+      }
+      return guardada;
     });
 
     return {

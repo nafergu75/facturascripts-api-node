@@ -1827,6 +1827,8 @@ interface RastroAlta {
   meta?: (f: IncomeInvoiceResp) => Record<string, unknown>;
   /** Otras filas sobre la misma factura que van en la misma transaccion que el alta (las del lector). */
   adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
+  /** Lo que tiene que quedar guardado a la vez que el alta (el documento del lector y su rastro). Solo con `tx`. */
+  enTransaccion?: (tx: Tx, f: { id: string }) => Promise<void>;
 }
 
 /** Una fila mas del rastro de una venta: su accion y su detalle. */
@@ -1843,6 +1845,7 @@ export interface FilaRastroVenta {
 export interface RastroDelLector {
   meta?: Record<string, unknown>;
   adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
+  enTransaccion?: RastroAlta['enTransaccion'];
 }
 
 /** Con mas lineas que estas, el rastro guarda solo cuantas hay (el JSON no crece sin tope), como en gastos. */
@@ -1963,6 +1966,7 @@ async function rastroAlta(tx: Tx, rastro: RastroAlta | undefined, f: FacturaConL
   for (const fila of rastro.adicionales?.(resp) ?? []) {
     await rastroVenta(tx, rastro.actor, { companyId: f.companyId, accion: fila.accion, resourceId: f.id, meta: fila.meta });
   }
+  await rastro.enTransaccion?.(tx, f);
 }
 
 /**
@@ -2774,6 +2778,7 @@ export const incomeInvoicesService = {
             actor,
             ...(delLector?.meta ? { meta: (f: IncomeInvoiceResp) => ({ ...metaAlta(f), ...delLector.meta }) } : {}),
             ...(delLector?.adicionales ? { adicionales: delLector.adicionales } : {}),
+            ...(delLector?.enTransaccion ? { enTransaccion: delLector.enTransaccion } : {}),
           }
         : undefined,
     );
