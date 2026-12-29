@@ -11,6 +11,7 @@ jest.mock('../config/database', () => {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'p1', createdAt: new Date('2027-01-10T10:00:00Z'), ...data })),
     },
     auditLog: { create: jest.fn(async () => ({})) },
+    $queryRaw: jest.fn(async () => []), // el bloqueo de la fila del ejercicio
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
   return { prisma };
@@ -52,6 +53,6 @@ describe('legalizationService.crearPaquete', () => {
     await legalizationService.crearPaquete('fy1', ['b1', 'b2']);
     const entradas = (crearZip as jest.Mock).mock.calls[0][0] as Array<{ name: string }>;
     expect(entradas.map((x) => x.name)).toEqual(['libro-DIARIO.pdf']);
-    expect(legalBook.updateMany).toHaveBeenCalledWith({ where: { id: { in: ['b1'] } }, data: { status: 'PACKAGE_READY' } });
+    expect(legalBook.updateMany).toHaveBeenCalledWith({ where: { id: 'b1', filePath: 'p1', hash: 'aa11' }, data: { status: 'PACKAGE_READY' } });
   });
 });

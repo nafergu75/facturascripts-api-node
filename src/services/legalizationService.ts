@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { crearZip, sha256, ZipEntry } from '../utils/zip';
 import { guardarArtefacto, leerArtefacto } from './registroMercantil.helpers';
@@ -21,8 +21,15 @@ export interface PresentacionInput {
 }
 
 const YA_NO_CORRESPONDE = 'El ZIP de este expediente ya no corresponde a los libros actuales: prepara uno nuevo.';
+/** R1: se han regenerado los libros (o se ha deshecho el cierre) con el ZIP ya montado. */
+const LIBROS_CAMBIADOS = 'Los libros han cambiado mientras se preparaba el expediente: vuelve a prepararlo.';
 /** ACE-3: otra petición a la vez ha cambiado antes el estado del expediente. */
 const YA_CAMBIADO = 'El expediente ha cambiado mientras tanto: vuelve a cargar la página.';
+
+/** Un expediente preparado después sustituye a este (sus libros son los del ZIP nuevo). */
+async function tienePosterior(db: TransaccionBD | typeof prisma, p: { fiscalYearId: string; createdAt: Date }): Promise<boolean> {
+  return !!(await db.legalizationPackage.findFirst({ where: { fiscalYearId: p.fiscalYearId, createdAt: { gt: p.createdAt } }, select: { id: true } }));
+}
 
 export const legalizationService = {
   /**
@@ -35,6 +42,8 @@ export const legalizationService = {
    * devuelve la huella SHA-256 de cada libro.
    * D37: el expediente, el estado de sus libros y el rastro (CREATE_LEGALIZATION_PACKAGE) van en una
    * transacción, con el ZIP ya subido (con nombre propio); si no se guarda, el ZIP se borra.
+   * R1: dentro, con el ejercicio bloqueado, cada libro tiene que seguir siendo el que se ha metido en
+   * el ZIP (mismo PDF y misma huella); si no, 409 y no se crea el expediente.
    */
   async crearPaquete(fyId: string, bookIds?: string[], userId?: string) {
     const fy = await fiscalYearsService.obtener(fyId);
@@ -62,10 +71,14 @@ export const legalizationService = {
 
     const guardar = () =>
       prisma.$transaction(async (tx) => {
+        await bloquearEjercicioDeLibros(tx, fyId);
+        for (const l of conPdf) {
+          const { count } = await tx.legalBook.updateMany({ where: { id: l.id, filePath: l.filePath, hash: l.hash }, data: { status: 'PACKAGE_READY' } });
+          if (!count) throw conflict(LIBROS_CAMBIADOS);
+        }
         const fila = await tx.legalizationPackage.create({
           data: { companyId: fy.companyId, fiscalYearId: fyId, zipPath, hash, size: zip.length, status: 'CREATED' },
         });
-        await tx.legalBook.updateMany({ where: { id: { in: conPdf.map((l) => l.id) } }, data: { status: 'PACKAGE_READY' } });
         await registrarAuditoriaEnTransaccion(tx, {
           userId: userId ?? 'SYSTEM',
           companyId: fy.companyId,
@@ -74,7 +87,7 @@ export const legalizationService = {
           resourceId: fila.id,
         });
         return fila;
-      });
+      }, AISLAMIENTO_LIBROS);
     let paquete: Awaited<ReturnType<typeof guardar>>;
     try {
       // Dos expedientes a la vez con los mismos libros pueden chocar en la base: el que pierde repite.
@@ -129,16 +142,18 @@ export const legalizationService = {
         throw conflict('No se puede anotar la presentación: el ejercicio no está cerrado. Ciérralo y prepara un expediente nuevo.');
       }
       const enExpediente = await prisma.legalBook.findFirst({ where: { fiscalYearId: p.fiscalYearId, status: 'PACKAGE_READY' }, select: { id: true } });
-      // Un expediente preparado despues sustituye a este (sus libros son los del ZIP nuevo).
-      const posterior = await prisma.legalizationPackage.findFirst({ where: { fiscalYearId: p.fiscalYearId, createdAt: { gt: p.createdAt } }, select: { id: true } });
-      if (!enExpediente || posterior) {
+      if (!enExpediente || (await tienePosterior(prisma, p))) {
         throw conflict(YA_NO_CORRESPONDE);
       }
       if (!datos.filedAt) comprobarFechaPresentacion(hoy, fy);
     }
     return prisma.$transaction(async (tx) => {
       // ACE-4: con el ejercicio bloqueado, unos libros que se estén regenerando no se cruzan.
-      if (nuevoEstado === 'FILED') await bloquearEjercicioDeLibros(tx, p.fiscalYearId);
+      if (nuevoEstado === 'FILED') {
+        await bloquearEjercicioDeLibros(tx, p.fiscalYearId);
+        // R1: se han regenerado los libros y preparado otro expediente después de comprobarlo arriba.
+        if (await tienePosterior(tx, p)) throw conflict(YA_NO_CORRESPONDE);
+      }
       const { count } = await tx.legalizationPackage.updateMany({
         where: { id: packageId, status: p.status },
         // La fecha y los datos de registro son los de la presentación: solo se escriben
