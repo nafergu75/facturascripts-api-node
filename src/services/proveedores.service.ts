@@ -232,6 +232,11 @@ export const proveedoresService = {
     if (apuntes > 0) {
       throw conflict('No se puede borrar: tiene movimientos contables en su subcuenta. Puedes desactivarlo para que no salga al registrar gastos.', { apuntes });
     }
+    // Las facturas pendientes traidas de la gestoria no tienen clave foranea: sin esto quedarian sin ficha.
+    const partidas = await prisma.partidaPendiente.count({ where: { companyId: String(companyId), supplierId: existe.id, estado: { not: 'ANULADA' } } });
+    if (partidas > 0) {
+      throw conflict('No se puede borrar: tiene facturas anteriores traídas de la gestoría. Puedes desactivarlo para que no salga al registrar gastos.', { partidas });
+    }
     await conReintentoSubcuenta(() =>
       prisma.$transaction(async (tx) => {
         await retirarSubcuentasDeFicha(tx, String(companyId), subcuentas, { tipo: 'proveedor', id: existe.id, nombreFiscal: existe.nombreFiscal }, hoyEspana());

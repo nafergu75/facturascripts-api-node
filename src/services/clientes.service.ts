@@ -255,7 +255,7 @@ export const clientesService: CompanyScopedService<Cliente> = {
     const { limit, offset } = parsePagination(params);
     const where = { companyId: String(companyId) };
     const [items, total] = await Promise.all([
-      prisma.customer.findMany({ where, skip: offset, take: limit, orderBy: { createdAt: 'desc' } }),
+      prisma.customer.findMany({ where, skip: offset, take: limit, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
       prisma.customer.count({ where }),
     ]);
     return { items: (await aClientes(String(companyId), items as CustomerRow[])) as unknown as Cliente[], total, limit, offset };
@@ -330,19 +330,22 @@ export const clientesService: CompanyScopedService<Cliente> = {
   },
 
   /**
-   * Borra el cliente si no tiene facturas ni apuntes en su subcuenta; si no,
+   * Borra el cliente si no tiene facturas (tampoco pendientes traidas de la
+   * gestoria, que no tienen clave foranea) ni apuntes en su subcuenta; si no,
    * 409 (se puede desactivar). Su subcuenta queda en el plan inactiva: el
    * codigo no se le da a otro cliente.
    */
   async remove(companyId: ID, id: ID): Promise<void> {
     const existe = await prisma.customer.findFirst({ where: { id: String(id), companyId: String(companyId) } });
     if (!existe) throw notFound('Cliente no encontrado.');
-    const [facturas, apuntes] = await Promise.all([
+    const [facturas, apuntes, partidas] = await Promise.all([
       prisma.incomeInvoice.count({ where: { companyId: String(companyId), customerId: existe.id } }),
       apuntesEnSubcuentas(prisma, String(companyId), [existe.subcuenta430]),
+      prisma.partidaPendiente.count({ where: { companyId: String(companyId), customerId: existe.id, estado: { not: 'ANULADA' } } }),
     ]);
-    if (facturas > 0 || apuntes > 0) {
-      throw conflict('No se puede borrar: tiene facturas o movimientos contables. Desactívalo para que no salga al facturar.', { facturas, apuntes });
+    if (facturas > 0 || apuntes > 0 || partidas > 0) {
+      const salida = existe.activo ? 'Desactívalo para que no salga al facturar.' : 'Ya está desactivado: no sale al facturar.';
+      throw conflict(`No se puede borrar: tiene facturas o movimientos contables. ${salida}`, { facturas, apuntes, partidas });
     }
     await prisma.$transaction(async (tx) => {
       await retirarSubcuentasDeFicha(tx, String(companyId), [existe.subcuenta430], { tipo: 'cliente', id: existe.id, nombreFiscal: existe.nombreFiscal }, hoyEspana());
