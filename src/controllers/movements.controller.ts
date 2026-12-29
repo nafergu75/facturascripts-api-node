@@ -69,7 +69,8 @@ export const movementsController = {
       where,
       take: limit,
       skip,
-      orderBy: { date: 'desc' },
+      // El id deshace los empates del mismo dia: la pantalla los pide por paginas.
+      orderBy: [{ date: 'desc' }, { id: 'desc' }],
     });
 
     sendOk(res, movements);

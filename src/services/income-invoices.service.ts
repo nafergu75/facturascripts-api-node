@@ -3539,8 +3539,9 @@ export const incomeInvoicesService = {
       prisma.incomeInvoice.findMany({
         where,
         include: { customer: true },
-        // Los borradores primero (no tienen numero), luego por fecha y numero.
-        orderBy: [{ estadoDocumento: 'asc' }, { fechaEmision: 'desc' }, { numero: 'desc' }],
+        // Los borradores primero (no tienen numero), luego por fecha y numero. El id deshace los
+        // empates (A-5 y B-5 del mismo dia): sin el, una factura podia faltar al pasar de pagina.
+        orderBy: [{ estadoDocumento: 'asc' }, { fechaEmision: 'desc' }, { numero: 'desc' }, { id: 'desc' }],
         skip,
         take,
       }),

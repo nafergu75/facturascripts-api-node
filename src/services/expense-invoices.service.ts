@@ -2165,7 +2165,8 @@ async function listarGastos(companyId: string, filtros: FiltrosGastos = {}): Pro
     prisma.expenseInvoice.findMany({
       where,
       include: { supplier: { select: { id: true, nombreFiscal: true, nifCif: true } } },
-      orderBy: [{ fechaEmision: 'desc' }, { numero: 'desc' }],
+      // El id deshace los empates (dos series, misma fecha y numero): las paginas no se pisan.
+      orderBy: [{ fechaEmision: 'desc' }, { numero: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * limit,
       take: limit,
     }),
