@@ -82,7 +82,7 @@ async function completarPlan(db: TransaccionBD | typeof prisma, companyId: strin
   const nodos = PGC_BASE.filter((n) => gruposAIncluir.includes(Number(n.code[0])));
   const existentes = await db.chartOfAccounts.findMany({
     where: { companyId, codigo: { in: nodos.map((n) => n.code) } },
-    select: { id: true, codigo: true, nombre: true, esBasePGC: true },
+    select: { id: true, codigo: true, nombre: true, esBasePGC: true, updatedAt: true },
   });
   const idPorCodigo = new Map(existentes.map((c) => [c.codigo, c.id]));
 
@@ -123,11 +123,15 @@ async function completarPlan(db: TransaccionBD | typeof prisma, companyId: strin
 
   const nombreOficial = new Map(nodos.map((n) => [n.code, n.name]));
   const aRenombrar = existentes.filter((c) => c.esBasePGC && c.nombre !== nombreOficial.get(c.codigo));
+  // L4: solo si la cuenta sigue como se ha leído. Si otra petición a la vez ya la ha corregido, esta no
+  // cuenta el cambio ni deja otra fila de rastro. Por fecha y no por nombre: la base no distingue mayúsculas.
+  let renombradas = 0;
   for (const c of aRenombrar) {
-    await db.chartOfAccounts.update({ where: { id: c.id }, data: { nombre: nombreOficial.get(c.codigo)! } });
+    const { count } = await db.chartOfAccounts.updateMany({ where: { id: c.id, updatedAt: c.updatedAt }, data: { nombre: nombreOficial.get(c.codigo)! } });
+    renombradas += count;
   }
 
-  return { creadas, renombradas: aRenombrar.length };
+  return { creadas, renombradas };
 }
 
 /** Alias historico (tests y llamadas antiguas). Ya no falla si el plan existe. */
