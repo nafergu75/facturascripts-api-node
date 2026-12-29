@@ -1,4 +1,3 @@
-import { randomUUID } from 'crypto';
 import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { crearZip, sha256, ZipEntry } from '../utils/zip';
@@ -9,6 +8,7 @@ import { comprobarFechaPresentacion } from '../domain/presentacionRegistro';
 import { hoyEspana } from '../utils/fechas';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { marcaSubida } from '../utils/nombre-seguro';
 import { conReintentoConflicto } from '../utils/reintento';
 import { AISLAMIENTO_LIBROS, bloquearEjercicioDeLibros } from './booksService';
 
@@ -68,7 +68,7 @@ export const legalizationService = {
 
     const zip = crearZip(entries);
     const hash = sha256(zip);
-    const zipPath = await guardarArtefacto(fy.companyId, fyId, `expediente-legalizacion-${Date.now()}-${randomUUID()}.zip`, zip);
+    const zipPath = await guardarArtefacto(fy.companyId, fyId, `expediente-legalizacion-${marcaSubida()}.zip`, zip);
 
     const guardar = () =>
       prisma.$transaction(async (tx) => {
@@ -206,7 +206,7 @@ export const legalizationService = {
     if (!puedeTransicionarPaquete(p.status as EstadoPaquete, 'ACCEPTED')) {
       throw badRequest(`No se puede aceptar el expediente desde el estado ${p.status} (debe estar FILED).`);
     }
-    const diligencePath = await guardarArtefacto(p.companyId, p.fiscalYearId, `diligencia-${packageId}-${randomUUID()}.pdf`, pdf);
+    const diligencePath = await guardarArtefacto(p.companyId, p.fiscalYearId, `diligencia-${marcaSubida()}.pdf`, pdf);
     try {
       return await prisma.$transaction(async (tx) => {
         const { count } = await tx.legalizationPackage.updateMany({

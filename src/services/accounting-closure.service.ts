@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { badRequest, forbidden, notFound } from '../utils/http-errors';
-import { randomUUID as uuid } from 'crypto';
 import { prisma } from '../config/database';
 import { getObject, putObject } from '../utils/storage';
 import { borrarFicheroSuelto } from '../utils/fichero-suelto';
@@ -9,7 +8,7 @@ import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 
 // Reexportado para los tests y otros modulos que ya lo importaban de aqui.
 export { nombreSeguro } from '../utils/nombre-seguro';
-import { nombreSeguro } from '../utils/nombre-seguro';
+import { marcaSubida, nombreSeguro, recortarNombre } from '../utils/nombre-seguro';
 import { MIME_XLSX, tipoPermitido } from '../utils/archivo-subido';
 import { fundirFilas, type LectorContable } from './nominas/lecturaAgrupada';
 import { leerDatosComparativo } from './puestaEnMarcha/puestaEnMarcha.service';
@@ -188,7 +187,7 @@ export async function subirArchivoCierre(
   // Guardar archivo: Blob privado en Vercel, disco en local (utils/storage).
   // En Vercel no se puede escribir en el disco del proyecto.
   const nombre = nombreSeguro(archivo.originalname);
-  const key = `accounting-closures/${companyId}/${ejercicio}/${uuid()}-${nombre}`;
+  const key = `accounting-closures/${companyId}/${ejercicio}/${marcaSubida()}-${recortarNombre(nombre, 58)}`;
   const storagePath = await putObject(key, archivo.buffer, mimeReal);
 
   // Crear registro de archivo

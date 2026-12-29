@@ -70,7 +70,7 @@ describe('ARI-04 libros de un expediente presentado', () => {
   it('E2 cada generacion guarda un fichero nuevo (no reescribe libro-DIARIO.pdf)', async () => {
     await booksService.generar('fy1', ['DIARIO']);
     const nombre = (guardarArtefacto as jest.Mock).mock.calls[0][2] as string;
-    expect(nombre).toMatch(/^libro-DIARIO-\d+-[0-9a-f-]{36}\.pdf$/);
+    expect(nombre).toMatch(/^libro-DIARIO-[0-9a-f]{12}\.pdf$/);
   });
 
   it('E3 al presentar el expediente, sus libros PACKAGE_READY pasan a FILED', async () => {

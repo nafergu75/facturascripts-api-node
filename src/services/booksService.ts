@@ -1,4 +1,3 @@
-import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict } from '../utils/http-errors';
@@ -15,6 +14,7 @@ import { aCentimos } from '../utils/money';
 import type { PartidaInventario } from '../domain/cuentas-anuales.model';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { marcaSubida } from '../utils/nombre-seguro';
 import { conReintentoConflicto } from '../utils/reintento';
 import { OPCIONES_TX } from './puestaEnMarcha/asientosEnBloque';
 
@@ -302,7 +302,7 @@ export const booksService = {
         const pdf = await generarPdfA(TITULO_LIBRO[type], contenido);
         // Nombre nuevo en cada generacion: no se reescribe el PDF anterior, ni la que se deshace borra
         // el de otra a la vez.
-        const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}-${Date.now()}-${randomUUID()}.pdf`, pdf);
+        const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}-${marcaSubida()}.pdf`, pdf);
         subidos.push(filePath);
         preparados.push({ type, status: 'GENERATED', filePath, hash: sha256(pdf) });
       }

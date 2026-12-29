@@ -89,7 +89,7 @@ describe('booksService.generar: estados SIN_DATOS y ERROR', () => {
     const r = await booksService.generar('fy1', ['DIARIO', 'ACTAS']);
     expect(r.map((x) => x.status)).toEqual(['GENERATED', 'SIN_DATOS']);
     expect(guardarArtefacto).toHaveBeenCalledTimes(1);
-    expect((guardarArtefacto as jest.Mock).mock.calls[0][2]).toMatch(/^libro-DIARIO-\d+-[0-9a-f-]{36}\.pdf$/);
+    expect((guardarArtefacto as jest.Mock).mock.calls[0][2]).toMatch(/^libro-DIARIO-[0-9a-f]{12}\.pdf$/);
   });
 
   it('G4 sin NIF: genera con aviso', async () => {

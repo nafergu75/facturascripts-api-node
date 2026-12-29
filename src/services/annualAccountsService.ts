@@ -1,4 +1,3 @@
-import { randomUUID } from 'crypto';
 import { prisma } from '../config/database';
 import { Prisma } from '@prisma/client';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
@@ -18,6 +17,7 @@ import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
 import { avisosLiquidaciones } from './liquidaciones/avisosCierre';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { marcaSubida } from '../utils/nombre-seguro';
 import { conReintentoConflicto } from '../utils/reintento';
 
 function ejercicioDe(fy: { label: string; fechaFin: string }): number {
@@ -205,7 +205,7 @@ export const annualAccountsService = {
     const version = (anterior?.version ?? 0) + 1;
     // Dos a la vez pueden sacar el mismo número de versión: el nombre es único, para que la que se
     // deshace borre solo su PDF y no el de la otra (ACE-1).
-    const filePath = await guardarArtefacto(fy.companyId, fyId, `cuentas-anuales-${ejercicio}-v${version}-${randomUUID()}.pdf`, pdf);
+    const filePath = await guardarArtefacto(fy.companyId, fyId, `cuentas-anuales-${ejercicio}-v${version}-${marcaSubida()}.pdf`, pdf);
     const guardar = () =>
       prisma.$transaction(async (tx) => {
         await tx.annualAccounts.updateMany({ where: { fiscalYearId: fyId, isLatestVersion: true }, data: { isLatestVersion: false } });

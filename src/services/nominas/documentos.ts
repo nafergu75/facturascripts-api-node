@@ -15,13 +15,13 @@
  * queda la fila (quien, cuando, hash) con estado anulado o reemplazado, y ya no
  * se puede descargar.
  */
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, HttpError, notFound } from '../../utils/http-errors';
 import { logger } from '../../config/logger';
 import { deleteObject, getObject, putObject } from '../../utils/storage';
 import { borrarFicheroSuelto } from '../../utils/fichero-suelto';
-import { nombreSeguro } from '../../utils/nombre-seguro';
+import { marcaSubida, nombreSeguro } from '../../utils/nombre-seguro';
 import { EXTENSION_DE_TIPO, tipoPermitido } from '../../utils/archivo-subido';
 import { crearZip, type ZipEntry } from '../../utils/zip';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
@@ -147,9 +147,10 @@ export async function subirDocumentoNominas(
 
   const fecha = ultimoDiaMes(ejercicio, mes);
   const ext = EXTENSION_DE_TIPO[tipoReal];
-  const base = nombreSeguro(fichero.originalname.replace(/\.[A-Za-z0-9]{1,5}$/, '')).slice(0, 80);
+  // Base corta: la ruta entera tiene que caber en archivoPath, VARCHAR(191) (ver marcaSubida).
+  const base = nombreSeguro(fichero.originalname.replace(/\.[A-Za-z0-9]{1,5}$/, '')).slice(0, 24);
   // Nombre propio de esta subida: deshacerla no puede borrar el fichero de otra con el mismo PDF.
-  const nombreArchivo = `${ejercicio}-${mm(mes)}_${claseTxt}_${hash.slice(0, 8)}_${randomUUID()}_${base}.${ext}`;
+  const nombreArchivo = `${ejercicio}-${mm(mes)}_${claseTxt}_${hash.slice(0, 8)}_${marcaSubida()}_${base}.${ext}`;
   const clave = `nominas/${nombreSeguro(companyId)}/${ejercicio}/${mm(mes)}/${clase.carpeta}/${nombreArchivo}`;
   let archivoPath: string;
   try {

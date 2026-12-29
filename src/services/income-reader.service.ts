@@ -32,7 +32,6 @@
  */
 import type { ActorVenta, RastroDelLector } from './income-invoices.service';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { randomUUID as uuid } from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import type { IncomeReaderDocument, Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
@@ -41,6 +40,7 @@ import { logger } from '../config/logger';
 import { config } from '../config/env';
 import { putObject, getObject } from '../utils/storage';
 import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { marcaSubida, recortarNombre } from '../utils/nombre-seguro';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { archivarVentaSinRomper } from './archivoFacturas.service';
 import { paisDelCliente } from '../domain/tipo-operacion.model';
@@ -294,7 +294,7 @@ export function parsearFacturaeXML(xml: string): ParsedInvoiceData {
  */
 async function guardarArchivo(buffer: Buffer, nombreOriginal: string, mimeType = 'application/octet-stream'): Promise<string> {
   const seguro = nombreOriginal.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const key = `income-documents/${uuid()}-${Date.now()}-${seguro}`;
+  const key = `income-documents/${marcaSubida()}-${recortarNombre(seguro, 80)}`;
   return putObject(key, buffer, mimeType);
 }
 

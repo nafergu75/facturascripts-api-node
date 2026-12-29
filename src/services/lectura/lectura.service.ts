@@ -20,7 +20,7 @@ import { leerAzure, modoLector } from '../../config/azure';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { logger } from '../../config/logger';
 import { badRequest, conflict, HttpError, notFound } from '../../utils/http-errors';
-import { nombreSeguro } from '../../utils/nombre-seguro';
+import { nombreSeguro, recortarNombre } from '../../utils/nombre-seguro';
 import { deleteObject, getObject, putObject } from '../../utils/storage';
 import { MENSAJE_LECTOR_SIN_IA, type GastoExtraidoEmpresa } from '../gastos-extractor.service';
 import type { InvoiceExtraction } from '../invoice-extractor.service';
@@ -641,7 +641,7 @@ export async function iniciarLectura(
       ...(eleccion ? { resultado: json({ origenTercero: eleccion }) } : {}),
     },
   });
-  const archivoRef = await putObject(`lecturas/${companyId}/${fila.id}-${nombreSeguro(archivo.nombre)}`, archivo.buffer, archivo.mime);
+  const archivoRef = await putObject(`lecturas/${companyId}/${fila.id}-${recortarNombre(nombreSeguro(archivo.nombre), 60)}`, archivo.buffer, archivo.mime);
   fila = await prisma.lecturaDocumento.update({ where: { id: fila.id }, data: { archivoRef } });
 
   if (!motivo) {
