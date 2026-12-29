@@ -21,7 +21,7 @@ export interface PresentacionInput {
 }
 
 const YA_NO_CORRESPONDE = 'El ZIP de este expediente ya no corresponde a los libros actuales: prepara uno nuevo.';
-/** R1: se han regenerado los libros (o se ha deshecho el cierre) con el ZIP ya montado. */
+/** R1 y R2: con el ZIP ya montado se han regenerado o presentado los libros, o se ha deshecho el cierre. */
 const LIBROS_CAMBIADOS = 'Los libros han cambiado mientras se preparaba el expediente: vuelve a prepararlo.';
 /** ACE-3: otra petición a la vez ha cambiado antes el estado del expediente. */
 const YA_CAMBIADO = 'El expediente ha cambiado mientras tanto: vuelve a cargar la página.';
@@ -43,7 +43,8 @@ export const legalizationService = {
    * D37: el expediente, el estado de sus libros y el rastro (CREATE_LEGALIZATION_PACKAGE) van en una
    * transacción, con el ZIP ya subido (con nombre propio); si no se guarda, el ZIP se borra.
    * R1: dentro, con el ejercicio bloqueado, cada libro tiene que seguir siendo el que se ha metido en
-   * el ZIP (mismo PDF y misma huella); si no, 409 y no se crea el expediente.
+   * el ZIP (mismo PDF y misma huella) y poder empaquetarse (R2: otra persona puede haberlo presentado
+   * ya en otro expediente); si no, 409 y no se crea el expediente.
    */
   async crearPaquete(fyId: string, bookIds?: string[], userId?: string) {
     const fy = await fiscalYearsService.obtener(fyId);
@@ -73,7 +74,7 @@ export const legalizationService = {
       prisma.$transaction(async (tx) => {
         await bloquearEjercicioDeLibros(tx, fyId);
         for (const l of conPdf) {
-          const { count } = await tx.legalBook.updateMany({ where: { id: l.id, filePath: l.filePath, hash: l.hash }, data: { status: 'PACKAGE_READY' } });
+          const { count } = await tx.legalBook.updateMany({ where: { id: l.id, status: empaquetables, filePath: l.filePath, hash: l.hash }, data: { status: 'PACKAGE_READY' } });
           if (!count) throw conflict(LIBROS_CAMBIADOS);
         }
         const fila = await tx.legalizationPackage.create({

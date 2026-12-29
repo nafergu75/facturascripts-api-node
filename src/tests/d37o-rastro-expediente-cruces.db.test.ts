@@ -1,7 +1,7 @@
 /**
- * D37 (R1): preparar el expediente mientras otra persona regenera los libros. Se leían y se montaba
- * el ZIP antes de abrir la transacción y dentro no se volvía a mirar: quedaba presentado un ZIP con un
- * PDF antiguo. Ahora la que llega tarde se rechaza, sin cambiar nada, sin rastro y sin dejar su fichero.
+ * D37 (R1 y R2): preparar el expediente mientras otra persona regenera los libros o presenta otro
+ * expediente. Se leían y se montaba el ZIP antes de abrir la transacción y dentro no se volvía a
+ * mirar: quedaba presentado un ZIP con un PDF antiguo, o dos expedientes con el mismo libro. Ahora la que llega tarde se rechaza, sin cambiar nada, sin rastro y sin dejar su fichero.
  *
  * Por la ruta real. Necesita MySQL. Datos inventados.
  */
@@ -96,5 +96,20 @@ describeBd('D37: el expediente y los libros no se cruzan con otro cambio a la ve
     expect((await diario(fy)).status).toBe('PACKAGE_READY');
     expect(r.status).toBe(409);
     expect(r.body.message).toBe('El ZIP de este expediente ya no corresponde a los libros actuales: prepara uno nuevo.');
+  }, 60_000);
+
+  it('R2: si se presenta el primer expediente mientras se prepara el segundo, los libros siguen presentados', async () => {
+    const { fy, id } = await conExpediente(2022);
+    const antes = await filas('CREATE_LEGALIZATION_PACKAGE');
+    let presentado: Respuesta | undefined;
+    alSubir(async () => {
+      presentado = await presentar(id);
+    });
+    const r = await preparar(fy);
+    expect(presentado?.status).toBe(200);
+    expect((await diario(fy)).status).toBe('FILED');
+    expect(await paquetes(fy)).toEqual(['FILED']);
+    expect(r.status).toBe(409);
+    expect(await filas('CREATE_LEGALIZATION_PACKAGE')).toBe(antes);
   }, 60_000);
 });

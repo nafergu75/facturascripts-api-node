@@ -53,6 +53,6 @@ describe('legalizationService.crearPaquete', () => {
     await legalizationService.crearPaquete('fy1', ['b1', 'b2']);
     const entradas = (crearZip as jest.Mock).mock.calls[0][0] as Array<{ name: string }>;
     expect(entradas.map((x) => x.name)).toEqual(['libro-DIARIO.pdf']);
-    expect(legalBook.updateMany).toHaveBeenCalledWith({ where: { id: 'b1', filePath: 'p1', hash: 'aa11' }, data: { status: 'PACKAGE_READY' } });
+    expect(legalBook.updateMany).toHaveBeenCalledWith({ where: { id: 'b1', status: { in: ['GENERATED', 'PACKAGE_READY'] }, filePath: 'p1', hash: 'aa11' }, data: { status: 'PACKAGE_READY' } });
   });
 });
