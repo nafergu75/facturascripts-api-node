@@ -49,7 +49,7 @@ manifiesta como `500 FUNCTION_INVOCATION_FAILED` en todas las rutas, incluida
 
 | Variable | Descripción |
 |---|---|
-| `DATABASE_URL` | Cadena de conexión. En producción debe apuntar a una BD accesible desde internet — un `127.0.0.1` local no vale en serverless. |
+| `DATABASE_URL` | Cadena de conexión. En producción debe apuntar a una BD accesible desde internet — un `127.0.0.1` local no vale en serverless. Lleva `sslaccept=strict`; sin él, en producción la API no arranca. |
 | `JWT_SECRET` | Firma de tokens JWT. 32 bytes en hex. |
 | `ENCRYPTION_KEY` | Cifrado AES-256-GCM. Exactamente 32 bytes en hex (64 caracteres). |
 

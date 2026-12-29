@@ -91,13 +91,14 @@ if (problemaJwt) {
 /**
  * true si la URL de la BD exige TLS con el certificado verificado. Con Prisma 5 y
  * el conector mysql (sin adapter) eso es solo sslaccept=strict: Prisma ignora
- * ssl=... y sslmode=..., asi que esos parametros no cuentan.
+ * ssl=... y sslmode=..., asi que esos parametros no cuentan. Si sslaccept se
+ * repite, Prisma aplica el ultimo: aqui se exige que todos sean strict.
  */
 function bdConTlsVerificado(url: string | undefined): boolean {
   if (!url) return false;
   try {
-    const q = new URL(url).searchParams;
-    return q.get('sslaccept') === 'strict';
+    const valores = new URL(url).searchParams.getAll('sslaccept');
+    return valores.length > 0 && valores.every((v) => v === 'strict');
   } catch {
     return false;
   }
@@ -109,7 +110,7 @@ function bdConTlsVerificado(url: string | undefined): boolean {
 if (env.NODE_ENV === 'production' && !bdConTlsVerificado(env.DATABASE_URL)) {
   const motivo = 'DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (Prisma ignora ssl= y sslmode=)';
   logger.error(`${motivo}.`);
-  throw new Error(`Configuracion de entorno invalida: ${motivo}. En local usa NODE_ENV=development.`);
+  throw new Error(`Configuracion de entorno invalida: ${motivo}. Solo en tu ordenador, con una base local, usa NODE_ENV=development.`);
 }
 
 /**

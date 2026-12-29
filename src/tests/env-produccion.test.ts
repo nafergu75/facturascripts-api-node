@@ -61,6 +61,8 @@ describe('SEG-10 / D49: en produccion, sin TLS verificado con la base, la API no
     ['ssl=false', `${URL_SIN_TLS}?ssl=false`],
     ['ssl con rejectUnauthorized', `${URL_SIN_TLS}?ssl={"rejectUnauthorized":true}`],
     ['sslmode=verify-full', `${URL_SIN_TLS}?sslmode=verify-full`],
+    // Con el parametro repetido Prisma aplica el ultimo.
+    ['sslaccept repetido, el ultimo sin verificar', `${URL_SIN_TLS}?sslaccept=strict&sslaccept=accept_invalid_certs`],
     ['la URL pegada dos veces (22-12-2026)', `${URL_SIN_TLS}?sslaccept=strict${URL_SIN_TLS}?sslaccept=strict`],
   ])('%s: no arranca y dice que falta, sin escribir la URL ni la contrasena', (_caso, url) => {
     const { config, error, errores } = arrancar('production', url);

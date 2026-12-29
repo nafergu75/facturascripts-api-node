@@ -416,7 +416,8 @@ que usa la app.
 4. Actualiza también el `.env.vercel-prod.local` local, del que leen
    `aplicar-esquema-prod.sh`, `aplicar-arreglos-datos.sh` y
    `hacer-admin-global.sh`.
-5. Comprueba `/health/bd` y que el log de arranque no avisa de TLS.
+5. Comprueba `/health/bd`. Si todas las rutas dan 500, mira el log: sin
+   `sslaccept=strict` la API no arranca.
 
 ### `CRON_SECRET`
 
