@@ -679,6 +679,7 @@ export async function prepararRectificacion(
  * Guarda los registros elegidos para la complementaria en curso de una
  * informativa. `vistos`: las claves de los registros que hay ahora (los que la
  * persona tiene delante al elegir); dejan de proponerse solos.
+ * L2: solo si sigue en preparación; si se acaba de presentar o de cancelar, 409 y no se toca.
  */
 export async function guardarRegistros(
   companyId: string,
@@ -695,10 +696,12 @@ export async function guardarRegistros(
   if (!enCurso || enCurso.tipo !== 'C') throw badRequest('Los registros solo se eligen en una complementaria en preparación.');
   const datos = (enCurso.datos ?? {}) as DatosEnCurso;
   const todosVistos = [...new Set([...(datos.vistos ?? []), ...vistos, ...(registros as string[])])];
-  return prisma.declaracionAeat.update({
-    where: { id: enCurso.id },
+  const { count } = await prisma.declaracionAeat.updateMany({
+    where: { id: enCurso.id, estado: 'preparada' },
     data: { registros: [...new Set(registros as string[])], datos: { ...datos, vistos: todosVistos } as Prisma.InputJsonValue },
   });
+  if (!count) throw conflict(`La complementaria del ${codigo} ya no está en preparación (se ha presentado o cancelado mientras tanto): vuelve a cargar la página.`);
+  return prisma.declaracionAeat.findUniqueOrThrow({ where: { id: enCurso.id } });
 }
 
 /**
