@@ -78,7 +78,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
       'Resumen anual de las retenciones e ingresos a cuenta del 111: un registro por perceptor (trabajadores, con sus dietas e indemnizaciones exentas, y profesionales). Se presenta del 1 al 31 de enero.',
     advertencias: [
       'Sale de las mismas nominas y facturas que el 111, por fecha de pago: si no cuadra con la suma de los cuatro 111, revisa las nominas en borrador.',
-      'El detalle por perceptor y el fichero estan en Nominas (llevan datos de los trabajadores).',
+      'El detalle por perceptor y el fichero están en Fiscalidad > Modelo 190 (llevan datos de los trabajadores).',
     ],
     notasConfiguracion: ['Cada trabajador necesita provincia y ano de nacimiento en su ficha; los profesionales, codigo postal.'],
     recomendaciones: ['Antes de presentarlo, entrega a cada trabajador su certificado de retenciones.'],

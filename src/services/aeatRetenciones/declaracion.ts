@@ -282,7 +282,7 @@ export function construirDeclaracion(modelo: ModeloRetenciones, e: EntradaDeclar
   let iban = '';
   if (tipoDeclaracion === 'U') {
     const valido = ibanAeat(o.iban);
-    if (!valido) errores.push('Para domiciliar el pago hace falta un IBAN válido: revisa la cuenta bancaria activa de la empresa (Tesorería > Bancos).');
+    if (!valido) errores.push('Para domiciliar el pago hace falta un IBAN válido: revisa la cuenta bancaria activa de la empresa (Tesorería > Cuentas bancarias).');
     else iban = valido;
   }
   if (resultado === 0 && formaPago !== 'I') avisos.push('El resultado es 0: la declaración sale como negativa y no se cobra nada.');

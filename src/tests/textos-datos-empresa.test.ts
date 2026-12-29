@@ -38,3 +38,24 @@ describe('Dónde se rellenan los datos de la empresa', () => {
     expect(malos).toEqual([]);
   });
 });
+
+describe('Los textos nombran menús que existen', () => {
+  // Nombres que ya no están en el menú, y el de hoy.
+  const VIEJOS: Array<[RegExp, string]> = [
+    [/Configuración legal/, 'Más > Datos de la empresa'],
+    [/Nóminas > Modelo|fichero estan en Nominas/, 'Fiscalidad > Modelo 190'],
+    [/Tesorería > Bancos/, 'Tesorería > Cuentas bancarias'],
+    [/Impuestos > Ajustes fiscales/, 'Más > Configuración > Impuestos'],
+    [/\bFiscal > Modelo/, 'Fiscalidad > Modelo…'],
+    [/CSV( o|,) Norma 43/, 'Excel o CSV'],
+  ];
+  it.each(VIEJOS)('%s ya no se usa', (viejo) => {
+    const malos: string[] = [];
+    for (const ruta of fuentes(SRC)) {
+      readFileSync(ruta, 'utf8')
+        .split('\n')
+        .forEach((linea, i) => viejo.test(linea) && malos.push(`${relative(SRC, ruta)}:${i + 1}`));
+    }
+    expect(malos).toEqual([]);
+  });
+});

@@ -1818,7 +1818,7 @@ export async function generarTxtModelo(companyId: string, modeloId: string): Pro
     case '130':
       throw badRequest('La app todavía no genera el fichero del modelo 130: preséntalo con el formulario de la sede de la AEAT.');
     case '190':
-      throw badRequest('El fichero del 190 lleva los datos de cada trabajador: descárgalo en Nóminas > Modelo 190 (solo administración y contabilidad).');
+      throw badRequest('El fichero del 190 lleva los datos de cada trabajador: descárgalo en Fiscalidad > Modelo 190 (solo administración y contabilidad).');
     default:
       throw badRequest(`TXT no soportado para el modelo ${refrescada.codigo}.`);
   }

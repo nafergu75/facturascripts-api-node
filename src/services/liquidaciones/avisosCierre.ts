@@ -35,8 +35,8 @@ export async function avisosLiquidaciones(
   if (!autonomo && aCentimos(resultado) > 0 && !impuestoEnLa630 && !(await hayAsientoImpuestoSociedades(companyId, ejercicio))) {
     avisos.push(
       para === 'cuentas'
-        ? `No está apuntado el Impuesto sobre Sociedades de ${ejercicio}: estas cuentas llevan el resultado antes de impuestos. Se apunta en Fiscal > Modelo 200 (con el ejercicio cerrado, deshaciendo antes el cierre).`
-        : `No está apuntado el Impuesto sobre Sociedades de ${ejercicio}: el resultado se cerraría antes de impuestos. Apúntalo en Fiscal > Modelo 200.`,
+        ? `No está apuntado el Impuesto sobre Sociedades de ${ejercicio}: estas cuentas llevan el resultado antes de impuestos. Se apunta en Fiscalidad > Modelo 200 (con el ejercicio cerrado, deshaciendo antes el cierre).`
+        : `No está apuntado el Impuesto sobre Sociedades de ${ejercicio}: el resultado se cerraría antes de impuestos. Apúntalo en Fiscalidad > Modelo 200.`,
     );
   }
   const sinLiquidar = await periodos303SinLiquidar(companyId, ejercicio);

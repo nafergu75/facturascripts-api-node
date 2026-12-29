@@ -94,7 +94,7 @@ describe('D10: cerrar con avisos pide la confirmación expresa', () => {
       sinLiquidar.mockResolvedValue(['1T']);
       const v = await previsualizarCierre('c1', 2026);
       expect(v.avisosAConfirmar).toEqual([
-        'No está apuntado el Impuesto sobre Sociedades de 2026: el resultado se cerraría antes de impuestos. Apúntalo en Fiscal > Modelo 200.',
+        'No está apuntado el Impuesto sobre Sociedades de 2026: el resultado se cerraría antes de impuestos. Apúntalo en Fiscalidad > Modelo 200.',
         'IVA sin liquidar: 1T. Apunta la liquidación desde la pantalla del modelo 303.',
       ]);
     });
