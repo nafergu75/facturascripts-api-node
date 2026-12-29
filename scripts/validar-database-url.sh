@@ -26,4 +26,9 @@ error() {
 resto="${URL#*mysql://}"
 [[ "$resto" != *mysql://* ]] || error "contiene mysql:// mas de una vez (parece pegada varias veces)"
 [[ "$URL" =~ [?\&]sslaccept=strict(\&|$) ]] || error "no lleva sslaccept=strict (TLS obligatorio en TiDB)"
+# Lo que sigue tampoco deja arrancar la API en produccion (D49, src/config/env.ts).
+sin_tls="${URL//sslaccept=/}"
+[ $(( ${#URL} - ${#sin_tls} )) -eq 10 ] || error "lleva sslaccept mas de una vez"
+[[ "$URL" != *"#"* ]] || error "contiene # sin codificar (en la contrasena se escribe %23)"
+[[ "${URL#*\?}" != *"?"* ]] || error "contiene mas de un signo ? (los parametros se separan con &)"
 exit 0

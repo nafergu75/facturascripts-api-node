@@ -55,8 +55,9 @@ código nuevo falla si la base no tiene sus columnas.
    `/health/detalle` dice qué variables **existen** (nunca su valor), si la IA de
    Carmen está encendida, qué lector OCR se usa y si el candado de VERI*FACTU
    está abierto. Revisa también el log de arranque en Vercel: los avisos de
-   `DATABASE_URL` sin `sslaccept=strict`, de falta de `CORS_ORIGIN` o de falta
-   de `BLOB_READ_WRITE_TOKEN` salen ahí.
+   falta de `CORS_ORIGIN` o de `BLOB_READ_WRITE_TOKEN` salen ahí. Con
+   `DATABASE_URL` sin `sslaccept=strict` la API no arranca: todas las rutas dan
+   500 y el motivo sale en ese log.
 4. **Scripts de datos de un solo uso**, si la versión los trae (por ejemplo
    `scripts/migrar-cifrado-empleados.ts`, SEG-06): solo después de que el
    backend nuevo esté en producción, y siempre primero con `--simular`.
@@ -305,7 +306,7 @@ El error cita el nombre de la variable, nunca el valor.
 | Variable | Para qué | Reglas |
 |---|---|---|
 | `NODE_ENV` | Modo de la API. | `production`. Si falta, la API toma `production` (modo estricto). |
-| `DATABASE_URL` | Conexión a TiDB. | Empieza por `mysql://` y va **una sola vez** (el 22-12-2026 estaba pegada cuatro veces y perdía el TLS). Lleva `sslaccept=strict`: Prisma ignora `ssl=` y `sslmode=`. En serverless, `connection_limit=1` (el CI prueba igual). Sin espacios ni saltos de línea. Compruébala antes de pegarla en Vercel con `scripts/validar-database-url.sh` (la URL entra por stdin y no se muestra). |
+| `DATABASE_URL` | Conexión a TiDB. | Empieza por `mysql://` y va **una sola vez** (el 22-12-2026 estaba pegada cuatro veces y perdía el TLS). Lleva `sslaccept=strict`: Prisma ignora `ssl=` y `sslmode=`. **Sin él, en producción la API no arranca** (D49). En serverless, `connection_limit=1` (el CI prueba igual). Sin espacios ni saltos de línea. Compruébala antes de pegarla en Vercel con `scripts/validar-database-url.sh` (la URL entra por stdin y no se muestra). |
 | `JWT_SECRET` | Firma los tokens de sesión (HS256). | Mínimo **32 caracteres**, de azar (`openssl rand -hex 32`). No puede ser el de ejemplo ni uno publicado: con un secreto corto o de ejemplo la API no arranca en ningún entorno (AUT-12). Distinto de `ENCRYPTION_KEY`. |
 | `ENCRYPTION_KEY` | Cifrado AES-256-GCM en la base: claves de FacturaScripts, certificado de VERI*FACTU y su contraseña, NAF y discapacidad de los trabajadores. | Exactamente 64 caracteres hexadecimales (32 bytes, `openssl rand -hex 32`). **No se cambia a mano**: ver [Rotación de secretos](#rotación-de-secretos). |
 | `CORS_ORIGIN` | Orígenes que admite la API. | Dominios del frontend, separados por comas, con `https://`. Sin ella solo admite `localhost` y lo avisa en el log. |
@@ -415,7 +416,8 @@ que usa la app.
 4. Actualiza también el `.env.vercel-prod.local` local, del que leen
    `aplicar-esquema-prod.sh`, `aplicar-arreglos-datos.sh` y
    `hacer-admin-global.sh`.
-5. Comprueba `/health/bd` y que el log de arranque no avisa de TLS.
+5. Comprueba `/health/bd`. Si todas las rutas dan 500, mira el log: sin
+   `sslaccept=strict` la API no arranca.
 
 ### `CRON_SECRET`
 
