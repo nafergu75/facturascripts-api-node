@@ -20,6 +20,8 @@ export interface PresentacionInput {
   csvJustificante?: string;
 }
 
+const PREPARAR_SIN_CERRAR = 'No se puede preparar el expediente: el ejercicio no está cerrado.';
+const PRESENTAR_SIN_CERRAR = 'No se puede anotar la presentación: el ejercicio no está cerrado. Ciérralo y prepara un expediente nuevo.';
 const YA_NO_CORRESPONDE = 'El ZIP de este expediente ya no corresponde a los libros actuales: prepara uno nuevo.';
 /** R1 y R2: con el ZIP ya montado se han regenerado o presentado los libros, o se ha deshecho el cierre. */
 const LIBROS_CAMBIADOS = 'Los libros han cambiado mientras se preparaba el expediente: vuelve a prepararlo.';
@@ -64,7 +66,7 @@ export const legalizationService = {
    */
   async crearPaquete(fyId: string, bookIds?: string[], userId?: string) {
     const fy = await fiscalYearsService.obtener(fyId);
-    if (fy.estado !== 'CLOSED') throw badRequest('No se puede preparar el expediente: el ejercicio no está cerrado.');
+    if (fy.estado !== 'CLOSED') throw badRequest(PREPARAR_SIN_CERRAR);
 
     // Ni pidiendolos por id entran los OBSOLETO (de antes de deshacer el cierre,
     // ARI-V1) ni los ya presentados o legalizados (FILED/ACCEPTED, ARI-04).
@@ -88,7 +90,8 @@ export const legalizationService = {
 
     const guardar = () =>
       prisma.$transaction(async (tx) => {
-        await bloquearEjercicioDeLibros(tx, fyId);
+        // L3: se ha reabierto mientras se montaba el ZIP.
+        if ((await bloquearEjercicioDeLibros(tx, fyId)) !== 'CLOSED') throw badRequest(PREPARAR_SIN_CERRAR);
         for (const l of conPdf) {
           const { count } = await tx.legalBook.updateMany({ where: { id: l.id, status: empaquetables, filePath: l.filePath, hash: l.hash }, data: { status: 'PACKAGE_READY' } });
           if (!count) throw conflict(LIBROS_CAMBIADOS);
@@ -158,9 +161,7 @@ export const legalizationService = {
       // deshizo el cierre o se regeneraron los libros, ya no hay ninguno en el
       // expediente (PACKAGE_READY) y los presentados quedarian sin poder regenerarse.
       const fy = await fiscalYearsService.obtener(p.fiscalYearId);
-      if (fy.estado !== 'CLOSED') {
-        throw conflict('No se puede anotar la presentación: el ejercicio no está cerrado. Ciérralo y prepara un expediente nuevo.');
-      }
+      if (fy.estado !== 'CLOSED') throw conflict(PRESENTAR_SIN_CERRAR);
       const enExpediente = await prisma.legalBook.findFirst({ where: { fiscalYearId: p.fiscalYearId, status: 'PACKAGE_READY' }, select: { id: true } });
       if (!enExpediente || (await tienePosterior(prisma, p))) {
         throw conflict(YA_NO_CORRESPONDE);
@@ -172,7 +173,8 @@ export const legalizationService = {
       let fuera: string[] = [];
       // ACE-4: con el ejercicio bloqueado, unos libros que se estén regenerando no se cruzan.
       if (nuevoEstado === 'FILED') {
-        await bloquearEjercicioDeLibros(tx, p.fiscalYearId);
+        // L3: y si se ha reabierto entretanto, no se presenta.
+        if ((await bloquearEjercicioDeLibros(tx, p.fiscalYearId)) !== 'CLOSED') throw conflict(PRESENTAR_SIN_CERRAR);
         // R1: se han regenerado los libros y preparado otro expediente después de comprobarlo arriba.
         if (await tienePosterior(tx, p)) throw conflict(YA_NO_CORRESPONDE);
         fuera = await librosFuera(tx, p.fiscalYearId);

@@ -1,5 +1,5 @@
 /**
- * D37 (R1, R2 y R3): preparar el expediente o generar los libros mientras otra persona los regenera,
+ * D37 (R1, R2, R3 y L3): preparar el expediente o generar los libros mientras otra persona los regenera,
  * presenta otro expediente o deshace el cierre. Se leía todo antes de abrir la transacción y dentro no
  * se volvía a mirar: quedaba presentado un ZIP con un PDF antiguo, dos expedientes presentados con el
  * mismo libro, o un libro «Generado» en un ejercicio abierto. Ahora la que llega tarde se rechaza, sin
@@ -10,6 +10,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
 import { prisma } from '../config/database';
 import { deshacerCierreEjercicio } from '../services/cierreEjercicio.service';
+import { fiscalYearsService } from '../services/fiscalYears.service';
 import * as almacen from '../utils/storage';
 import { BD_DE_PRUEBAS, prepararEntorno, type Entorno } from './d37k-ayuda';
 
@@ -134,5 +135,42 @@ describeBd('D37: el expediente y los libros no se cruzan con otro cambio a la ve
     expect(r.body.message).toBe('No se pueden generar libros: el ejercicio no está cerrado.');
     expect(await filas('GENERATE_BOOKS')).toBe(antes);
     expect(await x.ficheros()).toEqual(ficheros);
+  }, 60_000);
+
+  // Reabrir un ejercicio cerrado sin asientos de cierre no toca sus libros: solo se nota en su estado.
+  /** Solo se reabre si tiene algún asiento. */
+  const conAsiento = (anio: number) =>
+    prisma.journalEntry.create({ data: { companyId: x.E, fecha: new Date(`${anio}-03-01T00:00:00Z`), numeroAsiento: `D37O-L3-${anio}`, descripcion: 'Asiento inventado', origen: 'AJUSTE_MANUAL', estado: 'POSTED' } });
+  it('L3: si se reabre el ejercicio mientras se prepara el expediente, no se crea', async () => {
+    await conAsiento(2018);
+    const fy = await conDiario(2018);
+    const [libro, antes, ficheros] = [await diario(fy), await filas('CREATE_LEGALIZATION_PACKAGE'), await x.ficheros()];
+    alSubir(() => fiscalYearsService.reabrirSinAsientos(x.E, fy, x.admin));
+    const r = await preparar(fy);
+    expect((await prisma.fiscalYear.findUniqueOrThrow({ where: { id: fy } })).estado).toBe('OPEN');
+    expect(await paquetes(fy)).toEqual([]);
+    expect(r.status).toBe(400);
+    expect(r.body.message).toBe('No se puede preparar el expediente: el ejercicio no está cerrado.');
+    expect(await diario(fy)).toEqual(libro);
+    expect(await filas('CREATE_LEGALIZATION_PACKAGE')).toBe(antes);
+    expect(await x.ficheros()).toEqual(ficheros);
+  }, 60_000);
+
+  it('L3: si se reabre el ejercicio mientras se anota la presentación, no queda presentado', async () => {
+    await conAsiento(2017);
+    const { fy, id } = await conExpediente(2017);
+    const antes = await filas('FILE_LEGALIZATION_PACKAGE');
+    const abrir = prisma.$transaction.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+    jest.spyOn(prisma, '$transaction').mockImplementationOnce((async (...a: unknown[]) => {
+      await fiscalYearsService.reabrirSinAsientos(x.E, fy, x.admin);
+      return abrir(...a);
+    }) as never);
+    const r = await presentar(id);
+    expect((await prisma.fiscalYear.findUniqueOrThrow({ where: { id: fy } })).estado).toBe('OPEN');
+    expect(await paquetes(fy)).toEqual(['CREATED']);
+    expect((await diario(fy)).status).toBe('PACKAGE_READY');
+    expect(r.status).toBe(409);
+    expect(r.body.message).toBe('No se puede anotar la presentación: el ejercicio no está cerrado. Ciérralo y prepara un expediente nuevo.');
+    expect(await filas('FILE_LEGALIZATION_PACKAGE')).toBe(antes);
   }, 60_000);
 });

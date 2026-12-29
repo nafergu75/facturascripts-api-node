@@ -13,7 +13,7 @@ jest.mock('../config/database', () => {
       findUniqueOrThrow: jest.fn(async () => ({ id: 'p1' })),
     },
     auditLog: { create: jest.fn(async () => ({})) },
-    $queryRaw: jest.fn(async () => []), // el bloqueo de la fila del ejercicio
+    $queryRaw: jest.fn(async () => [{ estado: 'CLOSED' }]), // el bloqueo de la fila del ejercicio
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
   return { prisma };

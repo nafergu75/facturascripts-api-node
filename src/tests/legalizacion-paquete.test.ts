@@ -11,7 +11,7 @@ jest.mock('../config/database', () => {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'p1', createdAt: new Date('2027-01-10T10:00:00Z'), ...data })),
     },
     auditLog: { create: jest.fn(async () => ({})) },
-    $queryRaw: jest.fn(async () => []), // el bloqueo de la fila del ejercicio
+    $queryRaw: jest.fn(async () => [{ estado: 'CLOSED' }]), // el bloqueo de la fila del ejercicio
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
   return { prisma };
