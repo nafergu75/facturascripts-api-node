@@ -91,7 +91,7 @@ export function erroresEntrada180(e: Entrada180): string[] {
   const d = e.declarante;
   const errorNif = errorNifDeclarante(d.nif);
   if (errorNif) errores.push(errorNif);
-  if (!textoAeat(d.nombre)) errores.push('Falta la razón social de la empresa: complétala en Registro Mercantil > Datos.');
+  if (!textoAeat(d.nombre)) errores.push('Falta la razón social de la empresa: complétala en Más > Datos de la empresa.');
   if (d.numeroDeclaracion && !/^180\d{10}$/.test(d.numeroDeclaracion)) errores.push('El número de la declaración tiene que tener 13 cifras y empezar por 180.');
   if (d.tipoDeclaracion && !/^180\d{10}$/.test(d.declaracionAnterior ?? '')) {
     errores.push('Una complementaria o sustitutiva necesita el número de la declaración anterior (13 cifras que empiezan por 180).');

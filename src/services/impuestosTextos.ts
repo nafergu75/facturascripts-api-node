@@ -115,7 +115,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
       'Si la cifra de negocios pasa de 6 millones, va por la modalidad de base (art. 40.3), que la app todavía no calcula.',
       'Si el 200 se presentó fuera de la app, indica su cuota a mano en la pantalla del 202.',
     ],
-    notasConfiguracion: ['El CNAE de la actividad principal (CNAE-2025) se pone en Registro Mercantil > Datos.'],
+    notasConfiguracion: ['El CNAE de la actividad principal (CNAE-2025) se pone en Registro Mercantil > Datos para la memoria.'],
     recomendaciones: ['Si sale a cero no hace falta presentarlo.'],
   },
   '130': {
@@ -128,7 +128,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
       'Si más del 70 % de tus ingresos llevan retención, puede que no estés obligado a presentarlo: consúltalo con tu asesor.',
     ],
     notasConfiguracion: [
-      'Sale en el calendario cuando la forma jurídica de la empresa es Autónomo. Se cambia en Registro Mercantil > Datos para la memoria (en el menú lateral), que es donde se guarda la forma jurídica.',
+      'Sale en el calendario cuando la forma jurídica de la empresa es Autónomo. Se cambia en Más > Datos de la empresa (en el menú lateral), que es donde se guarda la forma jurídica.',
     ],
     recomendaciones: ['Revisa los ingresos y gastos del año hasta el final del trimestre antes de rellenarlo.'],
   },

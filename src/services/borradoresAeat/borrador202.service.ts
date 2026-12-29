@@ -214,7 +214,7 @@ export async function calcularBorrador202(companyId: string, ejercicio: number, 
     justificanteAnterior: opciones.justificanteAnterior,
     iban,
   };
-  if (!String(legal?.cnae ?? '').replace(/\D/g, '')) errores.push('Falta el CNAE de la actividad principal (CNAE-2025, 4 cifras). Rellénalo en Registro Mercantil > Datos.');
+  if (!String(legal?.cnae ?? '').replace(/\D/g, '')) errores.push('Falta el CNAE de la actividad principal (CNAE-2025, 4 cifras). Rellénalo en Registro Mercantil > Datos para la memoria.');
   // Presentada: se enseña (y se descarga) lo que se presento.
   const presentada = presentacionDe<Entrada202>(fila);
   const entrada = presentada?.entrada ?? calculada;

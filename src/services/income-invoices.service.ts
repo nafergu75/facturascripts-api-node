@@ -1538,8 +1538,8 @@ async function exigirDatosEmisor(companyId: string): Promise<PerfilEmpresa> {
   if (!emisor?.nif?.trim() || !emisor?.denominacion?.trim()) {
     throw badRequest(
       perfil.espanola
-        ? 'Antes de emitir facturas rellena la denominación y el NIF de tu empresa en Registro Mercantil > Datos para la memoria.'
-        : 'Antes de emitir facturas rellena la denominación y la identificación fiscal de tu empresa en Registro Mercantil > Datos para la memoria.',
+        ? 'Antes de emitir facturas rellena la denominación y el NIF de tu empresa en Más > Datos de la empresa.'
+        : 'Antes de emitir facturas rellena la denominación y la identificación fiscal de tu empresa en Más > Datos de la empresa.',
     );
   }
   return perfil;

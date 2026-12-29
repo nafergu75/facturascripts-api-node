@@ -94,7 +94,7 @@ export function erroresEntrada202(e: Entrada202): string[] {
   const errores: string[] = [];
   const errorNif = errorNifDeclarante(e.nif);
   if (errorNif) errores.push(errorNif);
-  if (!textoAeat(e.denominacion)) errores.push('Falta la razón social de la empresa: complétala en Registro Mercantil > Datos.');
+  if (!textoAeat(e.denominacion)) errores.push('Falta la razón social de la empresa: complétala en Más > Datos de la empresa.');
   if (!PERIODOS_202.includes(e.periodo)) errores.push(`El periodo "${e.periodo}" no es válido: el 202 tiene 1P, 2P y 3P.`);
   if (!ddmmaaaa(e.fechaInicioPeriodo)) errores.push('Falta la fecha de inicio del periodo impositivo.');
   if (e.tipoDeclaracion === 'U' && !ibanAeat(e.iban)) errores.push('Para domiciliar el pago hace falta un IBAN válido: revisa la cuenta bancaria activa de la empresa (Tesorería > Cuentas bancarias).');

@@ -352,7 +352,7 @@ describe('190: NIF con su letra o digito de control (declarante, perceptores y c
         { ...g, nif: 'E12345670' },
       ]),
     ).toEqual([
-      'El NIF de la empresa (B12345678) no es válido: el dígito de control no corresponde a sus cifras. Corrígelo en Registro Mercantil > Datos para la memoria.',
+      'El NIF de la empresa (B12345678) no es válido: el dígito de control no corresponde a sus cifras. Corrígelo en Más > Datos de la empresa.',
       `Peña Ibáñez Ana María: el NIF del trabajador (${malDni}) no es válido: la letra no corresponde a sus cifras. Corrígelo en Nóminas > Empleados, en su ficha.`,
       'Peña Ibáñez Ana María: el NIF del trabajador (B46000006) no es válido: es el NIF de una sociedad, no el de una persona. Corrígelo en Nóminas > Empleados, en su ficha.',
       'Peña Ibáñez Ana María: el NIF del cónyuge (X1234567A) no es válido: la letra no corresponde a sus cifras. Corrígelo en Nóminas > Empleados, en la ficha del trabajador.',

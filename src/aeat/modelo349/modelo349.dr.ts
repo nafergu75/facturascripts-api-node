@@ -95,7 +95,7 @@ export function erroresEntrada349(e: Entrada349): string[] {
   const d = e.declarante;
   const errorNif = errorNifDeclarante(d.nif);
   if (errorNif) errores.push(errorNif);
-  if (!textoAeat(d.nombre)) errores.push('Falta la razón social de la empresa: complétala en Registro Mercantil > Datos.');
+  if (!textoAeat(d.nombre)) errores.push('Falta la razón social de la empresa: complétala en Más > Datos de la empresa.');
   if (!Number.isInteger(e.ejercicio) || e.ejercicio < 2000 || e.ejercicio > 9999) errores.push(`El ejercicio ${e.ejercicio} no es válido.`);
   if (!PERIODO_349.test(e.periodo)) errores.push(`El periodo "${e.periodo}" no es válido: usa 01-12 o 1T-4T.`);
   if (e.cambioPeriodicidad && !(MESES_CAMBIO_PERIODICIDAD_349 as readonly string[]).includes(e.periodo)) {

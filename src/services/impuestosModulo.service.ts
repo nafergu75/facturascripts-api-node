@@ -921,8 +921,8 @@ export function periodoFiscalDe(fila: Pick<FilaModelo, 'ejercicio' | 'periodo'>)
 /** Configuracion de la empresa para el autorrelleno (NIF, razon social, IBAN). */
 export async function configuracionEmpresa(companyId: string): Promise<Casillas> {
   const out: Casillas = {};
-  // Los datos de la sociedad que guarda la app (Registro Mercantil > Datos para
-  // la memoria). SOB-03: ya no hay respaldo en FacturaScripts.
+  // Los datos de la sociedad que guarda la app (Más > Datos de la
+  // empresa). SOB-03: ya no hay respaldo en FacturaScripts.
   const legal = await prisma.legalConfig.findUnique({ where: { companyId } });
   out.config_nif = legal?.nif ?? null;
   out.config_razon_social = legal?.denominacion ?? null;
