@@ -69,8 +69,8 @@ function auditar(req: Request, action: string, resourceId: string, meta?: Record
   return registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action, resourceType: 'NOMINA', resourceId, meta });
 }
 
-// D37: el rastro de los pagos y de sus anulaciones lo escribe el servicio, dentro de su
-// transaccion. `auditar` queda para las descargas y los documentos.
+// D37: el rastro de los pagos, de sus anulaciones y de los documentos (subir y borrar) lo escribe
+// el servicio, dentro de su transaccion. `auditar` queda para las descargas.
 export const nominasConexionesController = {
   // --- Pago de los liquidos ---
 
@@ -286,9 +286,8 @@ export const nominasConexionesController = {
       clase: texto(b.tipo),
       nominaId: texto(b.nominaId),
       observaciones: texto(b.observaciones),
-      userId: req.user?.userId,
+      userId: req.user!.userId,
     });
-    await auditar(req, 'SUBIR_DOCUMENTO_NOMINAS', doc.id, { ejercicio, mes, clase: doc.clase, nominaId: doc.nominaId });
     sendOk(res, doc, undefined, 201);
   }),
 
@@ -311,8 +310,7 @@ export const nominasConexionesController = {
   }),
 
   anularDocumento: asyncHandler(async (req, res) => {
-    await anularDocumentoNominas(req.companyId!, req.params.documentoId);
-    await auditar(req, 'ANULAR_DOCUMENTO_NOMINAS', req.params.documentoId);
+    await anularDocumentoNominas(req.companyId!, req.params.documentoId, req.user!.userId);
     sendOk(res, { anulado: true });
   }),
 
