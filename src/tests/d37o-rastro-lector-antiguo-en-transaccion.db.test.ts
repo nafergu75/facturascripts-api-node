@@ -163,6 +163,49 @@ describeBd('D37: el rastro del lector antiguo de ventas va en la transacción de
       expect(nuevos[0]).toContain('-corto.xml');
       await lecturasTerminadas();
     }, 60_000);
+
+    // LEC-1: no es que no quepa, es que la base no lo admite.
+    it.each([
+      ['el nombre lleva un carácter partido', { nombre: `${MARCA}-partido-\ud800.xml`, mimetype: 'application/xml' }],
+      ['el tipo lleva un carácter partido', { nombre: `${MARCA}-partido.xml`, mimetype: 'application/xml\ud800' }],
+    ])('uno que por su propio contenido no se puede guardar tampoco (%s)', async (_caso, malo) => {
+      const antes = await foto();
+      const r = await e.pide('post', '/income-reader/email-hook', {
+        readerEmail: LECTOR,
+        remitente: 'quien-sea@test.local',
+        adjuntos: [
+          { buffer: XML, ...malo },
+          { buffer: XML, nombre: `${MARCA}-normal.xml`, mimetype: 'application/xml' },
+        ],
+      });
+      expect(r.status).toBe(201);
+      expect(r.body.data.documents.map((d: { originalFileName: string }) => d.originalFileName)).toEqual([`${MARCA}-normal.xml`]);
+      expect((await filas('PROCESAR_DOCUMENTOS_EMAIL')).at(-1)?.meta).toMatchObject({ cantidad: 1, documentIds: [r.body.data.documents[0].id] });
+      const despues = await foto();
+      expect([despues.documentos.length, despues.ficheros.length, despues.rastro]).toEqual([antes.documentos.length + 1, antes.ficheros.length + 1, antes.rastro + 1]);
+      await lecturasTerminadas();
+    }, 60_000);
+
+    it('si lo que falla es la base, no queda ninguno', async () => {
+      await lecturasTerminadas();
+      const antes = await foto();
+      const abrir = prisma.$transaction.bind(prisma) as (fn: (tx: unknown) => Promise<unknown>, o?: unknown) => Promise<unknown>;
+      let altas = 0;
+      const espia = jest.spyOn(prisma, '$transaction').mockImplementation(((fn: (tx: unknown) => Promise<unknown>, o?: unknown) =>
+        abrir((tx) => {
+          const real = tx as { incomeReaderDocument: { create: (a: unknown) => Promise<unknown> } };
+          const create = async (a: unknown) => {
+            if (++altas === 2) throw Object.assign(new Error('se ha cortado la conexión'), { code: 'P1017' });
+            return real.incomeReaderDocument.create(a);
+          };
+          return fn(new Proxy(real, { get: (t, k) => (k === 'incomeReaderDocument' ? { create } : Reflect.get(t, k)) }));
+        }, o)) as never);
+      const r = await recibir(['uno', 'dos']);
+      espia.mockRestore();
+      expect(altas).toBe(2);
+      expect(r.status).toBeGreaterThanOrEqual(500);
+      expect(await foto()).toEqual(antes);
+    }, 60_000);
   });
 
   const documento = (numero: string) =>

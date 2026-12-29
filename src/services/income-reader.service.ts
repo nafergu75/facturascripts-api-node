@@ -587,8 +587,9 @@ export const incomeReaderService = {
         for (const [i, { data }] of subidos.entries()) {
           creados.push(
             await tx.incomeReaderDocument.create({ data }).catch((err: unknown) => {
-              // Un dato que no cabe (P2000) solo descarta ese adjunto: la base no deshace lo demás.
-              if ((err as { code?: string })?.code !== 'P2000') throw err;
+              // LEC-1: solo se descarta ese adjunto si lo malo son sus datos: no caben (P2000) o no llegan a la base
+              // por llevar un carácter partido (InvalidArg). La base no deshace lo demás. Cualquier otro fallo, sí.
+              if (!['P2000', 'InvalidArg'].includes((err as { code?: string })?.code ?? '')) throw err;
               avisarDelFallo(i, err);
               return null;
             }),
