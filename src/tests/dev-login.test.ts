@@ -22,7 +22,7 @@ jest.mock('../config/database', () => ({
 const ORIGINAL = { ...process.env };
 
 afterEach(() => {
-  for (const k of ['NODE_ENV', 'ALLOW_INSECURE_DEV_AUTH', 'VERCEL']) {
+  for (const k of ['NODE_ENV', 'ALLOW_INSECURE_DEV_AUTH', 'VERCEL', 'DATABASE_URL']) {
     if (ORIGINAL[k] === undefined) delete process.env[k];
     else process.env[k] = ORIGINAL[k];
   }
@@ -37,6 +37,8 @@ function noLlegaADevLogin(res: request.Response): void {
 
 function cargar(entorno: { ALLOW_INSECURE_DEV_AUTH: string; VERCEL?: string; NODE_ENV?: string }) {
   process.env.NODE_ENV = entorno.NODE_ENV ?? 'development';
+  // En produccion la API no arranca sin TLS con la base (D49). Aqui no se llega a consultar.
+  if (entorno.NODE_ENV === 'production') process.env.DATABASE_URL = 'mysql://usuario:clave@bd.ejemplo.test:4000/conta?sslaccept=strict';
   // Cadena vacia y no delete: dotenv no pisa una variable ya definida.
   process.env.ALLOW_INSECURE_DEV_AUTH = entorno.ALLOW_INSECURE_DEV_AUTH;
   if (entorno.VERCEL === undefined) delete process.env.VERCEL;

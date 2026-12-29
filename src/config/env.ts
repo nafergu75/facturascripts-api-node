@@ -103,22 +103,24 @@ function bdConTlsVerificado(url: string | undefined): boolean {
   }
 }
 
+// SEG-10 / D49: en produccion, sin TLS verificado con la base no se arranca (decision
+// del propietario del 28-12-2026; el 29-12 el arranque de produccion ya no daba el
+// aviso que habia aqui). El error dice que falta, nunca la URL.
+if (env.NODE_ENV === 'production' && !bdConTlsVerificado(env.DATABASE_URL)) {
+  const motivo = 'DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (Prisma ignora ssl= y sslmode=)';
+  logger.error(`${motivo}.`);
+  throw new Error(`Configuracion de entorno invalida: ${motivo}. En local usa NODE_ENV=development.`);
+}
+
 /**
- * Avisos de configuracion de produccion (SEG-10, CFG-13). Solo AVISAN: la API arranca
+ * Avisos de configuracion de produccion (CFG-13). Solo AVISAN: la API arranca
  * igual, porque un rechazo al arrancar podria dejar produccion caida si la
- * variable de Vercel no cumple. Nunca llevan el valor (ni la URL ni el host).
- * Pasarlos a error de arranque es decision del propietario, tras comprobar
- * los valores en Vercel.
+ * variable de Vercel no cumple. Nunca llevan el valor. JWT_SECRET (AUT-12) y el
+ * TLS de DATABASE_URL (D49) no estan aqui: impiden arrancar.
  */
 export function avisosEntorno(fuente: NodeJS.ProcessEnv = process.env): string[] {
   if ((fuente.NODE_ENV ?? 'production') !== 'production') return [];
   const avisos: string[] = [];
-  if (!bdConTlsVerificado(fuente.DATABASE_URL)) {
-    avisos.push(
-      'AVISO DE SEGURIDAD: DATABASE_URL no exige TLS con el certificado verificado. Añade sslaccept=strict a la URL (Prisma ignora ssl= y sslmode=).',
-    );
-  }
-  // JWT_SECRET corto o de ejemplo ya no se avisa: impide arrancar (AUT-12).
   if (!fuente.CORS_ORIGIN?.trim()) {
     avisos.push('AVISO DE CONFIGURACION: falta CORS_ORIGIN. La API solo admite los origenes de localhost: pon los dominios del frontend.');
   }
