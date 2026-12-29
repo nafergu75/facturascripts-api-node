@@ -23,7 +23,7 @@ export interface DeclaranteEmpresa {
   personaContacto: string;
 }
 
-/** NIF y razon social (Registro Mercantil > Datos para la memoria), telefono y persona de contacto (Datos de la empresa, apartado Contacto). */
+/** NIF y razon social (Más > Datos de la empresa), telefono y persona de contacto (Datos de la empresa, apartado Contacto). */
 export async function declaranteEmpresa(companyId: string): Promise<DeclaranteEmpresa> {
   const [legal, empresa] = await Promise.all([
     prisma.legalConfig.findUnique({ where: { companyId }, select: { nif: true, denominacion: true, telefono: true, personaContacto: true } }),

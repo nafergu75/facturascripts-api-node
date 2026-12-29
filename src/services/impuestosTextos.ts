@@ -78,7 +78,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
       'Resumen anual de las retenciones e ingresos a cuenta del 111: un registro por perceptor (trabajadores, con sus dietas e indemnizaciones exentas, y profesionales). Se presenta del 1 al 31 de enero.',
     advertencias: [
       'Sale de las mismas nominas y facturas que el 111, por fecha de pago: si no cuadra con la suma de los cuatro 111, revisa las nominas en borrador.',
-      'El detalle por perceptor y el fichero estan en Nominas (llevan datos de los trabajadores).',
+      'El detalle por perceptor y el fichero están en Fiscalidad > Modelo 190 (llevan datos de los trabajadores).',
     ],
     notasConfiguracion: ['Cada trabajador necesita provincia y ano de nacimiento en su ficha; los profesionales, codigo postal.'],
     recomendaciones: ['Antes de presentarlo, entrega a cada trabajador su certificado de retenciones.'],
@@ -115,7 +115,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
       'Si la cifra de negocios pasa de 6 millones, va por la modalidad de base (art. 40.3), que la app todavía no calcula.',
       'Si el 200 se presentó fuera de la app, indica su cuota a mano en la pantalla del 202.',
     ],
-    notasConfiguracion: ['El CNAE de la actividad principal (CNAE-2025) se pone en Registro Mercantil > Datos.'],
+    notasConfiguracion: ['El CNAE de la actividad principal (CNAE-2025) se pone en Registro Mercantil > Datos para la memoria.'],
     recomendaciones: ['Si sale a cero no hace falta presentarlo.'],
   },
   '130': {
@@ -128,7 +128,7 @@ const FICHAS: Record<string, FichaModeloImpuesto> = {
       'Si más del 70 % de tus ingresos llevan retención, puede que no estés obligado a presentarlo: consúltalo con tu asesor.',
     ],
     notasConfiguracion: [
-      'Sale en el calendario cuando la forma jurídica de la empresa es Autónomo. Se cambia en Registro Mercantil > Datos para la memoria (en el menú lateral), que es donde se guarda la forma jurídica.',
+      'Sale en el calendario cuando la forma jurídica de la empresa es Autónomo. Se cambia en Más > Datos de la empresa (en el menú lateral), que es donde se guarda la forma jurídica.',
     ],
     recomendaciones: ['Revisa los ingresos y gastos del año hasta el final del trimestre antes de rellenarlo.'],
   },

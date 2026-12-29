@@ -55,8 +55,8 @@ function cabecera(
 ): string[] {
   const inscripcion = ident.legal ? textoInscripcionRegistral(ident.legal as unknown as Record<string, unknown>) : null;
   return [
-    `Denominación social: ${ident.denominacion || '[PENDIENTE: complétala en Configuración legal]'}`,
-    `NIF: ${ident.nif || '[PENDIENTE: complétalo en Configuración legal]'}`,
+    `Denominación social: ${ident.denominacion || '[PENDIENTE: complétala en Más > Datos de la empresa]'}`,
+    `NIF: ${ident.nif || '[PENDIENTE: complétalo en Más > Datos de la empresa]'}`,
     ...(inscripcion ? [inscripcion] : []),
     `Ejercicio: ${fy.label}`,
     `Fecha de cierre: ${fy.closingDate ?? fy.fechaFin ?? '-'}`,
@@ -172,7 +172,7 @@ export async function contenidoLibro(
 }
 
 const MOTIVO_SIN_DATOS = 'La aplicación no lleva este libro: redáctalo aparte y cárgalo en el programa de legalización.';
-const AVISO_SIN_IDENTIFICACION = 'Falta la denominación o el NIF en Configuración legal: el libro no identifica a la sociedad.';
+const AVISO_SIN_IDENTIFICACION = 'Falta la denominación o el NIF en Más > Datos de la empresa: el libro no identifica a la sociedad.';
 
 export interface ResultadoLibro {
   bookId: string;

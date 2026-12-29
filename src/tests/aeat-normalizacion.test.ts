@@ -40,7 +40,7 @@ describe('NIF', () => {
     expect(motivoNifNoValido('A10952365')).toMatch(/dígito de control/);
     expect(motivoNifNoValido('12345678A')).toMatch(/letra/);
     expect(motivoNifNoValido('A10952364', { persona: true })).toMatch(/sociedad/);
-    expect(errorNifDeclarante('')).toMatch(/Registro Mercantil > Datos/);
+    expect(errorNifDeclarante('')).toMatch(/Más > Datos de la empresa/);
     expect(errorNifDeclarante('B11111111')).toMatch(/\(B11111111\) no es válido/);
   });
 

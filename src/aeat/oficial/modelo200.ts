@@ -234,7 +234,7 @@ export function construirModelo200(e: Entrada200): Declaracion200 {
   const nif = nifAeat(id.nif);
   const errorNif = errorNifDeclarante(id.nif);
   if (errorNif) errores.push(errorNif);
-  if (!textoAeat(id.razonSocial)) errores.push('Falta la razón social de la empresa. Rellénala en Registro Mercantil > Datos para la memoria.');
+  if (!textoAeat(id.razonSocial)) errores.push('Falta la razón social de la empresa. Rellénala en Más > Datos de la empresa.');
   if (e.ejercicio !== DISENO_200.ejercicio) {
     advertencias.push(`Se usa el diseño ${DISENO_200.version} del ejercicio ${DISENO_200.ejercicio}: la AEAT aún no ha publicado el del ${e.ejercicio}. Revísalo cuando salga.`);
   }

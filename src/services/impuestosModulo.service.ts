@@ -921,8 +921,8 @@ export function periodoFiscalDe(fila: Pick<FilaModelo, 'ejercicio' | 'periodo'>)
 /** Configuracion de la empresa para el autorrelleno (NIF, razon social, IBAN). */
 export async function configuracionEmpresa(companyId: string): Promise<Casillas> {
   const out: Casillas = {};
-  // Los datos de la sociedad que guarda la app (Registro Mercantil > Datos para
-  // la memoria). SOB-03: ya no hay respaldo en FacturaScripts.
+  // Los datos de la sociedad que guarda la app (Más > Datos de la
+  // empresa). SOB-03: ya no hay respaldo en FacturaScripts.
   const legal = await prisma.legalConfig.findUnique({ where: { companyId } });
   out.config_nif = legal?.nif ?? null;
   out.config_razon_social = legal?.denominacion ?? null;
@@ -1818,7 +1818,7 @@ export async function generarTxtModelo(companyId: string, modeloId: string): Pro
     case '130':
       throw badRequest('La app todavía no genera el fichero del modelo 130: preséntalo con el formulario de la sede de la AEAT.');
     case '190':
-      throw badRequest('El fichero del 190 lleva los datos de cada trabajador: descárgalo en Nóminas > Modelo 190 (solo administración y contabilidad).');
+      throw badRequest('El fichero del 190 lleva los datos de cada trabajador: descárgalo en Fiscalidad > Modelo 190 (solo administración y contabilidad).');
     default:
       throw badRequest(`TXT no soportado para el modelo ${refrescada.codigo}.`);
   }

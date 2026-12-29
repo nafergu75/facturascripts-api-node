@@ -118,7 +118,7 @@ describe('fichero del 303 desde la pantalla', () => {
 
   it('sin NIF no se genera y dice donde rellenarlo', async () => {
     nif = null;
-    await expect(generarTxt303Trimestre('e1', 2026, 2)).rejects.toThrow(/Falta el NIF.*Registro Mercantil/);
+    await expect(generarTxt303Trimestre('e1', 2026, 2)).rejects.toThrow(/Falta el NIF.*Más > Datos de la empresa/);
   });
 });
 

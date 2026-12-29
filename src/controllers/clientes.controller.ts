@@ -23,11 +23,11 @@ export const clientesController = {
     const data = await clientesService.list(req.companyId!, req.query as Record<string, unknown>);
     sendOk(res, data);
   }),
-  // Buscador de clientes para seleccionar al facturar (Feature 4).
+  // Buscador de clientes para seleccionar al facturar (Feature 4). ?activos=true: solo los activos.
   buscar: asyncHandler(async (req, res) => {
     const q = String(req.query.q ?? '');
     const limit = Math.min(Math.max(1, Number(req.query.limit ?? 20) || 20), 100);
-    sendOk(res, await buscarClientes(req.companyId!, q, limit));
+    sendOk(res, await buscarClientes(req.companyId!, q, limit, req.query.activos === 'true'));
   }),
   // Por NIF (el lector de ventas y el alta), como GET /proveedores/por-nif/:nif.
   porNif: asyncHandler(async (req, res) => {

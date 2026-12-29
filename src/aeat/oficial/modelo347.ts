@@ -145,7 +145,7 @@ export function construirModelo347(ejercicio: number, declarante: Declarante347,
   const errorNif = errorNifDeclarante(declarante.nif);
   if (errorNif) errores.push(errorNif);
   const razon = textoAeat(declarante.razonSocial);
-  if (!razon) errores.push('Falta la razón social de la empresa. Rellénala en Registro Mercantil > Datos para la memoria.');
+  if (!razon) errores.push('Falta la razón social de la empresa. Rellénala en Más > Datos de la empresa.');
   // Persona de contacto y teléfono (B3): los de Datos de la empresa (apartado Contacto); sin ellos no hay fichero.
   const telefono = telefonoAeat(declarante.telefono);
   if (!telefono) errores.push('Falta el teléfono de contacto con Hacienda (9 cifras). Rellénalo en Datos de la empresa, apartado Contacto.');

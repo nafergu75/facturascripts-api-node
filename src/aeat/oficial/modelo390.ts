@@ -314,7 +314,7 @@ export function construirModelo390(e: Entrada390): Declaracion390 {
   const nif = nifAeat(id.nif);
   const errorNif = errorNifDeclarante(id.nif);
   if (errorNif) errores.push(errorNif);
-  if (!textoAeat(id.razonSocial)) errores.push('Falta la razón social de la empresa. Rellénala en Registro Mercantil > Datos para la memoria.');
+  if (!textoAeat(id.razonSocial)) errores.push('Falta la razón social de la empresa. Rellénala en Más > Datos de la empresa.');
   if (e.sustitutiva && !/^[0-9A-Z]{13}$/.test(e.sustitutiva.justificanteAnterior)) errores.push('La sustitutiva necesita el número de justificante de la declaración anterior (13 caracteres).');
   if (el.bloqueo) errores.push(el.bloqueo);
   else if (el.aviso) advertencias.push(el.aviso);
