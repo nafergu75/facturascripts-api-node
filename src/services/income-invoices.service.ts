@@ -75,6 +75,7 @@ import { leerDescripcionOperacion, problemaDestinatario } from './verifactu/alta
 import {
   aFavorDeAbonos,
   AISLAMIENTO_RECTIFICATIVAS,
+  partidasDeEnlaces,
   cerrarPlan,
   enlacesDeVentas,
   exigirLimites,
@@ -2067,9 +2068,6 @@ interface AltaPreparada {
   rect: { forma: 'I' | 'S'; enlaces: EnlaceVenta[] } | null;
 }
 
-/** Partidas de cobro de 2026 que rebajan los enlaces de una rectificativa. */
-const partidasDe = (enlaces: EnlaceVenta[]) => [...new Set(enlaces.map((e) => e.partidaPendienteId).filter((x): x is string => !!x))];
-
 /** Partes de las originales de la app para comprobar sus limites. */
 const partesDe = (enlaces: EnlaceVenta[]) =>
   enlaces
@@ -2520,7 +2518,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
   const enlazar = async (tx: Tx, id: string, emitida = false) => {
     if (!rect) return;
     await guardarEnlacesVenta(tx, dto.companyId, id, rect.enlaces);
-    if (emitida) await recalcularEstadoPartidas(tx, dto.companyId, partidasDe(rect.enlaces));
+    if (emitida) await recalcularEstadoPartidas(tx, dto.companyId, await partidasDeEnlaces(tx, dto.companyId, rect.enlaces));
     // Por sustitucion, lo cobrado a la original cuenta: si ya estaba cobrada, la S nace cobrada.
     if (emitida && rect.forma === 'S') await recalcularEstadoCobroVenta(tx, dto.companyId, id);
   };
@@ -3419,7 +3417,7 @@ export const incomeInvoicesService = {
       }
       if (rect) {
         await guardarEnlacesVenta(tx, companyId, id, rect.enlaces);
-        await recalcularEstadoPartidas(tx, companyId, partidasDe(rect.enlaces));
+        await recalcularEstadoPartidas(tx, companyId, await partidasDeEnlaces(tx, companyId, rect.enlaces));
         if (rect.forma === 'S') await recalcularEstadoCobroVenta(tx, companyId, id);
       }
       // Registro de VERI*FACTU encadenado, con los importes y los enlaces ya definitivos.

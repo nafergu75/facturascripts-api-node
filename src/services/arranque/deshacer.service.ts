@@ -32,7 +32,7 @@ import { AISLAMIENTO_CARGA } from './aislamiento';
 import { longitudSubcuentasGuardada } from '../terceros/subcuentas';
 import { NOTA_CUENTA_DESHECHA, numeroDe } from './aplicar.service';
 import { deshacerBancos } from './bancos.service';
-import { partidasConMovimientos } from './partidas.service';
+import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
 import { cargaDeEmpresa, validarEjercicio, type CargaFila } from './cargas.service';
 
 const objeto = (v: Prisma.JsonValue | null | undefined): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -261,6 +261,8 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
     if (partidasMovidas?.ids.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: partidasMovidas.ids } }, data: { cargaId: partidasMovidas.cargaId } });
     const anuladas = anterior.partidasAnuladas;
     if (Array.isArray(anuladas) && anuladas.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: anuladas as string[] }, estado: 'ANULADA' }, data: { estado: 'PENDIENTE' } });
+    // Las que vuelven y las que se habian mantenido: comparten los abonos de una misma factura.
+    await recalcularEstadoPartidas(tx, companyId, [...(Array.isArray(anuladas) ? (anuladas as string[]) : []), ...(partidasMovidas?.ids ?? [])]);
     // Apertura, ajuste y la apertura de antes.
     const propiasApertura = [creado.apertura, creado.ajuste].map((x) => (x as { id?: string } | undefined)?.id).filter((x): x is string => !!x);
     if (propiasApertura.length) await tx.journalEntry.updateMany({ where: { companyId, id: { in: propiasApertura } }, data: { estado: 'REVERSED' } });

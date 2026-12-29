@@ -2,7 +2,7 @@ import { prisma } from '../config/database';
 import { hoyEspana } from '../utils/fechas';
 import { notFound } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
-import { descontadoEnPartidas } from './arranque/partidas.service';
+import { rebajadoPorRectificativa } from './arranque/partidas.service';
 import { cobrosDeVentasEmitidas, estadoCobroVenta } from './cobrosClientes.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import { restantePorOriginal } from './rectificativasVenta.service';
@@ -95,12 +95,8 @@ export async function cobrosDelCliente(
   // lo facturado. Sus abonos que rebajan un pendiente de la gestoría (no son una factura de la app) no
   // se le deben.
   const siempre = sumar(todas);
-  const enlaces = await prisma.incomeInvoiceRectificada.findMany({
-    where: { companyId, originalId: null, partidaPendienteId: { not: null }, rectificativa: { customerId, estadoDocumento: 'FINAL' } },
-    select: { partidaPendienteId: true },
-  });
-  const descontado = await descontadoEnPartidas(companyId, [...new Set(enlaces.map((e) => e.partidaPendienteId!))], hoy);
-  const enPartidas = [...descontado.values()].reduce((s, x) => s + aCentimos(x), 0);
+  const rebajado = await rebajadoPorRectificativa(companyId, hoy, { directas: true });
+  const enPartidas = todas.reduce((s, x) => s + (rebajado.get(x.id) ?? 0), 0);
   const aFavor = Math.max(0, siempre.cobrado + siempre.pendiente - siempre.facturado - enPartidas);
 
   return {

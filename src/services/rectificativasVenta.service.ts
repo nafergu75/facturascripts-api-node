@@ -40,7 +40,9 @@ import {
 } from '../domain/rectificativa-venta.model';
 import { codigoSerieTickets, obtenerSeriePorDefecto } from './series.service';
 import { normalizarPlantillaId } from '../domain/plantillasFactura';
-import { numeroComparable, pendientePorPartida } from './arranque/partidas.service';
+import { numeroComparable, partidasDeVentas, pendientePorPartida, recalcularEstadoPartidas } from './arranque/partidas.service';
+import { cobradoSegunGestoria } from './cobrosGestoria.service';
+import { monedaDeCuenta } from './perfilEmpresa.service';
 
 type Db = TransaccionBD | typeof prisma;
 
@@ -895,6 +897,23 @@ export async function bloquearFacturasVenta(tx: TransaccionBD, ids: string[]): P
   if (orden.length) await tx.$queryRaw`SELECT id FROM IncomeInvoice WHERE id IN (${Prisma.join(orden)}) ORDER BY id FOR UPDATE`;
 }
 
+/** Partidas de 2026 que puede rebajar una rectificativa: las de sus filas y las de las facturas de la app que rectifica. */
+export async function partidasDeEnlaces(db: Db, companyId: string, enlaces: Array<Pick<EnlaceVenta, 'originalId' | 'partidaPendienteId'>>): Promise<string[]> {
+  const deFacturas = await partidasDeVentas(db, companyId, enlaces.map((e) => e.originalId).filter((x): x is string => !!x));
+  return [...new Set([...enlaces.map((e) => e.partidaPendienteId).filter((x): x is string => !!x), ...deFacturas.map((p) => p.id)])];
+}
+
+/** Pone al dia el estado de las partidas que rebaja un abono de venta, tras devolverselo al cliente o anular la devolucion. */
+export async function recalcularPartidasDeAbono(tx: TransaccionBD, companyId: string, abonoId: string): Promise<void> {
+  const [filas, abono] = await Promise.all([
+    tx.incomeInvoiceRectificada.findMany({ where: { companyId, rectificativaId: abonoId }, select: { originalId: true, partidaPendienteId: true } }),
+    tx.incomeInvoice.findFirst({ where: { id: abonoId, companyId }, select: { facturaOriginalId: true } }),
+  ]);
+  const ids = await partidasDeEnlaces(tx, companyId, filas.length ? filas : [{ originalId: abono?.facturaOriginalId ?? null, partidaPendienteId: null }]);
+  await bloquearPartidas(tx, ids);
+  await recalcularEstadoPartidas(tx, companyId, ids);
+}
+
 /** Bloquea partidas de 2026 (FOR UPDATE, en orden de id): un cobro de la partida a la vez no se cruza con el abono. */
 export async function bloquearPartidas(tx: TransaccionBD, ids: string[]): Promise<void> {
   const orden = [...new Set(ids)].sort();
@@ -916,7 +935,7 @@ export async function exigirRectificablesEnTx(
 ): Promise<void> {
   const ids = [...new Set(r.enlaces.map((e) => e.originalId).filter((x): x is string => !!x))];
   await bloquearFacturasVenta(tx, ids);
-  await bloquearPartidas(tx, r.enlaces.map((e) => e.partidaPendienteId).filter((x): x is string => !!x));
+  await bloquearPartidas(tx, await partidasDeEnlaces(tx, companyId, r.enlaces));
   if (!ids.length) return;
   const fs = await cargarFacturas(tx, companyId, ids);
   for (const id of ids) {
@@ -1143,6 +1162,21 @@ export async function aFavorDeAbonos(db: Db, companyId: string, abonoIds: string
     })),
     ...antiguas.map((a) => ({ abonoId: a.id, fecha: a.fechaEmision, numero: a.numero ?? 0, parte: Math.abs(aCentimos(Number(a.totalFactura))), originalId: a.facturaOriginalId, partidaId: null })),
   ].sort((x, y) => x.fecha.localeCompare(y.fecha) || x.numero - y.numero);
+  // Lo devuelto al cliente en la app y, en los que la gestoria trajo como pendientes, fuera de ella o en su pendiente.
+  const abonosTodos = [...new Set([...negativos.map((a) => a.id), ...piezas.map((p) => p.abonoId)])];
+  const [devoluciones, gestoria, enPartida] = await Promise.all([
+    db.invoicePayment.groupBy({
+      by: ['invoiceId'],
+      where: { companyId, invoiceType: 'INGRESO', estado: 'ACTIVO', invoiceId: { in: abonosTodos } },
+      _sum: { importe: true, importeDoc: true },
+    }),
+    cobradoSegunGestoria(db, companyId),
+    aFavorEnPartidas(db, companyId, abonosTodos),
+  ]);
+  const devuelto = (id: string) => Math.abs(aCentimos(Number(devoluciones.find((x) => x.invoiceId === id)?._sum.importe ?? 0))) + Math.abs(gestoria.get(id) ?? 0);
+  // Lo ya devuelto, o que se devuelve en su propio pendiente, no descuenta: solo puede descontar el resto de cada abono.
+  const porDescontar = new Map<string, number>();
+  for (const a of [...negativos, ...filasTodas.map((x) => x.rectificativa), ...antiguas]) porDescontar.set(a.id, Math.max(0, Math.abs(aCentimos(Number(a.totalFactura))) - devuelto(a.id) - (enPartida.get(a.id) ?? 0)));
   const descontado = new Map<string, number>();
   const capO = new Map(capacidadOriginal);
   const capP = new Map(capacidadPartida);
@@ -1151,34 +1185,48 @@ export async function aFavorDeAbonos(db: Db, companyId: string, abonoIds: string
     const clave = p.originalId ?? p.partidaId;
     if (!mapa || !clave) continue;
     const queda = mapa.get(clave) ?? 0;
-    const usa = Math.min(queda, p.parte);
+    const usa = Math.min(queda, p.parte, porDescontar.get(p.abonoId) ?? 0);
     mapa.set(clave, queda - usa);
+    porDescontar.set(p.abonoId, (porDescontar.get(p.abonoId) ?? 0) - usa);
     descontado.set(p.abonoId, (descontado.get(p.abonoId) ?? 0) + usa);
   }
 
-  // Devoluciones ya registradas (en negativo).
-  const devoluciones = await db.invoicePayment.groupBy({
-    by: ['invoiceId'],
-    where: { companyId, invoiceType: 'INGRESO', estado: 'ACTIVO', invoiceId: { in: negativos.map((a) => a.id) } },
-    _sum: { importe: true, importeDoc: true },
-  });
   for (const a of negativos) {
     const totalCuenta = Math.abs(aCentimos(Number(a.totalFactura)));
     const totalDoc = Math.abs(aCentimos(Number(a.totalFacturaDoc ?? a.totalFactura)));
     const dev = devoluciones.find((x) => x.invoiceId === a.id);
-    const devueltoDoc = Math.abs(aCentimos(Number(dev?._sum.importeDoc ?? dev?._sum.importe ?? 0)));
+    const fuera = Math.abs(gestoria.get(a.id) ?? 0);
+    const devueltoDoc = Math.abs(aCentimos(Number(dev?._sum.importeDoc ?? dev?._sum.importe ?? 0))) + (totalCuenta === totalDoc ? fuera : Math.round((fuera * totalDoc) / totalCuenta));
     // Lo descontado va en la moneda de cuenta: se pasa a la de la factura en proporcion.
     const desc = Math.min(totalCuenta, descontado.get(a.id) ?? 0);
     const descDoc = totalCuenta === 0 ? 0 : totalCuenta === totalDoc ? desc : Math.round((desc * totalDoc) / totalCuenta);
-    out.set(a.id, euros(Math.max(0, totalDoc - descDoc - devueltoDoc)));
+    // Nada que devolver en la moneda de cuenta: nada en la de la factura (sin centimos del cambio).
+    out.set(a.id, desc + devuelto(a.id) >= totalCuenta ? 0 : euros(Math.max(0, totalDoc - descDoc - devueltoDoc)));
   }
+  return out;
+}
+
+/** Lo que queda a favor del cliente en los pendientes (negativos) que trajo la gestoria de estas facturas, en centimos: se devuelve desde alli. */
+async function aFavorEnPartidas(db: Db, companyId: string, ids: string[]): Promise<Map<string, number>> {
+  const partidas = await db.partidaPendiente.findMany({
+    where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { in: ids }, importePendiente: { lt: 0 } },
+    select: { id: true, incomeInvoiceId: true, moneda: true },
+  });
+  if (!partidas.length) return new Map();
+  // Un pendiente en otra moneda no se devuelve desde alli: no cuenta.
+  const moneda = await monedaDeCuenta(companyId, db);
+  const quedan = await pendientePorPartida(db, companyId, partidas.map((p) => p.id));
+  const out = new Map<string, number>();
+  for (const p of partidas) if (p.moneda === moneda) out.set(p.incomeInvoiceId!, (out.get(p.incomeInvoiceId!) ?? 0) + Math.max(0, -aCentimos(quedan.get(p.id) ?? 0)));
   return out;
 }
 
 /**
  * Lo pendiente de cobro de cada original sin contar sus abonos (centimos de la
  * moneda de cuenta): total menos cobros activos; una cobrada a mano sin cobros,
- * cero. Si se sustituyo, lo de su sustituta menos lo cobrado a la original.
+ * cero. Si se sustituyo, lo de su sustituta menos lo cobrado a la original. Si la gestoria la
+ * trajo como pendiente, tambien esta cobrado lo de fuera de la app y lo de ese pendiente. Lo que
+ * quede a favor del cliente en ese pendiente (negativo) se devuelve alli: ya es de sus abonos.
  */
 async function pendienteSinAbonos(db: Db, companyId: string, ids: string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
@@ -1193,21 +1241,24 @@ async function pendienteSinAbonos(db: Db, companyId: string, ids: string[]): Pro
   });
   const sustituta = new Map<string, string>([...sustitutas.map((s) => [s.originalId!, s.rectificativaId] as const), ...antiguasS.map((s) => [s.facturaOriginalId!, s.id] as const)]);
   const todas = [...new Set([...ids, ...sustituta.values()])];
-  const [fs, cobros] = await Promise.all([
+  const [fs, gestoria, cobros] = await Promise.all([
     db.incomeInvoice.findMany({ where: { companyId, id: { in: todas } }, select: { id: true, totalFactura: true, estado: true } }),
+    cobradoSegunGestoria(db, companyId),
     db.invoicePayment.groupBy({ by: ['invoiceId'], where: { companyId, invoiceType: 'INGRESO', estado: 'ACTIVO', invoiceId: { in: todas } }, _sum: { importe: true } }),
   ]);
-  const cobrado = (id: string) => aCentimos(Number(cobros.find((c) => c.invoiceId === id)?._sum.importe ?? 0));
-  const pendientePropio = (id: string) => {
+  // La que la gestoria trajo como pendiente no esta «cobrada a mano»: manda la gestoria.
+  const cobrado = (id: string) => aCentimos(Number(cobros.find((c) => c.invoiceId === id)?._sum.importe ?? 0)) + (gestoria.get(id) ?? 0);
+  const pendientePropio = (id: string, original = id) => {
     const f = fs.find((x) => x.id === id);
     if (!f) return 0;
     const c = cobrado(id);
-    if (f.estado === 'PAID' && c === 0) return 0;
+    if (f.estado === 'PAID' && c === 0 && !gestoria.has(id) && !gestoria.has(original)) return 0;
     return aCentimos(Number(f.totalFactura)) - c;
   };
+  const enPartida = await aFavorEnPartidas(db, companyId, todas);
   for (const id of ids) {
     const s = sustituta.get(id);
-    out.set(id, Math.max(0, s ? pendientePropio(s) - cobrado(id) : pendientePropio(id)));
+    out.set(id, Math.max(0, (enPartida.get(id) ?? 0) + (s ? (enPartida.get(s) ?? 0) : 0) + (s ? pendientePropio(s, id) - cobrado(id) : pendientePropio(id))));
   }
   return out;
 }
