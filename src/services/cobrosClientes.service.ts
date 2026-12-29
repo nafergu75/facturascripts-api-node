@@ -394,9 +394,11 @@ async function ventasYCobros(companyId: string, hoy: string) {
     for (const p of partidas) {
       cobrado.set(p.incomeInvoiceId, (cobrado.get(p.incomeInvoiceId) ?? 0) + p.cobrado);
       cobradoHastaHoy.set(p.incomeInvoiceId, (cobradoHastaHoy.get(p.incomeInvoiceId) ?? 0) + p.cobradoHastaHoy);
-      // Lo que queda en otra moneda no se compara con un total en la de cuenta, salvo que no quede nada.
-      if (p.moneda === monedaCuenta || p.pendiente <= 0) enPartida.set(p.incomeInvoiceId, p.pendiente);
+      // Una factura puede venir en dos partidas (dos subcuentas): queda la suma.
+      enPartida.set(p.incomeInvoiceId, (enPartida.get(p.incomeInvoiceId) ?? 0) + p.pendiente);
     }
+    // Lo que queda en otra moneda no se compara con un total en la de cuenta, salvo que no quede nada.
+    for (const p of partidas) if (p.moneda !== monedaCuenta && p.pendiente > 0) enPartida.delete(p.incomeInvoiceId);
   }
   return { facturas, cobrado, cobradoHastaHoy, enPartida };
 }

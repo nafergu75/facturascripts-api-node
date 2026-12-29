@@ -755,7 +755,7 @@ export async function pendientesSegunFacturas(companyId: string, tipo: TipoTerce
           // Con la gestoria: fuera las que se contabilizaron en un año que llevo ella.
           .filter((f) => !finExterna || fechaContableGasto(f) > finExterna)
           .map(({ supplierId, estadoPago, fechaRegistro: _r, ...f }) => ({ ...f, terceroId: supplierId, estado: estadoPago }));
-  const deFacturas = (tipo === 'clientes' ? ventasConPendiente(facturas as VentaDelMayor[], cobrado) : facturas.map((f) => {
+  const deFacturas = (tipo === 'clientes' ? ventasConPendiente(facturas as VentaDelMayor[], await cobradoPorFactura(companyId, tipoDoc), cobrado) : facturas.map((f) => {
       const total = Number(f.totalFactura);
       return { ...f, totalFactura: total, importePendiente: calcularPendiente(tipoDoc, total, f.estado, cobrado.get(f.id) ?? 0) };
     })
@@ -769,10 +769,11 @@ type VentaDelMayor = VentaParaCobros & Omit<FacturaPendiente, 'importePendiente'
 /**
  * Lo pendiente de cada venta para cruzarlo con el mayor. Una sustituida no sale:
  * cuenta su sustituta, con lo cobrado a las dos (en negativo si se cobro de mas),
- * como en los asientos, donde la sustituta lleva solo la diferencia.
+ * como en los asientos, donde la sustituta lleva solo la diferencia. `cobrado`: hasta la fecha del
+ * mayor; `cobradoTodo` solo sirve para no tomar por cobrada a mano una que se cobró después.
  */
-function ventasConPendiente(ventas: VentaDelMayor[], cobrado: Map<string, number>): FacturaPendiente[] {
-  const { sustituta, propio, heredado } = repartoDeCobros(ventas, cobrado);
+function ventasConPendiente(ventas: VentaDelMayor[], cobradoTodo: Map<string, number>, cobrado: Map<string, number>): FacturaPendiente[] {
+  const { sustituta, propio, heredado } = repartoDeCobros(ventas, cobradoTodo);
   return ventas
     .filter((f) => !sustituta.has(f.id))
     .map(({ facturaOriginalId: _o, tipoRectificativa: _t, ...f }) => ({

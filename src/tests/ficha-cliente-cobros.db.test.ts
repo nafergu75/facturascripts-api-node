@@ -166,6 +166,18 @@ describe('facturas de la app que la gestoría trajo como pendientes (partidas)',
     expect(await fichaDe(c)).toMatchObject({ totales: { facturado: 1089, cobrado: 1089, pendiente: 0 }, aFavor: 0 });
   });
 
+  it('una factura en dos partidas (dos subcuentas): cuenta lo que queda en las dos', async () => {
+    const c = await nuevoCliente('B10000123');
+    const f = await emitir(c, 1000, '2026-06-02'); // 1210 = 610 + 600
+    const p = await partidaDe(c, 610, f);
+    const q = await prisma.partidaPendiente.create({
+      data: { companyId: EMPRESA, cargaId: p.cargaId, tipo: 'COBRO', subcuenta: '4360000001', customerId: c, numeroDocumento: p.numeroDocumento, fechaDocumento: '2025-11-20', importePendiente: 600, incomeInvoiceId: f },
+    });
+    expect((await fichaDe(c)).totales).toEqual({ facturado: 1210, cobrado: 0, pendiente: 1210 });
+    await liquidarPartida(EMPRESA, q.id, { caja: true }, 'u');
+    expect((await fichaDe(c)).totales).toEqual({ facturado: 1210, cobrado: 600, pendiente: 610 });
+  });
+
   it('lo pendiente en otra moneda no se resta de un total en euros', async () => {
     const c = await nuevoCliente('B10000107');
     const f = await emitir(c, 1000, '2026-06-02');
@@ -197,6 +209,14 @@ describe('«Según facturas, pendiente de cobro» (mayor de clientes): casa con 
     expect(await segunFacturas(c)).toBe(468);
     // Antes de emitir la sustituta, lo que se debía de la original.
     expect(await segunFacturas(c, '2026-06-30')).toBe(710);
+  });
+
+  it('a una fecha pasada, lo que se cobró después aún estaba pendiente', async () => {
+    const c = await nuevoCliente('B10000131');
+    const f = await emitir(c, 1000, '2026-06-02'); // 1210
+    await cobrar(f, '2026-06-20');
+    expect(await segunFacturas(c, '2026-06-10')).toBe(1210);
+    expect(await segunFacturas(c)).toBe(0);
   });
 
   it('si la original ya estaba cobrada, sale lo que se le debe al cliente', async () => {
