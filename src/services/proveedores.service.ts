@@ -223,19 +223,21 @@ export const proveedoresService = {
    */
   async remove(companyId: ID, id: ID, usuarioEmail?: string): Promise<void> {
     const existe = await buscarDeLaEmpresa(String(companyId), String(id));
+    const salida = existe.activo ? 'Puedes desactivarlo para que no salga al registrar gastos.' : 'Ya está desactivado: no sale al registrar gastos.';
     const facturas = await prisma.expenseInvoice.count({ where: { companyId: String(companyId), supplierId: existe.id } });
     if (facturas > 0) {
-      throw conflict(`No se puede borrar: tiene ${facturas} factura(s). Puedes desactivarlo para que no salga al registrar gastos.`, { facturas });
+      throw conflict(`No se puede borrar: tiene ${facturas} factura(s). ${salida}`, { facturas });
     }
     const subcuentas = [existe.subcuenta400, existe.subcuenta410];
     const apuntes = await apuntesEnSubcuentas(prisma, String(companyId), subcuentas);
     if (apuntes > 0) {
-      throw conflict('No se puede borrar: tiene movimientos contables en su subcuenta. Puedes desactivarlo para que no salga al registrar gastos.', { apuntes });
+      throw conflict(`No se puede borrar: tiene movimientos contables en su subcuenta. ${salida}`, { apuntes });
     }
     // Las facturas pendientes traidas de la gestoria no tienen clave foranea: sin esto quedarian sin ficha.
-    const partidas = await prisma.partidaPendiente.count({ where: { companyId: String(companyId), supplierId: existe.id, estado: { not: 'ANULADA' } } });
+    // Cuentan las anuladas (deshacer una carga las recupera) y las que solo llevan su subcuenta.
+    const partidas = await prisma.partidaPendiente.count({ where: { companyId: String(companyId), OR: [{ supplierId: existe.id }, { subcuenta: { in: subcuentas.filter((c): c is string => !!c) } }] } });
     if (partidas > 0) {
-      throw conflict('No se puede borrar: tiene facturas anteriores traídas de la gestoría. Puedes desactivarlo para que no salga al registrar gastos.', { partidas });
+      throw conflict(`No se puede borrar: tiene facturas anteriores traídas de la gestoría. ${salida}`, { partidas });
     }
     await conReintentoSubcuenta(() =>
       prisma.$transaction(async (tx) => {

@@ -330,8 +330,9 @@ export const clientesService: CompanyScopedService<Cliente> = {
   },
 
   /**
-   * Borra el cliente si no tiene facturas (tampoco pendientes traidas de la
-   * gestoria, que no tienen clave foranea) ni apuntes en su subcuenta; si no,
+   * Borra el cliente si no tiene facturas (tampoco traidas de la gestoria,
+   * que no tienen clave foranea: cuentan las anuladas, que se recuperan al
+   * deshacer una carga, y las que solo llevan su subcuenta) ni apuntes en su subcuenta; si no,
    * 409 (se puede desactivar). Su subcuenta queda en el plan inactiva: el
    * codigo no se le da a otro cliente.
    */
@@ -341,7 +342,7 @@ export const clientesService: CompanyScopedService<Cliente> = {
     const [facturas, apuntes, partidas] = await Promise.all([
       prisma.incomeInvoice.count({ where: { companyId: String(companyId), customerId: existe.id } }),
       apuntesEnSubcuentas(prisma, String(companyId), [existe.subcuenta430]),
-      prisma.partidaPendiente.count({ where: { companyId: String(companyId), customerId: existe.id, estado: { not: 'ANULADA' } } }),
+      prisma.partidaPendiente.count({ where: { companyId: String(companyId), OR: [{ customerId: existe.id }, { subcuenta: { in: existe.subcuenta430 ? [existe.subcuenta430] : [] } }] } }),
     ]);
     if (facturas > 0 || apuntes > 0 || partidas > 0) {
       const salida = existe.activo ? 'Desactívalo para que no salga al facturar.' : 'Ya está desactivado: no sale al facturar.';

@@ -1,7 +1,8 @@
 /**
  * Borrar un cliente o un proveedor con facturas pendientes traídas de la gestoría (PartidaPendiente)
  * las dejaba apuntando a una ficha que ya no existe: no tienen clave foránea y, si el saldo de la
- * subcuenta es 0, tampoco hay apuntes que lo frenen. Tiene que dar 409, como con facturas.
+ * subcuenta es 0, tampoco hay apuntes que lo frenen. Tiene que dar 409, como con facturas. Cuentan
+ * también las anuladas (deshacer una carga las recupera) y las que solo llevan la subcuenta.
  */
 jest.mock('../config/database', () => ({
   prisma: {
@@ -31,13 +32,13 @@ beforeEach(() => {
 
 it('cliente con partidas traídas: 409 y no se borra', async () => {
   await expect(clientesService.remove('e1', 'c1')).rejects.toMatchObject({ statusCode: 409, details: { partidas: 2 } });
-  expect(bd.partidaPendiente.count).toHaveBeenCalledWith({ where: { companyId: 'e1', customerId: 'c1', estado: { not: 'ANULADA' } } });
+  expect(bd.partidaPendiente.count).toHaveBeenCalledWith({ where: { companyId: 'e1', OR: [{ customerId: 'c1' }, { subcuenta: { in: ['43000001'] } }] } });
   expect(bd.$transaction).not.toHaveBeenCalled();
 });
 
 it('proveedor con partidas traídas: 409 y no se borra', async () => {
   await expect(proveedoresService.remove('e1', 'p1')).rejects.toMatchObject({ statusCode: 409, details: { partidas: 2 } });
-  expect(bd.partidaPendiente.count).toHaveBeenCalledWith({ where: { companyId: 'e1', supplierId: 'p1', estado: { not: 'ANULADA' } } });
+  expect(bd.partidaPendiente.count).toHaveBeenCalledWith({ where: { companyId: 'e1', OR: [{ supplierId: 'p1' }, { subcuenta: { in: ['40000001'] } }] } });
   expect(bd.$transaction).not.toHaveBeenCalled();
 });
 
@@ -52,6 +53,10 @@ it('a uno ya desactivado no se le dice que lo desactive', async () => {
   bd.customer.findFirst.mockResolvedValue({ ...CLIENTE, activo: false });
   await expect(clientesService.remove('e1', 'c1')).rejects.toThrow(/Ya está desactivado/);
   await expect(clientesService.remove('e1', 'c1')).rejects.not.toThrow(/Desactívalo/);
+  await expect(proveedoresService.remove('e1', 'p1')).rejects.toThrow(/Puedes desactivarlo/);
+  const p = await bd.supplier.findFirst();
+  bd.supplier.findFirst.mockResolvedValue({ ...p, activo: false });
+  await expect(proveedoresService.remove('e1', 'p1')).rejects.toThrow(/Ya está desactivado/);
 });
 
 it('el listado tiene un orden fijo aunque muchos se dieran de alta a la vez (si no, al paginar se repiten o faltan)', async () => {
