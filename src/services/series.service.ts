@@ -227,11 +227,21 @@ const esP2002 = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestErro
  * lecturas normales «una sola predeterminada» y «alguna activa» (B8-TIDB-05): en TiDB esas
  * lecturas ven la foto del inicio de la transaccion salvo en READ COMMITTED.
  */
-const AISLAMIENTO_SERIES = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+export const AISLAMIENTO_SERIES = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
 /** D37: quien crea o cambia la serie. Sin el (puesta en marcha y otros usos internos) no se deja rastro. */
 export interface ActorSerie {
   userId: string;
+}
+
+/**
+ * D37: para crear o cambiar series dentro de la transaccion de quien llama («Crear series 2027»).
+ * Quien llama la abre con AISLAMIENTO_SERIES, la repite si choca con otra y lee el contexto antes de
+ * abrirla (contextoPlantillas consulta con el cliente global).
+ */
+export interface SeriesEnTransaccion {
+  tx: Tx;
+  contexto: ContextoPlantillas;
 }
 
 /** B9-5-07: lo que se compara de una serie para dejar en la auditoria el antes y el despues. */
@@ -254,7 +264,10 @@ function cambiosDeSerie(antes: InvoiceSeries, despues: InvoiceSeries): Record<st
   return cambios;
 }
 
-/** D37: con `actor`, el rastro (CREAR_SERIE) va en la misma transaccion que el alta. */
+/**
+ * D37: con `actor`, el rastro (CREAR_SERIE) va en la misma transaccion que el alta. Con `dentro`,
+ * todo se hace en la transaccion de quien llama.
+ */
 export async function crearSerie(
   companyId: string,
   data: Pick<SerieDocumento, 'codigo' | 'descripcion' | 'tipoDocumento' | 'activa' | 'porDefecto'> & {
@@ -263,6 +276,7 @@ export async function crearSerie(
     observacionesDefecto?: unknown;
   },
   actor?: ActorSerie,
+  dentro?: SeriesEnTransaccion,
 ): Promise<SerieDocumento> {
   const codigo = data.codigo?.trim().toUpperCase();
   if (!codigo) throw badRequest('El código de la serie es obligatorio.', { campo: 'codigo' });
@@ -280,10 +294,10 @@ export async function crearSerie(
   }
   // Numero inicial: el primer documento de la serie llevara ese numero.
   const numeroInicial = validarNumeroInicial(data.numeroInicial);
-  const ctx = await contextoPlantillas(companyId);
+  const ctx = dentro?.contexto ?? (await contextoPlantillas(companyId));
   const plantilla = validarPlantilla(data.plantilla, ctx.espanola);
   const observacionesDefecto = validarObservacionesDefecto(data.observacionesDefecto);
-  const dup = await prisma.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo } } });
+  const dup = await (dentro?.tx ?? prisma).invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo } } });
   if (dup) throw conflict(`Ya existe la serie ${codigo}.`, { campo: 'codigo' });
 
   const crear = async (db: Tx | typeof prisma): Promise<InvoiceSeries> => {
@@ -302,31 +316,32 @@ export async function crearSerie(
       },
     });
   };
+  const crearConRastro = async (tx: Tx): Promise<InvoiceSeries> => {
+    const creada = await crear(tx);
+    if (actor) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: actor.userId,
+        companyId,
+        action: 'CREAR_SERIE',
+        resourceType: 'SERIE',
+        resourceId: creada.id,
+        meta: {
+          codigo: creada.codigo,
+          tipoDocumento: creada.tipoDocumento,
+          numeroInicial: creada.ultimoNumero + 1,
+          activa: creada.activa,
+          porDefecto: creada.porDefecto,
+          plantilla: creada.plantilla ?? null,
+        },
+      });
+    }
+    return creada;
+  };
   try {
+    if (dentro) return aDominio(await crearConRastro(dentro.tx), ctx);
     if (!actor) return aDominio(await crear(prisma), ctx);
     // Dos altas predeterminadas a la vez pueden chocar al desmarcar las otras: se repite entera.
-    const serie = await conReintentoConflicto(() =>
-      prisma.$transaction(async (tx) => {
-        const creada = await crear(tx);
-        await registrarAuditoriaEnTransaccion(tx, {
-          userId: actor.userId,
-          companyId,
-          action: 'CREAR_SERIE',
-          resourceType: 'SERIE',
-          resourceId: creada.id,
-          meta: {
-            codigo: creada.codigo,
-            tipoDocumento: creada.tipoDocumento,
-            numeroInicial: creada.ultimoNumero + 1,
-            activa: creada.activa,
-            porDefecto: creada.porDefecto,
-            plantilla: creada.plantilla ?? null,
-          },
-        });
-        return creada;
-      }, AISLAMIENTO_SERIES),
-    );
-    return aDominio(serie, ctx);
+    return aDominio(await conReintentoConflicto(() => prisma.$transaction(crearConRastro, AISLAMIENTO_SERIES)), ctx);
   } catch (e) {
     if (esP2002(e)) throw conflict(`Ya existe la serie ${codigo}.`, { campo: 'codigo' });
     throw e;
@@ -346,6 +361,7 @@ export async function crearSerie(
  * para lo que se cree o se guarde despues: las facturas emitidas conservan lo suyo.
  *
  * D37: con `actor`, el rastro (EDITAR_SERIE, con el antes y el despues) va en la misma transaccion.
+ * Con `dentro`, todo se hace en la transaccion de quien llama.
  */
 export async function actualizarSerie(
   companyId: string,
@@ -356,6 +372,7 @@ export async function actualizarSerie(
     observacionesDefecto?: unknown;
   },
   actor?: ActorSerie,
+  dentro?: SeriesEnTransaccion,
 ): Promise<SerieDocumento> {
   for (const campo of ['activa', 'porDefecto'] as const) {
     if (data[campo] !== undefined && typeof data[campo] !== 'boolean') {
@@ -366,13 +383,13 @@ export async function actualizarSerie(
     throw badRequest('La descripción admite como máximo 191 caracteres.', { campo: 'descripcion' });
   }
   const numeroInicial = validarNumeroInicial(data.numeroInicial);
-  const ctx = await contextoPlantillas(companyId);
+  const ctx = dentro?.contexto ?? (await contextoPlantillas(companyId));
   const plantilla = validarPlantilla(data.plantilla, ctx.espanola);
   const observacionesDefecto = validarObservacionesDefecto(data.observacionesDefecto);
-  const previa = await prisma.invoiceSeries.findFirst({ where: { id: serieId, companyId } });
+  const previa = await (dentro?.tx ?? prisma).invoiceSeries.findFirst({ where: { id: serieId, companyId } });
   if (!previa) throw notFound('Serie no encontrada.');
 
-  const serie = await prisma.$transaction(async (tx) => {
+  const cambiar = async (tx: Tx): Promise<InvoiceSeries> => {
     await tx.$queryRaw`SELECT id FROM InvoiceSeries WHERE companyId = ${companyId} AND tipoDocumento = ${previa.tipoDocumento} FOR UPDATE`;
     const actual = await tx.invoiceSeries.findFirst({ where: { id: serieId, companyId } });
     if (!actual) throw notFound('Serie no encontrada.');
@@ -448,8 +465,8 @@ export async function actualizarSerie(
       });
     }
     return cambiada;
-  }, AISLAMIENTO_SERIES);
-  return aDominio(serie, ctx);
+  };
+  return aDominio(dentro ? await cambiar(dentro.tx) : await prisma.$transaction(cambiar, AISLAMIENTO_SERIES), ctx);
 }
 
 export async function obtenerSeriePorDefecto(

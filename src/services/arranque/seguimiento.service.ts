@@ -10,10 +10,11 @@ import { prisma, type TransaccionBD } from '../../config/database';
 import { FILTRO_ASIENTOS_APERTURA } from '../../domain/asientosCierre';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../auditoria.service';
+import { conReintentoConflicto } from '../../utils/reintento';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { OPCIONES_TX, rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
 import { AISLAMIENTO_CARGA } from './aislamiento';
-import { actualizarSerie, crearSerie, listarSeries } from '../series.service';
+import { actualizarSerie, AISLAMIENTO_SERIES, contextoPlantillas, crearSerie, listarSeries } from '../series.service';
 import { EJERCICIO_ARRANQUE, type VistaCarga } from './analisis.service';
 import { aplicarBancos, saldos572 } from './bancos.service';
 import { ajustesDe, limpiarBancos, limpiarDatosFiscales, validarEjercicio, type CargaFila } from './cargas.service';
@@ -258,25 +259,35 @@ export async function datosFiscalesArrastrados(companyId: string, ejercicio = EJ
   return c ? (resumenDe(c).datosFiscales ?? null) : null;
 }
 
-/** «Crear series 2027»: F2027 y R2027 activas y predeterminadas (las de 2026 no se borran). */
+/**
+ * «Crear series 2027»: F2027 y R2027 activas y predeterminadas (las de 2026 no se borran).
+ * D37: las dos series y su única fila de rastro (ARRANQUE_SERIES) van en una transacción: o todo
+ * o nada. Si ya estaban las dos hechas, no cambia nada y no queda fila.
+ */
 export async function crearSeriesDelEjercicio(companyId: string, ejercicioRaw: unknown, userId: string) {
   const ejercicio = validarEjercicio(ejercicioRaw);
   await listarSeries(companyId);
-  const hechas: string[] = [];
-  for (const [codigo, tipoDocumento, descripcion] of [
+  const contexto = await contextoPlantillas(companyId);
+  const series = [
     [`F${ejercicio}`, 'FACTURA', `Facturas ${ejercicio}`],
     [`R${ejercicio}`, 'RECTIFICATIVA', `Rectificativas ${ejercicio}`],
-  ] as const) {
-    const ya = await prisma.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo } } });
-    if (ya && ya.tipoDocumento !== tipoDocumento) throw conflict(`El código ${codigo} ya lo usa otra serie: crea las series a mano en Configuración > Series.`);
-    if (!ya) await crearSerie(companyId, { codigo, descripcion, tipoDocumento, activa: true, porDefecto: true });
-    else {
-      if (!ya.activa) await actualizarSerie(companyId, ya.id, { activa: true });
-      if (!ya.porDefecto) await actualizarSerie(companyId, ya.id, { porDefecto: true });
+  ] as const;
+  const hechas: string[] = series.map(([codigo]) => codigo);
+  const crear = async (tx: TransaccionBD) => {
+    const dentro = { tx, contexto };
+    let cambios = 0;
+    for (const [codigo, tipoDocumento, descripcion] of series) {
+      const ya = await tx.invoiceSeries.findUnique({ where: { companyId_codigo: { companyId, codigo } } });
+      if (ya && ya.tipoDocumento !== tipoDocumento) throw conflict(`El código ${codigo} ya lo usa otra serie: crea las series a mano en Configuración > Series.`);
+      if (ya?.activa && ya.porDefecto) continue;
+      cambios++;
+      if (!ya) await crearSerie(companyId, { codigo, descripcion, tipoDocumento, activa: true, porDefecto: true }, undefined, dentro);
+      else await actualizarSerie(companyId, ya.id, { activa: true, porDefecto: true }, undefined, dentro);
     }
-    hechas.push(codigo);
-  }
-  await registrarAuditoria({ userId, companyId, action: 'ARRANQUE_SERIES', resourceType: 'InvoiceSeries', meta: { series: hechas } });
+    if (cambios) await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ARRANQUE_SERIES', resourceType: 'InvoiceSeries', meta: { series: hechas } });
+  };
+  // Dos a la vez pueden chocar al desmarcar las otras predeterminadas: se repite entera.
+  await conReintentoConflicto(() => prisma.$transaction(crear, AISLAMIENTO_SERIES));
   return { series: hechas, texto: `Series ${hechas.join(' y ')} listas y predeterminadas para ${ejercicio}. Las de antes siguen ahí.` };
 }
 
