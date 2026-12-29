@@ -15,7 +15,7 @@ jest.mock('../config/database', () => {
     // Sin expediente presentado: se puede regenerar (ARI-04).
     legalizationPackage: { findFirst: jest.fn(async () => null) },
     auditLog: { create: jest.fn(async () => ({})) },
-    $queryRaw: jest.fn(async () => []), // el bloqueo de la fila del ejercicio
+    $queryRaw: jest.fn(async () => [{ estado: 'CLOSED' }]), // el bloqueo de la fila del ejercicio
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
   return { prisma };

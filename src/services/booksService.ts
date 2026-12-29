@@ -195,10 +195,16 @@ export interface ResultadoLibro {
  */
 export const AISLAMIENTO_LIBROS = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
 
-/** ACE-4: generar los libros y anotar la presentación del mismo ejercicio van una detrás de otra. */
-export async function bloquearEjercicioDeLibros(tx: TransaccionBD, fyId: string): Promise<void> {
-  await tx.$queryRaw`SELECT id FROM FiscalYear WHERE id = ${fyId} FOR UPDATE`;
+/**
+ * ACE-4: generar los libros, preparar su expediente y anotar la presentación del mismo ejercicio van
+ * una detrás de otra. Devuelve el estado que tiene el ejercicio ya bloqueado.
+ */
+export async function bloquearEjercicioDeLibros(tx: TransaccionBD, fyId: string): Promise<string | undefined> {
+  const [fy] = await tx.$queryRaw<Array<{ estado: string }>>`SELECT estado FROM FiscalYear WHERE id = ${fyId} FOR UPDATE`;
+  return fy?.estado;
 }
+
+const EJERCICIO_NO_CERRADO = 'No se pueden generar libros: el ejercicio no está cerrado.';
 
 /**
  * Con un expediente presentado o legalizado, sus libros son los que constan en el Registro:
@@ -260,11 +266,11 @@ export const booksService = {
    * D37: las filas de todos los libros pedidos y el rastro (GENERATE_BOOKS) van en una transacción:
    * o quedan todos o ninguno. Si no se guarda, los PDF ya subidos se borran.
    * ACE-4: dentro, con la fila del ejercicio bloqueada, se vuelve a mirar si ya se ha presentado el
-   * expediente; y dos primeras generaciones a la vez no dejan el mismo libro repetido.
+   * expediente (R3: y si el ejercicio sigue cerrado); y dos primeras generaciones a la vez no dejan el mismo libro repetido.
    */
   async generar(fyId: string, tipos: TipoLibro[], userId?: string): Promise<ResultadoLibro[]> {
     const fy = await fiscalYearsService.obtener(fyId);
-    if (fy.estado !== 'CLOSED') throw badRequest('No se pueden generar libros: el ejercicio no está cerrado.');
+    if (fy.estado !== 'CLOSED') throw badRequest(EJERCICIO_NO_CERRADO);
     if (!Array.isArray(tipos) || tipos.length === 0) throw badRequest('Indica al menos un tipo de libro.');
 
     const invalidos = tipos.filter((t) => !TIPOS_LIBRO.includes(t));
@@ -304,7 +310,8 @@ export const booksService = {
       // Dos generaciones a la vez pueden chocar en la base: la que pierde repite.
       return await conReintentoConflicto(() =>
         prisma.$transaction(async (tx) => {
-          await bloquearEjercicioDeLibros(tx, fyId);
+          // R3: si entretanto se ha deshecho el cierre, los libros siguen OBSOLETO (ARI-V1).
+          if ((await bloquearEjercicioDeLibros(tx, fyId)) !== 'CLOSED') throw badRequest(EJERCICIO_NO_CERRADO);
           await exigirSinPresentar(tx, fyId);
           const resultados: ResultadoLibro[] = [];
           for (const p of preparados) resultados.push(await grabarLibro(tx, { companyId: fy.companyId, fiscalYearId: fyId }, p, avisos));

@@ -1,12 +1,15 @@
 /**
- * D37 (R1 y R2): preparar el expediente mientras otra persona regenera los libros o presenta otro
- * expediente. Se leían y se montaba el ZIP antes de abrir la transacción y dentro no se volvía a
- * mirar: quedaba presentado un ZIP con un PDF antiguo, o dos expedientes con el mismo libro. Ahora la que llega tarde se rechaza, sin cambiar nada, sin rastro y sin dejar su fichero.
+ * D37 (R1, R2 y R3): preparar el expediente o generar los libros mientras otra persona los regenera,
+ * presenta otro expediente o deshace el cierre. Se leía todo antes de abrir la transacción y dentro no
+ * se volvía a mirar: quedaba presentado un ZIP con un PDF antiguo, dos expedientes presentados con el
+ * mismo libro, o un libro «Generado» en un ejercicio abierto. Ahora la que llega tarde se rechaza, sin
+ * cambiar nada, sin rastro y sin dejar su fichero.
  *
  * Por la ruta real. Necesita MySQL. Datos inventados.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
 import { prisma } from '../config/database';
+import { deshacerCierreEjercicio } from '../services/cierreEjercicio.service';
 import * as almacen from '../utils/storage';
 import { BD_DE_PRUEBAS, prepararEntorno, type Entorno } from './d37k-ayuda';
 
@@ -111,5 +114,25 @@ describeBd('D37: el expediente y los libros no se cruzan con otro cambio a la ve
     expect(await paquetes(fy)).toEqual(['FILED']);
     expect(r.status).toBe(409);
     expect(await filas('CREATE_LEGALIZATION_PACKAGE')).toBe(antes);
+  }, 60_000);
+
+  it('R3: si se deshace el cierre mientras se generan los libros, no quedan generados en un ejercicio abierto', async () => {
+    const fy = await conDiario(2019);
+    for (const [fecha, descripcion] of [
+      ['2019-12-31', 'Regularizacion ejercicio 2019'],
+      ['2019-12-31', 'Cierre ejercicio 2019'],
+      ['2020-01-01', 'Apertura ejercicio 2020'],
+    ]) {
+      await prisma.journalEntry.create({ data: { companyId: x.E, fecha: new Date(`${fecha}T00:00:00Z`), numeroAsiento: `D37O-${descripcion}`, descripcion, origen: 'AJUSTE_MANUAL', estado: 'POSTED' } });
+    }
+    const [libro, antes, ficheros] = [await diario(fy), await filas('GENERATE_BOOKS'), await x.ficheros()];
+    alSubir(() => deshacerCierreEjercicio(x.E, 2019));
+    const r = await generar(fy);
+    expect((await prisma.fiscalYear.findUniqueOrThrow({ where: { id: fy } })).estado).toBe('OPEN');
+    expect(await diario(fy)).toMatchObject({ status: 'OBSOLETO', filePath: libro.filePath, hash: libro.hash });
+    expect(r.status).toBe(400);
+    expect(r.body.message).toBe('No se pueden generar libros: el ejercicio no está cerrado.');
+    expect(await filas('GENERATE_BOOKS')).toBe(antes);
+    expect(await x.ficheros()).toEqual(ficheros);
   }, 60_000);
 });
