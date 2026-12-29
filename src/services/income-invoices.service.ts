@@ -28,7 +28,7 @@ import { aplicarCeramica, exigirCabeceraCeramica, leerCabeceraCeramica, leerCera
 import type { TipoDocumentoSerie } from '../domain/series.model';
 import { MENSAJE_IVA_5, devengoMasAntiguo, tipoIvaVigente } from '../domain/tipos-iva-vigentes';
 import { listarCobros, recalcularEstadoCobroVenta, registrarCobroFactura, tieneCobrosActivos, type DatosCobro } from './cobrosPagos.service';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { comprobarFechaAbierta } from './periodos.service';
 import { clientePorNif } from './lectura/terceros-lector';
 import {
@@ -3647,21 +3647,11 @@ export const incomeInvoicesService = {
     const ctx = { monedaCuenta: (await perfilEmpresa(companyId)).monedaCuenta };
     if (nuevoEstado === 'PAID') {
       const { importePendiente } = await listarCobros(companyId, 'INGRESO', id);
-      if (importePendiente > 0) {
-        await registrarCobroFactura(companyId, 'INGRESO', id, { ...datosCobro, importe: undefined });
-      }
-      // El cobro deja su propio rastro dentro de su transaccion (REGISTRAR_COBRO_FACTURA). Esta
-      // fila del cambio de estado se sigue escribiendo despues y aparte, como hasta ahora.
-      if (actor) {
-        await registrarAuditoria({
-          userId: actor.userId,
-          companyId,
-          action: 'CAMBIAR_ESTADO_FACTURA_INGRESO',
-          resourceType: 'INCOME_INVOICE',
-          resourceId: id,
-          meta: { nuevoEstado, numeroCompleto: factura.numeroCompleto },
-        });
-      }
+      const rastro = (tx: Tx) => rastroVenta(tx, actor, { companyId, accion: 'CAMBIAR_ESTADO_FACTURA_INGRESO', resourceId: id, meta: { nuevoEstado, numeroCompleto: factura.numeroCompleto } });
+      // D37: la fila del cambio de estado va en la transaccion del cobro, con la suya (REGISTRAR_COBRO_FACTURA).
+      if (importePendiente > 0) await registrarCobroFactura(companyId, 'INGRESO', id, { ...datosCobro, importe: undefined }, rastro);
+      // Sin nada pendiente no hay cobro: queda la fila de que se marco, como siempre (A-3).
+      else if (actor) await transaccion(rastro);
       return aRespuesta(await cargar(companyId, id), ctx);
     }
     if (await tieneCobrosActivos(companyId, 'INGRESO', id)) {
