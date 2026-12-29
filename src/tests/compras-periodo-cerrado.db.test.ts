@@ -11,7 +11,7 @@
  *
  * Necesita MySQL (en GitHub Actions lo levanta el workflow de tests).
  */
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 import { prisma } from '../config/database';
@@ -25,6 +25,7 @@ import { controlCif } from '../utils/nif';
 import { calcularBorrador303 } from '../services/impuestosModulo.service';
 import { periodoFiscal } from '../services/nominas/fiscal';
 import { crearGastoSinAsiento } from './ayuda-gasto-sin-asiento';
+import { rastroCaido } from './d37n-ayuda';
 
 const SUFIJO = `${Date.now()}`;
 const motor = new AccountingEngineController();
@@ -359,7 +360,21 @@ describe('abonos con el 303 presentado', () => {
       message: expect.stringMatching(/^Esta rectificativa reduce el IVA que dedujiste/),
       details: { campo: 'fechaRegistro', facturaId: sinConfirmar.factura.id, motivo: 'rectificar_303', modelo: '303', ejercicio: 2027, periodo: '1T', enlace: ENLACE_303 },
     });
-    const porRuta = await request(appMotor(E)).post(`/companies/${E}/accounting/journal-entries/${sinConfirmar.asientoId}/approve`).send({ confirmaRectificar303: true });
+    const aprobar = () => request(appMotor(E)).post(`/companies/${E}/accounting/journal-entries/${sinConfirmar.asientoId}/approve`).send({ confirmaRectificar303: true });
+    // D37: si la marca del 303 no se puede grabar, el asiento sigue sin aprobar y la factura, en borrador.
+    const foto = async () => ({
+      asiento: JSON.stringify(await prisma.journalEntry.findUniqueOrThrow({ where: { id: sinConfirmar.asientoId! } })),
+      factura: JSON.stringify(await prisma.expenseInvoice.findUniqueOrThrow({ where: { id: sinConfirmar.factura.id } })),
+      rastro: await prisma.auditLog.count({ where: { companyId: E } }),
+    });
+    const antes = await foto();
+    rastroCaido('RECTIFICAR_303_PENDIENTE');
+    const roto = await aprobar();
+    jest.restoreAllMocks();
+    expect(roto.status).toBe(500);
+    expect(await foto()).toEqual(antes);
+
+    const porRuta = await aprobar();
     expect(porRuta.status).toBe(200);
     const f = await prisma.expenseInvoice.findUniqueOrThrow({ where: { id: sinConfirmar.factura.id } });
     expect(f).toMatchObject({ estado: 'ACCOUNTED' });
