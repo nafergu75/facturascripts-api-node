@@ -42,7 +42,7 @@ import { ESTADOS_CONTABILIZADOS } from '../domain/nominas.model';
 import { aAsientoInforme } from './informesContables.calculo';
 import { cuadreNomina } from './nominas/calculo';
 import { esContraasiento } from './nominas/lecturaAgrupada';
-import { cobrosDeVentasEmitidas, type CobroDeVenta } from './cobrosClientes.service';
+import { cobrosDeVentasEmitidas, estadoCobroVenta, type CobroDeVenta } from './cobrosClientes.service';
 import { nombresDeCuentas } from './cuentasLinea.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import { restantePorOriginal, type Restante } from './rectificativasVenta.service';
@@ -639,26 +639,7 @@ export async function ultimasFacturasPanel(
     const total = centimosDe(f.baseTotal);
     return total !== 0 && inmovilizadoDe.get(f.id) === total;
   };
-  /**
-   * Estado de cobro de una venta. Las rectificativas en positivo (la de
-   * sustitución, que es la que se cobra, y la que sube) tienen el estado de sus
-   * cobros, como cualquier venta.
-   */
-  const estadoVenta = (f: (typeof ventas)[number]): string => {
-    const total = centimosDe(f.totalFactura);
-    // Un abono (o una rectificativa a cero) no se cobra: resta de lo que rectifica.
-    if (total < 0 || (f.esRectificativa && total === 0)) return 'Rectificativa';
-    const c = cobros.get(f.id);
-    // La ocupa la rectificativa que la sustituye: ya no se cobra esta.
-    if (c?.sustituida) return 'Sustituida';
-    // Sus rectificativas la dejan a cero (como «anuladaPorCompleto» en la ficha).
-    const restante = restantes.get(f.id);
-    if ((restante && aCentimos(restante.total) === 0) || (c && c.neto <= 0)) return 'Anulada';
-    // Nada pendiente (por sus cobros, a mano o por lo que restan sus abonos), o una venta a cero.
-    if (!c || c.pendiente === 0) return 'Cobrada';
-    if (f.estado === 'OVERDUE' || f.fechaVencimiento < hoy) return 'Vencida';
-    return c.cobrado > 0 ? 'Cobrada en parte' : 'Pendiente de cobro';
-  };
+  const estadoVenta = (f: (typeof ventas)[number]) => estadoCobroVenta(f, cobros.get(f.id), restantes.get(f.id)?.total, hoy);
   const base = (v: unknown) => euros(centimosDe(v));
   const filas: Array<UltimaFacturaPanel & { _alta: number }> = [
     ...ventas.map((f) => {
