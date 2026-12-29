@@ -293,7 +293,10 @@ export async function actualizarActivo(companyId: string, id: string, raw: unkno
   return a;
 }
 
-/** Baja del bien en una fecha: amortiza hasta ese dia y deja de salir en la lista. */
+/**
+ * Baja del bien en una fecha: amortiza hasta ese dia y deja de salir en la lista. Repetirla con otra
+ * fecha la corrige; con la misma no cambia nada (ni deja rastro).
+ */
 export async function darDeBaja(companyId: string, id: string, fechaRaw: unknown, userId: string) {
   const a = await activoDeEmpresa(companyId, id);
   const fecha = String(fechaRaw ?? '');
@@ -303,8 +306,12 @@ export async function darDeBaja(companyId: string, id: string, fechaRaw: unknown
   if (despues.length) {
     throw conflict(`Este bien ya tiene amortización apuntada después de la baja (${despues.map((d) => mesES(d.periodo)).join(', ')}). Anula antes esos meses.`);
   }
+  if (!a.activo && a.fechaBaja === fecha) return a;
   return prisma.$transaction(async (tx) => {
-    const r = await tx.activoFijo.update({ where: { id }, data: { fechaBaja: fecha, activo: false } });
+    // ACE-3: solo si el bien sigue como se ha leído. Dos bajas a la vez: la segunda, 409 y sin rastro.
+    const { count } = await tx.activoFijo.updateMany({ where: { id, companyId, activo: a.activo, fechaBaja: a.fechaBaja }, data: { fechaBaja: fecha, activo: false } });
+    if (!count) throw conflict('Este bien ya se ha dado de baja o ha cambiado: vuelve a cargar la página.');
+    const r = await tx.activoFijo.findUniqueOrThrow({ where: { id } });
     // D37: el rastro, en la misma transacción. Si no se puede grabar, el bien sigue de alta.
     await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'INMOVILIZADO_BAJA', resourceType: 'ActivoFijo', resourceId: id, meta: { fecha } });
     return r;

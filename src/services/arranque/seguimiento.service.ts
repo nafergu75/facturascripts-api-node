@@ -319,7 +319,9 @@ export async function volverLlevanzaApp(companyId: string, ejercicioRaw: unknown
   const fy = await prisma.fiscalYear.findFirst({ where: { companyId, label: String(anio) } });
   if (!fy || fy.llevanza !== 'EXTERNA') throw conflict(`${anio} ya se lleva en la app.`);
   await prisma.$transaction(async (tx) => {
-    await tx.fiscalYear.update({ where: { id: fy.id }, data: { llevanza: 'APP' } });
+    // ACE-3: solo si lo sigue llevando la gestoría. Dos a la vez: la segunda, 409 y sin rastro.
+    const { count } = await tx.fiscalYear.updateMany({ where: { id: fy.id, llevanza: 'EXTERNA' }, data: { llevanza: 'APP' } });
+    if (!count) throw conflict(`${anio} ya se lleva en la app.`);
     // D37: el rastro, en la misma transacción. Si no se puede grabar, el año sigue en la gestoría.
     await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ARRANQUE_LLEVANZA', resourceType: 'FiscalYear', resourceId: fy.id, meta: { anio, de: 'EXTERNA', a: 'APP' } });
   }, OPCIONES_TX);
