@@ -1,6 +1,6 @@
 import { prisma, type TransaccionBD } from '../config/database';
-import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { crearZip, sha256, ZipEntry } from '../utils/zip';
+import { badRequest, conflict, HttpError, notFound } from '../utils/http-errors';
+import { crearZip, nombresZip, sha256, ZipEntry } from '../utils/zip';
 import { guardarArtefacto, leerArtefacto } from './registroMercantil.helpers';
 import { fiscalYearsService } from './fiscalYears.service';
 import { EstadoPaquete, puedeTransicionarPaquete } from '../domain/registroMercantil.model';
@@ -29,6 +29,22 @@ const YA_CAMBIADO = 'El expediente ha cambiado mientras tanto: vuelve a cargar l
 /** Un expediente preparado después sustituye a este (sus libros son los del ZIP nuevo). */
 async function tienePosterior(db: TransaccionBD | typeof prisma, p: { fiscalYearId: string; createdAt: Date }): Promise<boolean> {
   return !!(await db.legalizationPackage.findFirst({ where: { fiscalYearId: p.fiscalYearId, createdAt: { gt: p.createdAt } }, select: { id: true } }));
+}
+
+const enElZip = (type: string) => `libro-${type}.pdf`;
+
+/** Libros con PDF que no están en el expediente preparado: regenerados después, o los que se legalizan por separado. */
+async function librosFuera(db: TransaccionBD | typeof prisma, fiscalYearId: string): Promise<string[]> {
+  return (await db.legalBook.findMany({ where: { fiscalYearId, filePath: { not: '' }, status: { not: 'PACKAGE_READY' } }, select: { type: true } })).map((l) => l.type);
+}
+
+/** Los ficheros que lleva el ZIP de un expediente. Sin poder leerlo no se da por bueno. */
+async function ficherosDelZip(zipPath: string): Promise<Set<string>> {
+  try {
+    return new Set(nombresZip(await leerArtefacto(zipPath)));
+  } catch {
+    throw new HttpError(503, 'No se ha podido leer el ZIP del expediente para comprobar sus libros. Vuelve a intentarlo o prepara uno nuevo.');
+  }
 }
 
 export const legalizationService = {
@@ -63,7 +79,7 @@ export const legalizationService = {
 
     const entries: ZipEntry[] = [];
     for (const l of conPdf) {
-      entries.push({ name: `libro-${l.type}.pdf`, data: await leerArtefacto(l.filePath) });
+      entries.push({ name: enElZip(l.type), data: await leerArtefacto(l.filePath) });
     }
 
     const zip = crearZip(entries);
@@ -123,6 +139,7 @@ export const legalizationService = {
    * PATCH: registra la presentación manual (status -> FILED) y sus datos de registro.
    * D37: el cambio, el estado de los libros y el rastro (FILE_LEGALIZATION_PACKAGE) van en una transacción.
    * ACE-3: solo si el expediente sigue en el estado leído; la que llega tarde recibe un 409.
+   * L1: ninguno de los libros de su ZIP se ha regenerado después (los que no van en él dan igual).
    */
   async actualizarPresentacion(packageId: string, datos: PresentacionInput, userId?: string) {
     const p = await this.obtener(packageId);
@@ -134,6 +151,8 @@ export const legalizationService = {
     // que ser válida: un ejercicio cerrado antes de su último día quedaba presentado con fecha
     // anterior a su fin. Mismo criterio que las cuentas anuales (B7-E2-F2).
     const hoy = hoyEspana();
+    // Solo se lee el ZIP (fuera de la transacción) si hay algún libro que podría faltarle.
+    let enZip: Set<string> | null = null;
     if (nuevoEstado === 'FILED') {
       // Solo se presenta un ZIP que sigue siendo el de los libros actuales: si se
       // deshizo el cierre o se regeneraron los libros, ya no hay ninguno en el
@@ -147,13 +166,17 @@ export const legalizationService = {
         throw conflict(YA_NO_CORRESPONDE);
       }
       if (!datos.filedAt) comprobarFechaPresentacion(hoy, fy);
+      if ((await librosFuera(prisma, p.fiscalYearId)).length) enZip = await ficherosDelZip(p.zipPath);
     }
     return prisma.$transaction(async (tx) => {
+      let fuera: string[] = [];
       // ACE-4: con el ejercicio bloqueado, unos libros que se estén regenerando no se cruzan.
       if (nuevoEstado === 'FILED') {
         await bloquearEjercicioDeLibros(tx, p.fiscalYearId);
         // R1: se han regenerado los libros y preparado otro expediente después de comprobarlo arriba.
         if (await tienePosterior(tx, p)) throw conflict(YA_NO_CORRESPONDE);
+        fuera = await librosFuera(tx, p.fiscalYearId);
+        if (fuera.some((type) => enZip?.has(enElZip(type)))) throw conflict(YA_NO_CORRESPONDE);
       }
       const { count } = await tx.legalizationPackage.updateMany({
         where: { id: packageId, status: p.status },
@@ -177,6 +200,8 @@ export const legalizationService = {
         const libros = await tx.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'PACKAGE_READY' }, data: { status: 'FILED' } });
         // Se han regenerado (o se ha deshecho el cierre) después de comprobarlo arriba.
         if (!libros.count) throw conflict(YA_NO_CORRESPONDE);
+        // Alguno se ha regenerado después de mirarlo arriba y el ZIP no se ha leído: al repetirlo se comprueba.
+        if (fuera.length && !enZip) throw conflict(YA_CAMBIADO);
       } else if (nuevoEstado === 'REJECTED') {
         // Rechazado: vuelven a «Generado» para corregirlos y preparar otro expediente.
         await tx.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'FILED' }, data: { status: 'GENERATED' } });

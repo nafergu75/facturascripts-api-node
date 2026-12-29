@@ -9,6 +9,7 @@ jest.mock('../config/database', () => {
   const prisma: Record<string, unknown> = {
     legalBook: {
       findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []), // ninguno fuera del expediente
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: `b-${data.type}`, ...data })),
       update: jest.fn(),
       updateMany: jest.fn(async () => ({ count: 1 })),

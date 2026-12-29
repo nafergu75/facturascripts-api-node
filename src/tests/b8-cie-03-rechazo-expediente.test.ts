@@ -5,7 +5,7 @@
 jest.mock('../config/database', () => {
   // D37: el cambio y su rastro van en una transaccion; aqui la transaccion es el mismo cliente simulado.
   const prisma: Record<string, unknown> = {
-    legalBook: { findFirst: jest.fn(async () => ({ id: 'b1' })), updateMany: jest.fn(async () => ({ count: 1 })) },
+    legalBook: { findFirst: jest.fn(async () => ({ id: 'b1' })), findMany: jest.fn(async () => []), updateMany: jest.fn(async () => ({ count: 1 })) },
     legalizationPackage: {
       findFirst: jest.fn(async () => null),
       findUnique: jest.fn(),
