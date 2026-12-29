@@ -4,7 +4,7 @@ import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
 import { FILTRO_ASIENTOS_CIERRE } from '../domain/asientosCierre';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { avisosFechasCuentas, calcularPlazos, conPlazos } from '../domain/registroMercantil.model';
 import { errorDeValidacion } from '../utils/zod-errores';
 
@@ -225,8 +225,10 @@ async function ejerciciosConEstado(companyId: string) {
  * adelante (p. ej. solo tiene el ejercicio 2027 y hoy es noviembre de 2026).
  * Si otro ejercicio con otras fechas ocupa ese año, o dos peticiones llegan a
  * la vez, no hace nada. Devuelve el ejercicio creado o null.
+ * D37: con `userId` (quien abrió la lista), el ejercicio y su rastro (CREATE_FISCAL_YEAR_AUTO) van
+ * en una transacción. Sin él no hay a quién anotar y no se deja rastro, como siempre.
  */
-export async function asegurarEjercicioEnCurso(companyId: string, ahora: Date = new Date()) {
+export async function asegurarEjercicioEnCurso(companyId: string, ahora: Date = new Date(), userId?: string) {
   const anio = anioEspana(ahora);
   const label = String(anio);
   const existentes = await prisma.fiscalYear.findMany({ where: { companyId }, select: { label: true, fechaInicio: true, fechaFin: true } });
@@ -243,7 +245,20 @@ export async function asegurarEjercicioEnCurso(companyId: string, ahora: Date = 
   }
   if (existentes.some((e) => e.fechaInicio && e.fechaFin && e.fechaInicio <= fechaFin && e.fechaFin >= fechaInicio)) return null;
   try {
-    return await prisma.fiscalYear.create({ data: { companyId, label, fechaInicio, fechaFin, estado: 'OPEN' } });
+    return await prisma.$transaction(async (tx) => {
+      const creado = await tx.fiscalYear.create({ data: { companyId, label, fechaInicio, fechaFin, estado: 'OPEN' } });
+      if (userId) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId,
+          companyId,
+          action: 'CREATE_FISCAL_YEAR_AUTO',
+          resourceType: 'FISCAL_YEAR',
+          resourceId: creado.id,
+          meta: { ejercicio: creado.label, motivo: 'Ejercicio del año en curso creado al abrir la lista de ejercicios.' },
+        });
+      }
+      return creado;
+    });
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') return null;
     throw e;
@@ -259,17 +274,7 @@ export const fiscalYearsService = {
    * en el AuditLog con `userId` (quien abrio la lista).
    */
   async listar(companyId: string, userId?: string) {
-    const creado = await asegurarEjercicioEnCurso(companyId);
-    if (creado && userId) {
-      await registrarAuditoria({
-        userId,
-        companyId,
-        action: 'CREATE_FISCAL_YEAR_AUTO',
-        resourceType: 'FISCAL_YEAR',
-        resourceId: creado.id,
-        meta: { ejercicio: creado.label, motivo: 'Ejercicio del año en curso creado al abrir la lista de ejercicios.' },
-      });
-    }
+    await asegurarEjercicioEnCurso(companyId, new Date(), userId);
     return ejerciciosConEstado(companyId);
   },
 
@@ -355,8 +360,9 @@ export const fiscalYearsService = {
    * Pasarse de 3 o 6 meses desde el cierre (o desde el fin del ejercicio, si no
    * se ha cerrado en la app) es un aviso, no un error. Con el ejercicio cerrado
    * recalcula y guarda el depósito (aprobación + 1 mes; sin ella, cierre + 7).
+   * D37: las fechas y su rastro (UPDATE_ANNUAL_ACCOUNTS_DATES) van en una transacción.
    */
-  async guardarFechasCuentas(fyId: string, cuerpo: unknown) {
+  async guardarFechasCuentas(fyId: string, cuerpo: unknown, userId?: string) {
     const r = fechasCuentasSchema.safeParse(cuerpo ?? {});
     if (!r.success) throw errorDeValidacion(r.error, MENSAJES_FECHAS_CUENTAS);
     const fy = await this.obtener(fyId);
@@ -364,7 +370,18 @@ export const fiscalYearsService = {
     const fechaAprobacionJunta = r.data.fechaAprobacionJunta !== undefined ? r.data.fechaAprobacionJunta : fy.fechaAprobacionJunta;
     const data: Prisma.FiscalYearUpdateInput = { fechaFormulacion, fechaAprobacionJunta };
     if (fy.closingDate) data.accountsDepositDeadline = calcularPlazos(fy.closingDate, fechaAprobacionJunta).accountsDepositDeadline;
-    const actualizado = await prisma.fiscalYear.update({ where: { id: fy.id }, data });
+    const actualizado = await prisma.$transaction(async (tx) => {
+      const fila = await tx.fiscalYear.update({ where: { id: fy.id }, data });
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: userId ?? 'SYSTEM',
+        companyId: fy.companyId,
+        action: 'UPDATE_ANNUAL_ACCOUNTS_DATES',
+        resourceType: 'FISCAL_YEAR',
+        resourceId: fy.id,
+        meta: { ejercicio: fy.label, fechaFormulacion: fila.fechaFormulacion, fechaAprobacionJunta: fila.fechaAprobacionJunta },
+      });
+      return fila;
+    });
     const avisos = avisosFechasCuentas(fy.closingDate ?? fy.fechaFin, { fechaFormulacion, fechaAprobacionJunta });
     return { ...conPlazos(actualizado), avisos };
   },
@@ -373,8 +390,9 @@ export const fiscalYearsService = {
    * Crea un ejercicio de año natural. Acepta {anio} o, por compatibilidad,
    * {label, fechaInicio, fechaFin}. 400 si los datos no valen; 409 si ya existe
    * o se solapa con otro (tambien cuando dos peticiones llegan a la vez).
+   * D37: el ejercicio y su rastro (CREATE_FISCAL_YEAR) van en una transacción.
    */
-  async crear(companyId: string, datos: { anio?: unknown; label?: unknown; fechaInicio?: unknown; fechaFin?: unknown }) {
+  async crear(companyId: string, datos: { anio?: unknown; label?: unknown; fechaInicio?: unknown; fechaFin?: unknown }, userId?: string) {
     const anio = anioDelEjercicio(datos ?? {});
     const label = String(anio);
     const fechaInicio = `${anio}-01-01`;
@@ -395,8 +413,16 @@ export const fiscalYearsService = {
     }
 
     try {
-      return await prisma.fiscalYear.create({
-        data: { companyId, label, fechaInicio, fechaFin, estado: 'OPEN' },
+      return await prisma.$transaction(async (tx) => {
+        const creado = await tx.fiscalYear.create({ data: { companyId, label, fechaInicio, fechaFin, estado: 'OPEN' } });
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: userId ?? 'SYSTEM',
+          companyId,
+          action: 'CREATE_FISCAL_YEAR',
+          resourceType: 'FISCAL_YEAR',
+          resourceId: creado.id,
+        });
+        return creado;
       });
     } catch (e) {
       // Otra peticion lo ha creado a la vez (unico empresa + label).

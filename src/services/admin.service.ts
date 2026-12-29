@@ -643,6 +643,12 @@ export interface OpcionesAcceso {
    * restablece la contrasena, UPDATE_USUARIO) se graba en la misma transaccion que el cambio.
    */
   actorId?: string;
+  /**
+   * D37: «Editar acceso» con nombre o telefono. Se guardan, con su rastro (UPDATE_USUARIO), en la
+   * misma transaccion que el acceso: o todo o nada. Mismas reglas que en actualizarUsuario.
+   * Lo que cambio sale en `cambiosDatos` (vacio si nada).
+   */
+  datosPersonales?: { nombre?: unknown; telefono?: unknown };
 }
 
 /**
@@ -830,10 +836,14 @@ export async function asignarRol(
   rolPedido: unknown,
   areasPedidas?: unknown,
   opciones: OpcionesAcceso = {},
-): Promise<AccesoAsignado> {
+): Promise<AccesoAsignado & { cambiosDatos?: CambiosUsuario }> {
   const rol = conCampo('rol', () => normalizarRol(rolPedido));
   const areas = leerAreas(areasPedidas);
   const personalizados = canonizarParaGuardar(rol, areas);
+  // Nombre: si viene, tiene que ser valido (no se borra); telefono: vacio lo borra.
+  const personales = opciones.datosPersonales;
+  const nombre = personales?.nombre === undefined ? undefined : normalizarNombrePersona(personales.nombre);
+  const telefono = personales?.telefono === undefined ? undefined : normalizarTelefono(personales.telefono);
   const [usuario, empresa] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId }, select: { id: true, isGlobalAdmin: true } }),
     prisma.company.findUnique({ where: { id: companyId }, select: { id: true, pruebasVerifactuDe: true } }),
@@ -854,10 +864,13 @@ export async function asignarRol(
   const provisional = puedeHacerFalta ? generarContrasenaProvisional() : null;
   const hashProvisional = provisional ? await hashPassword(provisional) : null;
 
-  return prisma.$transaction(async (tx) => {
+  // ACE-2: se bloquea la cuenta y, al rebajar a un administrador, a todos los de la empresa. Dos
+  // ediciones a la vez pueden cruzarse ahi: la base deshace una entera y esa se repite.
+  return conReintentoConflicto(() => prisma.$transaction(async (tx) => {
     // Con `vigilar`, primero se bloquea la fila de la cuenta: «nueva contraseña provisional»
-    // (actualizarUsuario) bloquea la misma, y las dos operaciones van una detras de otra.
-    if (vigilar) await tx.$queryRaw`SELECT id FROM \`User\` WHERE id = ${userId} FOR UPDATE`;
+    // (actualizarUsuario) bloquea la misma, y las dos operaciones van una detras de otra. Con
+    // datos personales, igual: siempre la cuenta antes que el acceso, para no cruzar bloqueos.
+    if (vigilar || personales) await tx.$queryRaw`SELECT id FROM \`User\` WHERE id = ${userId} FOR UPDATE`;
     const anterior = await tx.membership.findUnique({
       where: { userId_companyId: { userId, companyId } },
       select: { role: true, permisosPersonalizados: true },
@@ -901,7 +914,16 @@ export async function asignarRol(
         create: { userId, companyId, role: rol as Role, permisosPersonalizados: columna },
       });
     }
-    const resultado: AccesoAsignado = {
+    let datosCuenta: { email: string; cambios: CambiosUsuario } | null = null;
+    if (personales) {
+      const cuenta = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true, nombre: true, telefono: true } });
+      const cambios: { nombre?: string; telefono?: string | null } = {};
+      if (nombre !== undefined && nombre !== cuenta.nombre) cambios.nombre = nombre;
+      if (telefono !== undefined && telefono !== cuenta.telefono) cambios.telefono = telefono;
+      if (Object.keys(cambios).length) await tx.user.update({ where: { id: userId }, data: cambios });
+      datosCuenta = { email: cuenta.email, cambios };
+    }
+    const resultado: AccesoAsignado & { cambiosDatos?: CambiosUsuario } = {
       rol,
       rolAnterior: anterior ? String(anterior.role) : null,
       personalizado: accesoPersonalizado(nuevo),
@@ -910,15 +932,17 @@ export async function asignarRol(
       areasAnteriores: anterior ? areasDeAcceso(anterior) : null,
       cambiado,
       ...(restablecida ?? {}),
+      ...(datosCuenta ? { cambiosDatos: datosCuenta.cambios } : {}),
     };
     // D37: el rastro, en esta misma transaccion. Primero el acceso y despues, si la hubo, la
-    // contrasena restablecida (AUT-02), con la empresa desde la que se dio el acceso.
+    // contrasena restablecida (AUT-02) y los datos personales, con la empresa desde la que se hizo.
     if (opciones.actorId) {
       await rastroAcceso(tx, opciones.actorId, userId, companyId, resultado);
       if (restablecida) await rastroCambioUsuario(tx, opciones.actorId, userId, restablecida.emailUsuario, restablecida.cambiosUsuario, companyId);
+      if (datosCuenta) await rastroCambioUsuario(tx, opciones.actorId, userId, datosCuenta.email, datosCuenta.cambios, companyId);
     }
     return resultado;
-  }, vigilar ? AISLAMIENTO_CUENTA : undefined);
+  }, vigilar || personales ? AISLAMIENTO_CUENTA : undefined));
 }
 
 /**

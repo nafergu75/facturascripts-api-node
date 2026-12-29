@@ -2,7 +2,6 @@ import { autorizado } from '../services/rbac.service';
 import { enmascararIban } from '../utils/iban';
 import { asyncHandler } from '../utils/async-handler';
 import { sendMessage, sendOk } from '../utils/response';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { guardarAjustesFacturacion, obtenerAjustesFacturacion } from '../services/ajustesFacturacion.service';
 import { guardarAjustesFiscales, obtenerAjustesFiscales, previsualizarAjustesFiscales } from '../services/ajustesFiscales.service';
 import { borrarImagenFactura, guardarImagenFactura, leerTipoImagenFactura, obtenerImagenFactura } from '../services/imagenesFactura.service';
@@ -25,30 +24,14 @@ export const ajustesController = {
   /** PUT /imagenes/:tipo — sube o cambia la imagen (campo de formulario "imagen"). */
   guardarImagen: asyncHandler(async (req, res) => {
     const tipo = leerTipoImagenFactura(req.params.tipo);
-    await guardarImagenFactura(req.companyId!, tipo, req.file?.buffer);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_IMAGEN_FACTURA',
-      resourceType: 'AJUSTES_FACTURACION',
-      resourceId: req.companyId,
-      meta: { tipo },
-    });
+    await guardarImagenFactura(req.companyId!, tipo, req.file?.buffer, req.user!.userId);
     sendMessage(res, tipo === 'MARCA' ? 'Logo de la marca guardado.' : 'Sello guardado.');
   }),
 
   /** DELETE /imagenes/:tipo — quita la imagen. */
   borrarImagen: asyncHandler(async (req, res) => {
     const tipo = leerTipoImagenFactura(req.params.tipo);
-    await borrarImagenFactura(req.companyId!, tipo);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'DELETE_IMAGEN_FACTURA',
-      resourceType: 'AJUSTES_FACTURACION',
-      resourceId: req.companyId,
-      meta: { tipo },
-    });
+    await borrarImagenFactura(req.companyId!, tipo, req.user!.userId);
     sendMessage(res, tipo === 'MARCA' ? 'Logo de la marca quitado.' : 'Sello quitado.');
   }),
 
@@ -60,17 +43,7 @@ export const ajustesController = {
   }),
 
   guardarFacturacion: asyncHandler(async (req, res) => {
-    const ajustes = await guardarAjustesFacturacion(req.companyId!, req.user!.userId, req.body);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_AJUSTES_FACTURACION',
-      resourceType: 'AJUSTES_FACTURACION',
-      resourceId: req.companyId,
-      // Si al marcar «Vendo cerámica» se creó la serie B, queda dicho.
-      meta: { campos: Object.keys(req.body ?? {}), ...(ajustes.serieCeramica?.estado === 'creada' ? { serieCreada: ajustes.serieCeramica.codigo } : {}) },
-    });
-    sendOk(res, ajustes);
+    sendOk(res, await guardarAjustesFacturacion(req.companyId!, req.user!.userId, req.body, req.user!.userId));
   }),
 
   leerFiscales: asyncHandler(async (req, res) => {
@@ -78,16 +51,7 @@ export const ajustesController = {
   }),
 
   guardarFiscales: asyncHandler(async (req, res) => {
-    const r = await guardarAjustesFiscales(req.companyId!, req.user!.userId, req.body);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'UPDATE_AJUSTES_FISCALES',
-      resourceType: 'AJUSTES_FISCALES',
-      resourceId: req.companyId,
-      meta: { periodicidadIva: r.periodicidadIva, redeme: r.redeme, sii: r.sii, granEmpresa: r.granEmpresa, cambiosCalendario: r.cambiosCalendario },
-    });
-    sendOk(res, r);
+    sendOk(res, await guardarAjustesFiscales(req.companyId!, req.user!.userId, req.body, undefined, req.user!.userId));
   }),
 
   vistaPreviaFiscales: asyncHandler(async (req, res) => {

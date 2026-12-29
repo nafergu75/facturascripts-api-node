@@ -14,8 +14,8 @@ export const booksController = {
     assertAccesoEmpresa(req.user, fy.companyId);
     const body = (req.body ?? {}) as { tipos?: TipoLibro[]; types?: TipoLibro[] };
     const tipos = body.tipos ?? body.types ?? [];
-    const libros = await booksService.generar(fy.id, tipos);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: fy.companyId, action: 'GENERATE_BOOKS', resourceType: 'LEGAL_BOOK', resourceId: fy.id, meta: { tipos } });
+    // D37: el rastro (GENERATE_BOOKS) lo graba el servicio, en la misma transacción que el cambio.
+    const libros = await booksService.generar(fy.id, tipos, req.user!.userId);
     sendOk(res, libros, undefined, 201);
   }),
 

@@ -12,8 +12,9 @@
  * archivo al emitirla (facturaPdf.service, pdfParaDescargar), con las imagenes
  * de entonces; solo si esa copia falta se genera con las de ahora.
  */
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest } from '../utils/http-errors';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { tipoImagen } from './legalConfig.service';
 
 export const TIPOS_IMAGEN_FACTURA = ['MARCA', 'SELLO'] as const;
@@ -31,16 +32,25 @@ export function leerTipoImagenFactura(v: unknown): TipoImagenFactura {
   throw badRequest('La imagen tiene que ser «marca» (el logo de la marca) o «sello» (el sello de la empresa).', { campo: 'tipo' });
 }
 
+/** D37: el rastro del cambio, en su misma transacción (sin `actor`, un proceso interno, no se deja). */
+async function rastroImagen(tx: TransaccionBD, action: 'UPDATE_IMAGEN_FACTURA' | 'DELETE_IMAGEN_FACTURA', companyId: string, tipo: TipoImagenFactura, actor?: string): Promise<void> {
+  if (!actor) return;
+  await registrarAuditoriaEnTransaccion(tx, { userId: actor, companyId, action, resourceType: 'AJUSTES_FACTURACION', resourceId: companyId, meta: { tipo } });
+}
+
 /** Guarda (o cambia) la imagen: PNG o JPG de 1 MB como mucho. */
-export async function guardarImagenFactura(companyId: string, tipo: TipoImagenFactura, fichero: Buffer | undefined): Promise<void> {
+export async function guardarImagenFactura(companyId: string, tipo: TipoImagenFactura, fichero: Buffer | undefined, actor?: string): Promise<void> {
   if (!fichero?.length) throw badRequest('Elige una imagen PNG o JPG.', { campo: 'imagen' });
   if (fichero.length > IMAGEN_FACTURA_MAX) throw badRequest(`${NOMBRE[tipo]} no puede pasar de 1 MB.`, { campo: 'imagen' });
   const mime = tipoImagen(fichero);
   if (!mime) throw badRequest(`${NOMBRE[tipo]} tiene que ser una imagen PNG o JPG.`, { campo: 'imagen' });
-  await prisma.imagenFactura.upsert({
-    where: { companyId_tipo: { companyId, tipo } },
-    create: { companyId, tipo, datos: fichero, mime },
-    update: { datos: fichero, mime },
+  await prisma.$transaction(async (tx) => {
+    await tx.imagenFactura.upsert({
+      where: { companyId_tipo: { companyId, tipo } },
+      create: { companyId, tipo, datos: fichero, mime },
+      update: { datos: fichero, mime },
+    });
+    await rastroImagen(tx, 'UPDATE_IMAGEN_FACTURA', companyId, tipo, actor);
   });
 }
 
@@ -51,8 +61,11 @@ export async function obtenerImagenFactura(companyId: string, tipo: TipoImagenFa
 }
 
 /** Quita la imagen (si no habia, no pasa nada). */
-export async function borrarImagenFactura(companyId: string, tipo: TipoImagenFactura): Promise<void> {
-  await prisma.imagenFactura.deleteMany({ where: { companyId, tipo } });
+export async function borrarImagenFactura(companyId: string, tipo: TipoImagenFactura, actor?: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.imagenFactura.deleteMany({ where: { companyId, tipo } });
+    await rastroImagen(tx, 'DELETE_IMAGEN_FACTURA', companyId, tipo, actor);
+  });
 }
 
 /** Las dos imagenes para el PDF de la plantilla B (null las que no hay). Solo lee. */

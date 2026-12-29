@@ -9,8 +9,9 @@ import express from 'express';
 import request from 'supertest';
 
 const mockCreados: Array<Record<string, unknown>> = [];
-jest.mock('../config/database', () => ({
-  prisma: {
+jest.mock('../config/database', () => {
+  // D37: el documento y su rastro van en una transaccion; aqui la transaccion es el mismo cliente simulado.
+  const prisma: Record<string, unknown> = {
     accountingClosure: { findFirst: jest.fn(async () => ({ id: 'cierre-1' })) },
     accountingClosureFile: {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -28,8 +29,11 @@ jest.mock('../config/database', () => ({
       }),
     },
     nomina: { findMany: jest.fn(async () => []) },
-  },
-}));
+    auditLog: { create: jest.fn(async () => ({})) },
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+  };
+  return { prisma };
+});
 const mockPut = jest.fn(async (key: string, _b: Buffer, _t?: string) => `storage/${key}`);
 jest.mock('../utils/storage', () => ({
   putObject: (...a: unknown[]) => mockPut(...(a as [string, Buffer, string])),

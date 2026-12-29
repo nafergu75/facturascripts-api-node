@@ -45,7 +45,7 @@ import { partidaDeFacturaProveedor } from './arranque/partidas.service';
 
 import { archivarGastoSinRomper } from './archivoFacturas.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { datosProveedor, type DatosProveedor } from './proveedores.service';
 import { logCreate } from './suppliers/supplierAudit.service';
 import {
@@ -582,18 +582,16 @@ export const avisoRectificar303 = (b: BloqueoPeriodo) =>
  * presentado: recuerda la rectificativa del 303 y los asientos que hay que
  * hacer a mano (seccion 11 de la especificacion).
  */
-export async function marcarRectificar303(companyId: string, facturaId: string, b: BloqueoPeriodo, cuota: number, userId?: string, tx?: TransaccionBD): Promise<void> {
-  const fila = {
+export async function marcarRectificar303(companyId: string, facturaId: string, b: BloqueoPeriodo, cuota: number, userId: string | undefined, tx: TransaccionBD): Promise<void> {
+  // D37: la marca va en la transaccion de la factura (alta y correccion) o de la aprobacion de su asiento.
+  await registrarAuditoriaEnTransaccion(tx, {
     userId: userId ?? 'SYSTEM',
     companyId,
     action: 'RECTIFICAR_303_PENDIENTE',
     resourceType: 'ExpenseInvoice',
     resourceId: facturaId,
     meta: { modelo: '303', ejercicio: b.ejercicio, periodo: b.periodo, cuota, aviso: avisoRectificar303(b) },
-  };
-  // D37: con `tx` (alta y correccion de gastos) la marca va en la transaccion de la factura.
-  if (tx) await registrarAuditoriaEnTransaccion(tx, fila);
-  else await registrarAuditoria(fila);
+  });
 }
 
 /**

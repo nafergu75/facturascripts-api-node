@@ -29,9 +29,12 @@
  * aplica. El calendario que se enseña (GET y vista previa) sale de las filas
  * reales del año, no del teórico: lo presentado se ve y lo que no se va a
  * crear no sale.
+ *
+ * D37: el PUT graba el régimen de antes, los ajustes, el calendario, la fecha de
+ * efecto y el rastro de quién lo hizo en UNA transacción: o queda todo o nada.
  */
 import { z } from 'zod';
-import { prisma } from '../config/database';
+import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import {
   AjustesFiscales,
   ajustesFiscalesDeFila,
@@ -41,10 +44,12 @@ import {
 import { badRequest, conflict } from '../utils/http-errors';
 import { errorDeValidacion } from '../utils/zod-errores';
 import { anioEspana, hoyEspana } from '../utils/fechas';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import {
   aplicarCambioCalendario,
   calendarioResultante,
+  enTransaccion,
   inicioImplicito,
   opcionesCalendarioEmpresa,
   type CambioCalendario,
@@ -82,9 +87,10 @@ async function exigirEmpresaEspanola(companyId: string): Promise<void> {
   if (!(await perfilEmpresa(companyId)).espanola) throw conflict(MENSAJE_EMPRESA_NO_ESPANOLA);
 }
 
-async function leerFila(companyId: string) {
-  return prisma.ajustesFiscales.findUnique({ where: { companyId } });
+async function leerFila(companyId: string, db: ClienteBD | TransaccionBD = prisma) {
+  return db.ajustesFiscales.findUnique({ where: { companyId } });
 }
+type FilaAjustes = Awaited<ReturnType<typeof leerFila>>;
 
 /** GET: los ajustes (o los de por defecto) y el calendario del año en curso. */
 export async function obtenerAjustesFiscales(companyId: string, hoy: string = hoyEspana()): Promise<AjustesFiscalesResp> {
@@ -155,10 +161,10 @@ export function validarReglasFiscales(a: AjustesFiscales): void {
 }
 
 /** Los ajustes actuales con los cambios que llegan, ya validados. */
-async function combinar(companyId: string, entrada: unknown): Promise<AjustesFiscales> {
+function combinar(actuales: AjustesFiscales, entrada: unknown): AjustesFiscales {
   const r = esquema.safeParse(entrada ?? {});
   if (!r.success) throw errorDeValidacion(r.error, MENSAJES);
-  const nuevo: AjustesFiscales = { ...ajustesFiscalesDeFila(await leerFila(companyId)), ...r.data };
+  const nuevo: AjustesFiscales = { ...actuales, ...r.data };
   validarReglasFiscales(nuevo);
   return nuevo;
 }
@@ -239,14 +245,12 @@ const regimenDeAjustes = (a: AjustesFiscales) => ({ periodicidadIva: a.periodici
  * Apunta el régimen nuevo desde `desde` (fecha de efecto). Las vigencias de
  * fecha posterior quedan sin efecto: manda la decisión más reciente.
  */
-async function apuntarVigencia(companyId: string, userId: string, desde: string, nuevo: AjustesFiscales): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    await tx.ajustesFiscalesVigencia.deleteMany({ where: { companyId, desde: { gt: desde } } });
-    await tx.ajustesFiscalesVigencia.upsert({
-      where: { companyId_desde: { companyId, desde } },
-      create: { companyId, desde, ...regimenDeAjustes(nuevo), creadoPor: userId },
-      update: { ...regimenDeAjustes(nuevo), creadoPor: userId },
-    });
+async function apuntarVigencia(tx: TransaccionBD, companyId: string, userId: string, desde: string, nuevo: AjustesFiscales): Promise<void> {
+  await tx.ajustesFiscalesVigencia.deleteMany({ where: { companyId, desde: { gt: desde } } });
+  await tx.ajustesFiscalesVigencia.upsert({
+    where: { companyId_desde: { companyId, desde } },
+    create: { companyId, desde, ...regimenDeAjustes(nuevo), creadoPor: userId },
+    update: { ...regimenDeAjustes(nuevo), creadoPor: userId },
   });
 }
 
@@ -256,43 +260,74 @@ async function apuntarVigencia(companyId: string, userId: string, desde: string,
  * (la regla de antes). Se llama antes de tocar la fila: después, su fecha de
  * guardado ya sería la de hoy.
  */
-async function conservarRegimenAnterior(companyId: string): Promise<void> {
-  const [fila, hay] = await Promise.all([leerFila(companyId), prisma.ajustesFiscalesVigencia.count({ where: { companyId } })]);
-  if (!fila || hay) return;
+async function conservarRegimenAnterior(tx: TransaccionBD, companyId: string, fila: FilaAjustes): Promise<void> {
+  if (!fila || (await tx.ajustesFiscalesVigencia.count({ where: { companyId } }))) return;
   const desde = `${anioEspana(fila.updatedAt)}-01-01`;
-  await prisma.ajustesFiscalesVigencia.upsert({
+  await tx.ajustesFiscalesVigencia.upsert({
     where: { companyId_desde: { companyId, desde } },
     create: { companyId, desde, ...regimenDeAjustes(ajustesFiscalesDeFila(fila)), creadoPor: fila.updatedBy },
     update: {},
   });
 }
 
-/** PUT: guarda los ajustes (upsert) y adapta el calendario del año en curso y siguientes. */
+/** Lo guardado ahora, con la fila bloqueada: dos guardados a la vez van uno detrás de otro. */
+async function filaParaCambiar(tx: TransaccionBD, companyId: string): Promise<FilaAjustes> {
+  await tx.$queryRaw`SELECT id FROM AjustesFiscales WHERE companyId = ${companyId} FOR UPDATE`;
+  return leerFila(companyId, tx);
+}
+
+/**
+ * PUT: guarda los ajustes y adapta el calendario del año en curso y siguientes, todo en una
+ * transacción. D37: con `actor` (la persona que lo pide), también va dentro el rastro
+ * UPDATE_AJUSTES_FISCALES; si no cambia nada (ni ajustes, ni inicio, ni calendario), no se deja.
+ */
 export async function guardarAjustesFiscales(
   companyId: string,
   userId: string,
   entrada: unknown,
   hoy: string = hoyEspana(),
+  actor?: string,
 ): Promise<AjustesFiscalesResp & { cambiosCalendario: CambioCalendario[]; aviso: string | null }> {
   await exigirEmpresaEspanola(companyId);
   const { aplicarDesde: pedido, inicioEnApp: inicioPedido, ...resto } = (entrada ?? {}) as Record<string, unknown>;
   const aplicarDesde = leerAplicarDesde(pedido, hoy);
   const inicioEnApp = leerInicioEnApp(inicioPedido, hoy);
-  const antes = ajustesFiscalesDeFila(await leerFila(companyId));
-  const nuevo = await combinar(companyId, resto);
-  const cambiaRegimen = !mismosAjustes(antes, nuevo);
-  await conservarRegimenAnterior(companyId);
-  const datos = { ...nuevo, updatedBy: userId, ...(inicioEnApp !== undefined ? { inicioEnApp } : {}) };
-  await prisma.ajustesFiscales.upsert({ where: { companyId }, create: { companyId, ...datos }, update: datos });
-  const opciones = await opcionesCalendarioEmpresa(companyId);
-  const cambiosCalendario = await aplicarCambioCalendario(companyId, opciones, hoy, aplicarDesde);
   const anio = Number(hoy.slice(0, 4));
-  const delAnio = cambiosCalendario.find((c) => c.ejercicio === anio);
-  if (cambiaRegimen) {
-    // Fecha de efecto: el primer día al que se aplica en el año en curso o, si
-    // ya no cabe en él, el 1 de enero del siguiente.
-    await apuntarVigencia(companyId, userId, delAnio?.aplicadoDesde ?? `${anio + 1}-01-01`, nuevo);
-  }
+  const { cambiosCalendario, delAnio, cambiaRegimen } = await enTransaccion(async (tx) => {
+    const fila = await filaParaCambiar(tx, companyId);
+    const antes = ajustesFiscalesDeFila(fila);
+    const nuevo = combinar(antes, resto);
+    const cambiaRegimen = !mismosAjustes(antes, nuevo);
+    await conservarRegimenAnterior(tx, companyId, fila);
+    const datos = { ...nuevo, updatedBy: userId, ...(inicioEnApp !== undefined ? { inicioEnApp } : {}) };
+    // Sin fila se crea (no upsert): si otra petición a la vez la crea antes, choca y se repite todo sobre lo suyo.
+    if (fila) await tx.ajustesFiscales.update({ where: { companyId }, data: datos });
+    else await tx.ajustesFiscales.create({ data: { companyId, ...datos } });
+    const opciones = await opcionesCalendarioEmpresa(companyId, undefined, tx);
+    const cambiosCalendario = await aplicarCambioCalendario(companyId, opciones, hoy, aplicarDesde, tx);
+    const delAnio = cambiosCalendario.find((c) => c.ejercicio === anio);
+    if (cambiaRegimen) {
+      // Fecha de efecto: el primer día al que se aplica en el año en curso o, si
+      // ya no cabe en él, el 1 de enero del siguiente.
+      await apuntarVigencia(tx, companyId, userId, delAnio?.aplicadoDesde ?? `${anio + 1}-01-01`, nuevo);
+    }
+    const cambiaAlgo =
+      !fila ||
+      (Object.keys(nuevo) as Array<keyof AjustesFiscales>).some((k) => nuevo[k] !== antes[k]) ||
+      (inicioEnApp !== undefined && inicioEnApp !== fila.inicioEnApp) ||
+      cambiosCalendario.some((c) => c.borradas + c.creadas > 0);
+    if (actor && cambiaAlgo) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: actor,
+        companyId,
+        action: 'UPDATE_AJUSTES_FISCALES',
+        resourceType: 'AJUSTES_FISCALES',
+        resourceId: companyId,
+        meta: { ...regimenDeAjustes(nuevo), cambiosCalendario },
+      });
+    }
+    return { cambiosCalendario, delAnio, cambiaRegimen };
+  });
   return {
     ...(await obtenerAjustesFiscales(companyId, hoy)),
     cambiosCalendario,
@@ -316,7 +351,7 @@ export async function previsualizarAjustesFiscales(
   const ejercicio = ejercicioPedido === undefined ? Number(hoy.slice(0, 4)) : validarEjercicio(ejercicioPedido);
   const aplicarDesde = leerAplicarDesde(pedido, hoy);
   const antes = ajustesFiscalesDeFila(await leerFila(companyId));
-  const ajustes = await combinar(companyId, resto);
+  const ajustes = combinar(antes, resto);
   const { autonomo } = await opcionesCalendarioEmpresa(companyId);
   const r = await calendarioResultante(companyId, ejercicio, { ajustes, autonomo }, hoy, aplicarDesde);
   return {

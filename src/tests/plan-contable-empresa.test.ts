@@ -39,6 +39,11 @@ jest.mock('../config/database', () => {
         Object.assign(fila, data);
         return Promise.resolve(fila);
       }),
+      updateMany: jest.fn(({ where, data }: { where: { id: string }; data: Partial<Fila> }) => {
+        const encontradas = filas.filter((f) => f.id === where.id);
+        encontradas.forEach((f) => Object.assign(f, data));
+        return Promise.resolve({ count: encontradas.length });
+      }),
     },
     // Ningun cliente ni proveedor con subcuenta: ninguna cuenta esta enlazada a una ficha.
     customer: { findMany: jest.fn(() => Promise.resolve([])) },

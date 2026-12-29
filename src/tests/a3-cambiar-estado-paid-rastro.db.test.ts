@@ -4,14 +4,15 @@
  * Con D37a, la rama PAID de cambiarEstado pasó del controlador al servicio sin una
  * prueba que la fijara. Esta la fija: marcar una factura emitida como cobrada deja
  * UNA fila CAMBIAR_ESTADO_FACTURA_INGRESO con el detalle de antes
- * ({ nuevoEstado: 'PAID', numeroCompleto }) y UNA REGISTRAR_COBRO_FACTURA (la del
- * cobro, que va en su propia transacción). También cuando ya no queda nada
+ * ({ nuevoEstado: 'PAID', numeroCompleto }) y UNA REGISTRAR_COBRO_FACTURA, las dos en
+ * la transacción del cobro (D37: si una no se puede grabar, no queda el cobro). También cuando ya no queda nada
  * pendiente (repetir el PATCH): otra fila del cambio de estado y ningún cobro más.
  *
  * Por la ruta HTTP real. Necesita MySQL.
  */
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { prisma } from '../config/database';
+import { rastroCaido } from './d37n-ayuda';
 import { BD_DE_PRUEBAS, empresaDePrueba, linea, type EmpresaDePrueba, type Respuesta } from './b9-ayuda-ventas';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
@@ -46,6 +47,20 @@ describeBd('A-3: marcar una factura de venta como cobrada deja su rastro', () =>
     expect(factura.numeroCompleto).toBeTruthy();
     expect(await filas('CAMBIAR_ESTADO_FACTURA_INGRESO')).toHaveLength(0);
     expect(await filas('REGISTRAR_COBRO_FACTURA')).toHaveLength(0);
+  });
+
+  it('D37: si la fila del cambio de estado no se puede grabar, no queda ni el cobro ni su asiento', async () => {
+    const foto = async () => ({
+      factura: JSON.stringify(await prisma.incomeInvoice.findUniqueOrThrow({ where: { id: factura.id } })),
+      asientos: await prisma.journalEntry.count({ where: { companyId: e.id } }),
+      rastro: await prisma.auditLog.count({ where: { companyId: e.id } }),
+    });
+    const antes = await foto();
+    rastroCaido('CAMBIAR_ESTADO_FACTURA_INGRESO');
+    const r = await aCobrada(factura.id);
+    jest.restoreAllMocks();
+    expect(r.status).toBe(500);
+    expect(await foto()).toEqual(antes);
   });
 
   it('PATCH a PAID: 200, la factura queda cobrada, una fila CAMBIAR_ESTADO_FACTURA_INGRESO con { nuevoEstado, numeroCompleto } y una REGISTRAR_COBRO_FACTURA', async () => {

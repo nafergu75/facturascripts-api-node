@@ -2,7 +2,6 @@ import { asyncHandler } from '../utils/async-handler';
 import { sendOk, sendMessage } from '../utils/response';
 import { badRequest } from '../utils/http-errors';
 import { incomeReaderService, ParsedInvoiceData } from '../services/income-reader.service';
-import { registrarAuditoria } from '../services/auditoria.service';
 
 /**
  * Extrae el archivo subido del request.
@@ -50,15 +49,6 @@ export const incomeReaderController = {
       archivo,
     );
 
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'SUBIR_DOCUMENTO_LECTOR_MOVIL',
-      resourceType: 'INCOME_READER_DOCUMENT',
-      resourceId: documento.id,
-      meta: { fileName: archivo.originalname, mimeType: archivo.mimetype },
-    });
-
     sendOk(res, { document: documento }, undefined, 201);
   }),
 
@@ -73,15 +63,6 @@ export const incomeReaderController = {
       req.user?.userId || 'unknown',
       archivo,
     );
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'SUBIR_DOCUMENTO_LECTOR_WEB',
-      resourceType: 'INCOME_READER_DOCUMENT',
-      resourceId: documento.id,
-      meta: { fileName: archivo.originalname, mimeType: archivo.mimetype },
-    });
 
     sendOk(res, { document: documento }, undefined, 201);
   }),
@@ -113,16 +94,9 @@ export const incomeReaderController = {
       readerEmail,
       remitente,
       adjuntosBuffer,
-    );
-
-    await registrarAuditoria({
       // La ruta exige sesión: firma quien hace la petición (el remitente es texto libre del cuerpo).
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'PROCESAR_DOCUMENTOS_EMAIL',
-      resourceType: 'INCOME_READER_DOCUMENT',
-      meta: { origen: 'email-hook', cantidad: documentos.length, remitente, documentIds: documentos.map((d) => d.id) },
-    });
+      req.user?.userId || 'unknown',
+    );
 
     sendOk(res, { documents: documentos, cantidad: documentos.length }, undefined, 201);
   }),
@@ -170,16 +144,7 @@ export const incomeReaderController = {
    * Verificar documento y crear factura de ingreso.
    */
   verificar: asyncHandler(async (req, res) => {
-    const resultado = await incomeReaderService.verificarYCrearFactura(req.companyId!, req.params.id, req.user?.userId ? { userId: req.user.userId } : undefined);
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'VERIFICAR_DOCUMENTO_LECTOR',
-      resourceType: 'INCOME_READER_DOCUMENT',
-      resourceId: req.params.id,
-      meta: { linkedInvoiceId: resultado.linkedInvoiceId },
-    });
+    const resultado = await incomeReaderService.verificarYCrearFactura(req.companyId!, req.params.id, { userId: req.user?.userId || 'unknown' });
 
     sendOk(res, resultado, undefined, 201);
   }),
@@ -190,16 +155,7 @@ export const incomeReaderController = {
    */
   rechazar: asyncHandler(async (req, res) => {
     const motivo = req.body?.motivo as string | undefined;
-    const documento = await incomeReaderService.rechazar(req.companyId!, req.params.id, motivo);
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'RECHAZAR_DOCUMENTO_LECTOR',
-      resourceType: 'INCOME_READER_DOCUMENT',
-      resourceId: req.params.id,
-      meta: { motivo: motivo || 'No especificado' },
-    });
+    const documento = await incomeReaderService.rechazar(req.companyId!, req.params.id, motivo, req.user?.userId || 'unknown');
 
     sendOk(res, { document: documento });
   }),
@@ -224,18 +180,9 @@ export const incomeReaderController = {
     const config = await incomeReaderService.actualizarConfig(
       req.companyId!,
       readerEmail,
-      isActive ?? true,
+      isActive,
+      req.user?.userId || 'unknown',
     );
-
-    // B9-5-15: de la direccion de correo, solo el nombre del campo.
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'UPDATE_LECTOR_CONFIG',
-      resourceType: 'READER_EMAIL_CONFIG',
-      resourceId: req.companyId!,
-      meta: { activo: config?.isActive ?? null, campos: isActive === undefined ? ['readerEmail'] : ['readerEmail', 'isActive'] },
-    });
 
     sendOk(res, { config }, undefined, 201);
   }),

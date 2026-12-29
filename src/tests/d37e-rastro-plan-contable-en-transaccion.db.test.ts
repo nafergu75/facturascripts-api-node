@@ -8,13 +8,15 @@
  *  A) si el rastro no se puede grabar, la operación se deshace entera;
  *  B) en el caso normal queda UNA sola fila por operación, con la acción y el detalle de siempre.
  *
- * INICIALIZAR_PLAN_CONTABLE no entra: completar el plan base se hace solo al listar.
+ * INICIALIZAR_PLAN_CONTABLE va igual cuando se pide por su ruta y crea o corrige algo; completar el
+ * plan base al listar (o desde un proceso interno) sigue sin dejar rastro.
  *
  * Por la ruta HTTP real. Necesita MySQL.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jest/globals';
 import { prisma } from '../config/database';
 import * as auditoria from '../services/auditoria.service';
+import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { BD_DE_PRUEBAS, empresaDePrueba, type EmpresaDePrueba, type Respuesta } from './b9-ayuda-ventas';
 
 const describeBd = BD_DE_PRUEBAS ? describe : describe.skip;
@@ -27,6 +29,7 @@ const SUBCUENTAS = '/plan-contable/subcuentas';
 const patch = (ruta: string, cuerpo: object): Promise<Respuesta> => e.pide('patch' as never, ruta, cuerpo);
 
 const ACCIONES = [
+  'INICIALIZAR_PLAN_CONTABLE',
   'CREAR_SUBCUENTA',
   'ACTUALIZAR_CUENTA_CONTABLE',
   'CREATE_SUBCUENTA',
@@ -78,6 +81,41 @@ describeBd('D37: el rastro del plan contable va en la transacción de la operaci
   afterAll(async () => {
     await e.limpiar();
   }, 120_000);
+
+  describe('completar el plan base (/accounting/chart-of-accounts/init)', () => {
+    const init = () => e.pide('post', `${PLAN}/init`, { gruposAIncluir: [1, 2, 3, 4, 5, 6, 7] });
+    const caido = () => {
+      const espias = [
+        jest.spyOn(auditoria, 'registrarAuditoriaEnTransaccion').mockRejectedValue(new Error('corte al grabar el rastro')),
+        jest.spyOn(auditoria, 'registrarAuditoria').mockResolvedValue(undefined),
+      ];
+      return () => espias.forEach((s) => s.mockRestore());
+    };
+
+    it('sin rastro no se crea ni se corrige nada; con él, una fila; y si no hay nada que hacer, ninguna más', async () => {
+      const total = await prisma.chartOfAccounts.count({ where: { companyId: e.id } });
+      const hoja = await prisma.chartOfAccounts.findFirstOrThrow({ where: { companyId: e.id, grupo: 6, children: { none: {} } }, select: { id: true } });
+      await prisma.chartOfAccounts.delete({ where: { id: hoja.id } });
+      await prisma.chartOfAccounts.updateMany({ where: { companyId: e.id, codigo: '629' }, data: { nombre: 'Nombre cambiado' } });
+      const antes = await foto();
+      const restaurar = caido();
+      const roto = await init();
+      restaurar();
+      expect(roto.status).toBe(500);
+      expect(await foto()).toEqual(antes);
+
+      const r = await init();
+      expect(r.status).toBe(201);
+      expect(r.body.data).toEqual({ creadas: 1, renombradas: 1 });
+      expect(await prisma.chartOfAccounts.count({ where: { companyId: e.id } })).toBe(total);
+      const esperada = { userId, resourceType: 'CHART_OF_ACCOUNTS', resourceId: null, meta: { gruposAIncluir: [1, 2, 3, 4, 5, 6, 7], creadas: 1, renombradas: 1 } };
+      expect(await filas('INICIALIZAR_PLAN_CONTABLE')).toEqual([expect.objectContaining(esperada)]);
+
+      expect((await init()).body.data).toEqual({ creadas: 0, renombradas: 0 });
+      await asegurarPlanContableEmpresa(e.id);
+      expect(await filas('INICIALIZAR_PLAN_CONTABLE')).toHaveLength(1);
+    });
+  });
 
   describe('plan de cuentas (/accounting/chart-of-accounts)', () => {
     const alta = { codigo: '62900101', nombre: 'Gastos de oficina', parentCodigo: '629' };

@@ -20,11 +20,11 @@ import { leerAzure, modoLector } from '../../config/azure';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { logger } from '../../config/logger';
 import { badRequest, conflict, HttpError, notFound } from '../../utils/http-errors';
-import { nombreSeguro } from '../../utils/nombre-seguro';
+import { nombreSeguro, recortarNombre } from '../../utils/nombre-seguro';
 import { deleteObject, getObject, putObject } from '../../utils/storage';
 import { MENSAJE_LECTOR_SIN_IA, type GastoExtraidoEmpresa } from '../gastos-extractor.service';
 import type { InvoiceExtraction } from '../invoice-extractor.service';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { aIngresoExtraido, type IngresoExtraido } from '../ingresos-extractor.service';
 import { cuentaHabitualDeProveedor } from '../cuentasLinea.service';
 import { perfilEmpresa } from '../perfilEmpresa.service';
@@ -641,7 +641,7 @@ export async function iniciarLectura(
       ...(eleccion ? { resultado: json({ origenTercero: eleccion }) } : {}),
     },
   });
-  const archivoRef = await putObject(`lecturas/${companyId}/${fila.id}-${nombreSeguro(archivo.nombre)}`, archivo.buffer, archivo.mime);
+  const archivoRef = await putObject(`lecturas/${companyId}/${fila.id}-${recortarNombre(nombreSeguro(archivo.nombre), 60)}`, archivo.buffer, archivo.mime);
   fila = await prisma.lecturaDocumento.update({ where: { id: fila.id }, data: { archivoRef } });
 
   if (!motivo) {
@@ -835,6 +835,15 @@ export async function rellenarAMano(companyId: string, lector: Lector, id: strin
         : { count: 0 };
       if (vaciado.count === 0) await crearDocumentoVenta(tx, fila, datos);
     }
+    // D37: el rastro, en la misma transaccion.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: userId ?? 'unknown',
+      companyId,
+      action: 'LECTURA_A_MANO',
+      resourceType: 'LECTURA_DOCUMENTO',
+      resourceId: fila.id,
+      meta: { lecturaId: fila.id, lector, estadoAnterior: fila.estado, errorCodigo: fila.errorCodigo ?? null },
+    });
     return true;
   });
   // Ha cambiado de estado entretanto (la lectura ha terminado): se mira otra vez, una sola.
@@ -844,14 +853,6 @@ export async function rellenarAMano(companyId: string, lector: Lector, id: strin
   }
   if (fila.estado === 'LEYENDO') limpiarAzure(fila.azureResultId);
   logger.info('[lectura] Rellenada a mano', { lecturaId: fila.id, companyId, lector, estadoAnterior: fila.estado });
-  await registrarAuditoria({
-    userId: userId ?? 'unknown',
-    companyId,
-    action: 'LECTURA_A_MANO',
-    resourceType: 'LECTURA_DOCUMENTO',
-    resourceId: fila.id,
-    meta: { lecturaId: fila.id, lector, estadoAnterior: fila.estado, errorCodigo: fila.errorCodigo ?? null },
-  });
   return respuestaDe(await recargar(fila.id));
 }
 

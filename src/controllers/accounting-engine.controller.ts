@@ -802,7 +802,8 @@ export class AccountingEngineController {
           // Un abono del lector resta de lo pendiente de su original al aprobarlo.
           if (asiento.invoiceId) await crearCompensacionesAuto(tx, companyId, asiento.invoiceId, { userId });
         }
-        // D37: el rastro, en la misma transacción. Si no se puede grabar, el asiento sigue sin aprobar.
+        // D37: el rastro (y la marca del 303 que hay que rectificar), en la misma transacción. Si no se
+        // puede grabar, el asiento sigue sin aprobar.
         await registrarAuditoriaEnTransaccion(tx, {
           userId,
           companyId,
@@ -811,9 +812,8 @@ export class AccountingEngineController {
           resourceId: journalEntryId,
           meta: { observaciones },
         });
+        if (confirmado303 && gasto && asiento.invoiceId) await marcarRectificar303(companyId, asiento.invoiceId, confirmado303, Number(gasto.ivaTotal), userId, tx);
       }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-
-      if (confirmado303 && gasto && asiento.invoiceId) await marcarRectificar303(companyId, asiento.invoiceId, confirmado303, Number(gasto.ivaTotal), userId);
 
       return {
         journalEntryId,

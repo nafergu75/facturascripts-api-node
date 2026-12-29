@@ -47,15 +47,8 @@ export const authController = {
   cambiarContrasena: asyncHandler(async (req, res) => {
     const userId = req.user!.userId;
     const { actual, nueva } = req.body as { actual: string; nueva: string };
-    const { eraProvisional, ...resultado } = await authService.cambiarContrasena(userId, actual, nueva, reservaDe(res, CAMBIO_USUARIO.ambito));
-    // Solo que se cambio y si era la provisional: nunca ninguna de las dos contrasenas.
-    await registrarAuditoria({
-      userId,
-      action: 'CAMBIAR_CONTRASENA_PROPIA',
-      resourceType: 'USUARIO',
-      resourceId: userId,
-      meta: { eraProvisional },
-    });
+    // D37: el rastro lo graba el servicio en la misma transaccion que el cambio.
+    const resultado = await authService.cambiarContrasena(userId, actual, nueva, reservaDe(res, CAMBIO_USUARIO.ambito), { userId });
     res.setHeader('Cache-Control', 'no-store');
     sendOk(res, resultado);
   }),

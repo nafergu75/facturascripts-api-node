@@ -332,13 +332,16 @@ export async function listarMovimientos(
   return (await taparMovimientosDeNomina(companyId, movimientos, puedeNominas)).map(aMovimiento);
 }
 
-/** Sube un extracto CSV. El parseo (separador, decimales, fechas) es el de bancos. */
-export async function subirExtracto(companyId: string, accountId: string, contenidoCSV: unknown) {
+/**
+ * Sube un extracto CSV. El parseo (separador, decimales, fechas) es el de bancos.
+ * D37: con `actor`, el rastro va en la misma transaccion que los movimientos.
+ */
+export async function subirExtracto(companyId: string, accountId: string, contenidoCSV: unknown, actor?: { userId: string }) {
   if (typeof contenidoCSV !== 'string' || !contenidoCSV.trim()) {
     throw badRequest('Envia el extracto en { contenidoCSV }.');
   }
   await cuentaDeEmpresa(companyId, accountId);
-  const importados = await importarMovimientosDesdeCSV(companyId, accountId, contenidoCSV);
+  const importados = await importarMovimientosDesdeCSV(companyId, accountId, contenidoCSV, ...(actor ? [actor] : []));
   return {
     movimientosCreados: importados.length,
     detalles: importados.map((m) => ({ ...m, estado: estadoDe(m.conciliado) })),

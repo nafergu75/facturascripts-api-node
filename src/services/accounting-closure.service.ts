@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import { badRequest, forbidden, notFound } from '../utils/http-errors';
-import { randomUUID as uuid } from 'crypto';
 import { prisma } from '../config/database';
 import { getObject, putObject } from '../utils/storage';
+import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { conReintento } from '../utils/reintento';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 
 // Reexportado para los tests y otros modulos que ya lo importaban de aqui.
 export { nombreSeguro } from '../utils/nombre-seguro';
-import { nombreSeguro } from '../utils/nombre-seguro';
+import { marcaSubida, nombreSeguro, recortarNombre } from '../utils/nombre-seguro';
 import { MIME_XLSX, tipoPermitido } from '../utils/archivo-subido';
 import { fundirFilas, type LectorContable } from './nominas/lecturaAgrupada';
 import { leerDatosComparativo } from './puestaEnMarcha/puestaEnMarcha.service';
@@ -39,10 +41,12 @@ const CON_ARCHIVOS = { archivos: { select: CAMPOS_ARCHIVO, orderBy: { uploadedAt
 
 /**
  * Crear un cierre de ejercicio contable.
+ * D37: el cierre y su rastro (CREAR_CIERRE_PERIODO) van en una transacción.
  */
 export async function crearCierrePeriodo(
   companyId: string,
   ejercicio: number,
+  userId?: string,
 ): Promise<any> {
   // Validar que no existe cierre previo
   const existe = await prisma.accountingClosure.findFirst({
@@ -51,15 +55,24 @@ export async function crearCierrePeriodo(
 
   if (existe) throw badRequest(`Ya existe cierre para el ejercicio ${ejercicio}.`);
 
-  const cierre = await prisma.accountingClosure.create({
-    data: {
+  return prisma.$transaction(async (tx) => {
+    const cierre = await tx.accountingClosure.create({
+      data: {
+        companyId,
+        ejercicio,
+        estado: 'ABIERTO',
+      },
+    });
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: userId ?? 'SYSTEM',
       companyId,
-      ejercicio,
-      estado: 'ABIERTO',
-    },
+      action: 'CREAR_CIERRE_PERIODO',
+      resourceType: 'ACCOUNTING_CLOSURE',
+      resourceId: cierre.id,
+      meta: { ejercicio },
+    });
+    return cierre;
   });
-
-  return cierre;
 }
 
 /**
@@ -108,52 +121,51 @@ export const ESTADOS_CIERRE = ['ABIERTO', 'EN_CIERRE', 'CERRADO', 'REABIERTO'] a
 
 /**
  * Cambiar estado de un cierre.
+ * D37: el cambio y su rastro (CAMBIAR_ESTADO_CIERRE, con el estado tal y como se pidió) van en una transacción.
  */
 export async function cambiarEstadoCierre(
   companyId: string,
   ejercicio: number,
   nuevoEstado: string,
   datos?: any,
+  userId?: string,
 ): Promise<any> {
   // Antes aceptaba cualquier texto como estado.
   const estado = String(nuevoEstado ?? '').trim().toUpperCase();
   if (!(ESTADOS_CIERRE as readonly string[]).includes(estado)) {
     throw badRequest(`Estado no válido: "${nuevoEstado}". Usa ${ESTADOS_CIERRE.join(', ')}.`, { campo: 'estado' });
   }
-  nuevoEstado = estado;
   const cierre = await obtenerCierre(companyId, ejercicio);
 
-  const actualizado = await prisma.accountingClosure.update({
-    where: { id: cierre.id },
-    data: {
-      estado: nuevoEstado,
-      cierreContable: datos?.cierreContable,
-      balanceGeneral: datos?.balanceGeneral,
-      cuentaResultados: datos?.cuentaResultados,
-      observaciones: datos?.observaciones,
-      fechaCierre: nuevoEstado === 'CERRADO' ? new Date() : null,
-    },
+  return prisma.$transaction(async (tx) => {
+    const actualizado = await tx.accountingClosure.update({
+      where: { id: cierre.id },
+      data: {
+        estado,
+        cierreContable: datos?.cierreContable,
+        balanceGeneral: datos?.balanceGeneral,
+        cuentaResultados: datos?.cuentaResultados,
+        observaciones: datos?.observaciones,
+        fechaCierre: estado === 'CERRADO' ? new Date() : null,
+      },
+    });
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: userId ?? 'SYSTEM',
+      companyId,
+      action: 'CAMBIAR_ESTADO_CIERRE',
+      resourceType: 'ACCOUNTING_CLOSURE',
+      resourceId: actualizado.id,
+      meta: { estado: nuevoEstado },
+    });
+    return actualizado;
   });
-
-  return actualizado;
-}
-
-/** El archivo del ejercicio; si es el primer documento, se crea. Dos primeras subidas a la vez usan el mismo. */
-async function cierreParaArchivar(companyId: string, ejercicio: number): Promise<{ id: string }> {
-  const where = { companyId, ejercicio };
-  const existe = await prisma.accountingClosure.findFirst({ where });
-  if (existe) return existe;
-  try {
-    return await prisma.accountingClosure.create({ data: { companyId, ejercicio, estado: 'ABIERTO' } });
-  } catch (e) {
-    if ((e as { code?: string }).code !== 'P2002') throw e;
-    return prisma.accountingClosure.findFirstOrThrow({ where });
-  }
 }
 
 /**
  * Subir archivo de cierre (PDF, Excel, etc.). El primero de un ejercicio crea
  * su archivo; si el fichero no vale, no se crea nada.
+ * D37: el archivo del ejercicio, el documento y su rastro (SUBIR_ARCHIVO_CIERRE, a nombre de
+ * `subidoPor`) van en una transacción, con el fichero ya subido; si no se guarda, se borra.
  */
 export async function subirArchivoCierre(
   companyId: string,
@@ -175,28 +187,46 @@ export async function subirArchivoCierre(
   // Guardar archivo: Blob privado en Vercel, disco en local (utils/storage).
   // En Vercel no se puede escribir en el disco del proyecto.
   const nombre = nombreSeguro(archivo.originalname);
-  const key = `accounting-closures/${companyId}/${ejercicio}/${uuid()}-${nombre}`;
+  const key = `accounting-closures/${companyId}/${ejercicio}/${marcaSubida()}-${recortarNombre(nombre, 58)}`;
   const storagePath = await putObject(key, archivo.buffer, mimeReal);
 
   // Crear registro de archivo
-  const cierre = await cierreParaArchivar(companyId, ejercicio);
-  const archivoRegistro = await prisma.accountingClosureFile.create({
-    select: CAMPOS_ARCHIVO,
-    data: {
-      closureId: cierre.id,
-      companyId,
-      nombre,
-      tipoArchivo,
-      mimeType: mimeReal,
-      fileSize: archivo.buffer.length,
-      storagePath,
-      ejercicio,
-      tipoContenido,
-      uploadedBy: subidoPor ?? null,
-    },
-  });
-
-  return archivoRegistro;
+  const guardar = () =>
+    prisma.$transaction(async (tx) => {
+      const where = { companyId, ejercicio };
+      const cierre = (await tx.accountingClosure.findFirst({ where })) ?? (await tx.accountingClosure.create({ data: { ...where, estado: 'ABIERTO' } }));
+      const archivoRegistro = await tx.accountingClosureFile.create({
+        select: CAMPOS_ARCHIVO,
+        data: {
+          closureId: cierre.id,
+          companyId,
+          nombre,
+          tipoArchivo,
+          mimeType: mimeReal,
+          fileSize: archivo.buffer.length,
+          storagePath,
+          ejercicio,
+          tipoContenido,
+          uploadedBy: subidoPor ?? null,
+        },
+      });
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: subidoPor ?? 'SYSTEM',
+        companyId,
+        action: 'SUBIR_ARCHIVO_CIERRE',
+        resourceType: 'ACCOUNTING_CLOSURE_FILE',
+        resourceId: archivoRegistro.id,
+        meta: { tipoArchivo: archivoRegistro.tipoArchivo, tipoContenido },
+      });
+      return archivoRegistro;
+    });
+  try {
+    // Dos primeras subidas a la vez usan el mismo archivo: la que llega tarde repite y ya lo encuentra.
+    return await conReintento(guardar);
+  } catch (e) {
+    await borrarFicheroSuelto(storagePath, () => prisma.accountingClosureFile.count({ where: { companyId, storagePath } }));
+    throw e;
+  }
 }
 
 /**
@@ -297,15 +327,30 @@ function paraLector<T extends { datosJSON: string | null }>(fila: T, lector?: Le
 /**
  * Crear o actualizar datos de ejercicio anterior. La empresa y el ejercicio
  * salen de la ruta, nunca de `datos`.
+ * D37: los datos y su rastro (GUARDAR_DATOS_EJERCICIO) van en una transacción.
  */
-export async function guardarDatosEjercicioAnterior(companyId: string, ejercicio: number, datos: unknown, lector?: LectorContable) {
+export async function guardarDatosEjercicioAnterior(companyId: string, ejercicio: number, datos: unknown, lector?: LectorContable, userId?: string) {
   const campos = camposEjercicioAnterior(datos);
-  // upsert por la clave unica (empresa, ejercicio): dos peticiones a la vez no chocan.
-  const fila = await prisma.priorYearData.upsert({
-    where: { companyId_ejercicio: { companyId, ejercicio } },
-    update: campos,
-    create: { ...campos, estado: campos.estado ?? 'BORRADOR', companyId, ejercicio },
-  });
+  // upsert por la clave unica (empresa, ejercicio): si dos peticiones lo crean a la vez, la que
+  // llega tarde repite y actualiza.
+  const fila = await conReintento(() =>
+    prisma.$transaction(async (tx) => {
+      const guardada = await tx.priorYearData.upsert({
+        where: { companyId_ejercicio: { companyId, ejercicio } },
+        update: campos,
+        create: { ...campos, estado: campos.estado ?? 'BORRADOR', companyId, ejercicio },
+      });
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: userId ?? 'SYSTEM',
+        companyId,
+        action: 'GUARDAR_DATOS_EJERCICIO',
+        resourceType: 'PRIOR_YEAR_DATA',
+        resourceId: guardada.id,
+        meta: { ejercicio },
+      });
+      return guardada;
+    }),
+  );
   return paraLector(fila, lector);
 }
 

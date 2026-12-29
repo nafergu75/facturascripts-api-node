@@ -2,16 +2,22 @@
  * B8-CIE-03: anotar el rechazo (REJECTED) de un expediente de legalizacion no
  * pisa la fecha en que se presento ni sus datos de registro: solo cambia el estado.
  */
-jest.mock('../config/database', () => ({
-  prisma: {
-    legalBook: { findFirst: jest.fn(async () => ({ id: 'b1' })), updateMany: jest.fn(async () => ({ count: 1 })) },
+jest.mock('../config/database', () => {
+  // D37: el cambio y su rastro van en una transaccion; aqui la transaccion es el mismo cliente simulado.
+  const prisma: Record<string, unknown> = {
+    legalBook: { findFirst: jest.fn(async () => ({ id: 'b1' })), findMany: jest.fn(async () => []), updateMany: jest.fn(async () => ({ count: 1 })) },
     legalizationPackage: {
       findFirst: jest.fn(async () => null),
       findUnique: jest.fn(),
-      update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'p1', ...data })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      findUniqueOrThrow: jest.fn(async () => ({ id: 'p1' })),
     },
-  },
-}));
+    auditLog: { create: jest.fn(async () => ({})) },
+    $queryRaw: jest.fn(async () => [{ estado: 'CLOSED' }]), // el bloqueo de la fila del ejercicio
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+  };
+  return { prisma };
+});
 jest.mock('../services/fiscalYears.service', () => ({
   fiscalYearsService: { obtener: jest.fn(async () => ({ id: 'fy1', companyId: 'c1', label: '2026', estado: 'CLOSED' })) },
 }));
@@ -22,9 +28,9 @@ import { legalizationService } from '../services/legalizationService';
 
 const db = prisma as unknown as {
   legalBook: Record<'findFirst' | 'updateMany', jest.Mock>;
-  legalizationPackage: Record<'findFirst' | 'findUnique' | 'update', jest.Mock>;
+  legalizationPackage: Record<'findFirst' | 'findUnique' | 'updateMany', jest.Mock>;
 };
-const datosDelUpdate = () => (db.legalizationPackage.update.mock.calls[0][0] as { data: Record<string, unknown> }).data;
+const datosDelUpdate = () => (db.legalizationPackage.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }).data;
 
 describe('B8-CIE-03 rechazo de un expediente de legalización', () => {
   beforeEach(() => jest.clearAllMocks());

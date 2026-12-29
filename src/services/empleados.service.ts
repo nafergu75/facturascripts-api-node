@@ -4,9 +4,10 @@
  * el numero de afiliacion (NAF) con sus digitos de control.
  */
 import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database';
+import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import type { EmpleadoDTO } from '../domain/nominas.model';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import {
   bajaSchema,
   empleadoActualizarSchema,
@@ -103,23 +104,20 @@ export function aEmpleadoDTO(e: FilaEmpleado): EmpleadoSalida {
 }
 
 /**
- * B9-5-14: lo que cambio en una edicion, para la auditoria. Va APARTE de la respuesta: el
- * controlador lo pide con la ficha devuelta. Del numero de afiliacion, la discapacidad (dato
- * de salud), los datos familiares, las observaciones (texto libre) y el % de IRPF (de su valor se
- * deduce la situacion personal) solo queda el nombre del campo.
+ * B9-5-14: lo que cambio en una edicion, para la auditoria. No va en la respuesta. Del numero
+ * de afiliacion, la discapacidad (dato de salud), los datos familiares, las observaciones (texto
+ * libre) y el % de IRPF (de su valor se deduce la situacion personal) solo queda el nombre del campo.
  */
-export interface CambiosEmpleado {
+interface CambiosEmpleado {
   cambios: Record<string, { antes: unknown; despues: unknown }>;
   camposSinDetalle?: string[];
 }
 const SIN_DETALLE = new Set(['naf', 'discapacidad', 'situacionFamiliar', 'nifConyuge', 'anioNacimiento', 'observaciones', 'porcentajeIrpfActual']);
-const cambiosPorFicha = new WeakMap<object, CambiosEmpleado>();
-export const cambiosDeEmpleado = (ficha: object): CambiosEmpleado | undefined => cambiosPorFicha.get(ficha);
 
 /** Compara la ficha de antes con la guardada, solo en los campos escritos. Nunca lanza. */
-function anotarCambios(antes: FilaEmpleado, escritos: string[], despues: EmpleadoSalida): void {
+function cambiosDeEmpleado(antes: EmpleadoSalida, escritos: string[], despues: EmpleadoSalida): CambiosEmpleado | undefined {
   try {
-    const a = aEmpleadoDTO(antes) as unknown as Record<string, unknown>;
+    const a = antes as unknown as Record<string, unknown>;
     const d = despues as unknown as Record<string, unknown>;
     const cambios: CambiosEmpleado['cambios'] = {};
     const sinDetalle: string[] = [];
@@ -130,10 +128,35 @@ function anotarCambios(antes: FilaEmpleado, escritos: string[], despues: Emplead
       if (SIN_DETALLE.has(campo)) sinDetalle.push(campo);
       else cambios[campo] = { antes: va, despues: vd };
     }
-    cambiosPorFicha.set(despues, sinDetalle.length ? { cambios, camposSinDetalle: sinDetalle } : { cambios });
+    return sinDetalle.length ? { cambios, camposSinDetalle: sinDetalle } : { cambios };
   } catch {
-    // El rastro no rompe la edicion.
+    // Comparar no rompe la edicion: queda la fila sin el detalle.
+    return undefined;
   }
+}
+
+/** D37: quien hace la operacion. Sin el (usos internos y pruebas) no se deja rastro. */
+export interface ActorEmpleado {
+  userId: string;
+}
+
+/**
+ * D37: con `actor`, escribe y graba el rastro en la misma transaccion (o quedan las dos cosas o
+ * ninguna). Sin el, solo escribe, como siempre. `rastro` da la accion, el trabajador y el detalle.
+ * Ni `escribir` ni `rastro` pueden cifrar o descifrar (cifradoEmpleado): se hace antes o despues.
+ */
+async function escribirConRastro<T>(
+  companyId: string,
+  actor: ActorEmpleado | undefined,
+  escribir: (db: TransaccionBD) => Promise<T>,
+  rastro: (hecho: T) => { action: string; resourceId: string; meta?: Record<string, unknown> },
+): Promise<T> {
+  if (!actor) return escribir(prisma);
+  return prisma.$transaction(async (tx) => {
+    const hecho = await escribir(tx);
+    await registrarAuditoriaEnTransaccion(tx, { userId: actor.userId, companyId, resourceType: 'EMPLEADO', ...rastro(hecho) });
+    return hecho;
+  });
 }
 
 const esDuplicado = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
@@ -176,37 +199,41 @@ export async function obtenerEmpleado(companyId: string, id: string): Promise<Em
   return { ...aEmpleadoDTO(e), nominas };
 }
 
-export async function crearEmpleado(companyId: string, body: unknown): Promise<EmpleadoDTO> {
+export async function crearEmpleado(companyId: string, body: unknown, actor?: ActorEmpleado): Promise<EmpleadoDTO> {
   const d = parsear(empleadoCrearSchema, body);
   comprobarFechas(d);
   const existente = await prisma.empleado.findFirst({ where: { companyId, nif: d.nif }, select: { id: true } });
   if (existente) throw conflict(`Ya hay un trabajador con el NIF ${d.nif}.`, { empleadoId: existente.id });
   try {
-    const e = await prisma.empleado.create({
-      data: {
-        companyId,
-        nif: d.nif,
-        nombre: d.nombre,
-        apellidos: d.apellidos ?? '',
-        fechaAlta: d.fechaAlta ?? null,
-        fechaBaja: d.fechaBaja ?? null,
-        tipoContrato: d.tipoContrato ?? 'INDEFINIDO',
-        jornadaParcial: d.jornadaParcial ?? false,
-        grupoCotizacion: d.grupoCotizacion ?? null,
-        porcentajeIrpfActual: d.porcentajeIrpfActual ?? null,
-        clave190: d.clave190 ?? 'A',
-        subclave190: d.subclave190 ?? null,
-        provincia: d.provincia ?? null,
-        anioNacimiento: d.anioNacimiento ?? null,
-        situacionFamiliar: d.situacionFamiliar ?? null,
-        nifConyuge: d.nifConyuge ?? null,
-        movilidadGeografica: d.movilidadGeografica ?? null,
-        activo: d.activo ?? !d.fechaBaja,
-        observaciones: d.observaciones ?? null,
-        // SEG-06: NAF y discapacidad, solo cifrados (las columnas en claro a NULL).
-        ...datosCifradosEmpleado(companyId, { naf: d.naf ?? null, discapacidad: d.discapacidad ?? null }),
-      },
-    });
+    const data = {
+      companyId,
+      nif: d.nif,
+      nombre: d.nombre,
+      apellidos: d.apellidos ?? '',
+      fechaAlta: d.fechaAlta ?? null,
+      fechaBaja: d.fechaBaja ?? null,
+      tipoContrato: d.tipoContrato ?? 'INDEFINIDO',
+      jornadaParcial: d.jornadaParcial ?? false,
+      grupoCotizacion: d.grupoCotizacion ?? null,
+      porcentajeIrpfActual: d.porcentajeIrpfActual ?? null,
+      clave190: d.clave190 ?? 'A',
+      subclave190: d.subclave190 ?? null,
+      provincia: d.provincia ?? null,
+      anioNacimiento: d.anioNacimiento ?? null,
+      situacionFamiliar: d.situacionFamiliar ?? null,
+      nifConyuge: d.nifConyuge ?? null,
+      movilidadGeografica: d.movilidadGeografica ?? null,
+      activo: d.activo ?? !d.fechaBaja,
+      observaciones: d.observaciones ?? null,
+      // SEG-06: NAF y discapacidad, solo cifrados (las columnas en claro a NULL).
+      ...datosCifradosEmpleado(companyId, { naf: d.naf ?? null, discapacidad: d.discapacidad ?? null }),
+    };
+    const e = await escribirConRastro(
+      companyId,
+      actor,
+      (db) => db.empleado.create({ data }),
+      (fila) => ({ action: 'CREAR_EMPLEADO', resourceId: fila.id, meta: { nif: fila.nif, nombre: nombreCompleto(fila) } }),
+    );
     return aEmpleadoDTO(e);
   } catch (e) {
     if (esDuplicado(e)) throw conflict(`Ya hay un trabajador con el NIF ${d.nif}.`);
@@ -214,7 +241,7 @@ export async function crearEmpleado(companyId: string, body: unknown): Promise<E
   }
 }
 
-export async function actualizarEmpleado(companyId: string, id: string, body: unknown): Promise<EmpleadoDTO> {
+export async function actualizarEmpleado(companyId: string, id: string, body: unknown, actor?: ActorEmpleado): Promise<EmpleadoDTO> {
   const d: EmpleadoActualizar = parsear(empleadoActualizarSchema, body);
   const actual = await cargar(companyId, id);
   // B7-E4-F1: antes de escribir nada (si no, se guardaba y despues se respondia 500).
@@ -247,12 +274,23 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
       }),
     );
   }
+  // Para el rastro, que se compara dentro de la transaccion (donde no se puede descifrar): la ficha
+  // de antes ya descifrada y, de la guardada, los datos protegidos tal como han llegado.
+  const antes = aEmpleadoDTO(actual);
+  const enClaro = { naf: d.naf || null, nafEnc: null, discapacidad: d.discapacidad ?? null, discapacidadEnc: null };
   try {
     // La subcuenta 465 no lleva el nombre (ver etiquetaTrabajador): no hay que renombrarla.
-    const e = await prisma.empleado.update({ where: { id: actual.id }, data });
-    const ficha = aEmpleadoDTO(e);
-    anotarCambios(actual, escritos, ficha);
-    return ficha;
+    const e = await escribirConRastro(
+      companyId,
+      actor,
+      (db) => db.empleado.update({ where: { id: actual.id }, data }),
+      (fila) => ({
+        action: 'EDITAR_EMPLEADO',
+        resourceId: fila.id,
+        meta: cambiosDeEmpleado(antes, escritos, aEmpleadoDTO({ ...fila, ...enClaro })) as Record<string, unknown> | undefined,
+      }),
+    );
+    return aEmpleadoDTO(e);
   } catch (e) {
     if (esDuplicado(e)) throw conflict(`Ya hay un trabajador con el NIF ${d.nif}.`);
     throw e;
@@ -260,25 +298,34 @@ export async function actualizarEmpleado(companyId: string, id: string, body: un
 }
 
 /** Baja del trabajador (deja de salir como activo; sus nominas siguen ahi). */
-export async function darDeBajaEmpleado(companyId: string, id: string, body: unknown): Promise<EmpleadoDTO> {
+export async function darDeBajaEmpleado(companyId: string, id: string, body: unknown, actor?: ActorEmpleado): Promise<EmpleadoDTO> {
   const d = parsear(bajaSchema, body);
   const actual = await cargar(companyId, id);
   // D24: la baja no lee ni escribe los datos protegidos (solo fecha, activo y observaciones),
   // asi que una ficha con un dato ilegible tambien se puede dar de baja.
   comprobarFechas({ fechaAlta: actual.fechaAlta, fechaBaja: d.fechaBaja });
-  const e = await prisma.empleado.update({
-    where: { id: actual.id },
-    data: { fechaBaja: d.fechaBaja, activo: false, ...(d.observaciones !== undefined ? { observaciones: d.observaciones } : {}) },
-  });
+  const data = { fechaBaja: d.fechaBaja, activo: false, ...(d.observaciones !== undefined ? { observaciones: d.observaciones } : {}) };
+  const e = await escribirConRastro(
+    companyId,
+    actor,
+    (db) => db.empleado.update({ where: { id: actual.id }, data }),
+    (fila) => ({ action: 'BAJA_EMPLEADO', resourceId: fila.id, meta: { fechaBaja: fila.fechaBaja } }),
+  );
   return aEmpleadoDTO(e);
 }
 
 /** Borra un trabajador sin nominas (si tiene, hay que darlo de baja). */
-export async function borrarEmpleado(companyId: string, id: string): Promise<{ nif: string; nombre: string }> {
+export async function borrarEmpleado(companyId: string, id: string, actor?: ActorEmpleado): Promise<void> {
   const actual = await cargar(companyId, id);
   const nominas = await prisma.nomina.count({ where: { companyId, empleadoId: id } });
   if (nominas > 0) throw conflict(`El trabajador tiene ${nominas} nómina(s): no se puede borrar. Dale de baja.`);
-  await prisma.empleado.delete({ where: { id: actual.id } });
-  // B9-5-14: a quien correspondia, para la auditoria (tras el borrado ya no se puede leer).
-  return { nif: actual.nif, nombre: nombreCompleto(actual) };
+  await escribirConRastro(
+    companyId,
+    actor,
+    async (db) => {
+      await db.empleado.delete({ where: { id: actual.id } });
+    },
+    // B9-5-14: a quien correspondia (tras el borrado ya no se puede leer).
+    () => ({ action: 'BORRAR_EMPLEADO', resourceId: actual.id, meta: { nif: actual.nif, nombre: nombreCompleto(actual) } }),
+  );
 }

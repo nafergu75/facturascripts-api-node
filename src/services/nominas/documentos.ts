@@ -16,13 +16,15 @@
  * se puede descargar.
  */
 import { createHash } from 'crypto';
-import { prisma } from '../../config/database';
+import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, HttpError, notFound } from '../../utils/http-errors';
 import { logger } from '../../config/logger';
 import { deleteObject, getObject, putObject } from '../../utils/storage';
-import { nombreSeguro } from '../../utils/nombre-seguro';
+import { borrarFicheroSuelto } from '../../utils/fichero-suelto';
+import { marcaSubida, nombreSeguro } from '../../utils/nombre-seguro';
 import { EXTENSION_DE_TIPO, tipoPermitido } from '../../utils/archivo-subido';
 import { crearZip, type ZipEntry } from '../../utils/zip';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { nombreCompleto } from '../empleados.service';
 import { ultimoDiaMes } from './calculo';
 
@@ -91,6 +93,12 @@ async function nombresPorNomina(ids: Array<string | null>): Promise<Map<string, 
   return new Map(filas.map((n) => [n.id, nombreCompleto(n.empleado)]));
 }
 
+/** D37: el rastro de una operación con un documento, en su misma transacción (sin `actor`, no se deja). */
+async function rastroDocumento(tx: TransaccionBD, actor: string | undefined, companyId: string, action: string, id: string, meta?: Record<string, unknown>): Promise<void> {
+  if (!actor) return;
+  await registrarAuditoriaEnTransaccion(tx, { userId: actor, companyId, action, resourceType: 'NOMINA', resourceId: id, meta });
+}
+
 export interface FicheroSubido {
   buffer: Buffer;
   originalname: string;
@@ -101,7 +109,9 @@ export interface FicheroSubido {
  * Sube el PDF de un mes: clase 'nomina' (con nominaId si es el recibo de un
  * trabajador; sin el, el PDF de todo el mes), 'rlc' o 'rnt'. 409 si el mismo
  * fichero ya esta en el archivo. El recibo nuevo de una nomina sustituye al
- * anterior (queda como reemplazado).
+ * anterior (queda como reemplazado). D37: la sustitucion, el alta y su rastro
+ * van en una transaccion; los ficheros, fuera de ella: el nuevo se sube antes
+ * (y se borra si no se guarda) y los sustituidos se borran despues.
  */
 export async function subirDocumentoNominas(
   companyId: string,
@@ -137,8 +147,10 @@ export async function subirDocumentoNominas(
 
   const fecha = ultimoDiaMes(ejercicio, mes);
   const ext = EXTENSION_DE_TIPO[tipoReal];
-  const base = nombreSeguro(fichero.originalname.replace(/\.[A-Za-z0-9]{1,5}$/, '')).slice(0, 80);
-  const nombreArchivo = `${ejercicio}-${mm(mes)}_${claseTxt}_${hash.slice(0, 8)}_${base}.${ext}`;
+  // Base corta: la ruta entera tiene que caber en archivoPath, VARCHAR(191) (ver marcaSubida).
+  const base = nombreSeguro(fichero.originalname.replace(/\.[A-Za-z0-9]{1,5}$/, '')).slice(0, 24);
+  // Nombre propio de esta subida: deshacerla no puede borrar el fichero de otra con el mismo PDF.
+  const nombreArchivo = `${ejercicio}-${mm(mes)}_${claseTxt}_${hash.slice(0, 8)}_${marcaSubida()}_${base}.${ext}`;
   const clave = `nominas/${nombreSeguro(companyId)}/${ejercicio}/${mm(mes)}/${clase.carpeta}/${nombreArchivo}`;
   let archivoPath: string;
   try {
@@ -148,33 +160,41 @@ export async function subirDocumentoNominas(
     throw new HttpError(503, 'No se ha podido guardar el PDF en el almacenamiento privado. Vuelve a intentarlo; si sigue fallando, revisa la configuración del almacenamiento (Vercel Blob).');
   }
 
-  if (nominaId) {
-    const anteriores = await prisma.documentoArchivo.findMany({ where: { companyId, nominaId, estado: 'activo', tipo: 'nomina' }, select: { id: true, archivoPath: true } });
-    if (anteriores.length) {
-      await prisma.documentoArchivo.updateMany({ where: { id: { in: anteriores.map((a) => a.id) } }, data: { estado: 'reemplazado' } });
-      for (const a of anteriores) await borrarFichero(a.archivoPath);
-    }
-  }
   const etiqueta = claseTxt === 'nomina' ? null : claseTxt.toUpperCase();
-  const doc = await prisma.documentoArchivo.create({
-    data: {
-      companyId,
-      tipo: clase.tipo,
-      fecha,
-      mes,
-      trimestre: Math.ceil(mes / 3),
-      anio: ejercicio,
-      archivoNombre: nombreSeguro(fichero.originalname).slice(0, 190),
-      archivoTipo: tipoReal,
-      archivoTamanio: fichero.buffer.length,
-      archivoPath,
-      archivoHash: hash,
-      nominaId,
-      origen: 'manual',
-      observaciones: [etiqueta, opciones.observaciones?.trim()].filter(Boolean).join(' - ') || null,
-      uploadedBy: opciones.userId ?? null,
-    },
+  const guardar = async (tx: TransaccionBD) => {
+    const anteriores = nominaId
+      ? await tx.documentoArchivo.findMany({ where: { companyId, nominaId, estado: 'activo', tipo: 'nomina' }, select: { id: true, archivoPath: true } })
+      : [];
+    if (anteriores.length) {
+      await tx.documentoArchivo.updateMany({ where: { id: { in: anteriores.map((a) => a.id) } }, data: { estado: 'reemplazado' } });
+    }
+    const creado = await tx.documentoArchivo.create({
+      data: {
+        companyId,
+        tipo: clase.tipo,
+        fecha,
+        mes,
+        trimestre: Math.ceil(mes / 3),
+        anio: ejercicio,
+        archivoNombre: nombreSeguro(fichero.originalname).slice(0, 190),
+        archivoTipo: tipoReal,
+        archivoTamanio: fichero.buffer.length,
+        archivoPath,
+        archivoHash: hash,
+        nominaId,
+        origen: 'manual',
+        observaciones: [etiqueta, opciones.observaciones?.trim()].filter(Boolean).join(' - ') || null,
+        uploadedBy: opciones.userId ?? null,
+      },
+    });
+    await rastroDocumento(tx, opciones.userId, companyId, 'SUBIR_DOCUMENTO_NOMINAS', creado.id, { ejercicio, mes, clase: claseDe(creado), nominaId });
+    return { doc: creado, sustituidos: anteriores.map((a) => a.archivoPath) };
+  };
+  const { doc, sustituidos } = await prisma.$transaction(guardar).catch(async (e: unknown) => {
+    await borrarFicheroSuelto(archivoPath, () => prisma.documentoArchivo.count({ where: { companyId, archivoPath } }));
+    throw e;
   });
+  for (const ruta of sustituidos) await borrarFichero(ruta);
   return aDTO(doc, await nombresPorNomina([nominaId]));
 }
 
@@ -220,11 +240,16 @@ export async function descargarDocumentoNominas(companyId: string, id: string): 
 }
 
 /** Borra un documento: el fichero sale del almacenamiento y la fila queda anulada (con quien y cuando). */
-export async function anularDocumentoNominas(companyId: string, id: string): Promise<void> {
+export async function anularDocumentoNominas(companyId: string, id: string, actor?: string): Promise<void> {
   const d = await cargarDocumento(companyId, id);
   if (d.estado === 'anulado') return;
-  await prisma.documentoArchivo.update({ where: { id: d.id }, data: { estado: 'anulado' } });
-  if (d.estado === 'activo') await borrarFichero(d.archivoPath);
+  // D37: con su rastro. Si otra petición lo ha borrado mientras tanto, no cambia nada y no deja otra fila.
+  const anulado = await prisma.$transaction(async (tx) => {
+    const r = await tx.documentoArchivo.updateMany({ where: { id: d.id, estado: { not: 'anulado' } }, data: { estado: 'anulado' } });
+    if (r.count) await rastroDocumento(tx, actor, companyId, 'ANULAR_DOCUMENTO_NOMINAS', d.id);
+    return r.count > 0;
+  });
+  if (anulado && d.estado === 'activo') await borrarFichero(d.archivoPath);
 }
 
 /**

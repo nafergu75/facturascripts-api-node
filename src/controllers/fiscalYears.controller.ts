@@ -5,7 +5,6 @@ import { conPlazos } from '../domain/registroMercantil.model';
 import { booksService } from '../services/booksService';
 import { annualAccountsService } from '../services/annualAccountsService';
 import { assertAccesoEmpresa } from '../services/registroMercantil.helpers';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { conflict } from '../utils/http-errors';
 
 export const MENSAJE_CIERRE_EN_OTRA_PANTALLA =
@@ -28,8 +27,8 @@ export const fiscalYearsController = {
   }),
 
   crear: asyncHandler(async (req, res) => {
-    const fy = await fiscalYearsService.crear(req.companyId!, req.body ?? {});
-    await registrarAuditoria({ userId: req.user!.userId, companyId: req.companyId, action: 'CREATE_FISCAL_YEAR', resourceType: 'FISCAL_YEAR', resourceId: fy.id });
+    // D37: el rastro (CREATE_FISCAL_YEAR) lo graba el servicio, en la misma transacción que el cambio.
+    const fy = await fiscalYearsService.crear(req.companyId!, req.body ?? {}, req.user!.userId);
     sendOk(res, fy, undefined, 201);
   }),
 
@@ -51,15 +50,8 @@ export const fiscalYearsController = {
   guardarFechasCuentas: asyncHandler(async (req, res) => {
     const fy = await fiscalYearsService.obtener(req.params.fyId);
     assertAccesoEmpresa(req.user, fy.companyId);
-    const r = await fiscalYearsService.guardarFechasCuentas(fy.id, req.body);
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: fy.companyId,
-      action: 'UPDATE_ANNUAL_ACCOUNTS_DATES',
-      resourceType: 'FISCAL_YEAR',
-      resourceId: fy.id,
-      meta: { ejercicio: fy.label, fechaFormulacion: r.fechaFormulacion, fechaAprobacionJunta: r.fechaAprobacionJunta },
-    });
+    // D37: el rastro (UPDATE_ANNUAL_ACCOUNTS_DATES) lo graba el servicio, en la misma transacción que el cambio.
+    const r = await fiscalYearsService.guardarFechasCuentas(fy.id, req.body, req.user!.userId);
     sendOk(res, r);
   }),
 

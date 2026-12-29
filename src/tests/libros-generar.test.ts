@@ -4,8 +4,9 @@
  * ninguno se marca GENERATED ni entra despues en el ZIP. Un libro que ya tenia
  * PDF (incluso legalizado) no se pierde si falla la regeneracion.
  */
-jest.mock('../config/database', () => ({
-  prisma: {
+jest.mock('../config/database', () => {
+  // D37: el cambio y su rastro van en una transaccion; aqui la transaccion es el mismo cliente simulado.
+  const prisma: Record<string, unknown> = {
     legalBook: {
       findFirst: jest.fn(async () => null),
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: `b-${data.type}`, ...data })),
@@ -13,8 +14,12 @@ jest.mock('../config/database', () => ({
     },
     // Sin expediente presentado: se puede regenerar (ARI-04).
     legalizationPackage: { findFirst: jest.fn(async () => null) },
-  },
-}));
+    auditLog: { create: jest.fn(async () => ({})) },
+    $queryRaw: jest.fn(async () => [{ estado: 'CLOSED' }]), // el bloqueo de la fila del ejercicio
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+  };
+  return { prisma };
+});
 jest.mock('../services/fiscalYears.service', () => ({
   fiscalYearsService: {
     obtener: jest.fn(async () => ({ id: 'fy1', companyId: 'c1', label: '2026', estado: 'CLOSED', closingDate: '2026-12-31' })),
@@ -84,7 +89,7 @@ describe('booksService.generar: estados SIN_DATOS y ERROR', () => {
     const r = await booksService.generar('fy1', ['DIARIO', 'ACTAS']);
     expect(r.map((x) => x.status)).toEqual(['GENERATED', 'SIN_DATOS']);
     expect(guardarArtefacto).toHaveBeenCalledTimes(1);
-    expect((guardarArtefacto as jest.Mock).mock.calls[0][2]).toMatch(/^libro-DIARIO-\d+\.pdf$/);
+    expect((guardarArtefacto as jest.Mock).mock.calls[0][2]).toMatch(/^libro-DIARIO-[0-9a-f]{12}\.pdf$/);
   });
 
   it('G4 sin NIF: genera con aviso', async () => {

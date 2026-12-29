@@ -19,7 +19,7 @@ import { prisma, type TransaccionBD } from '../../config/database';
 import { FILTRO_ASIENTOS_APERTURA } from '../../domain/asientosCierre';
 import { badRequest, conflict } from '../../utils/http-errors';
 import { importeTexto } from '../../utils/money';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { grabarAsientos, rangoEjercicio, type AsientoNuevo } from '../puestaEnMarcha/asientosEnBloque';
 import { AISLAMIENTO_CARGA } from './aislamiento';
@@ -30,7 +30,7 @@ import { CONCEPTO_APERTURA_ARRANQUE, type AnalisisCarga } from './analisis.servi
 import { analizarCargaGuardada, cargaDeEmpresa, firmaEntrada, validarEjercicio, type CargaFila } from './cargas.service';
 import { aplicarBancos, saldos572 } from './bancos.service';
 import { claveActivo, clavePartida } from './definitiva';
-import { comprobacionesArranque, type ComprobacionesArranque } from './seguimiento.service';
+import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
 
 export const FASES = ['EJERCICIOS', 'PLAN_Y_TERCEROS', 'HISTORICO', 'APERTURA', 'CARTERA', 'INMOVILIZADO', 'BANCOS', 'COMPARATIVO', 'FINAL'] as const;
@@ -105,33 +105,35 @@ export async function confirmarCarga(companyId: string, ejercicioRaw: unknown, c
   const fases: EstadoFase[] = FASES.map((fase) => ({ fase, estado: 'PENDIENTE' }));
   const otra = await prisma.cargaArranque.findFirst({ where: { companyId, ejercicio, estado: 'APLICANDO' }, select: { id: true } });
   if (otra) throw conflict('Ya hay otra carga importándose en esta empresa.');
-  // Bloqueo optimista: si alguien ha subido un fichero o cambiado los ajustes desde que se leyo
-  // (updatedAt), no se confirma lo que nadie ha revisado.
-  const r = await prisma.cargaArranque.updateMany({
-    where: { id: c.id, estado: 'BORRADOR', huella, updatedAt: c.updatedAt },
-    data: {
-      estado: 'APLICANDO',
-      fases: json(fases),
-      confirmadaPor: userId,
-      resumen: json({ ...objeto(c.resumen), confirmacion: { huella, firma: firmaEntrada(c), nivel: a.comprobaciones.nivel, comprobaciones: a.comprobaciones, en: new Date().toISOString() } }),
-      creado: json({}),
-      anterior: json({}),
-    },
-  });
-  if (r.count !== 1) {
-    const ahora = await prisma.cargaArranque.findUnique({ where: { id: c.id }, select: { estado: true } });
-    if (ahora?.estado === 'BORRADOR') {
-      throw conflict('Alguien ha cambiado la carga mientras la confirmabas (un fichero o un ajuste): revisa el resumen de nuevo.', { codigo: 'HUELLA_CAMBIADA' });
+  const datos = {
+    estado: 'APLICANDO',
+    fases: json(fases),
+    confirmadaPor: userId,
+    resumen: json({ ...objeto(c.resumen), confirmacion: { huella, firma: firmaEntrada(c), nivel: a.comprobaciones.nivel, comprobaciones: a.comprobaciones, en: new Date().toISOString() } }),
+    creado: json({}),
+    anterior: json({}),
+  };
+  await prisma.$transaction(async (tx) => {
+    // Se bloquean las cargas sin importar de la empresa: dos confirmadas a la vez van una detrás
+    // de otra, y la segunda ve ya APLICANDO la primera (READ COMMITTED).
+    const sinImportar = await tx.cargaArranque.findMany({ where: { companyId, ejercicio, estado: { in: ['BORRADOR', 'APLICANDO'] } }, select: { id: true } });
+    if (sinImportar.length) await tx.$queryRaw`SELECT id FROM CargaArranque WHERE id IN (${Prisma.join(sinImportar.map((x) => x.id))}) ORDER BY id FOR UPDATE`;
+    // Bloqueo optimista: si alguien ha subido un fichero o cambiado los ajustes desde que se leyo
+    // (updatedAt), no se confirma lo que nadie ha revisado.
+    const r = await tx.cargaArranque.updateMany({ where: { id: c.id, estado: 'BORRADOR', huella, updatedAt: c.updatedAt }, data: datos });
+    if (r.count !== 1) {
+      const ahora = await tx.cargaArranque.findUnique({ where: { id: c.id }, select: { estado: true } });
+      if (ahora?.estado === 'BORRADOR') {
+        throw conflict('Alguien ha cambiado la carga mientras la confirmabas (un fichero o un ajuste): revisa el resumen de nuevo.', { codigo: 'HUELLA_CAMBIADA' });
+      }
+      throw conflict('Otra persona ha confirmado esta carga a la vez: vuelve a cargar la página.');
     }
-    throw conflict('Otra persona ha confirmado esta carga a la vez: vuelve a cargar la página.');
-  }
-  // Dos cargas distintas confirmadas a la vez: solo sigue la primera.
-  const aplicando = await prisma.cargaArranque.findMany({ where: { companyId, ejercicio, estado: 'APLICANDO' }, orderBy: { updatedAt: 'asc' }, select: { id: true } });
-  if (aplicando.length > 1 && aplicando[0].id !== c.id) {
-    await prisma.cargaArranque.update({ where: { id: c.id }, data: { estado: 'BORRADOR', fases: Prisma.DbNull, confirmadaPor: null } });
-    throw conflict('Ya hay otra carga importándose en esta empresa.');
-  }
-  await registrarAuditoria({ userId, companyId, action: 'ARRANQUE_CONFIRMAR', resourceType: 'CargaArranque', resourceId: c.id, meta: { version: c.version, tipo: a.tipoCarga, huella, nivel: a.comprobaciones.nivel, modoApertura: a.repeticion.modo, ...(a.repeticion.modo === 'COMPLEMENTARIO' ? { motivoAjuste: a.ajustes.motivoAjuste ?? null, ajuste: a.repeticion.ajuste } : {}) } });
+    // Dos cargas distintas confirmadas a la vez: solo sigue la primera (esta vuelve a ser un borrador).
+    const primera = await tx.cargaArranque.findFirst({ where: { companyId, ejercicio, estado: 'APLICANDO', NOT: { id: c.id } }, select: { id: true } });
+    if (primera) throw conflict('Ya hay otra carga importándose en esta empresa.');
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, sigue siendo un borrador.
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ARRANQUE_CONFIRMAR', resourceType: 'CargaArranque', resourceId: c.id, meta: { version: c.version, tipo: a.tipoCarga, huella, nivel: a.comprobaciones.nivel, modoApertura: a.repeticion.modo, ...(a.repeticion.modo === 'COMPLEMENTARIO' ? { motivoAjuste: a.ajustes.motivoAjuste ?? null, ajuste: a.repeticion.ajuste } : {}) } });
+  }, AISLAMIENTO_CARGA);
   return { cargaId: c.id, version: c.version, fases };
 }
 
@@ -172,6 +174,9 @@ export async function aplicarFase(companyId: string, ejercicioRaw: unknown, carg
   }
   const a = await analizarCargaGuardada(c0, TODOS);
   if (pendiente.fase === 'PLAN_Y_TERCEROS') await asegurarPlanContableEmpresa(companyId);
+  // El mensaje final de A4, con todo ya importado (bancos, fichas, series, datos de la empresa).
+  // Se calcula antes de la transacción: la última fase solo cambia el estado de la carga.
+  const comprobaciones: ComprobacionesArranque | null = pendiente.fase === 'FINAL' ? await comprobacionesDeCarga({ ...c0, estado: 'CONFIRMADA' }) : null;
 
   const ejecutar = async (tx: TransaccionBD): Promise<{ hecho: string; fases: EstadoFase[] }> => {
     // Se bloquea la fila de la carga y se vuelve a leer dentro de la transaccion: una segunda
@@ -200,34 +205,30 @@ export async function aplicarFase(companyId: string, ejercicioRaw: unknown, carg
         ...(final ? { estado: 'CONFIRMADA', confirmadaEn: new Date() } : {}),
       },
     });
-    return { hecho, fases };
-  };
-  const r = await conReintentoSubcuenta(() => prisma.$transaction(ejecutar, AISLAMIENTO_CARGA));
-  const { fases } = r;
-  let { hecho } = r;
-  const actual = fases.find((f) => f.fase === pendiente.fase)!;
-  let comprobaciones: ComprobacionesArranque | null = null;
-  if (actual.fase === 'FINAL' && actual.estado !== 'PENDIENTE') {
-    // El mensaje final de A4 se calcula ya con todo importado (bancos, fichas, series, datos de la empresa).
-    comprobaciones = await comprobacionesArranque(companyId, ejercicio);
+    let texto = hecho;
     if (comprobaciones) {
-      const c = await prisma.cargaArranque.findUniqueOrThrow({ where: { id: c0.id }, select: { resumen: true } });
-      await prisma.cargaArranque.update({ where: { id: c0.id }, data: { resumen: json({ ...objeto(c.resumen), final: { nivel: comprobaciones.nivel, en: new Date().toISOString() } }) } });
-      hecho =
+      const { resumen } = await tx.cargaArranque.findUniqueOrThrow({ where: { id: c.id }, select: { resumen: true } });
+      await tx.cargaArranque.update({ where: { id: c.id }, data: { resumen: json({ ...objeto(resumen), final: { nivel: comprobaciones.nivel, en: new Date().toISOString() } }) } });
+      texto =
         comprobaciones.nivel === 'CORRECTO'
           ? `La contabilidad de ${ejercicio - 1} está completa y cuadra. Ya puedes seguir con ${ejercicio}.`
           : `Contabilidad de ${ejercicio - 1} importada. Quedan datos por completar: los verás en el aviso del panel y en las comprobaciones.`;
-      actual.resultado = hecho;
+      estado.resultado = texto;
     }
-  }
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: actual.fase === 'FINAL' ? 'ARRANQUE_CONFIRMADA' : 'ARRANQUE_FASE',
-    resourceType: 'CargaArranque',
-    resourceId: c0.id,
-    meta: { version: c0.version, fase: actual.fase, estado: actual.estado, hecho, ...(actual.total !== undefined ? { cursor: actual.cursor, total: actual.total } : {}) },
-  });
+    // D37: el rastro de esta fase (o de este trozo), en su misma transacción. Si no se puede
+    // grabar, la fase no avanza y se puede repetir.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId,
+      companyId,
+      action: estado.fase === 'FINAL' ? 'ARRANQUE_CONFIRMADA' : 'ARRANQUE_FASE',
+      resourceType: 'CargaArranque',
+      resourceId: c.id,
+      meta: { version: c.version, fase: estado.fase, estado: estado.estado, hecho: texto, ...(estado.total !== undefined ? { cursor: estado.cursor, total: estado.total } : {}) },
+    });
+    return { hecho: texto, fases };
+  };
+  const { hecho, fases } = await conReintentoSubcuenta(() => prisma.$transaction(ejecutar, AISLAMIENTO_CARGA));
+  const actual = fases.find((f) => f.fase === pendiente.fase)!;
   const siguiente = fases.find((f) => f.estado === 'PENDIENTE')?.fase ?? null;
   return {
     fase: actual.fase,

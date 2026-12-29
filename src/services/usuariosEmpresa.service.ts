@@ -422,12 +422,13 @@ export async function editarEnEmpresa(
     if (datos.nombre !== undefined) normalizarNombrePersona(datos.nombre);
     normalizarTelefono(datos.telefono);
   }
-  // D37: cada una de las dos escrituras graba su rastro en su propia transaccion.
-  const acceso = await asignarRol(userId, companyId, datos.rol, datos.areas, { protegerUltimoAdmin: true, actorId: actor.userId });
-  const cambios = hayDatos
-    ? (await actualizarUsuario(actor.userId, userId, { nombre: datos.nombre, telefono: datos.telefono }, { companyIdRastro: companyId })).cambios
-    : {};
-  return { acceso, email, cambios };
+  // D37: el acceso, los datos de la cuenta y sus filas de rastro van en una sola transaccion.
+  const { cambiosDatos, ...acceso } = await asignarRol(userId, companyId, datos.rol, datos.areas, {
+    protegerUltimoAdmin: true,
+    actorId: actor.userId,
+    ...(hayDatos ? { datosPersonales: { nombre: datos.nombre, telefono: datos.telefono } } : {}),
+  });
+  return { acceso, email, cambios: cambiosDatos ?? {} };
 }
 
 /** «Nueva contraseña provisional»: la genera el servidor y se devuelve una vez. */

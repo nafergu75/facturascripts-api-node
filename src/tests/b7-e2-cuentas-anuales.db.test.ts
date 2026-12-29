@@ -22,6 +22,7 @@ import { app } from '../app';
 import { prisma } from '../config/database';
 import { authService, huellaContrasena } from '../services/auth.service';
 import { hashPassword } from '../utils/password';
+import { hoyEspana } from '../utils/fechas';
 import { validarNifEspanol } from '../utils/nif';
 import { borrarEmpresas } from './b7-c1-limpieza';
 
@@ -543,7 +544,8 @@ describeBd('cuentas anuales con la app real (bloque 7, tanda E, E2)', () => {
       expect(r.body.data.status).toBe('READY');
       const p = await como('contable').post(`/annual-accounts/${r.body.data.accountId}/filing`, {});
       expect([p.status, p.body.data?.status]).toEqual([200, 'FILED']);
-      expect(String(p.body.data.filedAt).slice(0, 10)).toBe(new Date().toISOString().slice(0, 10));
+      // La de hoy en España: con la UTC fallaba a partir de las 23:00 (22:00 en verano).
+      expect(String(p.body.data.filedAt).slice(0, 10)).toBe(hoyEspana());
     });
   });
 });

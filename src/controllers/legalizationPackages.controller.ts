@@ -21,8 +21,8 @@ export const legalizationPackagesController = {
     const fy = await fiscalYearsService.obtener(req.params.fyId);
     assertAccesoEmpresa(req.user, fy.companyId);
     const bookIds = ((req.body ?? {}) as { bookIds?: string[] }).bookIds;
-    const paquete = await legalizationService.crearPaquete(fy.id, bookIds);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: fy.companyId, action: 'CREATE_LEGALIZATION_PACKAGE', resourceType: 'LEGALIZATION_PACKAGE', resourceId: paquete.packageId });
+    // D37: el rastro (CREATE_LEGALIZATION_PACKAGE) lo graba el servicio, en la misma transacción que el cambio.
+    const paquete = await legalizationService.crearPaquete(fy.id, bookIds, req.user!.userId);
     sendOk(res, paquete, undefined, 201);
   }),
 
@@ -51,8 +51,8 @@ export const legalizationPackagesController = {
     assertAccesoEmpresa(req.user, p.companyId);
     const datos = leerPresentacion(esquemaPresentacionExpediente, req.body);
     comprobarFechaPresentacion(datos.filedAt, await fiscalYearsService.obtener(p.fiscalYearId));
-    const actualizado = await legalizationService.actualizarPresentacion(p.id, datos);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: p.companyId, action: 'FILE_LEGALIZATION_PACKAGE', resourceType: 'LEGALIZATION_PACKAGE', resourceId: p.id, meta: { registryEntryNumber: actualizado.registryEntryNumber } });
+    // D37: el rastro (FILE_LEGALIZATION_PACKAGE) lo graba el servicio, en la misma transacción que el cambio.
+    const actualizado = await legalizationService.actualizarPresentacion(p.id, datos, req.user!.userId);
     sendOk(res, actualizado);
   }),
 
@@ -62,8 +62,8 @@ export const legalizationPackagesController = {
     assertAccesoEmpresa(req.user, p.companyId);
     const pdf = extraerPdf(req as never);
     comprobarEsPdf(pdf);
-    const actualizado = await legalizationService.guardarDiligencia(p.id, pdf);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: p.companyId, action: 'UPLOAD_DILIGENCE', resourceType: 'LEGALIZATION_PACKAGE', resourceId: p.id });
+    // D37: el rastro (UPLOAD_DILIGENCE) lo graba el servicio, en la misma transacción que el cambio.
+    const actualizado = await legalizationService.guardarDiligencia(p.id, pdf, req.user!.userId);
     sendOk(res, actualizado);
   }),
 };

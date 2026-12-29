@@ -5,7 +5,7 @@ import {
   chartOfAccountsService,
   CrearCuentaDTO,
 } from '../services/chart-of-accounts.service';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../services/auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../services/auditoria.service';
 import { fichaDeSubcuenta } from '../services/terceros/subcuentas';
 
 export const chartOfAccountsController = {
@@ -27,15 +27,16 @@ export const chartOfAccountsController = {
       companyId,
       versionPGC || '2021',
       gruposAIncluir || [1, 2, 3, 4, 5, 6, 7],
+      // D37: en la misma transacción, y solo si ha creado o corregido alguna cuenta.
+      (tx, hecho) =>
+        registrarAuditoriaEnTransaccion(tx, {
+          userId: req.user?.userId || 'unknown',
+          companyId,
+          action: 'INICIALIZAR_PLAN_CONTABLE',
+          resourceType: 'CHART_OF_ACCOUNTS',
+          meta: { versionPGC, gruposAIncluir, ...hecho },
+        }),
     );
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId,
-      action: 'INICIALIZAR_PLAN_CONTABLE',
-      resourceType: 'CHART_OF_ACCOUNTS',
-      meta: { versionPGC, gruposAIncluir, ...resultado },
-    });
 
     sendOk(res, resultado, undefined, 201);
   }),

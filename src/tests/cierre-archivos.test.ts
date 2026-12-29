@@ -5,8 +5,9 @@
 // - El nombre venia del cliente (?nombre=) y entraba sin limpiar en la ruta:
 //   "../../../x" podia escribir fuera de la carpeta prevista.
 const creados: Array<Record<string, unknown>> = [];
-jest.mock('../config/database', () => ({
-  prisma: {
+jest.mock('../config/database', () => {
+  // D37: el documento y su rastro van en una transaccion; aqui la transaccion es el mismo cliente simulado.
+  const prisma: Record<string, unknown> = {
     accountingClosure: { findFirst: jest.fn(async () => ({ id: 'cierre-1' })) },
     accountingClosureFile: {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -14,8 +15,11 @@ jest.mock('../config/database', () => ({
         return { id: 'f1', ...data };
       }),
     },
-  },
-}));
+    auditLog: { create: jest.fn(async () => ({})) },
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+  };
+  return { prisma };
+});
 const putObject = jest.fn(async (key: string) => `ref://${key}`);
 jest.mock('../utils/storage', () => ({ putObject: (...a: unknown[]) => putObject(...(a as [string])) }));
 

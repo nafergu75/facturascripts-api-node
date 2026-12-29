@@ -81,6 +81,7 @@ describe('ARI-07 PATCH del expediente de legalizacion', () => {
     expect(legalizationService.actualizarPresentacion).toHaveBeenCalledWith(
       'p1',
       expect.objectContaining({ status: 'FILED', filedAt: '2026-01-10', registryEntryNumber: '2026/123', csvJustificante: 'ABC' }),
+      'u1', // D37: quien la anota, para el rastro que graba el servicio.
     );
   });
 });
