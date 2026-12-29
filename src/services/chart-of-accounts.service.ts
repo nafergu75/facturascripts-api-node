@@ -49,24 +49,38 @@ export interface ResultadoPlanEmpresa {
  * Deja el plan de cuentas de la empresa al dia con el plan base: crea las cuentas
  * que falten y corrige el nombre de las del PGC que lo tengan distinto. No toca
  * las subcuentas propias de la empresa. Se puede llamar las veces que haga falta.
+ *
+ * D37: con `enTransaccion` (lo pide un usuario por su ruta) todo va en una transaccion y se
+ * llama al final, dentro de ella y solo si algo ha cambiado: ahi va el rastro. Sin el (los
+ * procesos internos y los listados), sentencia a sentencia, como siempre.
  */
 export async function asegurarPlanContableEmpresa(
   companyId: string,
   versionPGC: string = '2021',
   gruposAIncluir: number[] = [1, 2, 3, 4, 5, 6, 7],
+  enTransaccion?: (tx: TransaccionBD, resultado: ResultadoPlanEmpresa) => Promise<void>,
 ): Promise<ResultadoPlanEmpresa> {
-  const empresa = await prisma.company.findUnique({ where: { id: companyId }, select: { id: true } });
+  if (!enTransaccion) return completarPlan(prisma, companyId, versionPGC, gruposAIncluir);
+  return prisma.$transaction(async (tx) => {
+    const resultado = await completarPlan(tx, companyId, versionPGC, gruposAIncluir);
+    if (resultado.creadas || resultado.renombradas) await enTransaccion(tx, resultado);
+    return resultado;
+  });
+}
+
+async function completarPlan(db: TransaccionBD | typeof prisma, companyId: string, versionPGC: string, gruposAIncluir: number[]): Promise<ResultadoPlanEmpresa> {
+  const empresa = await db.company.findUnique({ where: { id: companyId }, select: { id: true } });
   if (!empresa) throw badRequest('Empresa no encontrada.');
 
   // versionPGC es clave ajena a ChartOfAccountsVersion.
-  await prisma.chartOfAccountsVersion.upsert({
+  await db.chartOfAccountsVersion.upsert({
     where: { version: versionPGC },
     update: {},
     create: { version: versionPGC, descripcion: `PGC PYMES (RD 1515/2007), revisión ${versionPGC}` },
   });
 
   const nodos = PGC_BASE.filter((n) => gruposAIncluir.includes(Number(n.code[0])));
-  const existentes = await prisma.chartOfAccounts.findMany({
+  const existentes = await db.chartOfAccounts.findMany({
     where: { companyId, codigo: { in: nodos.map((n) => n.code) } },
     select: { id: true, codigo: true, nombre: true, esBasePGC: true },
   });
@@ -98,7 +112,7 @@ export async function asegurarPlanContableEmpresa(
   let creadas = nuevas.length;
   if (nuevas.length) {
     try {
-      await prisma.chartOfAccounts.createMany({ data: nuevas });
+      await db.chartOfAccounts.createMany({ data: nuevas });
     } catch (e) {
       // Otra petición de la misma empresa lo ha sembrado a la vez: el alta es una sola
       // sentencia, así que de esta llamada no ha entrado ninguna fila y el plan ya está.
@@ -110,7 +124,7 @@ export async function asegurarPlanContableEmpresa(
   const nombreOficial = new Map(nodos.map((n) => [n.code, n.name]));
   const aRenombrar = existentes.filter((c) => c.esBasePGC && c.nombre !== nombreOficial.get(c.codigo));
   for (const c of aRenombrar) {
-    await prisma.chartOfAccounts.update({ where: { id: c.id }, data: { nombre: nombreOficial.get(c.codigo)! } });
+    await db.chartOfAccounts.update({ where: { id: c.id }, data: { nombre: nombreOficial.get(c.codigo)! } });
   }
 
   return { creadas, renombradas: aRenombrar.length };
