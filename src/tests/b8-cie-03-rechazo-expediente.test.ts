@@ -9,9 +9,11 @@ jest.mock('../config/database', () => {
     legalizationPackage: {
       findFirst: jest.fn(async () => null),
       findUnique: jest.fn(),
-      update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'p1', ...data })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      findUniqueOrThrow: jest.fn(async () => ({ id: 'p1' })),
     },
     auditLog: { create: jest.fn(async () => ({})) },
+    $queryRaw: jest.fn(async () => []), // el bloqueo de la fila del ejercicio
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
   return { prisma };
@@ -26,9 +28,9 @@ import { legalizationService } from '../services/legalizationService';
 
 const db = prisma as unknown as {
   legalBook: Record<'findFirst' | 'updateMany', jest.Mock>;
-  legalizationPackage: Record<'findFirst' | 'findUnique' | 'update', jest.Mock>;
+  legalizationPackage: Record<'findFirst' | 'findUnique' | 'updateMany', jest.Mock>;
 };
-const datosDelUpdate = () => (db.legalizationPackage.update.mock.calls[0][0] as { data: Record<string, unknown> }).data;
+const datosDelUpdate = () => (db.legalizationPackage.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }).data;
 
 describe('B8-CIE-03 rechazo de un expediente de legalización', () => {
   beforeEach(() => jest.clearAllMocks());

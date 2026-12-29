@@ -15,6 +15,7 @@ jest.mock('../config/database', () => {
     // Sin expediente presentado: se puede regenerar (ARI-04).
     legalizationPackage: { findFirst: jest.fn(async () => null) },
     auditLog: { create: jest.fn(async () => ({})) },
+    $queryRaw: jest.fn(async () => []), // el bloqueo de la fila del ejercicio
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
   return { prisma };
@@ -88,7 +89,7 @@ describe('booksService.generar: estados SIN_DATOS y ERROR', () => {
     const r = await booksService.generar('fy1', ['DIARIO', 'ACTAS']);
     expect(r.map((x) => x.status)).toEqual(['GENERATED', 'SIN_DATOS']);
     expect(guardarArtefacto).toHaveBeenCalledTimes(1);
-    expect((guardarArtefacto as jest.Mock).mock.calls[0][2]).toMatch(/^libro-DIARIO-\d+\.pdf$/);
+    expect((guardarArtefacto as jest.Mock).mock.calls[0][2]).toMatch(/^libro-DIARIO-\d+-[0-9a-f-]{36}\.pdf$/);
   });
 
   it('G4 sin NIF: genera con aviso', async () => {

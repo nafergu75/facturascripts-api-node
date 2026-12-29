@@ -16,9 +16,11 @@ jest.mock('../config/database', () => {
     legalizationPackage: {
       findFirst: jest.fn(async () => null),
       findUnique: jest.fn(),
-      update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'p1', ...data })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      findUniqueOrThrow: jest.fn(async () => ({ id: 'p1' })),
     },
     auditLog: { create: jest.fn(async () => ({})) },
+    $queryRaw: jest.fn(async () => []), // el bloqueo de la fila del ejercicio
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
   return { prisma };
@@ -46,7 +48,7 @@ import { guardarArtefacto } from '../services/registroMercantil.helpers';
 
 const db = prisma as unknown as {
   legalBook: Record<'findFirst' | 'create' | 'update' | 'updateMany', jest.Mock>;
-  legalizationPackage: Record<'findFirst' | 'findUnique' | 'update', jest.Mock>;
+  legalizationPackage: Record<'findFirst' | 'findUnique', jest.Mock>;
 };
 
 describe('ARI-04 libros de un expediente presentado', () => {
@@ -68,7 +70,7 @@ describe('ARI-04 libros de un expediente presentado', () => {
   it('E2 cada generacion guarda un fichero nuevo (no reescribe libro-DIARIO.pdf)', async () => {
     await booksService.generar('fy1', ['DIARIO']);
     const nombre = (guardarArtefacto as jest.Mock).mock.calls[0][2] as string;
-    expect(nombre).toMatch(/^libro-DIARIO-\d+\.pdf$/);
+    expect(nombre).toMatch(/^libro-DIARIO-\d+-[0-9a-f-]{36}\.pdf$/);
   });
 
   it('E3 al presentar el expediente, sus libros PACKAGE_READY pasan a FILED', async () => {

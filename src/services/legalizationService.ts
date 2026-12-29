@@ -10,6 +10,7 @@ import { hoyEspana } from '../utils/fechas';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { borrarFicheroSuelto } from '../utils/fichero-suelto';
 import { conReintentoConflicto } from '../utils/reintento';
+import { AISLAMIENTO_LIBROS, bloquearEjercicioDeLibros } from './booksService';
 
 export interface PresentacionInput {
   status?: string; // se espera 'FILED'
@@ -18,6 +19,10 @@ export interface PresentacionInput {
   registryEntryNumber?: string;
   csvJustificante?: string;
 }
+
+const YA_NO_CORRESPONDE = 'El ZIP de este expediente ya no corresponde a los libros actuales: prepara uno nuevo.';
+/** ACE-3: otra petición a la vez ha cambiado antes el estado del expediente. */
+const YA_CAMBIADO = 'El expediente ha cambiado mientras tanto: vuelve a cargar la página.';
 
 export const legalizationService = {
   /**
@@ -29,7 +34,7 @@ export const legalizationService = {
    * expediente (status CREATED), pasa los libros incluidos a PACKAGE_READY y
    * devuelve la huella SHA-256 de cada libro.
    * D37: el expediente, el estado de sus libros y el rastro (CREATE_LEGALIZATION_PACKAGE) van en una
-   * transacción, con el ZIP ya subido; si no se guarda, el ZIP se borra.
+   * transacción, con el ZIP ya subido (con nombre propio); si no se guarda, el ZIP se borra.
    */
   async crearPaquete(fyId: string, bookIds?: string[], userId?: string) {
     const fy = await fiscalYearsService.obtener(fyId);
@@ -53,7 +58,7 @@ export const legalizationService = {
 
     const zip = crearZip(entries);
     const hash = sha256(zip);
-    const zipPath = await guardarArtefacto(fy.companyId, fyId, `expediente-legalizacion-${Date.now()}.zip`, zip);
+    const zipPath = await guardarArtefacto(fy.companyId, fyId, `expediente-legalizacion-${Date.now()}-${randomUUID()}.zip`, zip);
 
     const guardar = () =>
       prisma.$transaction(async (tx) => {
@@ -103,6 +108,7 @@ export const legalizationService = {
   /**
    * PATCH: registra la presentación manual (status -> FILED) y sus datos de registro.
    * D37: el cambio, el estado de los libros y el rastro (FILE_LEGALIZATION_PACKAGE) van en una transacción.
+   * ACE-3: solo si el expediente sigue en el estado leído; la que llega tarde recibe un 409.
    */
   async actualizarPresentacion(packageId: string, datos: PresentacionInput, userId?: string) {
     const p = await this.obtener(packageId);
@@ -126,13 +132,15 @@ export const legalizationService = {
       // Un expediente preparado despues sustituye a este (sus libros son los del ZIP nuevo).
       const posterior = await prisma.legalizationPackage.findFirst({ where: { fiscalYearId: p.fiscalYearId, createdAt: { gt: p.createdAt } }, select: { id: true } });
       if (!enExpediente || posterior) {
-        throw conflict('El ZIP de este expediente ya no corresponde a los libros actuales: prepara uno nuevo.');
+        throw conflict(YA_NO_CORRESPONDE);
       }
       if (!datos.filedAt) comprobarFechaPresentacion(hoy, fy);
     }
     return prisma.$transaction(async (tx) => {
-      const actualizado = await tx.legalizationPackage.update({
-        where: { id: packageId },
+      // ACE-4: con el ejercicio bloqueado, unos libros que se estén regenerando no se cruzan.
+      if (nuevoEstado === 'FILED') await bloquearEjercicioDeLibros(tx, p.fiscalYearId);
+      const { count } = await tx.legalizationPackage.updateMany({
+        where: { id: packageId, status: p.status },
         // La fecha y los datos de registro son los de la presentación: solo se escriben
         // al presentar. Anotar un rechazo cambia el estado y no pisa la fecha en que se presentó.
         data:
@@ -146,14 +154,18 @@ export const legalizationService = {
               }
             : { status: nuevoEstado },
       });
+      if (!count) throw conflict(YA_CAMBIADO);
       // Los libros del expediente siguen su estado (ARI-04). Sin guardar sus ids en
       // el paquete, se toman los del ejercicio en el paso anterior.
       if (nuevoEstado === 'FILED') {
-        await tx.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'PACKAGE_READY' }, data: { status: 'FILED' } });
+        const libros = await tx.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'PACKAGE_READY' }, data: { status: 'FILED' } });
+        // Se han regenerado (o se ha deshecho el cierre) después de comprobarlo arriba.
+        if (!libros.count) throw conflict(YA_NO_CORRESPONDE);
       } else if (nuevoEstado === 'REJECTED') {
         // Rechazado: vuelven a «Generado» para corregirlos y preparar otro expediente.
         await tx.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'FILED' }, data: { status: 'GENERATED' } });
       }
+      const actualizado = await tx.legalizationPackage.findUniqueOrThrow({ where: { id: packageId } });
       await registrarAuditoriaEnTransaccion(tx, {
         userId: userId ?? 'SYSTEM',
         companyId: p.companyId,
@@ -163,14 +175,15 @@ export const legalizationService = {
         meta: { registryEntryNumber: actualizado.registryEntryNumber },
       });
       return actualizado;
-    });
+    }, AISLAMIENTO_LIBROS);
   },
 
   /**
    * Sube el PDF de la diligencia emitida por el Registro y marca el expediente ACCEPTED.
    * D37: el cambio, el estado de los libros y el rastro (UPLOAD_DILIGENCE) van en una transacción,
    * con el PDF ya subido; si no se guarda, el PDF se borra. Cada subida tiene su propio nombre: así
-   * la que se deshace no borra el PDF de otra que entra a la vez (ACE-1).
+   * la que se deshace no borra el PDF de otra que entra a la vez (ACE-1). Solo se acepta si el
+   * expediente sigue en el estado leído (ACE-3): la que llega tarde recibe un 409 y su PDF se borra.
    */
   async guardarDiligencia(packageId: string, pdf: Buffer, userId?: string) {
     const p = await this.obtener(packageId);
@@ -180,10 +193,11 @@ export const legalizationService = {
     const diligencePath = await guardarArtefacto(p.companyId, p.fiscalYearId, `diligencia-${packageId}-${randomUUID()}.pdf`, pdf);
     try {
       return await prisma.$transaction(async (tx) => {
-        const actualizado = await tx.legalizationPackage.update({
-          where: { id: packageId },
+        const { count } = await tx.legalizationPackage.updateMany({
+          where: { id: packageId, status: p.status },
           data: { diligencePath, status: 'ACCEPTED' },
         });
+        if (!count) throw conflict(YA_CAMBIADO);
         await tx.legalBook.updateMany({ where: { fiscalYearId: p.fiscalYearId, status: 'FILED' }, data: { status: 'ACCEPTED' } });
         await registrarAuditoriaEnTransaccion(tx, {
           userId: userId ?? 'SYSTEM',
@@ -192,7 +206,7 @@ export const legalizationService = {
           resourceType: 'LEGALIZATION_PACKAGE',
           resourceId: packageId,
         });
-        return actualizado;
+        return tx.legalizationPackage.findUniqueOrThrow({ where: { id: packageId } });
       });
     } catch (e) {
       await borrarFicheroSuelto(diligencePath, () => prisma.legalizationPackage.count({ where: { diligencePath } }));

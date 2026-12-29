@@ -1,3 +1,5 @@
+import { randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../config/database';
 import { badRequest, conflict } from '../utils/http-errors';
 import { generarPdfA, type FilaPdf } from '../utils/pdf-a';
@@ -14,6 +16,7 @@ import type { PartidaInventario } from '../domain/cuentas-anuales.model';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { borrarFicheroSuelto } from '../utils/fichero-suelto';
 import { conReintentoConflicto } from '../utils/reintento';
+import { OPCIONES_TX } from './puestaEnMarcha/asientosEnBloque';
 
 const TITULO_LIBRO: Record<TipoLibro, string> = {
   DIARIO: 'Libro Diario',
@@ -185,6 +188,35 @@ export interface ResultadoLibro {
   avisos?: string[];
 }
 
+/**
+ * READ COMMITTED: tras esperar el bloqueo de la fila del ejercicio, la transacción lee lo que la otra
+ * acaba de confirmar (en TiDB, con el nivel por defecto, leería la foto de su inicio). Mismo motivo que
+ * AISLAMIENTO_CIERRE.
+ */
+export const AISLAMIENTO_LIBROS = { ...OPCIONES_TX, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
+/** ACE-4: generar los libros y anotar la presentación del mismo ejercicio van una detrás de otra. */
+export async function bloquearEjercicioDeLibros(tx: TransaccionBD, fyId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM FiscalYear WHERE id = ${fyId} FOR UPDATE`;
+}
+
+/**
+ * Con un expediente presentado o legalizado, sus libros son los que constan en el Registro:
+ * regenerarlos cambiaria el PDF y su huella (ARI-04).
+ */
+async function exigirSinPresentar(db: TransaccionBD | typeof prisma, fyId: string): Promise<void> {
+  const presentado = await db.legalizationPackage.findFirst({
+    where: { fiscalYearId: fyId, status: { in: ['FILED', 'ACCEPTED'] } },
+    select: { id: true, status: true },
+  });
+  if (!presentado) return;
+  throw conflict(
+    presentado.status === 'ACCEPTED'
+      ? 'Los libros de este ejercicio ya están legalizados: no se pueden regenerar.'
+      : 'Los libros de este ejercicio ya se han presentado a legalizar: no se pueden regenerar.',
+  );
+}
+
 /** Un libro ya calculado y, si tiene PDF, con el PDF subido: solo falta grabar su fila. */
 type LibroPreparado =
   | { type: TipoLibro; status: 'GENERATED'; filePath: string; hash: string }
@@ -227,6 +259,8 @@ export const booksService = {
    * tenia un PDF (generado o legalizado) no se toca: solo se informa.
    * D37: las filas de todos los libros pedidos y el rastro (GENERATE_BOOKS) van en una transacción:
    * o quedan todos o ninguno. Si no se guarda, los PDF ya subidos se borran.
+   * ACE-4: dentro, con la fila del ejercicio bloqueada, se vuelve a mirar si ya se ha presentado el
+   * expediente; y dos primeras generaciones a la vez no dejan el mismo libro repetido.
    */
   async generar(fyId: string, tipos: TipoLibro[], userId?: string): Promise<ResultadoLibro[]> {
     const fy = await fiscalYearsService.obtener(fyId);
@@ -236,19 +270,7 @@ export const booksService = {
     const invalidos = tipos.filter((t) => !TIPOS_LIBRO.includes(t));
     if (invalidos.length) throw badRequest(`Tipos de libro no válidos: ${invalidos.join(', ')}.`);
 
-    // Con un expediente presentado o legalizado, sus libros son los que constan en
-    // el Registro: regenerarlos cambiaria el PDF y su huella (ARI-04).
-    const presentado = await prisma.legalizationPackage.findFirst({
-      where: { fiscalYearId: fyId, status: { in: ['FILED', 'ACCEPTED'] } },
-      select: { id: true, status: true },
-    });
-    if (presentado) {
-      throw conflict(
-        presentado.status === 'ACCEPTED'
-          ? 'Los libros de este ejercicio ya están legalizados: no se pueden regenerar.'
-          : 'Los libros de este ejercicio ya se han presentado a legalizar: no se pueden regenerar.',
-      );
-    }
+    await exigirSinPresentar(prisma, fyId);
 
     // La identificacion de la sociedad se pide una vez (puede llamar a FacturaScripts).
     let ident: IdentificacionSociedad | undefined;
@@ -272,8 +294,9 @@ export const booksService = {
           continue;
         }
         const pdf = await generarPdfA(TITULO_LIBRO[type], contenido);
-        // Nombre nuevo en cada generacion: no se reescribe el PDF anterior.
-        const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}-${Date.now()}.pdf`, pdf);
+        // Nombre nuevo en cada generacion: no se reescribe el PDF anterior, ni la que se deshace borra
+        // el de otra a la vez.
+        const filePath = await guardarArtefacto(fy.companyId, fyId, `libro-${type}-${Date.now()}-${randomUUID()}.pdf`, pdf);
         subidos.push(filePath);
         preparados.push({ type, status: 'GENERATED', filePath, hash: sha256(pdf) });
       }
@@ -281,6 +304,8 @@ export const booksService = {
       // Dos generaciones a la vez pueden chocar en la base: la que pierde repite.
       return await conReintentoConflicto(() =>
         prisma.$transaction(async (tx) => {
+          await bloquearEjercicioDeLibros(tx, fyId);
+          await exigirSinPresentar(tx, fyId);
           const resultados: ResultadoLibro[] = [];
           for (const p of preparados) resultados.push(await grabarLibro(tx, { companyId: fy.companyId, fiscalYearId: fyId }, p, avisos));
           await registrarAuditoriaEnTransaccion(tx, {
@@ -292,7 +317,7 @@ export const booksService = {
             meta: { tipos },
           });
           return resultados;
-        }),
+        }, AISLAMIENTO_LIBROS),
       );
     } catch (e) {
       for (const filePath of subidos) await borrarFicheroSuelto(filePath, () => prisma.legalBook.count({ where: { filePath } }));
