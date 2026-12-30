@@ -541,7 +541,8 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
     : [[], []];
   /** Por documento, lo que quedaba de el a la apertura segun la app: su total menos lo pagado (tambien lo que se anulo despues) y lo compensado. */
   const quedaba = new Map(docs.map((id) => [id, (totales.get(id) ?? 0) - (anulados.get(id) ?? 0)]));
-  for (const x of deAntes) quedaba.set(x.invoiceId, quedaba.get(x.invoiceId)! - aCentimos(Number(x._sum.importe ?? 0)));
+  const pagadoAntes = new Map(deAntes.map((x) => [x.invoiceId, aCentimos(Number(x._sum.importe ?? 0))]));
+  for (const [id, cent] of pagadoAntes) quedaba.set(id, quedaba.get(id)! - cent);
   for (const c of compensadas) {
     const cent = aCentimos(Number(c.importe));
     if (c.facturaId && quedaba.has(c.facturaId)) quedaba.set(c.facturaId, quedaba.get(c.facturaId)! - cent);
@@ -560,13 +561,22 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
     const signo = totales.get(grupo[0])! < 0 ? -1 : 1;
     const enPartida = (g: string) => suyasDe.get(g)!.reduce((x, f) => x + aCentimos(f.importePendiente), 0);
     const suma = (xs: number[]) => xs.reduce((x, y) => x + y, 0);
+    /** Sin signo, la parte de una factura en lo que quedaba de una rectificativa. */
+    const suParte = (r: CompraIncluida, g: string) => Math.round(((r.partes.get(g) ?? 0) * Math.max(0, Math.sign(r.total) * quedaba.get(r.id)!)) / r.total);
     const queSuben = suma(suben.map((r) => Math.max(0, quedaba.get(r.id)!)));
     const queBajan = suma(bajan.map((r) => Math.max(0, -quedaba.get(r.id)!)));
     /** Lo que la gestoria dejo de menos entre todas, sin contar los abonos. */
     const deMenos = suma(grupo.map((g) => quedaba.get(g)! - enPartida(g))) + queSuben;
     for (const g of grupo) {
-      const suyo = suma(suben.map((r) => Math.round((r.partes.get(g) ?? 0) * Math.max(0, quedaba.get(r.id)!) / r.total)));
+      const suyo = suma(suben.map((r) => suParte(r, g)));
       hueco.set(g, Math.max(0, quedaba.get(g)! + suyo - enPartida(g)));
+    }
+    // Lo pagado antes que sigue pagado y no conto: lo que la partida tiene de mas en esa factura (con lo que le bajan los abonos, si asi es justo ese pago).
+    let pagado = 0;
+    for (const g of signo > 0 ? grupo : []) {
+      const deMas = enPartida(g) - quedaba.get(g)! - suma(suben.map((r) => suParte(r, g))) - Math.abs(devuelto.get(g) ?? 0);
+      const suyo = pagadoAntes.get(g) ?? 0;
+      if (deMas > 0 && suyo > 0) pagado += deMas + suma(bajan.map((r) => suParte(r, g))) === suyo ? suyo : Math.min(deMas, suyo);
     }
     // De lo devuelto por el banco, lo que ya estaba en la partida es que no lo conto: primero de las facturas y luego de las que las suben.
     const noConto = (docs: string[], cent: number) => {
@@ -579,12 +589,10 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
       }
       return Math.max(0, cent) - resta;
     };
-    const conto = signo * noConto([...grupo, ...suben.map((r) => r.id)], signo * (queBajan - deMenos));
-    // Uno que sigue pagado y no conto: solo si la diferencia es justo ese pago.
-    const pagado = deMenos < 0 && deAntes.some((x) => grupo.includes(x.invoiceId) && aCentimos(Number(x._sum.importe ?? 0)) === queBajan - deMenos) ? queBajan - deMenos : 0;
-    // Lo cobrado de un abono que devolvio el banco y no conto sigue descontado en la partida: si esta a favor o la diferencia es justo
-    // esa. Si no, dejo de menos por algo pagado fuera de la app.
-    const aFavor = Math.max(0, -suma(grupo.map(enPartida)));
+    const devueltoSinContar = signo * noConto([...grupo, ...suben.map((r) => r.id)], signo * (queBajan - deMenos) - pagado);
+    // Lo cobrado de un abono que devolvio el banco y no conto sigue descontado en la partida: si esta a favor por mas de lo que queda de
+    // los abonos o la diferencia es justo esa. Si no, dejo de menos por algo pagado fuera de la app.
+    const aFavor = Math.max(0, -suma(grupo.map(enPartida)) - queBajan);
     let abonado = 0;
     for (const r of signo > 0 ? bajan : []) {
       const deMas = deMenos - queBajan - abonado;
@@ -592,7 +600,7 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
       quedaba.set(r.id, quedaba.get(r.id)! - suyo);
       abonado += suyo;
     }
-    descontado.set(grupo, Math.min(queBajan + abonado, Math.max(0, deMenos + (conto || pagado))));
+    descontado.set(grupo, Math.min(queBajan + abonado, Math.max(0, deMenos + devueltoSinContar + pagado)));
   }
 
   /** Lo pagado de mas en una factura, o en una rectificativa que sube varias: no cabe en sus partidas. */
