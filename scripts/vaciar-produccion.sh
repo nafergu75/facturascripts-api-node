@@ -128,13 +128,21 @@ if [ -z "$BLOB" ] && [ -z "${VACIADO_ALMACEN_DISCO:-}" ]; then
   echo "BLOB_READ_WRITE_TOKEN (mira docs/vaciar-produccion.md para encontrarla)."
   read -rsp "Pégala y pulsa Intro (no se ve al pegarla), o pulsa Intro sin pegar nada para seguir sin los ficheros: " BLOB || true
   echo
-  BLOB="$(printf '%s' "$BLOB" | tr -d '[:space:][:cntrl:]')"
+  # Vercel la da a veces como una linea entera: BLOB_READ_WRITE_TOKEN="...".
+  BLOB="$(printf '%s' "$BLOB" | tr -d '[:space:][:cntrl:]"'"'")"
+  BLOB="${BLOB#BLOB_READ_WRITE_TOKEN=}"
   if [ -n "$BLOB" ] && [[ "$BLOB" != vercel_blob_rw_* ]]; then
+    if [ "$MODO" = borrar ]; then
+      echo "Eso no parece una clave de Vercel Blob (empiezan por vercel_blob_rw_). No se ha borrado nada: vuelve a lanzarlo y pega solo la clave."
+      exit 2
+    fi
     echo "Eso no parece una clave de Vercel Blob (empiezan por vercel_blob_rw_): sigo SIN los ficheros."
     BLOB=""
   fi
 fi
 unset BLOB_READ_WRITE_TOKEN
+CON_FICHEROS=no
+if [ -n "$BLOB" ] || [ -n "${VACIADO_ALMACEN_DISCO:-}" ]; then CON_FICHEROS=si; fi
 [ -z "$BLOB" ] || export BLOB_READ_WRITE_TOKEN="$BLOB"
 unset BLOB
 
@@ -295,7 +303,12 @@ COPIA="$DESTINO/conta-copia-$(date +%Y%m%d-%H%M)"
 echo
 echo "================================================================"
 echo "ATENCIÓN: se va a BORRAR TODO lo que ha salido en la simulación,"
-echo "en la base de datos de PRODUCCIÓN y en sus ficheros."
+if [ "$CON_FICHEROS" = si ]; then
+  echo "en la base de datos de PRODUCCIÓN y en sus ficheros."
+else
+  echo "en la base de datos de PRODUCCIÓN."
+  echo "Los ficheros guardados NO se borran ni se copian: no has dado la clave de Vercel Blob."
+fi
 echo "Se quedan solo estos administradores:$SE_QUEDAN"
 echo "Antes se hará una copia completa en:"
 echo "  $(ruta_windows "$COPIA")"

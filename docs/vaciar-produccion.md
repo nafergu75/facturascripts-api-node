@@ -22,7 +22,7 @@ El script lo lanzas tú desde Git Bash, igual que `aplicar-esquema-prod.sh`. Lee
   - `bash scripts/vaciar-produccion.sh --ayuda` también te dice la carpeta y la rama.
   - Si la base no tiene exactamente el esquema del código de la carpeta (le falta o le sobra una tabla o una columna), el script se para sin tocar nada.
 - Cierra la app en el navegador y no la uses mientras dura. Si algo cambia mientras se hace la copia, el script se para sin borrar.
-- Ten a mano la clave de Vercel Blob (más abajo explico dónde está). Sin ella se borra la base, pero los ficheros se quedan en Vercel Blob.
+- Ten a mano la clave de Vercel Blob (más abajo explico dónde está) y no borres sin ella: la copia iría sin los ficheros y se quedarían en Vercel Blob.
 - Comprueba que tienes sitio en el disco para la copia: ocupa más o menos lo mismo que los datos y los ficheros.
 
 ## Paso 1. Copia de seguridad en TiDB Cloud
@@ -47,7 +47,7 @@ ENV_PROD=../backend/.env.vercel-prod.local bash scripts/vaciar-produccion.sh
 
 `ENV_PROD` es el mismo fichero que usas con `aplicar-esquema-prod.sh`. La ruta es relativa a la carpeta desde la que lo lanzas.
 
-Si no encuentra la clave de Vercel Blob, te la pide. Pégala con clic derecho > Paste o con Mayúsculas+Insert (Ctrl+V no pega en Git Bash). No se ve al pegarla. Si pulsas Intro sin pegar nada, sigue sin los ficheros.
+Si no encuentra la clave de Vercel Blob, te la pide. Pégala con clic derecho > Paste o con Mayúsculas+Insert (Ctrl+V no pega en Git Bash). No se ve al pegarla. Sabrás que ha valido si en el resumen sale un número de ficheros. Si pulsas Intro sin pegar nada, sigue sin los ficheros.
 
 Te enseña:
 
@@ -126,15 +126,15 @@ Para comprobarlo a mano: entra en la app con tu usuario. Tiene que salir Adminis
 
 Los ficheros de la app están en Vercel Blob privado. Para verlos, copiarlos y borrarlos, el script necesita la clave `BLOB_READ_WRITE_TOKEN` (empieza por `vercel_blob_rw_`).
 
-Dónde está: en Vercel, proyecto `facturascripts-api-node`, pestaña **Storage**, en el almacén Blob conectado. Allí aparece la variable `BLOB_READ_WRITE_TOKEN` para copiarla (a veces dentro de un apartado tipo «.env.local» o «Quickstart»). También está en **Settings > Environment Variables** del proyecto, si deja ver su valor.
+Dónde está: en Vercel, proyecto `facturascripts-api-node`, **Settings > Environment Variables**, variable `BLOB_READ_WRITE_TOKEN` (tres puntos > Edit, si deja ver su valor). A veces también en la pestaña **Storage**, dentro del almacén Blob conectado. No cambies ni revoques nada allí: la app publicada usa esa misma clave para leer y guardar ficheros.
 
 Puedes:
 
-- pegarla cuando el script la pida;
+- pegarla cuando el script la pida (vale sola, entre comillas o con su nombre delante);
 - añadir una línea `BLOB_READ_WRITE_TOKEN=...` al fichero `.env.vercel-prod.local`;
 - o guardarla en otro fichero e indicarlo con `ENV_BLOB=ruta`.
 
-Si borras sin la clave, los ficheros se quedan en Vercel Blob. Nadie los puede ver desde la app, pero ocupan sitio. Para borrarlos después, repite `--borrar` con la clave: la base ya está vacía y solo borrará los ficheros (antes hace su copia).
+Si borras sin la clave, los ficheros se quedan en Vercel Blob. Nadie los puede ver desde la app, pero ocupan sitio. Solo si **todavía no has dado de alta ninguna empresa**, puedes repetir `--borrar` con la clave para borrarlos (antes hace su copia). Si ya has dado de alta alguna, **no lo repitas**: la borraría con todo lo suyo.
 
 ## Qué se hace con cada tabla
 
