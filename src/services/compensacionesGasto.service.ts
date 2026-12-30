@@ -29,7 +29,7 @@ import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, fechaAbierta, pr
 import { aplicadoPorFactura, recalcularEstadoPagoGasto } from './cobrosPagos.service';
 import { cuentaProveedorDeFactura } from './rectificativasGasto.service';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
-import { partidasDeCompensacion, pendientePorPartida, recalcularEstadoPartidas } from './arranque/partidas.service';
+import { comprasEnOtroPendiente, partidasDeCompensacion, pendientePorPartida, recalcularEstadoPartidas } from './arranque/partidas.service';
 
 type Db = TransaccionBD | typeof prisma;
 
@@ -76,7 +76,19 @@ async function pendientes(tx: TransaccionBD, companyId: string, fs: Array<{ id: 
   // Puede venir en dos subcuentas: lo de todas.
   const porFactura = new Map<string, number>();
   for (const p of partidas) porFactura.set(p.expenseInvoiceId!, (porFactura.get(p.expenseInvoiceId!) ?? 0) + aCentimos(quedaPartida.get(p.id) ?? 0));
-  return new Map(fs.map((f) => [f.id, porFactura.get(f.id) ?? aCentimos(Number(f.totalFactura)) - aCentimos(aplicado.get(f.id) ?? 0)]));
+  // De una rectificativa que la gestoria dejo en el pendiente de otra factura, lo que quede alli.
+  const enOtro = await comprasEnOtroPendiente(tx, companyId, ids.filter((id) => !porFactura.has(id)));
+  return new Map(
+    fs.map((f) => {
+      const total = aCentimos(Number(f.totalFactura));
+      const queda = porFactura.get(f.id) ?? total - aCentimos(aplicado.get(f.id) ?? 0);
+      const otro = enOtro.get(f.id);
+      if (!otro) return [f.id, queda];
+      const signo = total < 0 ? -1 : 1;
+      const alli = otro.partidas.reduce((s, id) => s + Math.max(0, signo * aCentimos(quedaPartida.get(id) ?? 0)), 0);
+      return [f.id, signo * Math.max(0, Math.min(signo * queda, alli + signo * otro.sinReponer))];
+    }),
+  );
 }
 
 /**
