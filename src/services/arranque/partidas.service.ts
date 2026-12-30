@@ -311,7 +311,7 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
   if (!originales.length) return [];
   const docs = await db.incomeInvoice.findMany({
     where: { companyId, estadoDocumento: 'FINAL', ...(hasta ? { fechaEmision: { lte: hasta } } : {}), OR: [{ id: { in: originales } }, { facturaOriginalId: { in: originales } }, { enlacesRectifica: { some: { originalId: { in: originales } } } }] },
-    select: { id: true, fechaEmision: true, numero: true, totalFactura: true, tipoRectificativa: true, facturaOriginalId: true, enlacesRectifica: { select: { originalId: true, baseRectificada: true, cuotaRectificada: true, retencionRectificada: true } } },
+    select: { id: true, fechaEmision: true, numero: true, totalFactura: true, tipoRectificativa: true, facturaOriginalId: true, enlacesRectifica: { select: { originalId: true }, orderBy: { originalId: 'asc' } } },
     orderBy: [{ fechaEmision: 'asc' }, { numero: 'asc' }],
   });
   const apertura = await aperturaPorCarga(db, companyId, suyas.map((f) => f.cargaId));
@@ -330,6 +330,9 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
     const noContado = ids.reduce((s, id) => s + (sinContar.get(id) ?? 0), 0);
     return devuelto > 0 ? Math.max(0, devuelto - Math.max(0, noContado)) : Math.min(0, devuelto - Math.min(0, noContado));
   };
+  const suma = (ds: typeof docs) => ds.reduce((s, d) => s + (cobrado.get(d.id) ?? 0), 0) - sinRecuperar(ds.map((d) => d.id));
+  const total = (d?: (typeof docs)[number]) => aCentimos(Number(d?.totalFactura ?? 0));
+  const aFavor = new Map<string, { inicio: string; partidas: string[] }>();
   const out: CobroEnFactura[] = [];
   for (const o of originales) {
     const partidas = suyas.filter((f) => original.get(f.incomeInvoiceId!) === o).sort((a, b) => Number(!a.customerId) - Number(!b.customerId) || (a.id < b.id ? -1 : 1));
@@ -338,18 +341,17 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
     const familia = docs.filter((d) => d.id === o || (d.tipoRectificativa === 'S' && d.facturaOriginalId === o));
     const deAntes = familia.filter((d) => d.fechaEmision < inicio);
     const sustitutas = familia.filter((d) => d.fechaEmision >= inicio);
-    const suma = (ds: typeof docs) => ds.reduce((s, d) => s + (cobrado.get(d.id) ?? 0), 0) - sinRecuperar(ds.map((d) => d.id));
-    const total = (d?: (typeof docs)[number]) => aCentimos(Number(d?.totalFactura ?? 0));
     if (total(deAntes.at(-1)) < 0) out.push({ facturaId: o, partidas: conSigno(-1), centimos: Math.min(0, suma(deAntes)) });
     else {
       const sube = sustitutas.length ? Math.max(0, total(sustitutas.at(-1)) - total(deAntes.at(-1))) : 0;
       out.push({ facturaId: o, partidas: conSigno(1), centimos: Math.max(0, suma(deAntes) + Math.max(0, suma(sustitutas) - sube)) });
-      for (const a of docs.filter((d) => total(d) < 0 && d.tipoRectificativa !== 'S' && d.fechaEmision < inicio && !conPartida.has(d.id))) {
-        const partes = a.enlacesRectifica.filter((e) => e.originalId === o).map((e) => aCentimos(Number(e.baseRectificada ?? 0)) + aCentimos(Number(e.cuotaRectificada ?? 0)) - aCentimos(Number(e.retencionRectificada ?? 0)));
-        const parte = a.enlacesRectifica.length ? partes.reduce((s, x) => s + x, 0) : a.facturaOriginalId === o ? total(a) : 0;
-        out.push({ facturaId: a.id, partidas: conSigno(-1), centimos: Math.min(0, Math.round((suma([a]) * parte) / total(a))) });
-      }
+      aFavor.set(o, { inicio, partidas: conSigno(-1) });
     }
+  }
+  // Un abono de varias facturas: la gestoria pudo dejar lo que baja en cualquiera de ellas.
+  for (const a of docs.filter((d) => total(d) < 0 && d.tipoRectificativa !== 'S' && !conPartida.has(d.id))) {
+    const suyos = [...new Set(a.enlacesRectifica.length ? a.enlacesRectifica.map((e) => e.originalId) : [a.facturaOriginalId])].flatMap((o) => (o && aFavor.has(o) ? [aFavor.get(o)!] : []));
+    out.push({ facturaId: a.id, partidas: suyos.filter((x) => a.fechaEmision < x.inicio).flatMap((x) => x.partidas), centimos: Math.min(0, suma([a])) });
   }
   return out.filter((c) => c.centimos && c.partidas.length);
 }
@@ -605,10 +607,10 @@ export async function cobradoEnSuFactura(db: Db, companyId: string, ids: string[
 
 /** Pone al dia el estado de las partidas de una factura de la app, tras apuntar o anular un cobro o un pago en ella. */
 export async function recalcularPartidasDeFactura(tx: TransaccionBD, companyId: string, tipo: 'INGRESO' | 'GASTO', facturaId: string): Promise<void> {
-  const suya = tipo === 'INGRESO' ? (await originalesDe(tx, companyId, [facturaId])).get(facturaId) : undefined;
-  const partidas = suya
-    ? await partidasDeVentas(tx, companyId, [suya])
-    : await tx.partidaPendiente.findMany({ where: { companyId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: facturaId }, select: { id: true }, orderBy: { id: 'asc' } });
+  const partidas =
+    tipo === 'INGRESO'
+      ? await partidasDeVentas(tx, companyId, await ventasUnidas(tx, companyId, [facturaId]))
+      : await tx.partidaPendiente.findMany({ where: { companyId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: facturaId }, select: { id: true }, orderBy: { id: 'asc' } });
   for (const p of partidas) await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${p.id} FOR UPDATE`;
   await recalcularEstadoPartidas(tx, companyId, partidas.map((p) => p.id));
 }
@@ -814,7 +816,22 @@ async function partidasHermanas(db: Db, companyId: string, filas: Array<{ tipo: 
 async function hermanasDeVenta(db: Db, companyId: string, filas: Array<{ tipo: string; incomeInvoiceId: string | null }>): Promise<string[]> {
   const facturas = [...new Set(filas.filter((f) => f.tipo === 'COBRO').map((f) => f.incomeInvoiceId).filter((x): x is string => !!x))];
   if (!facturas.length) return [];
-  return (await partidasDeVentas(db, companyId, [...new Set((await originalesDe(db, companyId, facturas)).values())])).map((p) => p.id);
+  return (await partidasDeVentas(db, companyId, await ventasUnidas(db, companyId, facturas))).map((p) => p.id);
+}
+
+/** Las originales de estas ventas (de una rectificativa, las que rectifica) y las unidas a ellas por un mismo abono: lo que se devuelve de el puede bajar el pendiente de cualquiera. */
+async function ventasUnidas(db: Db, companyId: string, facturaIds: string[]): Promise<string[]> {
+  const out = new Set((await originalesDe(db, companyId, facturaIds)).values());
+  for (let nuevas = [...out]; nuevas.length; ) {
+    const docs = await db.incomeInvoice.findMany({
+      where: { companyId, estadoDocumento: 'FINAL', OR: [{ id: { in: nuevas } }, { facturaOriginalId: { in: nuevas } }, { enlacesRectifica: { some: { originalId: { in: nuevas } } } }] },
+      select: { facturaOriginalId: true, enlacesRectifica: { select: { originalId: true } } },
+    });
+    const suyas = docs.flatMap((d) => [d.facturaOriginalId, ...d.enlacesRectifica.map((e) => e.originalId)]);
+    nuevas = [...new Set(suyas.filter((x): x is string => !!x && !out.has(x)))];
+    for (const id of nuevas) out.add(id);
+  }
+  return [...out];
 }
 
 /** Bloquea una partida y las que comparten abonos con ella (FOR UPDATE, en orden de id): al cobrarla o anular un cobro cambia lo que queda en todas. */
