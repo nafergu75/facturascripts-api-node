@@ -144,9 +144,10 @@ type FilaEnlace = { id: string; tipo: string; supplierId: string | null; incomeI
  *    proveedor con el numero de la partida, en positivo.
  *  - Si la factura enlazada es un abono, las suyas aplicadas a otras, en negativo.
  * Asi un abono de 2027 sobre una factura de 2026 rebaja una sola vez lo que
- * queda por pagar de esa factura.
+ * queda por pagar de esa factura. En varias subcuentas se reparte entre sus partidas, donde
+ * quede algo tras lo pagado en ellas (`pagado`, en euros).
  */
-async function compensadoPorPartida(db: Db, companyId: string, filas: FilaEnlace[], hasta?: string): Promise<Map<string, number>> {
+async function compensadoPorPartida(db: Db, companyId: string, filas: Array<FilaEnlace & { importePendiente: number }>, pagado: Map<string, number>, hasta?: string): Promise<Map<string, number>> {
   const pagos = filas.filter((f) => f.tipo === 'PAGO');
   const out = new Map<string, number>();
   if (!pagos.length) return out;
@@ -181,6 +182,21 @@ async function compensadoPorPartida(db: Db, companyId: string, filas: FilaEnlace
       }
     }
     if (cent) out.set(f.id, cent / 100);
+  }
+  const deCompra = new Map<string, typeof pagos>();
+  for (const f of pagos) if (f.expenseInvoiceId && out.has(f.id)) deCompra.set(f.expenseInvoiceId, [...(deCompra.get(f.expenseInvoiceId) ?? []), f]);
+  for (const suyas of deCompra.values()) {
+    if (suyas.length < 2) continue;
+    suyas.sort((a, b) => (a.id < b.id ? -1 : 1));
+    let resta = aCentimos(out.get(suyas[0].id)!);
+    for (const f of suyas) {
+      const queda = aCentimos(f.importePendiente - (pagado.get(f.id) ?? 0));
+      // Lo que no cabe en ninguna, en la ultima.
+      const cabe = f === suyas.at(-1) ? resta : resta > 0 ? Math.min(resta, Math.max(0, queda)) : Math.max(resta, Math.min(0, queda));
+      resta -= cabe;
+      if (cabe) out.set(f.id, cabe / 100);
+      else out.delete(f.id);
+    }
   }
   return out;
 }
@@ -456,15 +472,21 @@ async function soloCompensado(db: Db, companyId: string, ids: string[], hasta?: 
 }
 
 async function compensadoYAbonos(db: Db, companyId: string, ids: string[], hasta?: string) {
-  if (!ids.length) return { compras: new Map<string, number>(), ventas: [] as RebajaVenta[], filas: [] as Array<FilaEnlace & { importePendiente: number }> };
+  if (!ids.length) return { compras: new Map<string, number>(), ventas: [] as RebajaVenta[], filas: [] as Array<FilaEnlace & { importePendiente: number }>, pagado: new Map<string, number>() };
   const campos = { id: true, tipo: true, supplierId: true, incomeInvoiceId: true, expenseInvoiceId: true, customerId: true, numeroDocumento: true, moneda: true, cargaId: true, importePendiente: true } as const;
   const pedidas = await db.partidaPendiente.findMany({ where: { companyId, id: { in: ids } }, select: campos });
   // Una factura de la app puede venir en varias partidas (subcuentas): sus abonos se reparten entre todas.
   const hermanasIds = (await partidasHermanas(db, companyId, pedidas)).filter((id) => !ids.includes(id));
   const hermanas = hermanasIds.length ? await db.partidaPendiente.findMany({ where: { companyId, id: { in: hermanasIds } }, select: campos }) : [];
-  const filas = [...pedidas, ...hermanas];
-  const [compras, ventas] = await Promise.all([compensadoPorPartida(db, companyId, filas, hasta), rebajasDeVenta(db, companyId, filas, hasta)]);
-  return { compras, ventas, filas: filas.map((f) => ({ ...f, importePendiente: Number(f.importePendiente) })) };
+  const filas = [...pedidas, ...hermanas].map((f) => ({ ...f, importePendiente: Number(f.importePendiente) }));
+  const pagos = await db.invoicePayment.groupBy({
+    by: ['invoiceId'],
+    where: { companyId, invoiceType: 'PARTIDA', estado: 'ACTIVO', invoiceId: { in: filas.map((f) => f.id) }, ...(hasta ? { fecha: { lte: hasta } } : {}) },
+    _sum: { importe: true },
+  });
+  const pagado = new Map(pagos.map((p) => [p.invoiceId, r2(Number(p._sum.importe ?? 0))]));
+  const [compras, ventas] = await Promise.all([compensadoPorPartida(db, companyId, filas, pagado, hasta), rebajasDeVenta(db, companyId, filas, hasta)]);
+  return { compras, ventas, filas, pagado };
 }
 
 /**
@@ -504,13 +526,8 @@ async function liquidadoYAbonos(
   hasta?: string,
 ): Promise<{ liquidado: Map<string, number>; abonos: Map<string, number>; rebajas: RebajaAplicada[]; enFactura: CobroAplicado[] }> {
   if (!ids.length) return { liquidado: new Map(), abonos: new Map(), rebajas: [], enFactura: [] };
-  const { compras, ventas, filas: partidas } = await compensadoYAbonos(db, companyId, ids, hasta);
-  const pagos = await db.invoicePayment.groupBy({
-    by: ['invoiceId'],
-    where: { companyId, invoiceType: 'PARTIDA', estado: 'ACTIVO', invoiceId: { in: partidas.map((p) => p.id) }, ...(hasta ? { fecha: { lte: hasta } } : {}) },
-    _sum: { importe: true },
-  });
-  const out = new Map(pagos.map((f) => [f.invoiceId, r2(Number(f._sum.importe ?? 0))]));
+  const { compras, ventas, filas: partidas, pagado } = await compensadoYAbonos(db, companyId, ids, hasta);
+  const out = new Map(pagado);
   const abonos = new Map(compras);
   for (const [id, euros] of compras) out.set(id, r2((out.get(id) ?? 0) + euros));
   const inicial = new Map(partidas.map((p) => [p.id, p.importePendiente]));

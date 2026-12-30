@@ -12,6 +12,7 @@ import { cobrosDelCliente } from '../services/fichaCliente.service';
 import { pendientesSegunFacturas } from '../services/informesContables.service';
 import { detallePartida, liquidarPartida, listarPartidas, partidasConMovimientos, recalcularEstadoPartidas, resumenPendiente } from '../services/arranque/partidas.service';
 import { aFavorDeAbonos } from '../services/rectificativasVenta.service';
+import { aplicarAbono } from '../services/compensacionesGasto.service';
 import { registrarGasto } from '../services/expense-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
@@ -479,6 +480,25 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     const p = await llegaPago(s, -121, gs[1]);
     expect(await queda(p)).toBe(0);
     await expect(pagarPartida(p)).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('en dos subcuentas: un abono aplicado baja una sola vez, donde quede algo por pagar', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    const a = await comprar(s, -100, { fechaEmision: '2026-01-05', rectificativa: { tipo: 'I', causa: 'DESCUENTO', originales: [{ numero: 'OTRA-2', fecha: '2025-06-01' }], yaPagada: true } });
+    await aplicarAbono(E, a, { facturaId: g, fecha: '2026-01-10' });
+    await pagar(g, '2026-01-15', 700);
+    const ps = [await llegaPago(s, 600, g), await llegaPago(s, 610, g, '4100003998')].sort();
+    const quedan = async () => [await queda(ps[0]), await queda(ps[1])];
+    expect((await quedan()).reduce((t, x) => t + x, 0)).toBe(389);
+    // Pagada una entera, el abono no la deja en negativo.
+    await pagarPartida(ps[1]);
+    expect((await quedan()).every((x) => x >= 0)).toBe(true);
+    const falta = (await quedan())[0];
+    if (falta) await pagarPartida(ps[0]);
+    expect(await quedan()).toEqual([0, 0]);
+    const pagado = await prisma.invoicePayment.aggregate({ where: { companyId: E, invoiceType: 'PARTIDA', invoiceId: { in: ps }, estado: 'ACTIVO' }, _sum: { importe: true } });
+    expect(Number(pagado._sum.importe)).toBe(389);
   });
 
   it('en dos subcuentas: el pago baja cada euro una sola vez', async () => {
