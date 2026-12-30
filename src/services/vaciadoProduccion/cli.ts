@@ -462,6 +462,7 @@ async function probarAcceso(env: NodeJS.ProcessEnv, escribir: Escribir, ocultar:
   try {
     const { createApp } = await import('../../app');
     const { prisma } = await import('../../config/database');
+    const { MENSAJE_PROVISIONAL_CADUCADA } = await import('../../utils/password');
     const server = createApp().listen(0, '127.0.0.1');
     try {
       await new Promise<void>((ok, ko) => server.once('listening', ok).once('error', ko));
@@ -470,7 +471,10 @@ async function probarAcceso(env: NodeJS.ProcessEnv, escribir: Escribir, ocultar:
       const token = (login.json.data as { token?: string } | undefined)?.token;
       if (login.status !== 200 || !token) {
         codigo = SALIDA.NO_CUADRA;
-        if (login.status === 401) {
+        const motivo = String(login.json.message ?? '');
+        if (login.status === 401 && motivo === MENSAJE_PROVISIONAL_CADUCADA) {
+          lineas.push(`NO se ha podido entrar como ${email}. La contraseña es la buena, pero la app responde: ${motivo}`, 'Pon otra con scripts/rescatar-admin.ts antes de seguir.');
+        } else if (login.status === 401) {
           lineas.push(
             `NO se ha podido entrar como ${email}: el correo o la contraseña no son correctos, o el usuario está desactivado.`,
             'Repite la prueba con --comprobar y escribe la contraseña con cuidado. Si es la buena y sigue sin dejarte',

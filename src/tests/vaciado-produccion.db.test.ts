@@ -273,6 +273,18 @@ d('vaciado de producción (base local de usar y tirar)', () => {
     await db.auditLog.deleteMany({ where: { userId: { in: ['usuario-borrado', '-'] } } });
   }, 10 * MINUTOS);
 
+  it('prueba de acceso: con la contraseña provisional caducada lo dice, en vez de darla por mala', async () => {
+    await db.user.update({ where: { id: datos.adminId }, data: { debeCambiarContrasena: true, contrasenaProvisionalHasta: new Date('2026-01-01') } });
+    try {
+      const r = acceso(URL_BD, datos.adminEmail, datos.adminClave);
+      expect(r.salida).toMatch(/caducad/i);
+      expect(r.salida).not.toContain('no son correctos');
+      expect(r.codigo).toBe(4);
+    } finally {
+      await db.user.update({ where: { id: datos.adminId }, data: { debeCambiarContrasena: false, contrasenaProvisionalHasta: null } });
+    }
+  }, 10 * MINUTOS);
+
   it('prueba de acceso: si la base falla no enseña servidor ni usuario, y distingue la contraseña mala', () => {
     const u = new URL(URL_BD);
     u.username = 'usr4AbCd';
