@@ -8,6 +8,8 @@
 import { prisma, type TransaccionBD } from '../config/database';
 import { aCentimos } from '../utils/money';
 import { aperturaPorCarga } from './arranque/partidas.service';
+import { esSubcuentaGenerica } from './terceros/numeracion';
+import { llevanzaExterna } from './periodos.service';
 import { monedaDeCuenta } from './perfilEmpresa.service';
 import { abonosPorVenta, repartoDeCobros, type VentaParaCobros } from './repartoCobrosVenta';
 
@@ -24,15 +26,23 @@ export interface PartidaDeVenta {
  * gestoria dejo pendiente. En un abono, lo ya devuelto (negativo); si la factura que rectifica no
  * esta pendiente y aun debia algo, la gestoria la saldo con el abono: eso no se devolvio. En una
  * factura, en negativo lo cobrado en la app que la gestoria no conto o que se devolvio fuera. Solo con las
- * facturas y los cobros (`cobradoAntes`, en euros) anteriores a la apertura. Va a la factura que
+ * facturas y los cobros (`cobradoAntes`, en euros) anteriores a la apertura; `activos`, los de esos que
+ * no se han anulado despues: uno que la gestoria no conto y ya esta anulado no se quita otra vez. Va a la factura que
  * contaba entonces (la sustituta, si ya la habia). Las demas facturas con pendiente y
- * las que sustituyen salen con 0. Puro.
+ * las que sustituyen salen con 0.
+ *
+ * `cerradas`: las de los clientes cuyos pendientes estan todos en `partidas` (clientesCerrados). Lo
+ * que la app tiene a su favor y la gestoria no trajo ya se le devolvio (menos lo que se devolvio
+ * despues en la app): sale en negativo en la factura a la que le sobraba o, sin ella, en su abono.
+ * Una factura que la app tiene sin cobrar no cambia. Puro.
  */
 export function cobradoFuera(
   facturas: VentaParaCobros[],
   cobradoPorId: Map<string, number>,
   cobradoAntes: Map<string, number>,
   partidas: PartidaDeVenta[],
+  cerradas: Set<string> = new Set(),
+  activos: Map<string, number> = cobradoAntes,
 ): Map<string, number> {
   const { vigente } = repartoDeCobros(facturas, cobradoPorId);
   const pendiente = new Map<string, number>();
@@ -44,16 +54,24 @@ export function cobradoFuera(
   const ventas = sinCobradasAMano(facturas, out);
   const reparto = repartoDeCobros(ventas, cobradoPorId);
   // Un abono con su propio pendiente no esta descontado de la factura.
-  const abonos = abonosPorVenta(ventas, reparto, cobradoAntes, new Set(partidas.map((p) => p.incomeInvoiceId)));
+  const conPartida = new Set(partidas.map((p) => p.incomeInvoiceId));
+  const abonos = abonosPorVenta(ventas, reparto, cobradoAntes, conPartida);
+  /** Lo que la app tiene a favor del cliente en cada factura y la gestoria no trajo. */
+  const sobra = new Map<string, number>();
   for (const f of ventas) {
     const queda = pendiente.get(f.id);
     if (queda === undefined) continue;
     const total = aCentimos(f.totalFactura);
     const enLaApp = reparto.propio(f, cobradoAntes) + reparto.heredado(f.id, cobradoAntes);
     const fuera = total + (abonos.get(f.id) ?? 0) - enLaApp - queda;
-    // Manda la gestoria: si deja pendiente mas que la app, lo cobrado en la app no lo conto (o se
-    // devolvio fuera), y se quita como mucho eso.
-    out.set(f.id, total > 0 ? Math.max(fuera, -enLaApp) : Math.min(0, fuera));
+    // Manda la gestoria: si deja pendiente mas que la app, lo cobrado en la app no lo conto (o, si no se le
+    // debe nada, se devolvio fuera), y se quita como mucho eso.
+    const sinAnular = reparto.propio(f, activos) + reparto.heredado(f.id, activos);
+    // Menos que lo anulado no es un cobro sin contar: es un abono que la gestoria no desconto de la factura, y sigue asi.
+    const sinDescontar = -fuera < enLaApp - sinAnular ? Math.min(Math.max(0, -fuera), -(abonos.get(f.id) ?? 0)) : 0;
+    out.set(f.id, total > 0 ? Math.max(fuera, queda > 0 ? -sinAnular - sinDescontar : -enLaApp) : Math.min(fuera, Math.max(0, -sinAnular)));
+    // Un abono que la gestoria no desconto de la factura.
+    if (total > 0) sobra.set(f.id, Math.min(-enLaApp - fuera, -(abonos.get(f.id) ?? 0)));
   }
   const debia = new Map<string, number>();
   for (const f of ventas) {
@@ -68,6 +86,35 @@ export function cobradoFuera(
       devuelto -= aplicado;
     }
     out.set(f.id, devuelto ? -devuelto : 0);
+  }
+  for (const f of ventas) {
+    if (!cerradas.has(f.id) || pendiente.has(f.id) || reparto.sustituta.has(f.id) || aCentimos(f.totalFactura) <= 0) continue;
+    sobra.set(f.id, reparto.propio(f, cobradoAntes) + reparto.heredado(f.id, cobradoAntes) - aCentimos(f.totalFactura) - (abonos.get(f.id) ?? 0));
+  }
+  for (const f of ventas) {
+    const total = aCentimos(f.totalFactura);
+    if (!cerradas.has(f.id) || total >= 0 || f.tipoRectificativa === 'S' || reparto.sustituta.has(f.id) || conPartida.has(f.id)) continue;
+    // Lo devuelto en la app despues de la apertura es eso mismo: no se cuenta otra vez. Lo que solo repite una
+    // devolucion de antes que se anulo, no.
+    let despues = Math.max(0, aCentimos(cobradoAntes.get(f.id) ?? 0) - aCentimos(cobradoPorId.get(f.id) ?? 0));
+    let suelto = 0;
+    for (const p of f.partes ?? [{ originalId: f.facturaOriginalId ?? null, total: f.totalFactura }]) {
+      const o = p.originalId && vigente(p.originalId);
+      // De una factura, lo que le sobra a ella; de un periodo o de una de fuera de la app, entero.
+      const suyo = Math.max(0, o ? (sobra.get(o) ?? 0) : Math.round((aCentimos(p.total) * (reparto.propio(f, cobradoAntes) - total)) / total));
+      const quita = Math.min(despues, suyo);
+      despues -= quita;
+      if (o) sobra.set(o, (sobra.get(o) ?? 0) - quita);
+      else suelto += suyo - quita;
+    }
+    if (suelto > 0) out.set(f.id, -suelto);
+  }
+  for (const f of ventas) {
+    const cent = sobra.get(f.id) ?? 0;
+    if (cent <= 0 || !cerradas.has(f.id)) continue;
+    // La cobrada a mano (PAID sin cobros) deja de contar como tal al salir aqui (sinCobradasAMano): entra lo cobrado.
+    const aMano = pendiente.has(f.id) ? 0 : reparto.propio(f, cobradoAntes) - aCentimos(cobradoAntes.get(f.id) ?? 0);
+    out.set(f.id, (out.get(f.id) ?? 0) + aMano - cent);
   }
   return out;
 }
@@ -87,8 +134,89 @@ interface Opciones {
   facturaId?: string;
 }
 
+/** Con lo que se calcula lo cobrado fuera de la app antes de una apertura (cobradoFuera). */
+interface Apertura {
+  dia: string;
+  facturas: VentaParaCobros[];
+  /** Cobros de la app de antes, en euros. */
+  cobradoAntes: Map<string, number>;
+  /** Los de esos que no se han anulado despues. */
+  activos: Map<string, number>;
+  partidas: PartidaDeVenta[];
+}
+
+/**
+ * La ultima carga confirmada de un año que llevo la gestoria: con ella vinieron los saldos de todos
+ * sus clientes a 31-12. Con unos saldos de antes (carga provisional) o sin ellos no se sabe lo que paso despues: null.
+ */
+async function cargaCerrada(db: Db, companyId: string): Promise<{ id: string; ejercicio: number; dia: string } | null> {
+  const carga = await db.cargaArranque.findFirst({ where: { companyId, estado: 'CONFIRMADA' }, orderBy: { ejercicio: 'desc' }, select: { id: true, ejercicio: true } });
+  if (!carga || !(await llevanzaExterna(companyId, carga.ejercicio - 1, db))) return null;
+  // El resumen puede ser muy grande: solo este dato.
+  const [r] = await db.$queryRaw<Array<{ corte: string | null }>>`SELECT JSON_UNQUOTE(JSON_EXTRACT(resumen, '$.confirmacion.corte')) AS corte FROM CargaArranque WHERE id = ${carga.id}`;
+  if (r?.corte !== `${carga.ejercicio - 1}-12-31`) return null;
+  return { ...carga, dia: `${carga.ejercicio}-01-01` };
+}
+
+/**
+ * De estos clientes, los que llevaba la gestoria y de los que se sabe que no queda nada mas que
+ * sus pendientes enlazados a facturas de la app: lo que no este en ellos esta saldado. Consta que los
+ * llevaba si trajo algun pendiente suyo, si salen en su diario o si la carga enlazo su ficha. No
+ * se sabe si trajo un saldo sin detalle, uno a favor sin enlazar (puede ser cualquier abono) o uno en otra moneda:
+ * en una subcuenta suya, en la de un pendiente enlazado suyo o en la generica (430), donde puede ser de cualquiera.
+ */
+async function clientesCerrados(db: Db, companyId: string, carga: { id: string; ejercicio: number }, clientes: string[], moneda: string): Promise<Set<string>> {
+  const fichas = await db.customer.findMany({ where: { companyId, id: { in: clientes }, subcuenta430: { not: null } }, select: { id: true, subcuenta430: true } });
+  if (!fichas.length) return new Set();
+  const deSubcuenta = new Map(fichas.map((c) => [c.subcuenta430!, c.id]));
+  const subcuentas = [...deSubcuenta.keys()];
+  const [suyas, facturas] = await Promise.all([
+    db.partidaPendiente.findMany({
+      where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, OR: [{ customerId: { in: clientes } }, { subcuenta: { in: subcuentas } }, { incomeInvoiceId: { not: null } }, { sinDetalle: true }, { importePendiente: { lt: 0 } }, { moneda: { not: moneda } }] },
+      select: { cargaId: true, customerId: true, subcuenta: true, incomeInvoiceId: true, importePendiente: true, moneda: true, sinDetalle: true },
+    }),
+    db.incomeInvoice.findMany({ where: { companyId, customerId: { in: clientes }, estadoDocumento: 'FINAL' }, select: { id: true, customerId: true } }),
+  ]);
+  const deFactura = new Map(facturas.map((f) => [f.id, f.customerId]));
+  const conocidos = new Set<string>();
+  const dudosos = new Set<string>();
+  const usa = fichas.map((c) => ({ cliente: c.id, subcuenta: c.subcuenta430! }));
+  const conDudas = new Set<string>();
+  for (const p of suyas) {
+    const enlazada = p.incomeInvoiceId ? deFactura.get(p.incomeInvoiceId) : undefined;
+    const c = enlazada ?? p.customerId ?? deSubcuenta.get(p.subcuenta);
+    if (c) conocidos.add(c);
+    if (enlazada) usa.push({ cliente: enlazada, subcuenta: p.subcuenta });
+    const dudoso = p.cargaId !== carga.id || p.sinDetalle || p.moneda !== moneda || (!p.incomeInvoiceId && Number(p.importePendiente) < 0);
+    if (dudoso && c) dudosos.add(c);
+    if (dudoso && !p.incomeInvoiceId) conDudas.add(p.subcuenta);
+  }
+  if ([...conDudas].some(esSubcuentaGenerica)) return new Set();
+  for (const u of usa) if (conDudas.has(u.subcuenta)) dudosos.add(u.cliente);
+  let faltan = fichas.filter((c) => !conocidos.has(c.id));
+  if (faltan.length) {
+    const anio = carga.ejercicio - 1;
+    const enDiario = await db.journalEntryLine.findMany({
+      where: { companyId, accountCode: { in: faltan.map((c) => c.subcuenta430!) }, entry: { estado: 'POSTED', origen: { startsWith: 'HISTORICO' }, fecha: { gte: new Date(`${anio}-01-01T00:00:00Z`), lt: new Date(`${anio + 1}-01-01T00:00:00Z`) } } },
+      distinct: ['accountCode'],
+      select: { accountCode: true },
+    });
+    for (const l of enDiario) conocidos.add(deSubcuenta.get(l.accountCode)!);
+    faltan = faltan.filter((c) => !conocidos.has(c.id));
+  }
+  if (faltan.length) {
+    // La que enlazo la ficha pudo ser una carga anterior del mismo año, ya sustituida.
+    const cargas = await db.cargaArranque.findMany({ where: { companyId, ejercicio: carga.ejercicio, estado: { in: ['CONFIRMADA', 'SUSTITUIDA'] } }, select: { creado: true } });
+    const enlazadas = new Set(
+      cargas.flatMap((c) => (c.creado as { plan?: { enlaces?: Array<{ tipo: string; fichaId: string }> } } | null)?.plan?.enlaces ?? []).filter((e) => e.tipo === 'cliente').map((e) => e.fichaId),
+    );
+    for (const c of faltan) if (enlazadas.has(c.id)) conocidos.add(c.id);
+  }
+  return new Set([...conocidos].filter((c) => !dudosos.has(c)));
+}
+
 /** Las ventas con pendientes de la gestoria (con las demas de esos clientes), sus cobros en la app y lo cobrado segun la gestoria. Solo lee. */
-async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas: VentaParaCobros[]; cobrado: Map<string, number>; segunGestoria: Map<string, number> } | null> {
+async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas: VentaParaCobros[]; cobrado: Map<string, number>; segunGestoria: Map<string, number>; aperturas: Apertura[] } | null> {
   // Con una BD simulada sin la tabla: como si no hubiera pendientes.
   if (typeof (db as unknown as { partidaPendiente?: { findMany?: unknown } }).partidaPendiente?.findMany !== 'function') return null;
   const cliente = q.facturaId ? await db.incomeInvoice.findFirst({ where: { id: q.facturaId, companyId }, select: { customerId: true } }) : null;
@@ -97,17 +225,30 @@ async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas:
     where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: delCliente ? { in: delCliente.map((f) => f.id) } : { not: null } },
     select: { id: true, incomeInvoiceId: true, importePendiente: true, moneda: true, cargaId: true },
   });
-  if (!todas?.length) return null;
+  const cerrada = await cargaCerrada(db, companyId);
+  // Lo que pudo dejar algo a favor de un cliente antes de la apertura: un abono o una sustituta.
+  const conAFavor = cerrada
+    ? await db.incomeInvoice.findMany({
+        where: {
+          companyId, estadoDocumento: 'FINAL', fechaEmision: { lt: cerrada.dia }, OR: [{ totalFactura: { lt: 0 } }, { tipoRectificativa: 'S' }],
+          ...(q.facturaId ? { customerId: cliente?.customerId ?? '' } : {}),
+        },
+        select: { customerId: true },
+        distinct: ['customerId'],
+      })
+    : [];
+  if (!todas?.length && !conAFavor.length) return null;
   const moneda = await monedaDeCuenta(companyId, db);
   const partidas = todas.filter((p) => p.moneda === moneda);
-  if (!partidas.length) return null;
+  const cerrados = conAFavor.length ? await clientesCerrados(db, companyId, cerrada!, conAFavor.map((f) => f.customerId), moneda) : new Set<string>();
+  if (!partidas.length && !cerrados.size) return null;
   const ids = [...new Set(partidas.map((p) => p.incomeInvoiceId!))];
-  const clientes = await db.incomeInvoice.findMany({ where: { companyId, id: { in: ids } }, select: { customerId: true } });
+  const clientes = ids.length ? await db.incomeInvoice.findMany({ where: { companyId, id: { in: ids } }, select: { customerId: true } }) : [];
   const [filas, pagos, apertura] = await Promise.all([
     db.incomeInvoice.findMany({
-      where: { companyId, customerId: { in: [...new Set(clientes.map((f) => f.customerId))] }, estadoDocumento: 'FINAL', estado: { not: 'DRAFT' } },
+      where: { companyId, customerId: { in: [...new Set([...clientes.map((f) => f.customerId), ...cerrados])] }, estadoDocumento: 'FINAL', estado: { not: 'DRAFT' } },
       select: {
-        id: true, fechaEmision: true, totalFactura: true, estado: true, facturaOriginalId: true, tipoRectificativa: true,
+        id: true, customerId: true, fechaEmision: true, totalFactura: true, estado: true, facturaOriginalId: true, tipoRectificativa: true,
         enlacesRectifica: { select: { originalId: true, baseRectificada: true, cuotaRectificada: true, retencionRectificada: true } },
       },
     }),
@@ -118,7 +259,7 @@ async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas:
     }),
     aperturaPorCarga(db, companyId, partidas.map((p) => p.cargaId)),
   ]);
-  const facturas: VentaParaCobros[] = filas.map(({ enlacesRectifica, ...f }) => ({ ...f, totalFactura: Number(f.totalFactura), partes: partesDeVenta(enlacesRectifica) }));
+  const facturas: VentaParaCobros[] = filas.map(({ enlacesRectifica, customerId: _c, ...f }) => ({ ...f, totalFactura: Number(f.totalFactura), partes: partesDeVenta(enlacesRectifica) }));
   const cobros = await db.invoicePayment.findMany({
     where: { companyId, invoiceType: 'INGRESO', OR: [{ estado: 'ACTIVO' }, { anulacionEntryId: { not: null } }], invoiceId: { in: facturas.map((f) => f.id) } },
     select: { invoiceId: true, importe: true, fecha: true, estado: true, anulacionEntryId: true },
@@ -128,23 +269,27 @@ async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas:
   const contras = cobros.filter((c) => c.estado !== 'ACTIVO').map((c) => c.anulacionEntryId!);
   const asientos = contras.length ? await db.journalEntry.findMany({ where: { companyId, id: { in: contras } }, select: { id: true, fecha: true } }) : [];
   const anulado = new Map(asientos.map((a) => [a.id, a.fecha.toISOString().slice(0, 10)]));
-  const sumarCobros = (antesDe?: string) => {
+  const sumarCobros = (antesDe?: string, soloActivos = false) => {
     const m = new Map<string, number>();
     const cuenta = (c: (typeof cobros)[number]) =>
-      c.estado === 'ACTIVO' ? !antesDe || c.fecha < antesDe : !!antesDe && c.fecha < antesDe && (anulado.get(c.anulacionEntryId!) ?? '') >= antesDe;
+      c.estado === 'ACTIVO' ? !antesDe || c.fecha < antesDe : !soloActivos && !!antesDe && c.fecha < antesDe && (anulado.get(c.anulacionEntryId!) ?? '') >= antesDe;
     for (const c of cobros) if (cuenta(c)) m.set(c.invoiceId, (m.get(c.invoiceId) ?? 0) + Number(c.importe));
     return m;
   };
   const cobrado = sumarCobros();
   const segunGestoria = new Map(ids.map((id) => [id, 0]));
   const sumar = (id: string, cent: number) => segunGestoria.set(id, (segunGestoria.get(id) ?? 0) + cent);
-  for (const dia of new Set(apertura.values())) {
+  const cerradas = new Set(filas.filter((f) => cerrados.has(f.customerId)).map((f) => f.id));
+  const aperturas: Apertura[] = [];
+  for (const dia of new Set([...apertura.values(), ...(cerradas.size ? [cerrada!.dia] : [])])) {
     const suyas = partidas.filter((p) => apertura.get(p.cargaId) === dia).map((p) => ({ incomeInvoiceId: p.incomeInvoiceId!, pendiente: aCentimos(Number(p.importePendiente)) }));
-    for (const [id, cent] of cobradoFuera(facturas.filter((f) => f.fechaEmision < dia), cobrado, sumarCobros(dia), suyas)) sumar(id, cent);
+    const a: Apertura = { dia, facturas: facturas.filter((f) => f.fechaEmision < dia), cobradoAntes: sumarCobros(dia), activos: sumarCobros(dia, true), partidas: suyas };
+    aperturas.push(a);
+    for (const [id, cent] of cobradoFuera(a.facturas, cobrado, a.cobradoAntes, suyas, dia === cerrada?.dia ? cerradas : undefined, a.activos)) sumar(id, cent);
   }
   const deQuien = new Map(partidas.map((p) => [p.id, p.incomeInvoiceId!]));
   for (const p of pagos) sumar(deQuien.get(p.invoiceId)!, aCentimos(Number(p._sum.importe ?? 0)));
-  return { facturas, cobrado, segunGestoria };
+  return { facturas, cobrado, segunGestoria, aperturas };
 }
 
 /**
@@ -152,29 +297,55 @@ async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas:
  * mas lo cobrado en su pendiente (hasta `hasta`, si se indica). `facturaId`:
  * solo hacen falta las de su cliente. Un pendiente en otra moneda no se compara
  * con un total en la de cuenta: no cuenta. Todas las que la gestoria trajo como pendientes (y sus
- * sustituidas de entonces) salen, aunque sea con 0. Solo lee.
+ * sustituidas de entonces) salen, aunque sea con 0; de las demas, solo lo que habia a favor del
+ * cliente y ella dio por saldado. Solo lee.
  */
 export async function cobradoSegunGestoria(db: Db, companyId: string, q: Opciones = {}): Promise<Map<string, number>> {
   return (await leer(db, companyId, q))?.segunGestoria ?? new Map();
 }
 
 /**
- * De una sustituta cuya deuda trajo la gestoria como pendiente: lo cobrado segun la gestoria a
- * ella y a su original, y lo que se debe de ella con todos sus cobros y abonos (negativo si se
- * cobro de mas), en centimos. Solo lee.
+ * De una venta cuya deuda trajo la gestoria como pendiente (o, si es una sustituta, la de su
+ * original): lo cobrado segun la gestoria a ella y a su original, y lo que se debe de ella con todos
+ * sus cobros y abonos (negativo si se cobro de mas), en centimos. Un abono con su propio pendiente se
+ * devuelve o se compensa en el: de la factura no se descuenta. `repuesto`: lo cobrado (a ella y a su
+ * original) antes de la apertura que se anulo despues y no se ha vuelto a cobrar; sin limite (Infinity) en
+ * una sustituta de despues, que tambien se cobra en lo que sube. Solo lee.
  */
-export async function sustitutaSegunGestoria(db: Db, companyId: string, id: string, originalId: string): Promise<{ cobrado: number; debe: number }> {
+export async function ventaSegunGestoria(db: Db, companyId: string, id: string, originalId: string | null = null): Promise<{ cobrado: number; debe: number; repuesto: number }> {
   const d = await leer(db, companyId, { facturaId: id });
   const f = d?.facturas.find((x) => x.id === id);
-  if (!d || !f) return { cobrado: 0, debe: 0 };
+  if (!d || !f) return { cobrado: 0, debe: 0, repuesto: 0 };
   const cobrado = new Map(d.cobrado);
   for (const [x, cent] of d.segunGestoria) cobrado.set(x, (cobrado.get(x) ?? 0) + cent / 100);
   const ventas = sinCobradasAMano(d.facturas, d.segunGestoria);
   const reparto = repartoDeCobros(ventas, cobrado);
+  // Con su pendiente, o ya emitida cuando la gestoria trajo el de su original.
+  const suya = d.aperturas.find((a) => a.facturas.some((x) => x.id === id) && a.partidas.some((p) => p.incomeInvoiceId === id || p.incomeInvoiceId === originalId));
+  const anuladoDe = (x: string | null) => (x ? aCentimos(suya?.cobradoAntes.get(x) ?? 0) - aCentimos(d.cobrado.get(x) ?? 0) : 0);
+  const conPartida = new Set(d.aperturas.flatMap((a) => a.partidas.map((p) => p.incomeInvoiceId)));
   return {
-    cobrado: (d.segunGestoria.get(id) ?? 0) + (d.segunGestoria.get(originalId) ?? 0),
-    debe: aCentimos(f.totalFactura) + (abonosPorVenta(ventas, reparto, cobrado).get(id) ?? 0) - reparto.propio(ventas.find((x) => x.id === id)!, cobrado) - reparto.heredado(id, cobrado),
+    cobrado: (d.segunGestoria.get(id) ?? 0) + (originalId ? (d.segunGestoria.get(originalId) ?? 0) : 0),
+    debe: aCentimos(f.totalFactura) + (abonosPorVenta(ventas, reparto, cobrado, conPartida).get(id) ?? 0) - reparto.propio(ventas.find((x) => x.id === id)!, cobrado) - reparto.heredado(id, cobrado),
+    repuesto: suya ? Math.max(0, anuladoDe(id) + anuladoDe(originalId)) : originalId ? Infinity : 0,
   };
+}
+
+/**
+ * Por factura, en centimos: lo cobrado (en negativo, lo devuelto en un abono) en la app antes de la
+ * apertura que la gestoria no conto y que se anulo despues. Su contraasiento sube el saldo, pero no se debe otra vez. Solo lee.
+ */
+export async function anuladoSinContar(db: Db, companyId: string): Promise<Map<string, number>> {
+  const d = await leer(db, companyId, {});
+  const out = new Map<string, number>();
+  for (const a of d?.aperturas ?? []) {
+    const conTodos = cobradoFuera(a.facturas, d!.cobrado, a.cobradoAntes, a.partidas);
+    for (const [id, cent] of cobradoFuera(a.facturas, d!.cobrado, a.cobradoAntes, a.partidas, undefined, a.activos)) {
+      const x = cent - (conTodos.get(id) ?? 0);
+      if (x) out.set(id, (out.get(id) ?? 0) + x);
+    }
+  }
+  return out;
 }
 
 /** Lo que toca a cada original de una rectificativa, a partir de sus filas (undefined si no tiene). */

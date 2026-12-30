@@ -1173,7 +1173,8 @@ export async function aFavorDeAbonos(db: Db, companyId: string, abonoIds: string
     cobradoSegunGestoria(db, companyId),
     aFavorEnPartidas(db, companyId, abonosTodos),
   ]);
-  const devuelto = (id: string) => Math.abs(aCentimos(Number(devoluciones.find((x) => x.invoiceId === id)?._sum.importe ?? 0))) + Math.abs(gestoria.get(id) ?? 0);
+  // En positivo, lo que la gestoria no conto de lo devuelto en la app: se sigue debiendo.
+  const devuelto = (id: string) => Math.abs(aCentimos(Number(devoluciones.find((x) => x.invoiceId === id)?._sum.importe ?? 0))) - (gestoria.get(id) ?? 0);
   // Lo ya devuelto, o que se devuelve en su propio pendiente, no descuenta: solo puede descontar el resto de cada abono.
   const porDescontar = new Map<string, number>();
   for (const a of [...negativos, ...filasTodas.map((x) => x.rectificativa), ...antiguas]) porDescontar.set(a.id, Math.max(0, Math.abs(aCentimos(Number(a.totalFactura))) - devuelto(a.id) - (enPartida.get(a.id) ?? 0)));
@@ -1195,7 +1196,7 @@ export async function aFavorDeAbonos(db: Db, companyId: string, abonoIds: string
     const totalCuenta = Math.abs(aCentimos(Number(a.totalFactura)));
     const totalDoc = Math.abs(aCentimos(Number(a.totalFacturaDoc ?? a.totalFactura)));
     const dev = devoluciones.find((x) => x.invoiceId === a.id);
-    const fuera = Math.abs(gestoria.get(a.id) ?? 0);
+    const fuera = -(gestoria.get(a.id) ?? 0);
     const devueltoDoc = Math.abs(aCentimos(Number(dev?._sum.importeDoc ?? dev?._sum.importe ?? 0))) + (totalCuenta === totalDoc ? fuera : Math.round((fuera * totalDoc) / totalCuenta));
     // Lo descontado va en la moneda de cuenta: se pasa a la de la factura en proporcion.
     const desc = Math.min(totalCuenta, descontado.get(a.id) ?? 0);
@@ -1207,7 +1208,7 @@ export async function aFavorDeAbonos(db: Db, companyId: string, abonoIds: string
 }
 
 /** Lo que queda a favor del cliente en los pendientes (negativos) que trajo la gestoria de estas facturas, en centimos: se devuelve desde alli. */
-async function aFavorEnPartidas(db: Db, companyId: string, ids: string[]): Promise<Map<string, number>> {
+export async function aFavorEnPartidas(db: Db, companyId: string, ids: string[]): Promise<Map<string, number>> {
   const partidas = await db.partidaPendiente.findMany({
     where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { in: ids }, importePendiente: { lt: 0 } },
     select: { id: true, incomeInvoiceId: true, moneda: true },

@@ -207,7 +207,7 @@ async function ventasPendientes(companyId: string, hasta: string, monedaCuenta: 
   const [fichas, partidas, sustituidas, aFavor] = await Promise.all([
     prisma.incomeInvoice.findMany({
       where: { companyId, id: { in: ids } },
-      select: { id: true, moneda: true, esRectificativa: true, tipoRectificativa: true, customer: { select: { nombreFiscal: true } } },
+      select: { id: true, moneda: true, esRectificativa: true, tipoRectificativa: true, facturaOriginalId: true, enlacesRectifica: { select: { originalId: true } }, customer: { select: { nombreFiscal: true } } },
     }),
     prisma.partidaPendiente.findMany({ where: { companyId, estado: { not: 'ANULADA' }, incomeInvoiceId: { in: ids } }, select: { incomeInvoiceId: true } }),
     ventasSustituidas(companyId, ids),
@@ -215,14 +215,34 @@ async function ventasPendientes(companyId: string, hasta: string, monedaCuenta: 
   ]);
   const ficha = new Map(fichas.map((f) => [f.id, f]));
   const enPartida = new Set(partidas.map((p) => p.incomeInvoiceId));
+  // De las que trajo la gestoria como pendientes solo se cobra (o se devuelve) en la factura un cobro de antes que se
+  // anulo despues; en una sustituta, tambien si era de la que sustituye.
+  const deQuien = new Map<string, string>();
+  for (const f of fichas) {
+    if (!enPartida.has(f.id)) continue;
+    deQuien.set(f.id, f.id);
+    if (f.tipoRectificativa === 'S') for (const o of [f.facturaOriginalId, ...f.enlacesRectifica.map((e) => e.originalId)]) if (o) deQuien.set(o, f.id);
+  }
+  const anulados = deQuien.size
+    ? await prisma.invoicePayment.findMany({
+        where: { companyId, invoiceType: 'INGRESO', estado: 'ANULADO', anulacionEntryId: { not: null }, invoiceId: { in: [...deQuien.keys()] } },
+        distinct: ['invoiceId'],
+        select: { invoiceId: true },
+      })
+    : [];
+  const conAnulado = new Set(anulados.map((p) => deQuien.get(p.invoiceId)));
   const out: Pendiente[] = [];
   for (const f of base) {
     const x = ficha.get(f.id);
-    if (!x || enPartida.has(f.id) || sustituidas.has(f.id) || (x.moneda ?? monedaCuenta) !== monedaCuenta) continue;
+    if (!x || (enPartida.has(f.id) && !conAnulado.has(f.id)) || sustituidas.has(f.id) || (x.moneda ?? monedaCuenta) !== monedaCuenta) continue;
     // Una sustituta cobrada de mas no es un abono: lo que sobra no se devuelve desde aqui.
     if (abonos && f.totalFactura >= 0) continue;
     let pendiente = f.importePendiente;
-    if (abonos) pendiente = -(aFavor.get(f.id) ?? 0);
+    if (enPartida.has(f.id)) {
+      const aqui = (await listarCobros(companyId, 'INGRESO', f.id)).enPendienteDeGestoria?.cobrableAqui ?? 0;
+      if (aqui <= 0) continue;
+      pendiente = abonos ? -aqui : aqui;
+    } else if (abonos) pendiente = -(aFavor.get(f.id) ?? 0);
     // La sustituta: lo cobrado a su original cuenta como cobrado. Lo que queda en un pendiente de la gestoria se cobra alli.
     else if (x.esRectificativa && x.tipoRectificativa === 'S') {
       const r = await listarCobros(companyId, 'INGRESO', f.id);
