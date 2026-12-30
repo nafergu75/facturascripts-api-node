@@ -866,6 +866,21 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(await mayor(c)).toEqual({ saldo: 2662, pendiente: 2662 });
   });
 
+  it('dos abonos de 2025 en una factura, uno que la gestoría no descontó y el otro devuelto en enero: no queda nada a favor', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c); // 1210
+    await en2025(() => cobrar(f, '2025-06-03'));
+    const a1 = await fechar(await abonar(f), '2025-10-01'); // -121: la gestoría no lo trae
+    const a2 = await fechar(await abonar(f, 200), '2025-12-01'); // -242: es el pendiente
+    await cobrar(a2); // devuelto el 15-01-2026, antes de la carga
+    const p = await llegaPendiente(c, -242, f);
+    expect(await queda(p)).toBe(0);
+    expect((await mayor(c)).saldo).toBe(0);
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    expect((await aFavorDeAbonos(prisma, E, [a1])).get(a1) ?? 0).toBe(0);
+    await expect(cobrar(a1, hoyEspana())).rejects.toBeDefined();
+  });
+
   it('el cobro sin contar de la que sube, con un abono en la misma factura: devuelto un recibo, ni se cobra dos veces ni falta nada', async () => {
     // Devuelto el de la que sube, que la gestoría no contó.
     const c = await nuevoCliente();
@@ -1569,6 +1584,55 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     await pagar(b, hoyEspana());
     const cobrado = await prisma.invoicePayment.aggregate({ where: { companyId: E, invoiceType: 'GASTO', invoiceId: b, estado: 'ACTIVO' }, _sum: { importe: true } });
     expect(Number(cobrado._sum.importe)).toBe(-120.99);
+  });
+
+  it('un pago que la gestoría contó solo en parte: el recibo que sí contó, devuelto por el banco, se debe otra vez y no salda el pendiente', async () => {
+    // La factura, apuntada como pagada entera; la gestoría solo contó 700. La que sube, pagada y contada, la devuelve el banco.
+    for (const repetida of [false, true]) {
+      const s = await nuevoProveedor();
+      const g = await comprar(s);
+      await en2025(() => pagar(g, '2025-12-10'));
+      const r = await sube25(s, g);
+      await en2025(() => pagar(r, '2025-12-10'));
+      await anular(r, 'GASTO');
+      if (repetida) await pagar(r, hoyEspana());
+      const p = await llegaPago(s, 510, g); // 1210 - 700
+      expect(await queda(p)).toBe(510);
+      if (!repetida) await pagar(r, hoyEspana());
+      expect(await queda(p)).toBe(510);
+      expect((await mayor(s, 'proveedores')).saldo).toBe(510);
+      await pagarPartida(p);
+      expect((await mayor(s, 'proveedores')).saldo).toBe(0);
+    }
+    // Dos facturas unidas por un abono, que la gestoría dejó entero en la primera.
+    const s = await nuevoProveedor();
+    const [g, h] = [await comprar(s), await comprar(s)];
+    await en2025(() => pagar(g, '2025-06-03', 500));
+    await en2025(() => pagar(h, '2025-12-10')); // la gestoría contó 700
+    await abono25(s, [g, h]);
+    await anular(g, 'GASTO');
+    await pagar(g, hoyEspana(), 500);
+    const ps = [await llegaPago(s, 589, g), await llegaPago(s, 510, h)];
+    expect((await mayor(s, 'proveedores')).saldo).toBe(1099);
+    expect(await Promise.all(ps.map(queda))).toEqual([589, 510]);
+    for (const p of ps) await pagarPartida(p);
+    expect((await mayor(s, 'proveedores')).saldo).toBe(0);
+  });
+
+  it('un abono de dos facturas cobrado sin que la gestoría lo contara y anulado, con un pago que ella aplicó a la otra: no se cobra dos veces', async () => {
+    for (const repetido of [false, true]) {
+      const s = await nuevoProveedor();
+      const [g1, g2] = [await comprar(s), await comprar(s)];
+      await en2025(() => pagar(g2, '2025-12-10', 500));
+      const a = await abono25(s, [g1, g2]);
+      await en2025(() => pagar(a, '2025-12-10'));
+      await anular(a, 'GASTO');
+      if (repetido) await pagar(a, hoyEspana());
+      // La gestoría aplicó los 500 a la primera y no contó el cobro del abono: lo tiene restado a medias en cada una.
+      const ps = [await llegaPago(s, 649.5, g1), await llegaPago(s, 1149.5, g2)];
+      expect((await Promise.all(ps.map(queda))).reduce((x, y) => x + y, 0)).toBe(repetido ? 1920 : 1799);
+      await expect(pagar(a, hoyEspana())).rejects.toBeDefined();
+    }
   });
 
   it('pagada fuera de la app con el abono ya descontado, y una que sube en el pendiente: lo que devuelve el proveedor se debe', async () => {

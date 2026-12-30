@@ -590,18 +590,40 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
         else if (anulado || abono) descontado.set(doc, descontado.get(doc)! - cent);
       }
     } else {
-      // Ninguna explicacion cuadra: lo que la partida tiene de mas, primero lo devuelto por el banco, luego otros pagos sin contar y el resto, un abono sin descontar.
+      // Ninguna explicacion cuadra: a repartir por orden.
       const signo = totales.get(grupo[0])! < 0 ? -1 : 1;
       const deMas = suma([...diferencia.values()]);
-      let resta = Math.max(0, signo * deMas);
-      for (const id of [...grupo, ...suben.map((r) => r.id)]) {
-        const quita = Math.min(resta, Math.abs(devuelto.get(id) ?? 0));
-        if (!quita) continue;
-        devuelto.set(id, devuelto.get(id)! - Math.sign(devuelto.get(id)!) * quita);
-        resta -= quita;
+      // Lo pagado antes que sigue pagado y no conto: lo que la partida tiene de mas en esa factura (con lo que le bajan los abonos, si asi es justo ese pago).
+      let pagado = 0;
+      for (const g of signo > 0 ? grupo : []) {
+        const suDeMas = enPartida(g) - deberia.get(g)! - Math.abs(devuelto.get(g) ?? 0);
+        const suyo = suma((pagadosDe.get(g) ?? []).map((x) => x.cent));
+        const deAbonos = -suma(bajan.map((r) => repartido(r.id, abierto(r)).get(g) ?? 0));
+        if (suDeMas > 0 && suyo > 0) pagado += suDeMas + deAbonos === suyo ? suyo : Math.min(suDeMas, suyo);
       }
-      resta -= Math.min(resta, Math.abs(suma(grupo.flatMap((g) => (pagadosDe.get(g) ?? []).map((p) => p.cent)))));
-      let queda = signo > 0 ? Math.max(0, queBajan - resta) : Math.min(queBajan, Math.max(0, queBajan - deMas));
+      // De lo devuelto por el banco, lo que ya estaba en la partida es que no lo conto: primero de las facturas y luego de las que las suben.
+      const noConto = (docs: string[], cent: number) => {
+        let resta = Math.max(0, cent);
+        for (const id of docs) {
+          const quita = Math.min(resta, Math.abs(devuelto.get(id) ?? 0));
+          if (!quita) continue;
+          devuelto.set(id, devuelto.get(id)! - Math.sign(devuelto.get(id)!) * quita);
+          resta -= quita;
+        }
+        return Math.max(0, cent) - resta;
+      };
+      const devueltoSinContar = signo * noConto([...grupo, ...suben.map((r) => r.id)], signo * deMas - pagado);
+      // Lo cobrado de un abono que devolvio el banco y no conto sigue descontado en la partida: si esta a favor por mas de lo que queda de
+      // los abonos o la diferencia es justo esa. Si no, dejo de menos por algo pagado fuera de la app.
+      const aFavor = Math.max(0, -suma(grupo.map(enPartida)) - queBajan);
+      let abonado = 0;
+      for (const r of signo > 0 ? bajan : []) {
+        const deMenos = -deMas - abonado;
+        const suyo = noConto([r.id], deMenos === Math.abs(devuelto.get(r.id) ?? 0) ? deMenos : Math.min(deMenos, aFavor - abonado));
+        descontado.set(r.id, descontado.get(r.id)! + suyo);
+        abonado += suyo;
+      }
+      let queda = Math.min(queBajan + abonado, Math.max(0, queBajan - deMas + devueltoSinContar + pagado));
       for (const r of bajan) {
         const suyo = Math.min(queda, descontado.get(r.id)!);
         descontado.set(r.id, suyo);

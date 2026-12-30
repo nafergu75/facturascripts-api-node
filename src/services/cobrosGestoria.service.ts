@@ -46,7 +46,7 @@ export function cobradoFuera(
   partidas: PartidaDeVenta[],
   cerradas: Set<string> = new Set(),
   activos: Map<string, number> = cobradoAntes,
-  { incluidas, explicadas, anulado, sinDescontar }: VistoPorGestoria = vistoPorGestoria(facturas, cobradoPorId, cobradoAntes, partidas),
+  { incluidas, explicadas, anulado, sinDescontar, abonosSinDescontar }: VistoPorGestoria = vistoPorGestoria(facturas, cobradoPorId, cobradoAntes, partidas),
 ): Map<string, number> {
   const { vigente } = repartoDeCobros(facturas, cobradoPorId);
   const pendiente = new Map<string, number>();
@@ -76,8 +76,10 @@ export function cobradoFuera(
     const sinAnular = reparto.propio(f, activos) + reparto.heredado(f.id, activos);
     if (explicadas.has(f.id)) {
       const suyo = sinDescontar.get(f.id) ?? 0;
-      out.set(f.id, fuera + suyo + (enLaApp === sinAnular ? 0 : (anulado.get(f.id) ?? 0)));
-      sobra.set(f.id, suyo);
+      // Un abono sin descontar de lo ya cobrado se queda en la factura; lo que pasa de eso es a favor del cliente.
+      const dentro = Math.min(suyo, Math.max(0, enLaApp + Math.min(0, fuera + suyo)));
+      out.set(f.id, fuera + suyo - dentro + (enLaApp === sinAnular ? 0 : (anulado.get(f.id) ?? 0)));
+      sobra.set(f.id, suyo - dentro);
       continue;
     }
     // Menos que lo anulado no es un cobro sin contar: es un abono que la gestoria no desconto de la factura, y sigue asi.
@@ -123,7 +125,8 @@ export function cobradoFuera(
       const o = p.originalId && vigente(p.originalId);
       // De una factura, lo que le sobra a ella; de un periodo o de una de fuera de la app, entero.
       const suyo = Math.max(0, o ? (sobra.get(o) ?? 0) : Math.round((aCentimos(p.total) * (reparto.propio(f, cobradoAntes) - total)) / total));
-      const quita = Math.min(despues, suyo);
+      // En una explicada se sabe de que abono es: lo devuelto de otro no lo gasta.
+      const quita = o && explicadas.has(o) && !abonosSinDescontar.has(f.id) ? 0 : Math.min(despues, suyo);
       despues -= quita;
       if (o) sobra.set(o, (sobra.get(o) ?? 0) - quita);
       else suelto += suyo - quita;
@@ -158,8 +161,9 @@ interface VistoPorGestoria {
   explicadas: Set<string>;
   /** De lo cobrado en ellas que la gestoria no conto, lo que se anulo despues. */
   anulado: Map<string, number>;
-  /** Por factura, lo de sus abonos que la gestoria no le desconto. */
+  /** Por factura, lo de sus abonos que la gestoria no le desconto; y que abonos. */
   sinDescontar: Map<string, number>;
+  abonosSinDescontar: Set<string>;
 }
 /** Un cobro de antes de la apertura, en centimos. */
 interface CobroDeAntes {
@@ -198,7 +202,7 @@ export function vistoPorGestoria(facturas: VentaParaCobros[], cobradoPorId: Map<
     partesDe.set(f.id, partes);
   }
   const out = new Map<string, RectificativaIncluida[]>();
-  const visto: VistoPorGestoria = { incluidas: out, explicadas: new Set(), anulado: new Map(), sinDescontar: new Map() };
+  const visto: VistoPorGestoria = { incluidas: out, explicadas: new Set(), anulado: new Map(), sinDescontar: new Map(), abonosSinDescontar: new Set() };
   if (!partesDe.size && !unoAUno) return visto;
 
   const manda = new Map<string, number>([...facturas.filter((f) => pendiente.has(vigente(f.id))).map((f) => f.id), ...partesDe.keys()].map((id) => [id, 0]));
@@ -273,6 +277,7 @@ export function vistoPorGestoria(facturas: VentaParaCobros[], cobradoPorId: Map<
     else if (unoAUno) for (const id of [...grupo, ...suben]) visto.explicadas.add(id);
     for (const { doc, cent, partes, cobro, abono } of (vistos ?? []).map((i) => apuntes[i])) {
       if (cobro?.anulado) visto.anulado.set(doc, (visto.anulado.get(doc) ?? 0) + cent);
+      if (abono) visto.abonosSinDescontar.add(doc);
       if (abono) for (const [factura, suyo] of partes) visto.sinDescontar.set(factura, (visto.sinDescontar.get(factura) ?? 0) + suyo);
       if (cobro && partesDe.has(doc)) sinContar.set(doc, (sinContar.get(doc) ?? 0) + cent);
       else for (const [factura, suyo] of partes) cabe.set(factura, cabe.get(factura)! - suyo);
@@ -303,10 +308,14 @@ export function vistoPorGestoria(facturas: VentaParaCobros[], cobradoPorId: Map<
   poner(() => Infinity);
   /** Lo que un pendiente tiene de mas sin que lo expliquen un cobro o un abono de la factura. */
   const deMas = (factura: string) => (pendiente.get(factura)! > 0 ? Math.max(0, cabe.get(factura)! - enLaApp(factura) + (abonos.get(factura) ?? 0)) : 0);
-  for (const { id, suyas } of filas) {
+  // Sin explicacion, antes aquella cuyo cobro es justo lo que tienen de mas todos sus pendientes, y la de mas facturas.
+  const antes = new Map(filas.map((f) => [f, sinExplicar.has(f.id) && cobradoEn(f.id) > 0 && f.suyas.reduce((s, x) => s + deMas(x.factura), 0) === cobradoEn(f.id) ? f.suyas.length : 0]));
+  for (const { id, suyas } of [...filas].sort((a, b) => antes.get(b)! - antes.get(a)!)) {
     let resta = sinExplicar.has(id) ? cobradoEn(id) : (sinContar.get(id) ?? 0);
     for (const { factura, r } of suyas) {
-      r.sinContar = Math.min(resta, sinExplicar.has(id) ? deMas(factura) : r.debia);
+      // Y antes que ella explican lo que falta un cobro o un abono de la factura, salvo que sea justo lo cobrado en ella.
+      const justo = pendiente.get(factura)! > 0 && cabe.get(factura) === resta && resta !== enLaApp(factura) && !abonos.get(factura);
+      r.sinContar = Math.min(resta, !sinExplicar.has(id) ? r.debia : justo ? resta : deMas(factura));
       resta -= r.sinContar;
       if (sinExplicar.has(id)) {
         r.debia += r.sinContar;
