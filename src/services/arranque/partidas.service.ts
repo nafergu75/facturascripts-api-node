@@ -183,9 +183,7 @@ async function compensadoPorPartida(db: Db, companyId: string, filas: Array<Fila
     }
     if (cent) out.set(f.id, cent / 100);
   }
-  const deCompra = new Map<string, typeof pagos>();
-  for (const f of pagos) if (f.expenseInvoiceId && out.has(f.id)) deCompra.set(f.expenseInvoiceId, [...(deCompra.get(f.expenseInvoiceId) ?? []), f]);
-  for (const suyas of deCompra.values()) {
+  for (const suyas of agrupar(pagos.filter((f) => f.expenseInvoiceId && out.has(f.id)), (f) => f.expenseInvoiceId!).values()) {
     if (suyas.length < 2) continue;
     suyas.sort((a, b) => (a.id < b.id ? -1 : 1));
     let resta = aCentimos(out.get(suyas[0].id)!);
@@ -303,6 +301,17 @@ async function rebajasDeVenta(db: Db, companyId: string, filas: FilaEnlace[], ha
     });
 }
 
+function agrupar<T>(xs: T[], clave: (x: T) => string): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const x of xs) {
+    const k = clave(x);
+    const g = out.get(k);
+    if (g) g.push(x);
+    else out.set(k, [x]);
+  }
+  return out;
+}
+
 /** Lo cobrado (en negativo, lo devuelto) en una factura de la app que cuenta en sus partidas, en centimos. */
 interface CobroEnFactura {
   facturaId: string;
@@ -348,14 +357,17 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
     return devuelto > 0 ? Math.max(0, devuelto - Math.max(0, noContado)) : Math.min(0, devuelto - Math.min(0, noContado));
   };
   const suma = (ds: typeof docs) => ds.reduce((s, d) => s + (cobrado.get(d.id) ?? 0), 0) - sinRecuperar(ds.map((d) => d.id));
-  const total = (d?: (typeof docs)[number]) => aCentimos(Number(d?.totalFactura ?? 0));
+  const totales = new Map(docs.map((d) => [d.id, aCentimos(Number(d.totalFactura))]));
+  const total = (d?: (typeof docs)[number]) => (d && totales.get(d.id)) ?? 0;
+  const partidasDe = agrupar(suyas, (f) => original.get(f.incomeInvoiceId!)!);
+  const familiaDe = agrupar(docs, (d) => (d.tipoRectificativa === 'S' && d.facturaOriginalId) || d.id);
   const deOriginal = new Map<string, { inicio: string; debe: string[]; aFavor: string[] }>();
   const out: CobroEnFactura[] = [];
   for (const o of originales) {
-    const partidas = suyas.filter((f) => original.get(f.incomeInvoiceId!) === o).sort((a, b) => Number(!a.customerId) - Number(!b.customerId) || (a.id < b.id ? -1 : 1));
+    const partidas = partidasDe.get(o)!.sort((a, b) => Number(!a.customerId) - Number(!b.customerId) || (a.id < b.id ? -1 : 1));
     const conSigno = (signo: 1 | -1) => partidas.filter((f) => Math.sign(f.importePendiente) === signo).map((f) => f.id);
     const inicio = apertura.get(partidas[0].cargaId) ?? desde;
-    const familia = docs.filter((d) => d.id === o || (d.tipoRectificativa === 'S' && d.facturaOriginalId === o));
+    const familia = familiaDe.get(o) ?? [];
     const deAntes = familia.filter((d) => d.fechaEmision < inicio);
     const sustitutas = familia.filter((d) => d.fechaEmision >= inicio);
     if (total(deAntes.at(-1)) < 0) out.push({ facturaId: o, partidas: conSigno(-1), centimos: Math.min(0, suma(deAntes)) });
@@ -626,20 +638,18 @@ export async function partidasDeCompensacion(
   return elegidas;
 }
 
-/** Vuelve a calcular el estado guardado de unas partidas (tras aplicar o anular un abono). */
-export async function recalcularEstadoPartidas(tx: TransaccionBD, companyId: string, ids: string[]): Promise<void> {
-  if (!ids.length) return;
+/**
+ * Vuelve a calcular el estado guardado de unas partidas (tras aplicar o anular un abono). Devuelve las que ya
+ * tienen algo cobrado o pagado en su factura de la app, de antes de traer la carga.
+ */
+export async function recalcularEstadoPartidas(tx: TransaccionBD, companyId: string, ids: string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set();
   const filas = await tx.partidaPendiente.findMany({ where: { companyId, id: { in: ids }, estado: { not: 'ANULADA' } }, select: { id: true, importePendiente: true, estado: true } });
-  const liquidado = await liquidadoPorPartida(tx, companyId, filas.map((f) => f.id));
-  for (const f of filas) {
-    const estado = estadoPartida(Number(f.importePendiente), liquidado.get(f.id) ?? 0);
-    if (estado !== f.estado) await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado } });
-  }
-}
-
-/** De estas partidas, las que ya tienen algo cobrado o pagado en su factura de la app (de antes de traer la carga). Solo lee. */
-export async function cobradoEnSuFactura(db: Db, companyId: string, ids: string[]): Promise<Set<string>> {
-  return new Set((await liquidadoYAbonos(db, companyId, ids)).enFactura.map((c) => c.partidaId));
+  const { liquidado, enFactura } = await liquidadoYAbonos(tx, companyId, filas.map((f) => f.id));
+  const nuevo = (f: (typeof filas)[number]) => estadoPartida(Number(f.importePendiente), liquidado.get(f.id) ?? 0);
+  for (const [estado, suyas] of agrupar(filas.filter((f) => nuevo(f) !== f.estado), nuevo)) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: suyas.map((f) => f.id) } }, data: { estado } });
+  const pedidas = new Set(ids);
+  return new Set(enFactura.map((c) => c.partidaId).filter((id) => pedidas.has(id)));
 }
 
 /** Pone al dia el estado de las partidas de una factura de la app, tras apuntar o anular un cobro o un pago en ella. */

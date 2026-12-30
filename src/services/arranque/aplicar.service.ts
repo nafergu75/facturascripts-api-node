@@ -32,7 +32,7 @@ import { aplicarBancos, saldos572 } from './bancos.service';
 import { claveActivo, clavePartida } from './definitiva';
 import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
-import { cobradoEnSuFactura, partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
+import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
 
 export const FASES = ['EJERCICIOS', 'PLAN_Y_TERCEROS', 'HISTORICO', 'APERTURA', 'CARTERA', 'INMOVILIZADO', 'BANCOS', 'COMPARATIVO', 'FINAL'] as const;
 export type Fase = (typeof FASES)[number];
@@ -540,8 +540,7 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
   for (let i = 0; i < filas.length; i += 1000) await tx.partidaPendiente.createMany({ data: filas.slice(i, i + 1000) });
   // Las de una factura de la app con cobros, pagos o abonos de este ejercicio no empiezan enteras.
   const conFactura = await tx.partidaPendiente.findMany({ where: { companyId: c.companyId, cargaId: c.id, estado: { not: 'ANULADA' }, OR: [{ incomeInvoiceId: { not: null } }, { expenseInvoiceId: { not: null } }] }, select: { id: true } });
-  await recalcularEstadoPartidas(tx, c.companyId, conFactura.map((p) => p.id));
-  const yaMovidas = (await cobradoEnSuFactura(tx, c.companyId, conFactura.map((p) => p.id))).size;
+  const yaMovidas = (await recalcularEstadoPartidas(tx, c.companyId, conFactura.map((p) => p.id))).size;
   creado.partidas = filas.length;
   const cobros = filas.filter((f) => f.tipo === 'COBRO').length;
   const textoSiguen = siguen.size ? `; ${varios(siguen.size, 'factura con cobros o pagos sigue', 'facturas con cobros o pagos siguen')} como estaban` : '';
