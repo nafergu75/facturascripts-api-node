@@ -1477,7 +1477,8 @@ export async function liquidarPartida(
       });
       if (movimiento) await tx.bankMovement.update({ where: { id: movimiento.id }, data: { referencia: `partida:${pago.id}` } });
       await tx.partidaPendiente.update({ where: { id: f.id }, data: { estado: estadoPartida(inicial, r2(liquidado + importe)) } });
-      await recalcularEstadoPartidas(tx, companyId, hermanas);
+      // Tambien la suya: lo de un abono comun puede pasar de una a otra al pagarla.
+      if (hermanas.length) await recalcularEstadoPartidas(tx, companyId, [f.id, ...hermanas]);
       // D37: el rastro va en esta misma transaccion: si no se puede escribir, no queda el cobro ni su asiento.
       await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'PARTIDA_LIQUIDADA', resourceType: 'PartidaPendiente', resourceId: partidaId, meta: { pagoId: pago.id, movimientoId: opciones.movimientoId ?? null } });
       return { id: pago.id, repetido: false };

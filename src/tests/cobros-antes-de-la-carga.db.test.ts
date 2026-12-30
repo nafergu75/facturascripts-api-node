@@ -1192,6 +1192,27 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     expect(totales.pagos.pendiente).toBe(510);
   });
 
+  it('dos pendientes unidos por una rectificativa: al pagar uno, lo que pasa del otro no se queda como liquidado', async () => {
+    for (const orden of [1, -1]) {
+      const s = await nuevoProveedor();
+      const [g1, g2] = [await comprar(s), await comprar(s)].sort((x, y) => (x < y ? -orden : orden));
+      for (const g of [g1, g2]) await en2025(() => pagar(g, '2025-12-10', 500));
+      const a = await abono25(s, [g1]);
+      const r = await comprar(s, 200, { fechaEmision: '2026-01-05', rectificativa: sube([g1, g2]) });
+      await pasarA2025(r);
+      await pagar(a, '2026-01-15', 50);
+      await aplicarAbono(E, a, { facturaId: r, fecha: '2026-01-20', importe: 50 });
+      const ps = [await llegaPago(s, 710, g1), await llegaPago(s, 831, g2)];
+      await comprar(s, -200, { fechaEmision: '2026-01-20', rectificativa: { tipo: 'I', causa: 'DEVOLUCION', originales: [{ id: g2, base: -200, cuota: -42 }], yaPagada: false } });
+      for (const p of [...ps, ps[0]]) {
+        if (await queda(p)) await pagarPartida(p);
+        const { saldo } = await mayor(s, 'proveedores');
+        expect((await listarPartidas(E, { tipos: ['PAGO'], tercero: s, estado: 'ABIERTAS' })).totales.pagos.pendiente).toBe(saldo);
+      }
+      expect((await mayor(s, 'proveedores')).saldo).toBe(0);
+    }
+  });
+
   it('un pago igual a lo que sube el pendiente un abono usado en otra factura: se descuenta una vez', async () => {
     const s = await nuevoProveedor();
     const [g, h] = [await comprar(s), await comprar(s)];
