@@ -1,0 +1,135 @@
+/**
+ * «Traer la contabilidad»: que compra de la app es cada factura pendiente de pago que trae la gestoria.
+ * Si no se enlaza la suya, lo pagado en enero se paga otra vez; si se enlaza la de otro proveedor, su
+ * pago baja una deuda que sigue viva. Con cargas de verdad. Necesita MySQL.
+ */
+import { describe, it, expect } from '@jest/globals';
+import { prisma } from '../config/database';
+import { anularGasto, registrarGasto } from '../services/expense-invoices.service';
+import { registrarCobroFactura } from '../services/cobrosPagos.service';
+import { detallePartida, liquidarPartida } from '../services/arranque/partidas.service';
+import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
+import { AJUSTES_A, CARTERA_A, csv, ficherosEmpresaA, ficherosEmpresaB, filasCartera, libro, NIF, PLAN_A, PROVEEDORES_A, type PartidaPrueba } from './fixtures/arranque/generar';
+import { empresaDePrueba, traerCarga } from './fixtures/arranque/importar';
+
+let n = 0;
+const empresa = async () => {
+  n += 1;
+  const id = `enlace-compras-${n}-${Date.now()}`;
+  await empresaDePrueba(id);
+  await asegurarPlanContableEmpresa(id);
+  return id;
+};
+const proveedor = async (companyId: string, nombreFiscal: string, nifCif: string) => (await prisma.supplier.create({ data: { companyId, nombreFiscal, nifCif } })).id;
+const comprar = async (companyId: string, supplierId: string, numeroFacturaProveedor: string, base: number, fechaEmision = '2026-03-15') =>
+  (
+    await registrarGasto(
+      companyId,
+      { proveedor: { id: supplierId }, numeroFacturaProveedor, fechaEmision, tipoGasto: 'COMPRA', lineas: [{ descripcion: 'Material', cantidad: 1, precioUnitario: base, tipoIva: 21, cuenta: '600' }] } as never,
+      { contabilizar: 'POSTED' },
+    )
+  ).factura.id;
+const pagar = (companyId: string, id: string, importe?: number, fecha = '2027-01-10') => registrarCobroFactura(companyId, 'GASTO', id, { fecha, caja: true, ...(importe !== undefined ? { importe } : {}) });
+const partida = (companyId: string, numeroDocumento: string, subcuenta?: string) => prisma.partidaPendiente.findFirstOrThrow({ where: { companyId, numeroDocumento, subcuenta, estado: { not: 'ANULADA' } } });
+const queda = async (companyId: string, id: string) => (await detallePartida(companyId, id, ['PAGO'])).pendiente;
+
+/** La empresa A con otra cartera y, si se pide, con Proveedor Dos sin NIF en ningun fichero (y otro nombre en la app). */
+const ficherosA = (cartera: PartidaPrueba[], dosSinNif = false) => {
+  const sinNif = <T extends { nif?: string }>(x: T): T => (dosSinNif && x.nif === NIF.dos ? { ...x, nif: '' } : x);
+  const f = ficherosEmpresaA();
+  return Object.values({
+    ...f,
+    cartera: { nombre: f.cartera.nombre, contenido: libro([['Cartera', filasCartera(cartera.map(sinNif))]]) },
+    ...(dosSinNif
+      ? {
+          plan: { nombre: f.plan.nombre, contenido: libro([['Plan de cuentas', [['Plan de cuentas 2026 - EMPRESA A'], ['Cuenta', 'Descripción', 'NIF'], ...PLAN_A.map(sinNif).map((c) => [c.codigo, c.nombre, c.nif ?? ''])]]]) },
+          proveedores: {
+            nombre: f.proveedores.nombre,
+            contenido: csv(
+              [['Listado de proveedores y acreedores'], ['NIF', 'Nombre', 'Subcuenta', 'Domicilio', 'CP', 'Población', 'Provincia'], ...PROVEEDORES_A.filter((p) => p.nif !== NIF.dos).map((p) => [p.nif, p.nombre, p.subcuenta, p.domicilio, p.cp, p.poblacion, p.provincia])],
+              ';',
+              'windows-1252',
+            ),
+          },
+        }
+      : {}),
+  });
+};
+
+describe('la compra de la app que corresponde a cada factura pendiente de la gestoría', () => {
+  it('anulada y registrada otra vez con el mismo número: es la buena', async () => {
+    const E = await empresa();
+    const dos = await proveedor(E, 'Proveedor Dos SA', NIF.dos);
+    const mala = await comprar(E, dos, 'FD-12', 1500);
+    await anularGasto(E, mala, { motivo: 'Importe mal' });
+    const buena = await comprar(E, dos, 'FD-12', 2000);
+    await pagar(E, buena, 420);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const p = await partida(E, 'FD-12');
+    expect(p).toMatchObject({ expenseInvoiceId: buena, estado: 'PARCIAL' });
+    expect(await queda(E, p.id)).toBe(2000);
+    // Lo que falta se paga en el pendiente, no en la factura.
+    await expect(pagar(E, buena, undefined, '2027-01-18')).rejects.toMatchObject({ statusCode: 409 });
+  }, 120_000);
+
+  it('la subcuenta de la gestoría ya es de otro proveedor en la app: manda su NIF', async () => {
+    const E = await empresa();
+    const otro = await proveedor(E, 'Otro Proveedor SL', 'B71000019');
+    const delta = await proveedor(E, 'Proveedor Delta SL', NIF.delta);
+    await comprar(E, otro, 'X-1', 100, '2026-05-10');
+    expect((await prisma.supplier.findUniqueOrThrow({ where: { id: otro } })).subcuenta400).toBe('40000001');
+    const d1 = await comprar(E, delta, 'D-1', 1239.67, '2026-12-10');
+    await pagar(E, d1);
+    await traerCarga(E, Object.values(ficherosEmpresaB()), { resultadoDeclarado: 3000, datosFiscales: { resultado303T4: -250, cuotasIvaACompensar: 250 } });
+    const p = await partida(E, 'D-1');
+    expect(p).toMatchObject({ expenseInvoiceId: d1, estado: 'LIQUIDADA' });
+    await expect(liquidarPartida(E, p.id, { fecha: '2027-01-20', caja: true }, 'u')).rejects.toMatchObject({ statusCode: 409 });
+  }, 120_000);
+
+  it('sin NIF en la gestoría: la de otro proveedor con el mismo número no se enlaza ni la baja', async () => {
+    const E = await empresa();
+    const ajeno = await proveedor(E, 'Papelería Ajena SL', 'B71000019');
+    await pagar(E, await comprar(E, ajeno, 'FD-12', 300));
+    await traerCarga(E, ficherosA(CARTERA_A, true), AJUSTES_A);
+    const p = await partida(E, 'FD-12');
+    expect(p).toMatchObject({ expenseInvoiceId: null, estado: 'PENDIENTE' });
+    expect(await queda(E, p.id)).toBe(2420);
+  }, 120_000);
+
+  it('sin NIF en la gestoría y con otro nombre en la app: se enlaza si el número y el importe son los mismos', async () => {
+    const E = await empresa();
+    const dos = await proveedor(E, 'Dos Suministros Industriales SA', NIF.dos);
+    const g = await comprar(E, dos, 'FD-12', 2000);
+    await pagar(E, g, 420);
+    await traerCarga(E, ficherosA(CARTERA_A, true), AJUSTES_A);
+    const p = await partida(E, 'FD-12');
+    expect(p).toMatchObject({ expenseInvoiceId: g, estado: 'PARCIAL' });
+    expect(await queda(E, p.id)).toBe(2000);
+  }, 120_000);
+
+  it('el mismo número en otro proveedor que también lo trae pendiente: cada una con la suya', async () => {
+    const E = await empresa();
+    const uno = await proveedor(E, 'Proveedor Uno SL', NIF.uno);
+    const g = await comprar(E, uno, 'FD-12', 2000);
+    await pagar(E, g);
+    // Las dos por 2.420 euros; la que no tiene NIF va delante en el fichero.
+    const [alfa, beta, fp, fd, luz] = CARTERA_A;
+    await traerCarga(E, ficherosA([alfa, beta, fd, { ...fp, documento: 'FD-12', importe: 2420 }, luz], true), AJUSTES_A);
+    expect(await partida(E, 'FD-12', '4000000001')).toMatchObject({ expenseInvoiceId: g, estado: 'LIQUIDADA' });
+    expect(await partida(E, 'FD-12', '4000000002')).toMatchObject({ expenseInvoiceId: null, estado: 'PENDIENTE' });
+  }, 120_000);
+
+  it('con el número escrito de otra forma (minúsculas o espacios) es la misma', async () => {
+    const E = await empresa();
+    const uno = await proveedor(E, 'Proveedor Uno SL', NIF.uno);
+    const dos = await proveedor(E, 'Proveedor Dos SA', NIF.dos);
+    const fp = await comprar(E, uno, 'fp-77', 4000);
+    const fd = await comprar(E, dos, 'FD -12', 2000);
+    await pagar(E, fp, 2420);
+    await pagar(E, fd, 420);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const p = await partida(E, 'FP-77');
+    expect(p).toMatchObject({ expenseInvoiceId: fp, estado: 'LIQUIDADA' });
+    expect(await partida(E, 'FD-12')).toMatchObject({ expenseInvoiceId: fd, estado: 'PARCIAL' });
+  }, 120_000);
+});

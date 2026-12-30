@@ -25,6 +25,7 @@ import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './histor
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
 import { puntosVivos } from './vivas.service';
 import { analizarRepeticion, clavePartida, type AnalisisRepeticion } from './definitiva';
+import { enlazarCompras } from './enlaceCompras';
 import { trabajadoresDe } from './paraLector';
 
 /** Ejercicio de destino de la carga (por ahora solo 2027) y el que se trae. */
@@ -344,32 +345,22 @@ export async function analizarCarga(
     const r = cuadrarCartera(datos.cartera ?? [], saldosApertura, resolver, nombres);
     // Facturas de 2026 emitidas o registradas en la app con el mismo numero: la partida se enlaza a ellas.
     const docsCobro = [...new Set(r.partidas.filter((p) => p.tipo === 'COBRO').map((p) => p.documento))];
-    const docsPago = [...new Set(r.partidas.filter((p) => p.tipo === 'PAGO').map((p) => p.documento))];
+    const pagos = r.partidas.filter((p) => p.tipo === 'PAGO');
     const [ventas, compras] = await Promise.all([
       docsCobro.length
         ? prisma.incomeInvoice.findMany({ where: { companyId, numeroCompleto: { in: docsCobro }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroCompleto: true, customerId: true } })
         : [],
-      docsPago.length
-        ? prisma.expenseInvoice.findMany({ where: { companyId, numeroFacturaProveedor: { in: docsPago }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroFacturaProveedor: true, supplierId: true } })
+      pagos.length
+        ? prisma.expenseInvoice.findMany({ where: { companyId, estado: { not: 'ANULADA' }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroFacturaProveedor: true, supplierId: true, totalFactura: true } })
         : [],
     ]);
     const facturas = new Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }>();
-    const planDe = new Map(plan.terceros.map((t) => [t.codigo, t]));
     const ventaDe = new Map(ventas.map((v) => [v.numeroCompleto, v.id]));
-    const comprasDe = new Map<string | null, typeof compras>();
-    for (const c of compras) comprasDe.set(c.numeroFacturaProveedor, [...(comprasDe.get(c.numeroFacturaProveedor) ?? []), c]);
     for (const p of r.partidas) {
-      if (p.tipo === 'COBRO') {
-        const venta = ventaDe.get(p.documento);
-        if (venta) facturas.set(clavePartida(p), { incomeInvoiceId: venta });
-        continue;
-      }
-      // Dos proveedores pueden tener el mismo numero: la del proveedor de la subcuenta. Si no se sabe cual es, solo si no hay duda.
-      const t = planDe.get(p.subcuenta);
-      const mismas = comprasDe.get(p.documento) ?? [];
-      const suyas = t?.ficha ? mismas.filter((c) => c.supplierId === t.ficha!.id) : mismas;
-      if (suyas.length === 1) facturas.set(clavePartida(p), { expenseInvoiceId: suyas[0].id });
+      const venta = p.tipo === 'COBRO' && ventaDe.get(p.documento);
+      if (venta) facturas.set(clavePartida(p), { incomeInvoiceId: venta });
     }
+    for (const [clave, expenseInvoiceId] of enlazarCompras(pagos, plan.terceros, ctx.proveedores, compras)) facturas.set(clave, { expenseInvoiceId });
     cartera = { ...r, facturas };
   }
 
