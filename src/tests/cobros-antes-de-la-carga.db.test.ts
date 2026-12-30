@@ -1036,6 +1036,31 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     }
   });
 
+  it('un abono cobrado en 2025 sin que la gestoría lo contara y devuelto por el banco: no se cobra dos veces', async () => {
+    for (const repetido of [true, false]) {
+      const s = await nuevoProveedor();
+      const g = await comprar(s);
+      await en2025(() => pagar(g, '2025-06-03'));
+      const a = await abono25(s, [g]);
+      await en2025(() => pagar(a, '2025-12-10'));
+      await anular(a, 'GASTO');
+      if (repetido) await pagar(a, hoyEspana());
+      const p = await llegaPago(s, -121, g);
+      expect(await queda(p)).toBe(repetido ? 0 : -121);
+      await expect(pagar(a, hoyEspana())).rejects.toBeDefined();
+    }
+    // Si la gestoría deja menos porque la factura se pagó en parte fuera de la app, el abono se sigue debiendo.
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    const a = await abono25(s, [g]);
+    await en2025(() => pagar(a, '2025-12-10'));
+    const p = await llegaPago(s, 500, g);
+    await anular(a, 'GASTO');
+    await pagar(a, hoyEspana());
+    expect(await queda(p)).toBe(500);
+    expect((await mayor(s, 'proveedores')).saldo).toBe(500);
+  });
+
 });
 
 describe('una carga de verdad, con cobros y pagos de enero ya apuntados', () => {

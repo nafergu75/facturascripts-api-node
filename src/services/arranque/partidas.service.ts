@@ -578,7 +578,17 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
     const conto = signo * noConto([...grupo, ...suben.map((r) => r.id)], signo * (queBajan - deMenos));
     // Uno que sigue pagado y no conto: solo si la diferencia es justo ese pago.
     const pagado = deMenos < 0 && deAntes.some((x) => grupo.includes(x.invoiceId) && aCentimos(Number(x._sum.importe ?? 0)) === queBajan - deMenos) ? queBajan - deMenos : 0;
-    descontado.set(grupo, Math.min(queBajan, Math.max(0, deMenos + (conto || pagado))));
+    // Lo cobrado de un abono que devolvio el banco y no conto sigue descontado en la partida: si esta a favor o la diferencia es justo
+    // esa. Si no, dejo de menos por algo pagado fuera de la app.
+    const aFavor = Math.max(0, -suma(grupo.map(enPartida)));
+    let abonado = 0;
+    for (const r of signo > 0 ? bajan : []) {
+      const deMas = deMenos - queBajan - abonado;
+      const suyo = noConto([r.id], deMas === Math.abs(devuelto.get(r.id) ?? 0) ? deMas : Math.min(deMas, aFavor - abonado));
+      quedaba.set(r.id, quedaba.get(r.id)! - suyo);
+      abonado += suyo;
+    }
+    descontado.set(grupo, Math.min(queBajan + abonado, Math.max(0, deMenos + (conto || pagado))));
   }
 
   /** Lo pagado de mas en una factura, o en una rectificativa que sube varias: no cabe en sus partidas. */
