@@ -223,6 +223,9 @@ export async function comprobarVerifactu(db: Pick<PrismaClient, '$queryRawUnsafe
   return paradas;
 }
 
+const FACTURAS_CONSERVABLES = `FROM ${id('IncomeInvoice')} i JOIN ${id('Company')} c ON c.${id('id')} = i.${id('companyId')}
+     WHERE i.${id('estadoDocumento')} = 'FINAL' AND i.${id('fechaEmision')} >= ? AND c.${id('pruebasVerifactuDe')} IS NULL`;
+
 /**
  * Facturas emitidas (FINAL) desde el inicio de la llevanza en la app
  * (INICIO_LLEVANZA_APP) en empresas reales (no de pruebas de VERI*FACTU). Hay
@@ -232,8 +235,7 @@ export async function comprobarVerifactu(db: Pick<PrismaClient, '$queryRawUnsafe
 export async function contarFacturasConservables(db: Pick<PrismaClient, '$queryRawUnsafe'>, tablas: readonly Pick<Tabla, 'nombre'>[]): Promise<number> {
   if (!tablas.some((t) => t.nombre === 'IncomeInvoice') || !tablas.some((t) => t.nombre === 'Company')) return 0;
   const [f] = await db.$queryRawUnsafe<Array<{ n: unknown }>>(
-    `SELECT COUNT(*) AS n FROM ${id('IncomeInvoice')} i JOIN ${id('Company')} c ON c.${id('id')} = i.${id('companyId')}
-     WHERE i.${id('estadoDocumento')} = 'FINAL' AND i.${id('fechaEmision')} >= ? AND c.${id('pruebasVerifactuDe')} IS NULL`,
+    `SELECT COUNT(*) AS n ${FACTURAS_CONSERVABLES}`,
     INICIO_LLEVANZA_APP,
   );
   return num(f?.n);
@@ -242,9 +244,19 @@ export async function contarFacturasConservables(db: Pick<PrismaClient, '$queryR
 export async function comprobarFacturasReales(db: Pick<PrismaClient, '$queryRawUnsafe'>, tablas: readonly Pick<Tabla, 'nombre'>[]): Promise<string[]> {
   const n = await contarFacturasConservables(db, tablas);
   if (!n) return [];
+  // Cuales son: puede ser una de prueba en una empresa inventada, que para la app es como las demas.
+  const primeras = await db.$queryRawUnsafe<Array<{ empresa: string; numero: string | null; fecha: string }>>(
+    `SELECT c.${id('name')} AS empresa, i.${id('numeroCompleto')} AS numero, i.${id('fechaEmision')} AS fecha
+     ${FACTURAS_CONSERVABLES} ORDER BY c.${id('name')}, i.${id('fechaEmision')}, i.${id('numeroCompleto')} LIMIT 20`,
+    INICIO_LLEVANZA_APP,
+  );
+  const porEmpresa = new Map<string, string[]>();
+  for (const f of primeras) porEmpresa.set(f.empresa, [...(porEmpresa.get(f.empresa) ?? []), `${f.numero ?? 'sin número'} (${f.fecha})`]);
+  const cuales = [...porEmpresa].map(([empresa, facturas]) => `${empresa}: ${facturas.join(', ')}`).join('; ');
+  const mas = n > primeras.length ? ` y ${fmt(n - primeras.length)} más` : '';
   const [a, m, d] = INICIO_LLEVANZA_APP.split('-').map(Number);
   return [
-    `${n === 1 ? 'Hay 1 factura emitida' : `Hay ${fmt(n)} facturas emitidas`} desde el ${d}-${m}-${a} en empresas reales: hay que conservarlas 4 años y no se borran con este script. Consúltalo con la gestoría.`,
+    `${n === 1 ? 'Hay 1 factura emitida' : `Hay ${fmt(n)} facturas emitidas`} desde el ${d}-${m}-${a} en empresas reales: hay que conservarlas 4 años y no se borran con este script. Consúltalo con la gestoría. Son: ${cuales}${mas}.`,
   ];
 }
 
