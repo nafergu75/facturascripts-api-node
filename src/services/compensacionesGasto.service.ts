@@ -73,7 +73,9 @@ async function pendientes(tx: TransaccionBD, companyId: string, fs: Array<{ id: 
   const ids = fs.map((f) => f.id);
   const [aplicado, partidas] = await Promise.all([aplicadoPorFactura(companyId, ids, undefined, tx), partidasDeCompensacion(tx, companyId, { facturaIds: ids })]);
   const quedaPartida = await pendientePorPartida(tx, companyId, partidas.map((p) => p.id));
-  const porFactura = new Map(partidas.map((p) => [p.expenseInvoiceId!, aCentimos(quedaPartida.get(p.id) ?? 0)]));
+  // Puede venir en dos subcuentas: lo de todas.
+  const porFactura = new Map<string, number>();
+  for (const p of partidas) porFactura.set(p.expenseInvoiceId!, (porFactura.get(p.expenseInvoiceId!) ?? 0) + aCentimos(quedaPartida.get(p.id) ?? 0));
   return new Map(fs.map((f) => [f.id, porFactura.get(f.id) ?? aCentimos(Number(f.totalFactura)) - aCentimos(aplicado.get(f.id) ?? 0)]));
 }
 

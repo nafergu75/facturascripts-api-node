@@ -10,7 +10,7 @@ import { incomeInvoicesService } from '../services/income-invoices.service';
 import { anularCobroFactura, listarCobros, registrarCobroFactura } from '../services/cobrosPagos.service';
 import { cobrosDelCliente } from '../services/fichaCliente.service';
 import { pendientesSegunFacturas } from '../services/informesContables.service';
-import { detallePartida, liquidarPartida, listarPartidas, partidasConMovimientos, recalcularEstadoPartidas, resumenPendiente } from '../services/arranque/partidas.service';
+import { anularLiquidacion, detallePartida, liquidarPartida, listarPartidas, partidasConMovimientos, recalcularEstadoPartidas, resumenPendiente } from '../services/arranque/partidas.service';
 import { aFavorDeAbonos } from '../services/rectificativasVenta.service';
 import { anularCompensacion, aplicarAbono } from '../services/compensacionesGasto.service';
 import { registrarGasto } from '../services/expense-invoices.service';
@@ -392,10 +392,10 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     return (await en2025(() => registrarGasto(E, datos as never, { contabilizar: 'POSTED' }))).factura.id;
   };
   const pagar = (id: string, fecha = '2026-01-15', importe?: number) => registrarCobroFactura(E, 'GASTO', id, { fecha, caja: true, ...(importe !== undefined ? { importe } : {}) });
-  const llegaPago = async (supplierId: string, importePendiente: number, expenseInvoiceId: string, subcuenta?: string) => {
+  const llegaPago = async (supplierId: string, importePendiente: number, expenseInvoiceId: string | null, subcuenta?: string, numeroDocumento = `G-${expenseInvoiceId}`) => {
     const s = await prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } });
     const p = await prisma.partidaPendiente.create({
-      data: { companyId: E, cargaId: carga, tipo: 'PAGO', subcuenta: subcuenta ?? s.subcuenta400!, supplierId, numeroDocumento: `G-${expenseInvoiceId}`, fechaDocumento: '2025-06-02', importePendiente, expenseInvoiceId },
+      data: { companyId: E, cargaId: carga, tipo: 'PAGO', subcuenta: subcuenta ?? s.subcuenta400!, supplierId, numeroDocumento, fechaDocumento: '2025-06-02', importePendiente, expenseInvoiceId },
     });
     return p.id;
   };
@@ -529,6 +529,24 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     expect(await quedan()).toEqual([0, 0]);
     const pagado = await prisma.invoicePayment.aggregate({ where: { companyId: E, invoiceType: 'PARTIDA', invoiceId: { in: ps }, estado: 'ACTIVO' }, _sum: { importe: true } });
     expect(Number(pagado._sum.importe)).toBe(389);
+  });
+
+  it('en dos subcuentas: el abono se aplica por lo que queda entre las dos', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    const a = await comprar(s, -1100, { fechaEmision: '2026-01-05', rectificativa: deOtra() });
+    const ps = [await llegaPago(s, 600, g), await llegaPago(s, 610, g, '4100003997')];
+    for (const [i, p] of ps.entries()) {
+      const { liquidacion } = await pagarPartida(p);
+      await expect(aplicarAbono(E, a, { facturaId: g, importe: 611 })).rejects.toMatchObject({ statusCode: 400 });
+      const { id, importe } = await aplicarAbono(E, a, { facturaId: g });
+      expect(importe).toBe([610, 600][i]);
+      expect(await Promise.all(ps.map(queda))).toEqual([0, 0]);
+      await anularCompensacion(E, a, id);
+      await anularLiquidacion(E, liquidacion.id, {}, 'u');
+    }
+    expect((await aplicarAbono(E, a, { facturaId: g })).importe).toBe(1210);
+    expect(await Promise.all(ps.map(queda))).toEqual([0, 0]);
   });
 
   it('en dos subcuentas: el pago baja cada euro una sola vez', async () => {
