@@ -811,6 +811,61 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     }
   });
 
+  it('a tres plazos iguales, uno cobrado en la app, otro fuera y el último pendiente: devuelto el recibo de la app, se debe otra vez', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c, 1500); // 1815: tres plazos de 605
+    await en2025(() => cobrar(f, '2025-12-10', 605));
+    const p = await llegaPendiente(c, 605, f); // el segundo plazo se cobró fuera de la app
+    expect(await ficha(c)).toEqual({ pendiente: 605, aFavor: 0 });
+    await anular(f);
+    expect(await ficha(c)).toEqual({ pendiente: 1210, aFavor: 0 });
+    expect(await mayor(c)).toEqual({ saldo: 1210, pendiente: 1210 });
+    expect((await listarCobros(E, 'INGRESO', f)).enPendienteDeGestoria?.cobrableAqui).toBe(605);
+    await pagarPartida(p);
+    await cobrar(f, hoyEspana());
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+  });
+
+  it('a tres plazos iguales, el recibo de la app devuelto y cobrado otra vez antes de la carga no salda el último plazo', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c, 1500);
+    await en2025(() => cobrar(f, '2025-12-10', 605));
+    await anular(f);
+    await cobrar(f, hoyEspana(), 605);
+    const p = await llegaPendiente(c, 605, f);
+    expect(await queda(p)).toBe(605);
+    expect(await ficha(c)).toEqual({ pendiente: 605, aFavor: 0 });
+    expect(await mayor(c)).toEqual({ saldo: 605, pendiente: 605 });
+  });
+
+  it('cobrada en parte fuera y con un abono igual a lo que queda, en un cliente con un saldo a favor sin enlazar: se debe el pendiente y el abono no se devuelve', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c, 4000); // 4840
+    const a = await fechar(await abonar(f, 1000), '2025-12-01'); // -1210
+    const p = await llegaPendiente(c, 1210, f); // 2420 cobrados fuera de la app
+    await llegaPendiente(c, -50, undefined, 'anticipo'); // sin enlazar: el cliente no está cerrado
+    expect(await ficha(c)).toEqual({ pendiente: 1210, aFavor: 0 });
+    expect((await aFavorDeAbonos(prisma, E, [a])).get(a)).toBe(0);
+    await pagarPartida(p);
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    expect((await aFavorDeAbonos(prisma, E, [a])).get(a)).toBe(0);
+  });
+
+  it('una rectificativa de dos facturas entera en una: el recibo sin contar es el de la otra, aunque el devuelto valga lo mismo', async () => {
+    const c = await nuevoCliente();
+    const [f1, f2] = [await emitir(c), await emitir(c)];
+    await en2025(() => cobrar(f1, '2025-12-10', 605));
+    await en2025(() => cobrar(f2, '2025-12-10', 605));
+    await fechar(await abonarVarias(c, [f1, f2], [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01');
+    // La gestoría no contó el recibo de la segunda y dejó la rectificativa en la primera: 605 + 242.
+    await llegaPendiente(c, 847, f1);
+    await llegaPendiente(c, 1210, f2);
+    expect(await ficha(c)).toEqual({ pendiente: 2057, aFavor: 0 });
+    await anular(f1);
+    expect(await ficha(c)).toEqual({ pendiente: 2662, aFavor: 0 });
+    expect(await mayor(c)).toEqual({ saldo: 2662, pendiente: 2662 });
+  });
+
   it('el cobro sin contar de la que sube, con un abono en la misma factura: devuelto un recibo, ni se cobra dos veces ni falta nada', async () => {
     // Devuelto el de la que sube, que la gestoría no contó.
     const c = await nuevoCliente();
@@ -1472,6 +1527,48 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
       if (await queda(p)) await pagarPartida(p);
       await expect(pagar(r, hoyEspana())).rejects.toBeDefined();
     }
+  });
+
+  it('en tres recibos iguales, uno devuelto y repetido y otro pagado fuera de la app: el tercero se sigue debiendo', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s, 3000); // 3630: tres recibos de 1210
+    await en2025(() => pagar(g, '2025-10-01', 1210));
+    await anular(g, 'GASTO');
+    await pagar(g, hoyEspana(), 1210);
+    // La gestoría contó el primero y sabía de otro pagado fuera: solo queda el tercero.
+    const p = await llegaPago(s, 1210, g);
+    expect(await queda(p)).toBe(1210);
+    expect(await mayor(s, 'proveedores')).toEqual({ saldo: 1210, pendiente: 1210 });
+    await pagarPartida(p);
+    expect(await mayor(s, 'proveedores')).toEqual({ saldo: 0, pendiente: 0 });
+  });
+
+  it('con un céntimo de redondeo, un pago que la gestoría no contó y devolvió el banco no se come el abono de 2025', async () => {
+    // El abono, aplicado a otra factura.
+    const s = await nuevoProveedor();
+    const [g, h] = [await comprar(s), await comprar(s)];
+    await en2025(() => pagar(g, '2025-12-10'));
+    const a = await abono25(s, [g]);
+    await anular(g, 'GASTO');
+    await aplicarAbono(E, a, { facturaId: h, fecha: '2026-01-10' });
+    // La gestoría no contó el pago y su factura suma un céntimo más: 1210,01 - 121.
+    const ps = [await llegaPago(s, 1089.01, g), await llegaPago(s, 1210, h)];
+    const [deG, deH] = await Promise.all(ps.map(queda));
+    expect(Math.abs(deG - 1210)).toBeLessThan(0.02);
+    expect(deH).toBe(1089);
+
+    // El recibo, repetido entero: el proveedor debe el abono.
+    const t = await nuevoProveedor();
+    const k = await comprar(t);
+    await en2025(() => pagar(k, '2025-12-10'));
+    const b = await abono25(t, [k]);
+    await anular(k, 'GASTO');
+    await pagar(k, hoyEspana());
+    const p = await llegaPago(t, 1089.01, k);
+    expect(await queda(p)).toBe(0);
+    await pagar(b, hoyEspana());
+    const cobrado = await prisma.invoicePayment.aggregate({ where: { companyId: E, invoiceType: 'GASTO', invoiceId: b, estado: 'ACTIVO' }, _sum: { importe: true } });
+    expect(Number(cobrado._sum.importe)).toBe(-120.99);
   });
 
   it('pagada fuera de la app con el abono ya descontado, y una que sube en el pendiente: lo que devuelve el proveedor se debe', async () => {

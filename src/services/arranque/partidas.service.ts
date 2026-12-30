@@ -566,29 +566,31 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
 
     // Lo que pudo ver de otra manera: no conto un pago, lo haya devuelto el banco o no, no desconto un abono o sabia de uno hecho fuera de la app.
     const ids = [...grupo, ...suben.map((r) => r.id), ...bajan.map((r) => r.id)];
-    const apuntes: Array<Apunte & { id: string; que: 'devuelto' | 'pagado' | 'abono' | 'fuera' }> = [];
-    const apuntar = (que: (typeof apuntes)[number]['que'], id: string, cent: number) => cent && apuntes.push({ id, que, cent, partes: repartido(id, cent) });
-    for (const id of ids) for (const p of devueltosDe.get(id) ?? []) apuntar('devuelto', id, p.cent);
-    for (const id of ids) for (const p of pagadosDe.get(id) ?? []) apuntar('pagado', id, p.cent);
-    for (const r of bajan) apuntar('abono', r.id, -abierto(r));
+    const apuntes: Array<Apunte & { devuelto?: boolean }> = [];
+    const apuntar = (doc: string, cent: number, que: Pick<(typeof apuntes)[number], 'devuelto' | 'abono' | 'fuera'> = {}) => cent && apuntes.push({ doc, cent, partes: repartido(doc, cent), ...que });
+    for (const id of ids) for (const p of devueltosDe.get(id) ?? []) apuntar(id, p.cent, { devuelto: true });
+    for (const id of ids) for (const p of pagadosDe.get(id) ?? []) apuntar(id, p.cent);
+    for (const r of bajan) apuntar(r.id, -abierto(r), { abono: true });
     // Fuera se pudo pagar entera o ya con sus abonos descontados.
     for (const g of grupo) {
-      const conAbonos = Math.max(0, bajan.reduce((x, r) => x + (repartido(r.id, abierto(r)).get(g) ?? 0), quedaba.get(g)!));
-      for (const cent of new Set([conAbonos, Math.max(0, quedaba.get(g)!)])) apuntar('fuera', g, -cent);
+      const todo = Math.max(0, quedaba.get(g)!);
+      const neto = Math.max(0, bajan.reduce((x, r) => x + (repartido(r.id, abierto(r)).get(g) ?? 0), quedaba.get(g)!));
+      if (neto !== todo) apuntar(g, -neto, { fuera: 'neto' });
+      apuntar(g, -todo, { fuera: 'todo' });
     }
-    for (const r of suben) apuntar('fuera', r.id, -abierto(r));
-    const vistos = explicarDiferencia(apuntes, diferencia)?.map((i) => apuntes[i]);
+    for (const r of suben) apuntar(r.id, -abierto(r), { fuera: 'todo' });
+    const vistos = explicarDiferencia(apuntes, diferencia, [...suben, ...bajan].map((r) => r.partes))?.map((i) => apuntes[i]);
 
     for (const r of bajan) descontado.set(r.id, -abierto(r));
     if (vistos) {
-      for (const { id, que, cent, partes } of vistos) {
-        if (que === 'devuelto') devuelto.set(id, devuelto.get(id)! - cent);
-        if (!descontado.has(id)) for (const [g, parte] of partes) deberia.set(g, (deberia.get(g) ?? 0) + parte);
+      for (const { doc, cent, partes, abono, devuelto: anulado } of vistos) {
+        if (anulado) devuelto.set(doc, devuelto.get(doc)! - cent);
+        if (!descontado.has(doc)) for (const [g, parte] of partes) deberia.set(g, (deberia.get(g) ?? 0) + parte);
         // Lo cobrado de un abono que devolvio el banco y no conto: sigue descontado en la partida.
-        else if (que !== 'pagado') descontado.set(id, descontado.get(id)! - cent);
+        else if (anulado || abono) descontado.set(doc, descontado.get(doc)! - cent);
       }
     } else {
-      // Ninguna explicacion cuadra: lo que la partida tiene de mas, primero lo devuelto por el banco; el resto, un abono sin descontar.
+      // Ninguna explicacion cuadra: lo que la partida tiene de mas, primero lo devuelto por el banco, luego otros pagos sin contar y el resto, un abono sin descontar.
       const signo = totales.get(grupo[0])! < 0 ? -1 : 1;
       const deMas = suma([...diferencia.values()]);
       let resta = Math.max(0, signo * deMas);
@@ -598,7 +600,8 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
         devuelto.set(id, devuelto.get(id)! - Math.sign(devuelto.get(id)!) * quita);
         resta -= quita;
       }
-      let queda = Math.min(queBajan, Math.max(0, queBajan - deMas));
+      resta -= Math.min(resta, Math.abs(suma(grupo.flatMap((g) => (pagadosDe.get(g) ?? []).map((p) => p.cent)))));
+      let queda = signo > 0 ? Math.max(0, queBajan - resta) : Math.min(queBajan, Math.max(0, queBajan - deMas));
       for (const r of bajan) {
         const suyo = Math.min(queda, descontado.get(r.id)!);
         descontado.set(r.id, suyo);

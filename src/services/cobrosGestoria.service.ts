@@ -226,52 +226,55 @@ export function vistoPorGestoria(facturas: VentaParaCobros[], cobradoPorId: Map<
   // Lo que la gestoria pudo ver de otra manera: no conto un cobro, no desconto un abono o sabia de un cobro de fuera de la app.
   const deAbonos = ventas.filter((f) => aCentimos(f.totalFactura) < 0).flatMap((f) => {
     const partes = new Map([...abonosPorVenta([f], reparto, cobradoAntes, conPartida)].filter(([id]) => cabe.has(id)).map(([id, cent]) => [id, -cent]));
-    return partes.size ? [partes] : [];
+    return partes.size ? [{ doc: f.id, partes }] : [];
   });
   const cobrosDe = new Map<string, CobroDeAntes[]>();
   for (const [id, suyos] of unoAUno ?? []) cobrosDe.set(vigente(id), [...(cobrosDe.get(vigente(id)) ?? []), ...suyos]);
   /** Los cobros de una factura uno a uno, si suman lo cobrado en ella. */
   const cobros = (id: string, cobrado: number) => (cobrosDe.get(id)?.reduce((x, y) => x + y.cent, 0) === cobrado ? cobrosDe.get(id)! : [{ cent: cobrado, anulado: false }]);
-  const uno = (id: string, cent: number) => ({ cent, partes: new Map([[id, cent]]) });
+  const uno = (id: string, cent: number) => ({ doc: id, cent, partes: new Map([[id, cent]]) });
   /** Por rectificativa, lo cobrado en ella que la gestoria no conto. */
   const sinContar = new Map<string, number>();
   const sinExplicar = new Set<string>();
-  const grupos = gruposUnidos([...cabe.keys()], [...[...partesDe.values()], ...deAbonos].map((partes) => [...partes.keys()]));
+  const grupos = gruposUnidos([...cabe.keys()], [...partesDe.values(), ...deAbonos.map((a) => a.partes)].map((partes) => [...partes.keys()]));
   const grupoDe = new Map(grupos.flatMap((g) => g.map((id) => [id, g] as const)));
   const subenDe = new Map<string[], string[]>();
   for (const [id, partes] of partesDe) {
     const g = grupoDe.get([...partes.keys()][0])!;
     subenDe.set(g, [...(subenDe.get(g) ?? []), id]);
   }
-  const abonosDe = new Map<string[], Array<Map<string, number>>>();
-  for (const partes of deAbonos) {
-    const g = grupoDe.get([...partes.keys()][0])!;
-    abonosDe.set(g, [...(abonosDe.get(g) ?? []), partes]);
+  const abonosDe = new Map<string[], typeof deAbonos>();
+  for (const a of deAbonos) {
+    const g = grupoDe.get([...a.partes.keys()][0])!;
+    abonosDe.set(g, [...(abonosDe.get(g) ?? []), a]);
   }
   for (const grupo of grupos) {
     const suben = subenDe.get(grupo) ?? [];
     const diferencia = new Map(grupo.map((id) => [id, cabe.get(id)!]));
     for (const id of suben) for (const [factura, cent] of repartir(id, debiaDe(id))) diferencia.set(factura, diferencia.get(factura)! - cent);
-    const apuntes: Array<Apunte & { cobro?: CobroDeAntes & { id: string }; abono?: boolean }> = [];
+    const apuntes: Array<Apunte & { cobro?: CobroDeAntes }> = [];
     const apuntar = (a: (typeof apuntes)[number]) => a.cent && apuntes.push(a);
     // Primero los cobros: si un abono vale lo mismo, no se arriesga a cobrar dos veces.
-    for (const id of grupo) for (const c of cobros(id, enLaApp(id))) apuntar({ ...uno(id, c.cent), cobro: { ...c, id } });
-    for (const id of suben) for (const c of cobros(id, cobradoEn(id))) apuntar({ cent: c.cent, partes: repartir(id, c.cent), cobro: { ...c, id } });
+    for (const id of grupo) for (const c of cobros(id, enLaApp(id))) apuntar({ ...uno(id, c.cent), cobro: c });
+    for (const id of suben) for (const c of cobros(id, cobradoEn(id))) apuntar({ doc: id, cent: c.cent, partes: repartir(id, c.cent), cobro: c });
     apuntes.sort((x, y) => Number(y.cobro!.anulado) - Number(x.cobro!.anulado));
-    for (const partes of abonosDe.get(grupo) ?? []) apuntar({ cent: [...partes.values()].reduce((x, y) => x + y, 0), partes, abono: true });
+    for (const { doc, partes } of abonosDe.get(grupo) ?? []) apuntar({ doc, cent: [...partes.values()].reduce((x, y) => x + y, 0), partes, abono: true });
     // Fuera se pudo cobrar entera o ya con sus abonos descontados.
     for (const id of grupo) {
       const total = aCentimos(porId.get(id)!.totalFactura);
-      for (const debia of new Set([total + (abonos.get(id) ?? 0) - enLaApp(id), total - enLaApp(id)])) if (Math.sign(debia) === Math.sign(total)) apuntar(uno(id, -debia));
+      const [todo, neto] = [total - enLaApp(id), total + (abonos.get(id) ?? 0) - enLaApp(id)];
+      if (neto !== todo && Math.sign(neto) === Math.sign(total)) apuntar({ ...uno(id, -neto), fuera: 'neto' });
+      if (Math.sign(todo) === Math.sign(total)) apuntar({ ...uno(id, -todo), fuera: 'todo' });
     }
-    for (const id of suben) apuntar({ cent: -debiaDe(id), partes: repartir(id, -debiaDe(id)) });
-    const vistos = explicarDiferencia(apuntes, diferencia);
+    for (const id of suben) apuntar({ doc: id, cent: -debiaDe(id), partes: repartir(id, -debiaDe(id)), fuera: 'todo' });
+    const varias = [...suben.map((id) => partesDe.get(id)!), ...(abonosDe.get(grupo) ?? []).map((a) => new Map([...a.partes].map(([id, cent]) => [id, -cent])))];
+    const vistos = explicarDiferencia(apuntes, diferencia, varias);
     if (!vistos) for (const id of suben) sinExplicar.add(id);
     else if (unoAUno) for (const id of [...grupo, ...suben]) visto.explicadas.add(id);
-    for (const { cent, partes, cobro, abono } of (vistos ?? []).map((i) => apuntes[i])) {
-      if (cobro?.anulado) visto.anulado.set(cobro.id, (visto.anulado.get(cobro.id) ?? 0) + cent);
+    for (const { doc, cent, partes, cobro, abono } of (vistos ?? []).map((i) => apuntes[i])) {
+      if (cobro?.anulado) visto.anulado.set(doc, (visto.anulado.get(doc) ?? 0) + cent);
       if (abono) for (const [factura, suyo] of partes) visto.sinDescontar.set(factura, (visto.sinDescontar.get(factura) ?? 0) + suyo);
-      if (cobro && partesDe.has(cobro.id)) sinContar.set(cobro.id, (sinContar.get(cobro.id) ?? 0) + cent);
+      if (cobro && partesDe.has(doc)) sinContar.set(doc, (sinContar.get(doc) ?? 0) + cent);
       else for (const [factura, suyo] of partes) cabe.set(factura, cabe.get(factura)! - suyo);
     }
   }
