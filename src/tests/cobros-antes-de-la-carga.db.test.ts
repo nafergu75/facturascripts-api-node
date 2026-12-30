@@ -4,7 +4,7 @@
  * nada de 2026), pero lo ya cobrado o pagado en la factura cuenta en el. No se cobra ni se paga dos
  * veces y el mayor cuadra. Necesita MySQL.
  */
-import { describe, it, expect, beforeAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, jest } from '@jest/globals';
 import { prisma } from '../config/database';
 import { incomeInvoicesService } from '../services/income-invoices.service';
 import { anularCobroFactura, listarCobros, registrarCobroFactura } from '../services/cobrosPagos.service';
@@ -508,6 +508,27 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     await llegaPendiente(c, 1210, g);
     await anular(s);
     expect(await propuestas(121)).toContain(s);
+  });
+
+  it('las propuestas de conciliación no preguntan a la base por cada rectificativa', async () => {
+    const consultas = async () => {
+      const espias = [jest.spyOn(prisma.incomeInvoice, 'findFirst'), jest.spyOn(prisma.incomeInvoice, 'findMany'), jest.spyOn(prisma.partidaPendiente, 'findMany')];
+      await propuestas(121);
+      const n = espias.reduce((s, e) => s + e.mock.calls.length, 0);
+      for (const e of espias) e.mockRestore();
+      return n;
+    };
+    const c = await nuevoCliente();
+    const mas = async () => {
+      const f = await emitir(c);
+      await sube25(f);
+      await llegaPendiente(c, 1331, f);
+    };
+    await mas();
+    const antes = await consultas();
+    expect(antes).toBeGreaterThan(0);
+    for (let k = 0; k < 3; k++) await mas();
+    expect(await consultas()).toBe(antes);
   });
 
   it('la que sube, cobrada en 2025 sin que la gestoría lo contara y devuelta: no se cobra dos veces', async () => {

@@ -1092,15 +1092,36 @@ export async function partidasDeVentas(db: Db, companyId: string, facturaIds: st
 
 /** De una rectificativa de venta de antes de la apertura que sube y no tiene su propio pendiente, las partidas de las facturas que rectifica: la gestoria la dejo en ellas. */
 export async function partidasDeRectificativa(db: Db, companyId: string, id: string): Promise<PartidaDeVentas[]> {
-  const r = await db.incomeInvoice.findFirst({
-    where: { id, companyId, estadoDocumento: 'FINAL', totalFactura: { gt: 0 }, OR: [{ tipoRectificativa: null }, { tipoRectificativa: { not: 'S' } }] },
-    select: { fechaEmision: true, facturaOriginalId: true, enlacesRectifica: { select: { originalId: true } } },
+  return (await partidasDeRectificativas(db, companyId, [id])).get(id) ?? [];
+}
+
+/** partidasDeRectificativa de varias a la vez: solo salen las que estan en otra partida. */
+export async function partidasDeRectificativas(db: Db, companyId: string, ids: string[]): Promise<Map<string, PartidaDeVentas[]>> {
+  const out = new Map<string, PartidaDeVentas[]>();
+  if (!ids.length) return out;
+  const docs = await db.incomeInvoice.findMany({
+    where: { id: { in: ids }, companyId, estadoDocumento: 'FINAL', totalFactura: { gt: 0 }, OR: [{ tipoRectificativa: null }, { tipoRectificativa: { not: 'S' } }] },
+    select: { id: true, fechaEmision: true, facturaOriginalId: true, enlacesRectifica: { select: { originalId: true } } },
   });
-  const originales = r ? [r.facturaOriginalId, ...r.enlacesRectifica.map((e) => e.originalId)].filter((x): x is string => !!x) : [];
-  if (!r || !originales.length || (await partidasDeVentas(db, companyId, [id])).length) return [];
-  const partidas = await partidasDeVentas(db, companyId, [...new Set(originales)]);
+  const originales = new Map(docs.map((r) => [r.id, [...new Set([r.facturaOriginalId, ...r.enlacesRectifica.map((e) => e.originalId)].filter((x): x is string => !!x))]]));
+  const facturas = [...new Set([...originales].flatMap(([id, suyas]) => (suyas.length ? [id, ...suyas] : [])))];
+  if (!facturas.length) return out;
+  const sustitutas = await db.incomeInvoice.findMany({ where: { companyId, facturaOriginalId: { in: facturas }, tipoRectificativa: 'S', estadoDocumento: 'FINAL' }, select: { id: true, facturaOriginalId: true } });
+  const sustituye = new Map(sustitutas.map((s) => [s.id, s.facturaOriginalId!]));
+  const partidas = await db.partidaPendiente.findMany({
+    where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { in: [...facturas, ...sustituye.keys()] } },
+    select: { id: true, numeroDocumento: true, moneda: true, cargaId: true, incomeInvoiceId: true },
+    orderBy: { id: 'asc' },
+  });
   const apertura = await aperturaPorCarga(db, companyId, partidas.map((p) => p.cargaId));
-  return partidas.filter((p) => r.fechaEmision < (apertura.get(p.cargaId) ?? '0000-01-01'));
+  const porFactura = new Map<string, typeof partidas>();
+  for (const p of partidas) for (const id of new Set([p.incomeInvoiceId!, sustituye.get(p.incomeInvoiceId!)])) if (id) porFactura.set(id, [...(porFactura.get(id) ?? []), p]);
+  for (const r of docs) {
+    if (porFactura.has(r.id)) continue;
+    const suyas = [...new Set(originales.get(r.id)!.flatMap((o) => porFactura.get(o) ?? []))].filter((p) => r.fechaEmision < (apertura.get(p.cargaId) ?? '0000-01-01'));
+    if (suyas.length) out.set(r.id, suyas.sort((a, b) => (a.id < b.id ? -1 : 1)));
+  }
+  return out;
 }
 
 type FilaHermana = Pick<FilaEnlace, 'id' | 'tipo' | 'supplierId' | 'incomeInvoiceId' | 'expenseInvoiceId' | 'numeroDocumento'>;

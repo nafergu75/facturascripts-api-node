@@ -14,7 +14,7 @@ import { CONCEPTO_APERTURA, ORIGENES_APERTURA, ORIGENES_CIERRE } from '../domain
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { aCentimos } from '../utils/money';
 import { hoyEspana } from '../utils/fechas';
-import { comprasEnOtroPendiente, partidasDeRectificativa } from './arranque/partidas.service';
+import { comprasEnOtroPendiente, partidasDeRectificativas } from './arranque/partidas.service';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { listarCobros } from './cobrosPagos.service';
 import { pendientesSegunFacturas } from './informesContables.service';
@@ -217,9 +217,8 @@ async function ventasPendientes(companyId: string, hasta: string, monedaCuenta: 
   const ficha = new Map(fichas.map((f) => [f.id, f]));
   const enPartida = new Set(partidas.map((p) => p.incomeInvoiceId));
   // Una rectificativa que la gestoria dejo en el pendiente de su factura, igual.
-  for (const f of abonos ? [] : fichas) {
-    if (f.esRectificativa && f.tipoRectificativa !== 'S' && !enPartida.has(f.id) && (await partidasDeRectificativa(prisma, companyId, f.id)).length) enPartida.add(f.id);
-  }
+  const suben = abonos ? [] : fichas.filter((f) => f.esRectificativa && f.tipoRectificativa !== 'S' && !enPartida.has(f.id));
+  for (const id of (await partidasDeRectificativas(prisma, companyId, suben.map((f) => f.id))).keys()) enPartida.add(id);
   // De las que trajo la gestoria como pendientes solo se cobra (o se devuelve) en la factura un cobro de antes que se
   // anulo despues; en una sustituta, tambien si era de la que sustituye.
   const deQuien = new Map<string, string>();
