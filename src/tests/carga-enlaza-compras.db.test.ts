@@ -10,7 +10,7 @@ import { anularCobroFactura, registrarCobroFactura } from '../services/cobrosPag
 import { deshacerCarga } from '../services/arranque/deshacer.service';
 import * as partidasService from '../services/arranque/partidas.service';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
-import { AJUSTES_A, CARTERA_A, csv, ficherosEmpresaA, ficherosEmpresaB, filasCartera, libro, NIF, PLAN_A, PROVEEDORES_A, type PartidaPrueba } from './fixtures/arranque/generar';
+import { AJUSTES_A, CARTERA_A, CARTERA_B, csv, ficherosEmpresaA, ficherosEmpresaB, filasCartera, libro, NIF, PLAN_A, PLAN_B, PROVEEDORES_A, type PartidaPrueba } from './fixtures/arranque/generar';
 import { empresaDePrueba, traerCarga } from './fixtures/arranque/importar';
 
 const { anularLiquidacion, detallePartida, liquidarPartida } = partidasService;
@@ -35,13 +35,13 @@ const pagar = (companyId: string, id: string, importe?: number, fecha = '2027-01
 const partida = (companyId: string, numeroDocumento: string, subcuenta?: string) => prisma.partidaPendiente.findFirstOrThrow({ where: { companyId, numeroDocumento, subcuenta, estado: { not: 'ANULADA' } } });
 const queda = async (companyId: string, id: string) => (await detallePartida(companyId, id, ['PAGO'])).pendiente;
 
-/** La empresa A con otra cartera y, si se pide, con Proveedor Dos sin NIF en ningun fichero (y otro nombre en la app). */
-const ficherosA = (cartera: PartidaPrueba[], dosSinNif = false) => {
+/** La empresa A con otra cartera y, si se pide, con Proveedor Dos sin NIF en ningun fichero (y otro nombre en la app) o sin la columna del importe de cada factura. */
+const ficherosA = (cartera: PartidaPrueba[], dosSinNif = false, sinImporte = false) => {
   const sinNif = <T extends { nif?: string }>(x: T): T => (dosSinNif && x.nif === NIF.dos ? { ...x, nif: '' } : x);
   const f = ficherosEmpresaA();
   return Object.values({
     ...f,
-    cartera: { nombre: f.cartera.nombre, contenido: libro([['Cartera', filasCartera(cartera.map(sinNif))]]) },
+    cartera: { nombre: f.cartera.nombre, contenido: libro([['Cartera', filasCartera(cartera.map(sinNif)).map((f) => (sinImporte ? f.filter((_, i) => i !== 6) : f))]]) },
     ...(dosSinNif
       ? {
           plan: { nombre: f.plan.nombre, contenido: libro([['Plan de cuentas', [['Plan de cuentas 2026 - EMPRESA A'], ['Cuenta', 'Descripción', 'NIF'], ...PLAN_A.map(sinNif).map((c) => [c.codigo, c.nombre, c.nif ?? ''])]]]) },
@@ -86,6 +86,36 @@ describe('la compra de la app que corresponde a cada factura pendiente de la ges
     const p = await partida(E, 'D-1');
     expect(p).toMatchObject({ expenseInvoiceId: d1, estado: 'LIQUIDADA' });
     await expect(liquidarPartida(E, p.id, { fecha: '2027-01-20', caja: true }, 'u')).rejects.toMatchObject({ statusCode: 409 });
+  }, 120_000);
+
+  it('y si la gestoría no da el NIF, manda su nombre', async () => {
+    const E = await empresa();
+    const otro = await proveedor(E, 'Otro Proveedor SL', 'B71000012');
+    const delta = await proveedor(E, 'Proveedor Delta SL', NIF.delta);
+    await pagar(E, await comprar(E, otro, 'D-1', 100, '2026-05-10'));
+    const d1 = await comprar(E, delta, 'D-1', 1239.67, '2026-12-10');
+    await pagar(E, d1);
+    const f = ficherosEmpresaB();
+    const sinNif = <T extends { nif?: string }>(x: T): T => (x.nif === NIF.delta ? { ...x, nif: '' } : x);
+    const ficheros = {
+      ...f,
+      plan: { nombre: f.plan.nombre, contenido: libro([['Subcuentas', [['Subcuenta', 'Título', 'NIF'], ...PLAN_B.map(sinNif).map((c) => [c.codigo, c.nombre, c.nif ?? ''])]]]) },
+      cartera: { nombre: f.cartera.nombre, contenido: libro([['Vencimientos', filasCartera(CARTERA_B.map(sinNif))]]) },
+    };
+    await traerCarga(E, Object.values(ficheros), { resultadoDeclarado: 3000, datosFiscales: { resultado303T4: -250, cuotasIvaACompensar: 250 } });
+    expect(await partida(E, 'D-1')).toMatchObject({ expenseInvoiceId: d1, estado: 'LIQUIDADA' });
+  }, 120_000);
+
+  it('sin NIF ni importe de la factura: por lo que quedaba de ella al cerrar el año', async () => {
+    const E = await empresa();
+    const dos = await proveedor(E, 'Dos Suministros Industriales SA', NIF.dos);
+    const g = await comprar(E, dos, 'FD-12', 2500);
+    await pagar(E, g, 605, '2026-12-20');
+    await pagar(E, g, 420);
+    await traerCarga(E, ficherosA(CARTERA_A, true, true), AJUSTES_A);
+    const p = await partida(E, 'FD-12');
+    expect(p).toMatchObject({ expenseInvoiceId: g, estado: 'PARCIAL' });
+    expect(await queda(E, p.id)).toBe(2000);
   }, 120_000);
 
   it('sin NIF en la gestoría: la de otro proveedor con el mismo número no se enlaza ni la baja', async () => {
@@ -179,6 +209,24 @@ describe('repetir la carga con una factura pendiente que ya tiene pagos propios'
       expect((await partida(E, 'FD-12')).expenseInvoiceId).toBe(conAbono ? null : g);
       expect(await queda(E, id)).toBe(debe);
     }
+  }, 120_000);
+});
+
+describe('repetir la carga con menos datos que la primera', () => {
+  it('no suelta la compra que ya tenía: lo pagado sigue contando', async () => {
+    const E = await empresa();
+    const dos = await proveedor(E, 'Dos Suministros Industriales SA', NIF.dos);
+    const g = await comprar(E, dos, 'FD-12', 2500);
+    await pagar(E, g, 1000);
+    const cartera = CARTERA_A.map((p) => (p.documento === 'FD-12' ? { ...p, importe: 3025 } : p));
+    await traerCarga(E, ficherosA(cartera, true), AJUSTES_A);
+    const { id, expenseInvoiceId } = await partida(E, 'FD-12');
+    expect(expenseInvoiceId).toBe(g);
+    await liquidarPartida(E, id, { fecha: '2027-01-15', caja: true, importe: 100 }, 'u');
+    expect(await queda(E, id)).toBe(1320);
+    await traerCarga(E, ficherosA(cartera, true, true), AJUSTES_A);
+    expect(await partida(E, 'FD-12')).toMatchObject({ id, expenseInvoiceId: g });
+    expect(await queda(E, id)).toBe(1320);
   }, 120_000);
 });
 
