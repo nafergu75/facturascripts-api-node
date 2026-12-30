@@ -3,16 +3,17 @@
  * Si no se enlaza la suya, lo pagado en enero se paga otra vez; si se enlaza la de otro proveedor, su
  * pago baja una deuda que sigue viva. Con cargas de verdad. Necesita MySQL.
  */
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest, afterEach } from '@jest/globals';
 import { prisma } from '../config/database';
 import { anularGasto, registrarGasto } from '../services/expense-invoices.service';
-import { registrarCobroFactura } from '../services/cobrosPagos.service';
+import { anularCobroFactura, registrarCobroFactura } from '../services/cobrosPagos.service';
 import { deshacerCarga } from '../services/arranque/deshacer.service';
-import { anularLiquidacion, detallePartida, liquidarPartida } from '../services/arranque/partidas.service';
+import * as partidasService from '../services/arranque/partidas.service';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { AJUSTES_A, CARTERA_A, csv, ficherosEmpresaA, ficherosEmpresaB, filasCartera, libro, NIF, PLAN_A, PROVEEDORES_A, type PartidaPrueba } from './fixtures/arranque/generar';
 import { empresaDePrueba, traerCarga } from './fixtures/arranque/importar';
 
+const { anularLiquidacion, detallePartida, liquidarPartida } = partidasService;
 let n = 0;
 const empresa = async () => {
   n += 1;
@@ -179,4 +180,37 @@ describe('repetir la carga con una factura pendiente que ya tiene pagos propios'
       expect(await queda(E, id)).toBe(debe);
     }
   }, 120_000);
+});
+
+describe('un pago o una anulación en la factura mientras se traen las pendientes', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('espera a que termine: el estado guardado casa con lo que queda', async () => {
+    for (const anula of [true, false]) {
+      const E = await empresa();
+      const dos = await proveedor(E, 'Proveedor Dos SA', NIF.dos);
+      const g = await comprar(E, dos, 'FD-12', 2000);
+      if (anula) await pagar(E, g);
+      const pago = anula ? await prisma.invoicePayment.findFirstOrThrow({ where: { companyId: E, invoiceId: g } }) : null;
+      let abrir!: () => void;
+      const yaCalculado = new Promise<void>((r) => {
+        abrir = r;
+      });
+      const otra = yaCalculado.then((): Promise<unknown> => (pago ? anularCobroFactura(E, 'GASTO', g, pago.id, { fecha: '2027-01-20' }) : pagar(E, g))).catch((e: Error) => e);
+      const real = partidasService.recalcularEstadoPartidas;
+      jest.spyOn(partidasService, 'recalcularEstadoPartidas').mockImplementationOnce(async (...a: Parameters<typeof real>) => {
+        const r = await real(...a);
+        abrir();
+        await Promise.race([otra, new Promise((x) => setTimeout(x, 2000))]);
+        return r;
+      });
+      await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+      await otra;
+      const p = await partida(E, 'FD-12');
+      const quedan = await queda(E, p.id);
+      expect([quedan, p.estado]).toEqual(quedan === 0 ? [0, 'LIQUIDADA'] : [2420, 'PENDIENTE']);
+    }
+  }, 180_000);
 });

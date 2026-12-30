@@ -30,7 +30,7 @@ import type { CreadoPorPlan } from '../puestaEnMarcha/planAnterior';
 import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
 import { AISLAMIENTO_CARGA } from './aislamiento';
 import { longitudSubcuentasGuardada } from '../terceros/subcuentas';
-import { NOTA_CUENTA_DESHECHA, numeroDe, type EnlaceDePartida } from './aplicar.service';
+import { bloquearEjercicio, NOTA_CUENTA_DESHECHA, numeroDe, type EnlaceDePartida } from './aplicar.service';
 import { deshacerBancos } from './bancos.service';
 import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
 import { cargaDeEmpresa, validarEjercicio, type CargaFila } from './cargas.service';
@@ -222,10 +222,11 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
   }
 
   const hecho = await prisma.$transaction(async (tx) => {
-    // Se bloquean la carga (para no cruzarse con un /aplicar), sus facturas pendientes (el mismo
+    // Se bloquean la carga (para no cruzarse con un /aplicar), el ejercicio, sus facturas pendientes (el mismo
     // bloqueo que toma un cobro) y sus bienes (el de una amortizacion), y se vuelven a mirar
     // los cobros y la amortizacion: si alguien ha cobrado o amortizado entre medias, 409.
     await tx.$queryRaw`SELECT id FROM CargaArranque WHERE id = ${c0.id} FOR UPDATE`;
+    await bloquearEjercicio(tx, companyId, c0.ejercicio);
     await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE cargaId = ${c0.id} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE cargaId = ${c0.id} FOR UPDATE`;
     const c = await tx.cargaArranque.findUniqueOrThrow({ where: { id: c0.id } });

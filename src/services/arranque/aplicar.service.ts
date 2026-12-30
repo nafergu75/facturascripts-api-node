@@ -60,6 +60,11 @@ export interface EstadoFase {
   resultado?: string;
 }
 
+/** Bloquea el ejercicio, lo primero que bloquea un cobro o un pago: el que llegue mientras cambian las partidas espera, y las ve. */
+export async function bloquearEjercicio(tx: TransaccionBD, companyId: string, ejercicio: number): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM FiscalYear WHERE companyId = ${companyId} AND label = ${String(ejercicio)} FOR UPDATE`;
+}
+
 /** La factura de la app a la que estaba enlazada una partida (para volver a dejarla al deshacer la carga). */
 export interface EnlaceDePartida {
   id: string;
@@ -493,6 +498,7 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
     estado.estado = 'OMITIDA';
     return 'No hay facturas pendientes de cobro ni de pago.';
   }
+  await bloquearEjercicio(tx, c.companyId, c.ejercicio);
   // Repetir la carga: las partidas de la version anterior se anulan, salvo las que ya tienen
   // cobros o pagos y la cartera nueva trae igual: esas siguen (pasan a esta carga).
   const vigente = await tx.cargaArranque.findFirst({ where: { companyId: c.companyId, ejercicio: c.ejercicio, estado: 'CONFIRMADA' }, select: { id: true } });
