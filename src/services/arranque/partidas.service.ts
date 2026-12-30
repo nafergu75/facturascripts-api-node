@@ -1152,7 +1152,7 @@ async function hermanasDeVenta(db: Db, companyId: string, filas: Array<{ id: str
     const deFacturas = (await partidasDeVentas(db, companyId, unidas)).map((p) => p.id).filter((id) => !out.has(id));
     for (const id of deFacturas) out.add(id);
     const abonos = await db.incomeInvoiceRectificada.findMany({
-      where: { companyId, partidaPendienteId: { in: [...partidas, ...deFacturas] }, rectificativa: { estadoDocumento: 'FINAL' } },
+      where: { companyId, OR: [{ partidaPendienteId: { in: [...partidas, ...deFacturas] } }, { originalId: { in: [...nuevas, ...unidas] } }], rectificativa: { estadoDocumento: 'FINAL' } },
       select: { rectificativa: { select: { enlacesRectifica: { select: { originalId: true, partidaPendienteId: true } } } } },
     });
     const enlaces = abonos.flatMap((a) => a.rectificativa.enlacesRectifica);

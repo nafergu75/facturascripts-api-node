@@ -589,6 +589,32 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(Math.round((ahora.cobros.pendiente - antes.cobros.pendiente) * 100)).toBe(100_000);
   });
 
+  it('un abono contra una factura de la app y un pendiente de fuera: el detalle y la lista dicen lo mismo, y se cobra todo', async () => {
+    for (const alReves of [false, true]) {
+      const c = await nuevoCliente();
+      const f = await emitir(c);
+      const ps = [await llegaPendiente(c, 1210, f), await llegaPendiente(c, 1210, undefined, 'F-2')];
+      const { liquidacion } = await liquidarPartida(E, ps[0], { caja: true, fecha: '2026-02-01' }, 'u');
+      const originales: unknown[] = [{ id: f, base: -100, cuota: -21 }, { partidaId: ps[1], base: -100, cuota: -21 }];
+      if (alReves) originales.reverse();
+      const a = await contabilizar(
+        await incomeInvoicesService.crearIngreso({
+          companyId: E, customer: { id: c }, lineas: [linea(-200)],
+          rectificativa: { ticket: false, forma: 'I', motivo: 'DESCUENTO', explicacion: 'Descuento', originales },
+        } as unknown as Parameters<typeof incomeInvoicesService.crearIngreso>[0]),
+      );
+      await cobrar(a, hoyEspana());
+      await anularLiquidacion(E, liquidacion.id, { fecha: hoyEspana() }, 'u');
+      const deUnaEnUna = await Promise.all(ps.map(queda));
+      const { partidas } = await listarPartidas(E, { tipos: ['COBRO'], tercero: c });
+      // Con alReves = true, el detalle da [1089, 1089] y la lista [1210, 1089]
+      expect(deUnaEnUna).toEqual(ps.map((id) => partidas.find((x) => x.id === id)!.pendiente));
+      expect(deUnaEnUna[0] + deUnaEnUna[1]).toBe(2299);
+      for (const p of ps) await pagarPartida(p);
+      expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+    }
+  });
+
 });
 
 describe('una compra de 2025 pagada en la app antes de la carga', () => {
