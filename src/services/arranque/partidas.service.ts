@@ -777,7 +777,7 @@ async function liquidadoYAbonos(
 ): Promise<{ liquidado: Map<string, number>; abonos: Map<string, number>; rebajas: RebajaAplicada[]; enFactura: CobroAplicado[] }> {
   if (!ids.length) return { liquidado: new Map(), abonos: new Map(), rebajas: [], enFactura: [] };
   const { compras, ventas, filas: partidas, pagado } = await compensadoYAbonos(db, companyId, ids, hasta);
-  const out = new Map([...pagado, ...[...compras.hecho].filter(([, cent]) => cent).map(([id, cent]) => [id, cent / 100] as const)]);
+  const out = new Map([...pagado, ...[...compras.hecho].filter(([id, cent]) => cent || pagado.has(id)).map(([id, cent]) => [id, cent / 100] as const)]);
   const abonos = new Map([...compras.compensado].filter(([, cent]) => cent).map(([id, cent]) => [id, cent / 100]));
   const inicial = new Map(partidas.map((p) => [p.id, p.importePendiente]));
   const enFactura = [...compras.enFactura];

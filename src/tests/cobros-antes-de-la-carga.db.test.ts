@@ -1192,6 +1192,19 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     expect(totales.pagos.pendiente).toBe(510);
   });
 
+  it('un pago igual a lo que sube el pendiente un abono usado en otra factura: se descuenta una vez', async () => {
+    const s = await nuevoProveedor();
+    const [g, h] = [await comprar(s), await comprar(s)];
+    const a = await abono25(s, [g]);
+    await aplicarAbono(E, a, { facturaId: h, fecha: '2026-01-10' });
+    const p = await llegaPago(s, 1089, g);
+    expect(await queda(p)).toBe(1210);
+    await pagarPartida(p, 121);
+    expect(await queda(p)).toBe(1089);
+    await pagarPartida(p);
+    expect(await queda(p)).toBe(0);
+  });
+
   it('pagada en dos veces, una contada y la otra no, que el banco devolvió y se repitió: no se paga otra vez', async () => {
     const s = await nuevoProveedor();
     const g = await comprar(s);
