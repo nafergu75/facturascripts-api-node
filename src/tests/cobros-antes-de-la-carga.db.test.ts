@@ -325,6 +325,22 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(await mayor(c)).toEqual({ saldo: -92, pendiente: -92 });
   });
 
+  it('una rectificativa de 2025 que sube, a nombre de la factura: su cobro de enero también cuenta', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    const r = await fechar(await contabilizar(await incomeInvoicesService.crearRectificativa(E, f, { motivo: 'Precio', lineas: [linea(100)] })), '2025-12-01');
+    await cobrar(f);
+    await cobrar(r);
+    const p = await llegaPendiente(c, 1331, f);
+    expect(await queda(p)).toBe(0);
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+    await expect(pagarPartida(p)).rejects.toMatchObject({ statusCode: 409 });
+    await prisma.$transaction((tx) => recalcularEstadoPartidas(tx, E, [p]));
+    await anular(r);
+    expect(await queda(p)).toBe(121);
+    expect((await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: p } })).estado).toBe('PARCIAL');
+  });
+
   it('sustituida en 2025, con un cobro de la original que la gestoría no contó: devuelto y cobrado en la sustituta, no se debe', async () => {
     for (const aNombreDe of ['original', 'sustituta']) {
       const c = await nuevoCliente();

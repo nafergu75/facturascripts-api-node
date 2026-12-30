@@ -298,7 +298,7 @@ interface CobroEnFactura {
  * la gestoria no lo sabe y su pendiente entra entero. No cuenta lo que se cobra en la factura
  * aunque tenga partida: un cobro de antes de la apertura que se anulo despues (recibo devuelto) y lo que
  * sube una sustituta de despues. Los cobros de la original y de sus sustitutas van a las partidas de cualquiera de ellas; las
- * devoluciones de un abono, a la suya o, si la gestoria lo dejo a favor del cliente en la factura, a la de esta.
+ * devoluciones de un abono y los cobros de una rectificativa que sube, a la suya o, si la gestoria lo dejo en la factura, a la de esta.
  */
 async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlace & { importePendiente: number }>, hasta?: string): Promise<CobroEnFactura[]> {
   const enlazadas = filas.filter((f) => f.tipo === 'COBRO' && f.incomeInvoiceId);
@@ -321,8 +321,8 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
   if (!cobrado.size) return [];
   // Un recibo de antes devuelto y vuelto a cobrar no salda el pendiente. Si la gestoria no lo habia contado, no se debe otra vez: si lo salda.
   const sinContar = anulados.size ? await anuladoSinContar(db, companyId) : new Map<string, number>();
-  // El abono que tiene su propio pendiente se devuelve en el, aunque no este entre los pedidos.
-  const conPendiente = await db.partidaPendiente.findMany({ where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { in: docs.filter((d) => Number(d.totalFactura) < 0).map((d) => d.id) } }, select: { incomeInvoiceId: true } });
+  // La rectificativa que tiene su propio pendiente se cobra o se devuelve en el, aunque no este entre los pedidos.
+  const conPendiente = await db.partidaPendiente.findMany({ where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { in: ids } }, select: { incomeInvoiceId: true } });
   const conPartida = new Set(conPendiente.map((f) => f.incomeInvoiceId!));
   /** Lo anulado que se vuelve a deber. Lo que no conto la gestoria sale en la factura que contaba entonces (la sustituta), no en la del recibo. */
   const sinRecuperar = (ids: string[]) => {
@@ -332,7 +332,7 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
   };
   const suma = (ds: typeof docs) => ds.reduce((s, d) => s + (cobrado.get(d.id) ?? 0), 0) - sinRecuperar(ds.map((d) => d.id));
   const total = (d?: (typeof docs)[number]) => aCentimos(Number(d?.totalFactura ?? 0));
-  const aFavor = new Map<string, { inicio: string; partidas: string[] }>();
+  const deOriginal = new Map<string, { inicio: string; debe: string[]; aFavor: string[] }>();
   const out: CobroEnFactura[] = [];
   for (const o of originales) {
     const partidas = suyas.filter((f) => original.get(f.incomeInvoiceId!) === o).sort((a, b) => Number(!a.customerId) - Number(!b.customerId) || (a.id < b.id ? -1 : 1));
@@ -345,13 +345,15 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
     else {
       const sube = sustitutas.length ? Math.max(0, total(sustitutas.at(-1)) - total(deAntes.at(-1))) : 0;
       out.push({ facturaId: o, partidas: conSigno(1), centimos: Math.max(0, suma(deAntes) + Math.max(0, suma(sustitutas) - sube)) });
-      aFavor.set(o, { inicio, partidas: conSigno(-1) });
+      deOriginal.set(o, { inicio, debe: conSigno(1), aFavor: conSigno(-1) });
     }
   }
-  // Un abono de varias facturas: la gestoria pudo dejar lo que baja en cualquiera de ellas.
-  for (const a of docs.filter((d) => total(d) < 0 && d.tipoRectificativa !== 'S' && !conPartida.has(d.id))) {
-    const suyos = [...new Set(a.enlacesRectifica.length ? a.enlacesRectifica.map((e) => e.originalId) : [a.facturaOriginalId])].flatMap((o) => (o && aFavor.has(o) ? [aFavor.get(o)!] : []));
-    out.push({ facturaId: a.id, partidas: suyos.filter((x) => a.fechaEmision < x.inicio).flatMap((x) => x.partidas), centimos: Math.min(0, suma([a])) });
+  // Las rectificativas de antes sin su propio pendiente estan en el de la factura. De varias facturas, la gestoria pudo dejarlo en cualquiera de ellas.
+  for (const r of docs.filter((d) => d.tipoRectificativa !== 'S' && !conPartida.has(d.id))) {
+    const rectificadas = [...new Set(r.enlacesRectifica.length ? r.enlacesRectifica.map((e) => e.originalId) : [r.facturaOriginalId])];
+    const suyas = rectificadas.flatMap((o) => (o && deOriginal.has(o) ? [deOriginal.get(o)!] : [])).filter((x) => r.fechaEmision < x.inicio);
+    const sube = total(r) > 0;
+    out.push({ facturaId: r.id, partidas: suyas.flatMap((x) => (sube ? x.debe : x.aFavor)), centimos: sube ? Math.max(0, suma([r])) : Math.min(0, suma([r])) });
   }
   return out.filter((c) => c.centimos && c.partidas.length);
 }
