@@ -588,6 +588,7 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     const ahora = await resumenPendiente(E);
     expect(Math.round((ahora.cobros.pendiente - antes.cobros.pendiente) * 100)).toBe(100_000);
   });
+
 });
 
 describe('una compra de 2025 pagada en la app antes de la carga', () => {
@@ -1004,6 +1005,22 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     const { totales } = await listarPartidas(E, { tipos: ['PAGO'], tercero: s });
     expect(totales.pagos.pendiente).toBe(510);
   });
+
+  it('una que sube dos facturas, todo pagado en enero y devuelto el abono de una de ellas: no se debe nada', async () => {
+    for (const k of [0, 1]) {
+      const s = await nuevoProveedor();
+      const gs = [await comprar(s), await comprar(s)];
+      const r = await comprar(s, 200, { fechaEmision: '2026-01-05', rectificativa: sube(gs) });
+      await pasarA2025(r);
+      for (const id of [...gs, r]) await pagar(id, '2026-01-10');
+      const a = await abono25(s, [gs[k]]);
+      await pagar(a, '2026-01-15');
+      const ps = [await llegaPago(s, k === 0 ? 1210 : 1331, gs[0]), await llegaPago(s, k === 1 ? 1210 : 1331, gs[1])];
+      expect((await mayor(s, 'proveedores')).saldo).toBe(0);
+      expect(await Promise.all(ps.map(queda))).toEqual([0, 0]);
+    }
+  });
+
 });
 
 describe('una carga de verdad, con cobros y pagos de enero ya apuntados', () => {

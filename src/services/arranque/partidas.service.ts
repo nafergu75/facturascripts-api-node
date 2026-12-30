@@ -575,14 +575,14 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
     }
   }
 
-  /** Lo pagado de mas en cada factura, o en una rectificativa que la sube: no cabe en sus partidas. */
-  const exceso: Array<{ factura: string; doc: string; partida: FilaPartidaEnlace; cent: number }> = [];
+  /** Lo pagado de mas en una factura, o en una rectificativa que sube varias: no cabe en sus partidas. */
+  const exceso: Array<{ facturas: string[]; doc: string; partida: FilaPartidaEnlace; cent: number }> = [];
   for (const [g, suyas] of suyasDe) {
     if (!activos.has(g)) continue;
     const signo = totales.get(g)! < 0 ? -1 : 1;
     const mismas = conSigno(suyas, signo);
     const sobra = repartir(mismas, signo * Math.max(0, signo * (activos.get(g)! - (devuelto.get(g) ?? 0))), g);
-    if (sobra > 0) exceso.push({ factura: g, doc: g, partida: mismas.at(-1) ?? suyas.at(-1)!, cent: sobra });
+    if (sobra > 0) exceso.push({ facturas: [g], doc: g, partida: mismas.at(-1) ?? suyas.at(-1)!, cent: sobra });
   }
   /** Lo que queda sin cobrar ni aplicar de cada abono que la gestoria desconto. */
   const sinUsar = new Map<string, number>();
@@ -603,7 +603,7 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
         const sobra = repartir(suben, cent, doc);
         const partida = suben.at(-1) ?? r.partidas.at(-1)!;
         if (!doc) mover(partida, sobra);
-        else if (sobra > 0) exceso.push({ factura: partida.expenseInvoiceId!, doc, partida, cent: sobra });
+        else if (sobra > 0) exceso.push({ facturas: [...r.partes.keys()], doc, partida, cent: sobra });
       }
       out.aqui.set(r.id, falta);
       continue;
@@ -622,12 +622,14 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
         sale -= x;
       };
       for (const e of exceso) {
-        const x = r.partes.has(e.factura) ? Math.min(sale, e.cent) : 0;
+        const comun = e.facturas.find((g) => r.partes.has(g));
+        const x = comun ? Math.min(sale, e.cent) : 0;
         if (!x) continue;
         e.cent -= x;
-        hueco.set(e.factura, Math.max(0, hueco.get(e.factura)! - x));
-        mover(e.partida, x, e.doc);
-        mover(e.partida, -x, doc);
+        hueco.set(comun!, Math.max(0, hueco.get(comun!)! - x));
+        const partida = e.facturas.length > 1 ? suyasDe.get(comun!)!.at(-1)! : e.partida;
+        mover(partida, x, e.doc);
+        mover(partida, -x, doc);
         sale -= x;
       }
       for (const g of r.partes.keys()) {
@@ -644,7 +646,7 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
   }
   // Con lo que se pago de mas en la factura, el proveedor debe lo que queda del abono.
   for (const r of dentro) {
-    const deMas = exceso.reduce((x, e) => x + (r.partes.has(e.factura) ? e.cent : 0), 0);
+    const deMas = exceso.reduce((x, e) => x + (e.facturas.some((g) => r.partes.has(g)) ? e.cent : 0), 0);
     out.aqui.set(r.id, out.aqui.get(r.id)! - Math.min(sinUsar.get(r.id) ?? 0, deMas));
   }
   return out;
