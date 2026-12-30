@@ -24,7 +24,9 @@ import { cuentasDePygOficial, type ActivoLeido, type PartidaLeida } from './extr
 import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './historico';
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
 import { puntosVivos } from './vivas.service';
-import { analizarRepeticion, type AnalisisRepeticion } from './definitiva';
+import { analizarRepeticion, clavePartida, type AnalisisRepeticion } from './definitiva';
+import { enlazarCompras, type CompraDeLaApp } from './enlaceCompras';
+import { numeroComparable } from './partidas.service';
 import { trabajadoresDe } from './paraLector';
 
 /** Ejercicio de destino de la carga (por ahora solo 2027) y el que se trae. */
@@ -65,7 +67,8 @@ export interface AnalisisCarga {
   listado: TerceroDelListado[];
   plan: VistaPlan;
   apertura: { fecha: string; lineas: Array<LineaApertura & { nombre: string }>; sustituye: Array<{ id: string; numero: string }>; eneroNoAbierto: boolean } | null;
-  cartera: (ResultadoCartera & { facturas: Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }> }) | null;
+  /** `facturas`: por clavePartida, la factura de la app que ya estaba registrada. */
+  cartera: (ResultadoCartera & { facturas: Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }>; comprasSinEnlazar: string[] }) | null;
   inmovilizado: { activos: ActivoResuelto[]; diferencias: Array<{ codigo: string; fichas: number; saldo: number; diferencia: number }>; sinCuenta: number } | null;
   /** D1: la carga trae sumas y saldos o diario de 2026, asi que 2026 pasa a llevado fuera. */
   marcaLlevanzaExterna: boolean;
@@ -343,19 +346,24 @@ export async function analizarCarga(
     const r = cuadrarCartera(datos.cartera ?? [], saldosApertura, resolver, nombres);
     // Facturas de 2026 emitidas o registradas en la app con el mismo numero: la partida se enlaza a ellas.
     const docsCobro = [...new Set(r.partidas.filter((p) => p.tipo === 'COBRO').map((p) => p.documento))];
-    const docsPago = [...new Set(r.partidas.filter((p) => p.tipo === 'PAGO').map((p) => p.documento))];
+    const pagos = r.partidas.filter((p) => p.tipo === 'PAGO');
     const [ventas, compras] = await Promise.all([
       docsCobro.length
         ? prisma.incomeInvoice.findMany({ where: { companyId, numeroCompleto: { in: docsCobro }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroCompleto: true, customerId: true } })
         : [],
-      docsPago.length
-        ? prisma.expenseInvoice.findMany({ where: { companyId, numeroFacturaProveedor: { in: docsPago }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroFacturaProveedor: true, supplierId: true } })
+      pagos.length
+        ? prisma.expenseInvoice.findMany({ where: { companyId, estado: { not: 'ANULADA' }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroFacturaProveedor: true, supplierId: true, totalFactura: true } })
         : [],
     ]);
     const facturas = new Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }>();
-    for (const v of ventas) if (v.numeroCompleto) facturas.set(`COBRO|${v.numeroCompleto}`, { incomeInvoiceId: v.id });
-    for (const c of compras) if (c.numeroFacturaProveedor) facturas.set(`PAGO|${c.numeroFacturaProveedor}`, { expenseInvoiceId: c.id });
-    cartera = { ...r, facturas };
+    const ventaDe = new Map(ventas.map((v) => [v.numeroCompleto, v.id]));
+    for (const p of r.partidas) {
+      const venta = p.tipo === 'COBRO' && ventaDe.get(p.documento);
+      if (venta) facturas.set(clavePartida(p), { incomeInvoiceId: venta });
+    }
+    const { enlaces, sinEnlazar } = enlazarCompras(pagos, plan.terceros, ctx.proveedores, await conLoPagadoAntes(companyId, compras, pagos, `${anioOrigen}-12-31`), await comprasDeLaVigente(companyId, ctx.vigente?.id));
+    for (const [clave, expenseInvoiceId] of enlaces) facturas.set(clave, { expenseInvoiceId });
+    cartera = { ...r, facturas, comprasSinEnlazar: sinEnlazar };
   }
 
   // 8. Apertura del 1-1: lineas con su nombre; la que ya hubiera se sustituye.
@@ -486,6 +494,28 @@ export async function analizarCarga(
   const huella = huellaDe(analisis, ajustes);
   const juntas = juntarComprobaciones(comprobaciones, vivos.puntos, anioOrigen, [], () => false);
   return { ...analisis, comprobaciones: { nivel: juntas.nivel, mensaje: juntas.mensaje, puntos: juntas.puntos, excluidos: juntas.excluidos }, huella };
+}
+
+/** Las compras con el numero de algun pendiente, con lo que se habia pagado de ellas en la app hasta `corte`. */
+async function conLoPagadoAntes(companyId: string, compras: CompraDeLaApp[], pagos: Array<{ documento: string }>, corte: string): Promise<CompraDeLaApp[]> {
+  const numeros = new Set(pagos.map((p) => numeroComparable(p.documento)));
+  const mismas = compras.filter((c) => numeros.has(numeroComparable(c.numeroFacturaProveedor)));
+  if (!mismas.length) return [];
+  const ids = mismas.map((c) => c.id);
+  const [pagado, compensado] = await Promise.all([
+    prisma.invoicePayment.groupBy({ by: ['invoiceId'], where: { companyId, invoiceType: 'GASTO', estado: 'ACTIVO', invoiceId: { in: ids }, fecha: { lte: corte } }, _sum: { importe: true } }),
+    prisma.compensacionGasto.groupBy({ by: ['facturaId'], where: { companyId, estado: 'ACTIVO', facturaId: { in: ids }, fecha: { lte: corte } }, _sum: { importe: true } }),
+  ]);
+  const antes = new Map<string, number>();
+  for (const [id, x] of [...pagado.map((p) => [p.invoiceId, p._sum.importe] as const), ...compensado.map((c) => [c.facturaId!, c._sum.importe] as const)]) antes.set(id, (antes.get(id) ?? 0) + Number(x ?? 0));
+  return mismas.map((c) => ({ ...c, pagadoAntes: antes.get(c.id) ?? 0 }));
+}
+
+/** Por clavePartida, la compra a la que enlazo cada pago pendiente la carga que se repite. */
+async function comprasDeLaVigente(companyId: string, cargaId: string | undefined): Promise<Map<string, string>> {
+  if (!cargaId) return new Map();
+  const ps = await prisma.partidaPendiente.findMany({ where: { companyId, cargaId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: { not: null } }, select: { tipo: true, subcuenta: true, numeroDocumento: true, expenseInvoiceId: true } });
+  return new Map(ps.map((p) => [clavePartida({ ...p, documento: p.numeroDocumento }), p.expenseInvoiceId!]));
 }
 
 /** SHA-256 de lo que haria la importacion: si cambia entre el resumen y la confirmacion, 409. */

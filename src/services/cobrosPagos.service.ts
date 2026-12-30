@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { partidaDeFactura, partidasDeVentas, pendientePorPartida } from './arranque/partidas.service';
+import { comprasEnOtroPendiente, partidaDeFactura, partidasDeRectificativa, partidasDeVentas, pendientePorPartida, recalcularPartidasDeFactura } from './arranque/partidas.service';
 import { ventaSegunGestoria } from './cobrosGestoria.service';
 import { aCentimos, importeTexto } from '../utils/money';
 import { fechaTexto, hoyEspana } from '../utils/fechas';
@@ -384,26 +384,35 @@ async function sustitucionVenta(db: Tx | typeof prisma, companyId: string, invoi
   return { ...SIN_SUSTITUCION, original: o, cobradoOriginal, ...(await enPendienteDeGestoria(db, companyId, invoiceId, o.id)) };
 }
 
-/** De una venta que la gestoria trajo como pendiente (o cuya original trajo, si es una S): lo cobrado segun ella, lo que queda alli y lo que se cobra en la factura. */
+/**
+ * De una venta que la gestoria trajo como pendiente (o cuya original trajo, si es una S): lo cobrado segun ella, lo que queda alli y lo
+ * que se cobra en la factura. Una rectificativa que sube puede estar en el pendiente de la factura que rectifica.
+ */
 async function enPendienteDeGestoria(db: Tx | typeof prisma, companyId: string, invoiceId: string, originalId: string | null = null): Promise<Pick<SustitucionVenta, 'cobradoGestoria' | 'partida'>> {
   const nada = { cobradoGestoria: SIN_SUSTITUCION.cobradoGestoria, partida: null };
   // Con una BD simulada sin la tabla: como antes.
   if (typeof (db as unknown as { partidaPendiente?: { findMany?: unknown } }).partidaPendiente?.findMany !== 'function') return nada;
-  const todas = await partidasDeVentas(db, companyId, [originalId ?? invoiceId]);
+  const suyas = await partidasDeVentas(db, companyId, [originalId ?? invoiceId]);
+  const enOtra = !suyas.length && !originalId;
+  const todas = enOtra ? await partidasDeRectificativa(db, companyId, invoiceId) : suyas;
   // Un pendiente en otra moneda no se cobra desde alli: no limita nada.
   const monedaCuenta = todas.length ? (await perfilEmpresa(companyId, db)).monedaCuenta : '';
   const partidas = todas.filter((p) => p.moneda === monedaCuenta);
   if (!partidas.length) return nada;
-  const [gestoria, queda, { totalFactura, totalFacturaDoc }] = await Promise.all([
+  const [gestoria, { totalFactura, totalFacturaDoc }] = await Promise.all([
     ventaSegunGestoria(db, companyId, invoiceId, originalId),
-    pendientePorPartida(db, companyId, partidas.map((p) => p.id)),
     db.incomeInvoice.findFirstOrThrow({ where: { id: invoiceId, companyId }, select: { totalFactura: true, totalFacturaDoc: true } }),
   ]);
+  const queda = await pendientePorPartida(db, companyId, [...new Set([...partidas.map((p) => p.id), ...gestoria.grupo.partidas])]);
   // Las partidas van en la moneda de cuenta: a la de la factura, en proporcion a su total.
   const enDoc = (cent: number) => (totalFacturaDoc === null || !Number(totalFactura) ? cent / 100 : round2(((cent / 100) * Number(totalFacturaDoc)) / Number(totalFactura)));
-  const alli = partidas.reduce((s, p) => s + aCentimos(queda.get(p.id) ?? 0), 0);
-  // En la factura solo se vuelve a cobrar un cobro de antes que se anulo despues; en una sustituta de despues, tambien lo que sube.
-  const aqui = Math.max(0, Math.min(gestoria.debe - alli, gestoria.repuesto));
+  const enPartidas = partidas.reduce((s, p) => s + aCentimos(queda.get(p.id) ?? 0), 0);
+  // En el pendiente de otra factura, lo suyo es lo que se debe de ella, menos el recibo de antes que se anulo despues.
+  const alli = enOtra ? Math.max(0, Math.min(enPartidas, gestoria.debe - gestoria.repuesto)) : enPartidas;
+  // Lo que se debe y no esta en ningun pendiente: un abono de antes que se devolvio al cliente despues.
+  const suelto = Math.max(0, Math.min(gestoria.grupo.devuelto, gestoria.grupo.debe - gestoria.grupo.partidas.reduce((s, id) => s + aCentimos(queda.get(id) ?? 0), 0)));
+  // En la factura solo se vuelve a cobrar eso y un cobro de antes que se anulo despues; en una sustituta de despues, tambien lo que sube.
+  const aqui = Math.max(0, Math.min(gestoria.debe + gestoria.rectificativas - alli, gestoria.repuesto + suelto));
   // Menos si se cobro en la factura antes de que la gestoria trajera su pendiente. Uno negativo (a favor del cliente) no la rebaja.
   const debe = Math.max(0, Math.min(gestoria.debe - Math.min(0, alli), Math.max(0, alli) + aqui));
   const abierta = partidas.find((p) => (queda.get(p.id) ?? 0) > 0) ?? partidas[0];
@@ -980,7 +989,11 @@ async function registrarCobroEnBD(
       // que han rebajado los abonos no se cobra.
       const deGestoria = aFavor !== null && enlazada ? await abonoEnPendiente(tx, companyId, actual, aFavor) : sust.partida;
       const alli = deGestoria?.queda ?? 0;
-      const aqui = deGestoria ? Math.min(pendiente, deGestoria.cobrableAqui) : pendiente;
+      // Una rectificativa de compra que la gestoria dejo en el pendiente de su factura: como mucho, lo que queda en el y lo que no esta en el.
+      const enOtra = tipo === 'GASTO' ? (await comprasEnOtroPendiente(tx, companyId, [invoiceId])).get(invoiceId) : undefined;
+      const quedaEntre = enOtra ? Math.max(0, round2((s * (enOtra.alli + enOtra.aqui) * actual.totalDoc) / actual.totalFactura / 100)) : Infinity;
+      const aqui = Math.min(pendiente, deGestoria ? deGestoria.cobrableAqui : quedaEntre);
+      if (enOtra && aCentimos(aqui) <= 0) throw badRequest(`${esAbono ? 'El abono' : 'La factura'} ${numero} ya está ${esAbono ? 'devuelto o aplicado' : t.cobrado}: no queda nada pendiente.`);
       if (sust.partida && alli === 0 && aCentimos(aqui) <= 0) throw badRequest(`La factura ${numero} ya está ${t.cobrado}: no queda nada pendiente.`);
       if (deGestoria && alli > 0 && (aCentimos(aqui) <= 0 || (solicitado !== undefined && aCentimos(solicitado) > aCentimos(aqui)))) {
         const donde = `entre las facturas pendientes de 2026 que trajo la gestoría (${deGestoria.numeroDocumento})`;
@@ -999,7 +1012,7 @@ async function registrarCobroEnBD(
           devolucionCliente
             ? `El importe (${importeDoc.toFixed(2).replace('.', ',')} ${simbolo}) supera lo que queda a favor del cliente (${aqui.toFixed(2).replace('.', ',')} ${simbolo}).`
             : esAbono
-              ? `El importe (${importeDoc.toFixed(2)} ${simbolo}) supera lo que queda a tu favor en el abono (${pendiente.toFixed(2)} ${simbolo}).`
+              ? `El importe (${importeDoc.toFixed(2)} ${simbolo}) supera lo que queda a tu favor en el abono (${aqui.toFixed(2)} ${simbolo}).`
               : `El importe (${importeDoc.toFixed(2)} ${simbolo}) supera lo pendiente de la factura (${aqui.toFixed(2)} ${simbolo}).`,
           devolucionCliente ? { codigo: 'DEVOLUCION_EXCEDE', campo: 'importe' } : undefined,
         );
@@ -1079,6 +1092,7 @@ async function registrarCobroEnBD(
       // Una factura de venta "cobrada a mano" (legacy) no llega aqui: su pendiente es 0.
       await actualizarEstadoFactura(tx, actual, tipo);
       if (devolucionCliente) await recalcularPartidasDeAbono(tx, companyId, invoiceId);
+      await recalcularPartidasDeFactura(tx, companyId, tipo, invoiceId);
       // D37a: el rastro va en esta misma transaccion: si no se puede escribir, no queda el cobro
       // ni su asiento. Solo con usuario (las llamadas internas sin usuario no dejan fila).
       if (datos.userId) {
@@ -1235,6 +1249,7 @@ async function anularCobroEnBD(
       await soltarMovimientosDelCobro(tx, companyId, pago);
       await actualizarEstadoFactura(tx, f, tipo);
       if (tipo === 'INGRESO' && f.totalFactura < 0) await recalcularPartidasDeAbono(tx, companyId, invoiceId);
+      await recalcularPartidasDeFactura(tx, companyId, tipo, invoiceId);
       // D37a: el rastro, en la misma transaccion que la anulacion.
       if (opciones.userId) {
         await registrarAuditoriaEnTransaccion(tx, {

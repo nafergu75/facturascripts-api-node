@@ -44,7 +44,7 @@ import {
 } from './informesContables.calculo';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { GASTO_VIGENTE, fechaContableGasto } from '../domain/factura-gasto.model';
-import { partidasPendientesA, rebajadoPorRectificativa } from './arranque/partidas.service';
+import { descontadoDePartidas, partidasPendientesA } from './arranque/partidas.service';
 import { ordenesDeAsientos } from './numeroAsiento.service';
 import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, esAsientoMixto, grupoVacio, notaDeAnuladas, notaDeCuentasCortadas, NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, type LectorContable } from './nominas/lecturaAgrupada';
 
@@ -802,16 +802,16 @@ interface ConLaGestoria {
 async function conLaGestoria(companyId: string, ventas: VentaDelMayor[], finExterna: string, hasta: string): Promise<ConLaGestoria> {
   const ids = [...new Set(ventas.filter((f) => f.tipoRectificativa === 'S').map((f) => f.facturaOriginalId).filter((x): x is string => !!x))];
   const repuesto = await cobrosAnuladosDespues(companyId, finExterna, hasta);
-  // Si ya entonces la sustituyo otra, la cuenta es de la sustituta: con sus cobros.
+  // Si ya entonces la sustituyo otra, la cuenta es de la sustituta: con los cobros de las dos (el anulado puede ser de cualquiera).
   const sustitutas = repuesto.size
     ? await prisma.incomeInvoice.findMany({
-        where: { companyId, estadoDocumento: 'FINAL', tipoRectificativa: 'S', facturaOriginalId: { in: [...repuesto.keys()] }, fechaEmision: { lte: finExterna } },
+        where: { companyId, estadoDocumento: 'FINAL', tipoRectificativa: 'S', OR: [{ facturaOriginalId: { in: [...repuesto.keys()] } }, { id: { in: [...repuesto.keys()] } }], fechaEmision: { lte: finExterna } },
         select: { id: true, facturaOriginalId: true },
       })
     : [];
   const sustituta = new Map(sustitutas.map((x) => [x.facturaOriginalId!, x.id]));
-  const conCobros = [...new Set([...ids, ...repuesto.keys(), ...sustituta.values()])];
-  const [originales, cobros, rebajado, deAntes] = await Promise.all([
+  const conCobros = [...new Set([...ids, ...repuesto.keys(), ...sustituta.keys(), ...sustituta.values()])];
+  const [originales, cobros, enPartidas, deAntes] = await Promise.all([
     ids.length ? prisma.incomeInvoice.findMany({ where: { companyId, id: { in: ids }, fechaEmision: { lte: finExterna } }, select: { id: true, totalFactura: true } }) : [],
     conCobros.length
       ? prisma.invoicePayment.groupBy({
@@ -820,7 +820,7 @@ async function conLaGestoria(companyId: string, ventas: VentaDelMayor[], finExte
           _sum: { importe: true },
         })
       : [],
-    rebajadoPorRectificativa(companyId, hasta, { conFicha: true }),
+    descontadoDePartidas(companyId, hasta, { conFicha: true }),
     repuesto.size
       ? prisma.incomeInvoice.findMany({
           where: { companyId, id: { in: [...repuesto.keys()].map((id) => sustituta.get(id) ?? id), notIn: ids }, estadoDocumento: 'FINAL', fechaEmision: { lte: finExterna } },
@@ -838,10 +838,12 @@ async function conLaGestoria(companyId: string, ventas: VentaDelMayor[], finExte
     saldo.set(id, x > 0 ? Math.max(0, x - Math.max(0, cent)) : Math.min(0, x - Math.min(0, cent)));
   }
   for (const c of cobros) sumar(c.invoiceId, -aCentimos(Number(c._sum.importe ?? 0)));
+  // Lo que ya baja la partida (cobrado en la factura antes de traer la carga) no se resta otra vez aqui.
+  for (const [id, cent] of enPartidas.cobrado) sumar(id, cent);
   const debe = (id: string) => saldo.get(id) ?? 0;
   return {
     originales: new Map(originales.map((o) => [o.id, aCentimos(Number(o.totalFactura)) - debe(o.id)])),
-    rebajado,
+    rebajado: enPartidas.rebajado,
     repuestas: deAntes.map(({ customerId, ...f }) => ({ ...f, totalFactura: Number(f.totalFactura), terceroId: customerId, importePendiente: debe(f.id) / 100 })).filter((f) => f.importePendiente !== 0),
   };
 }

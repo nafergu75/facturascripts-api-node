@@ -29,7 +29,7 @@ import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, fechaAbierta, pr
 import { aplicadoPorFactura, recalcularEstadoPagoGasto } from './cobrosPagos.service';
 import { cuentaProveedorDeFactura } from './rectificativasGasto.service';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
-import { partidasDeCompensacion, pendientePorPartida, recalcularEstadoPartidas } from './arranque/partidas.service';
+import { comprasEnOtroPendiente, partidasDeCompensacion, pendientePorPartida, recalcularEstadoPartidas } from './arranque/partidas.service';
 
 type Db = TransaccionBD | typeof prisma;
 
@@ -73,20 +73,33 @@ async function pendientes(tx: TransaccionBD, companyId: string, fs: Array<{ id: 
   const ids = fs.map((f) => f.id);
   const [aplicado, partidas] = await Promise.all([aplicadoPorFactura(companyId, ids, undefined, tx), partidasDeCompensacion(tx, companyId, { facturaIds: ids })]);
   const quedaPartida = await pendientePorPartida(tx, companyId, partidas.map((p) => p.id));
-  const porFactura = new Map(partidas.map((p) => [p.expenseInvoiceId!, aCentimos(quedaPartida.get(p.id) ?? 0)]));
-  return new Map(fs.map((f) => [f.id, porFactura.get(f.id) ?? aCentimos(Number(f.totalFactura)) - aCentimos(aplicado.get(f.id) ?? 0)]));
+  // Puede venir en dos subcuentas: lo de todas.
+  const porFactura = new Map<string, number>();
+  for (const p of partidas) porFactura.set(p.expenseInvoiceId!, (porFactura.get(p.expenseInvoiceId!) ?? 0) + aCentimos(quedaPartida.get(p.id) ?? 0));
+  // De una rectificativa que la gestoria dejo en el pendiente de otra factura, lo que quede alli.
+  const enOtro = await comprasEnOtroPendiente(tx, companyId, ids.filter((id) => !porFactura.has(id)));
+  return new Map(
+    fs.map((f) => {
+      const total = aCentimos(Number(f.totalFactura));
+      const queda = porFactura.get(f.id) ?? total - aCentimos(aplicado.get(f.id) ?? 0);
+      const otro = enOtro.get(f.id);
+      if (!otro) return [f.id, queda];
+      const signo = total < 0 ? -1 : 1;
+      return [f.id, signo * Math.max(0, Math.min(signo * queda, signo * (otro.alli + otro.aqui)))];
+    }),
+  );
 }
 
 /**
- * Partida de 2026 de una factura de fuera de la app (mismo proveedor y mismo
- * numero) y lo que queda de ella en centimos; null si la gestoria no la trajo.
+ * Partidas de 2026 de una factura de fuera de la app (mismo proveedor y mismo numero; dos si vino en
+ * dos subcuentas) y lo que queda entre todas en centimos; null si la gestoria no la trajo.
  */
-async function partidaFuera(tx: TransaccionBD, companyId: string, supplierId: string, numero: string | null | undefined): Promise<{ id: string; quedaCent: number } | null> {
+async function partidaFuera(tx: TransaccionBD, companyId: string, supplierId: string, numero: string | null | undefined): Promise<{ ids: string[]; quedaCent: number } | null> {
   if (!numero) return null;
-  const [p] = await partidasDeCompensacion(tx, companyId, { fuera: { supplierId, numero } });
-  if (!p) return null;
-  const queda = await pendientePorPartida(tx, companyId, [p.id]);
-  return { id: p.id, quedaCent: aCentimos(queda.get(p.id) ?? 0) };
+  const ids = (await partidasDeCompensacion(tx, companyId, { fuera: { supplierId, numero } })).map((p) => p.id);
+  if (!ids.length) return null;
+  const queda = await pendientePorPartida(tx, companyId, ids);
+  return { ids, quedaCent: ids.reduce((s, id) => s + aCentimos(queda.get(id) ?? 0), 0) };
 }
 
 /** Partidas de 2026 que toca una compensacion (las de sus dos facturas o la de fuera con su numero). */
@@ -191,7 +204,7 @@ export async function crearCompensacionesAuto(tx: TransaccionBD, companyId: stri
       await tx.compensacionGasto.create({
         data: { companyId, abonoId, facturaId: null, numeroFuera: fuera.numeroOriginal, fechaFuera: fuera.fechaOriginal, fecha, importe: importe / 100, origen: 'AUTO', userId: opciones.userId ?? null },
       });
-      if (partida) tocadas.add(partida.id);
+      for (const id of partida?.ids ?? []) tocadas.add(id);
     }
   }
   await recalcularEstadoPagoGasto(tx, companyId, abonoId);
