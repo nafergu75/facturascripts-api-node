@@ -56,8 +56,8 @@ export function cobradoFuera(
   for (const rs of incluidas.values()) for (const r of rs) out.set(r.id, 0);
   const ventas = sinCobradasAMano(facturas, out);
   const reparto = repartoDeCobros(ventas, cobradoPorId);
-  /** Lo que debian entonces, segun la app, las rectificativas que estan en el pendiente de una factura. */
-  const deRectificativas = (id: string) => (incluidas.get(id) ?? []).reduce((s, r) => s + r.debia - r.sinContar, 0);
+  /** Lo que hay de las rectificativas en el pendiente de una factura, tambien lo cobrado que la gestoria no conto. */
+  const deRectificativas = (id: string) => (incluidas.get(id) ?? []).reduce((s, r) => s + r.debia, 0);
   // Un abono con su propio pendiente no esta descontado de la factura.
   const conPartida = new Set(partidas.map((p) => p.incomeInvoiceId));
   const abonos = abonosPorVenta(ventas, reparto, cobradoAntes, conPartida);
@@ -213,7 +213,10 @@ export function rectificativasIncluidas(facturas: VentaParaCobros[], cobradoPorI
     let cobrado = reparto.propio(porId.get(suyas[0].r.id)!, cobradoAntes);
     for (const { factura, r } of suyas) {
       if ((pendiente.get(factura) ?? 0) > 0) {
-        r.sinContar = Math.max(0, Math.min(cobrado, (cabe.get(factura) ?? 0) - enLaApp(factura) + (abonos.get(factura) ?? 0)));
+        // Antes que ella explican lo que falta un cobro o un abono de la factura, salvo que sea justo lo cobrado en ella.
+        const falta = cabe.get(factura) ?? 0;
+        const [deFactura, deAbonos] = [enLaApp(factura), -(abonos.get(factura) ?? 0)];
+        r.sinContar = falta === cobrado && falta !== deFactura && falta !== deAbonos ? cobrado : Math.max(0, Math.min(cobrado, falta - deFactura - deAbonos));
         r.debia += r.sinContar;
         cobrado -= r.sinContar;
         cabe.set(factura, (cabe.get(factura) ?? 0) - r.sinContar);

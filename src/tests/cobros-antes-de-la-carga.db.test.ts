@@ -670,6 +670,28 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect((await listarCobros(E, 'INGRESO', f2)).enPendienteDeGestoria?.cobrableAqui).toBe(0);
   });
 
+  it('el cobro de una rectificativa que la gestoría no contó: anulado no se debe dos veces, y devuelto el de la factura se debe entero', async () => {
+    const preparar = async () => {
+      const c = await nuevoCliente();
+      const f = await emitir(c);
+      await en2025(() => cobrar(f, '2025-07-01'));
+      const r = await sube25(f);
+      await en2025(() => cobrar(r, '2025-12-10'));
+      const p = await llegaPendiente(c, 121, f);
+      expect(await queda(p)).toBe(121);
+      return { c, f, r };
+    };
+    const a = await preparar();
+    await anular(a.r);
+    // Sale 242, y 121 cobrables en la rectificativa
+    expect(await ficha(a.c)).toEqual({ pendiente: 121, aFavor: 0 });
+    expect((await listarCobros(E, 'INGRESO', a.r)).enPendienteDeGestoria?.cobrableAqui).toBe(0);
+    const b = await preparar();
+    await anular(b.f);
+    // Sale 1210, y 1089 cobrables en la factura
+    expect(await ficha(b.c)).toEqual({ pendiente: 1331, aFavor: 0 });
+    expect((await listarCobros(E, 'INGRESO', b.f)).enPendienteDeGestoria?.cobrableAqui).toBe(1210);
+  });
 });
 
 describe('una compra de 2025 pagada en la app antes de la carga', () => {
