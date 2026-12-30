@@ -1070,7 +1070,7 @@ export async function partidasDeRectificativa(db: Db, companyId: string, id: str
   return partidas.filter((p) => r.fechaEmision < (apertura.get(p.cargaId) ?? '0000-01-01'));
 }
 
-type FilaHermana = Pick<FilaEnlace, 'tipo' | 'supplierId' | 'incomeInvoiceId' | 'expenseInvoiceId' | 'numeroDocumento'>;
+type FilaHermana = Pick<FilaEnlace, 'id' | 'tipo' | 'supplierId' | 'incomeInvoiceId' | 'expenseInvoiceId' | 'numeroDocumento'>;
 
 /** Las partidas vivas de las mismas facturas que estas (con ellas, si lo estan): comparten sus abonos y lo cobrado o pagado en la factura de la app. */
 async function partidasHermanas(db: Db, companyId: string, filas: FilaHermana[]): Promise<string[]> {
@@ -1106,10 +1106,28 @@ async function partidasDeCompras(db: Db, companyId: string, facturaIds: string[]
   return db.partidaPendiente.findMany({ where: { companyId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: { in: await comprasUnidas(db, companyId, facturaIds) } }, select: { id: true }, orderBy: { id: 'asc' } });
 }
 
-async function hermanasDeVenta(db: Db, companyId: string, filas: Array<{ tipo: string; incomeInvoiceId: string | null }>): Promise<string[]> {
-  const facturas = [...new Set(filas.filter((f) => f.tipo === 'COBRO').map((f) => f.incomeInvoiceId).filter((x): x is string => !!x))];
-  if (!facturas.length) return [];
-  return (await partidasDeVentas(db, companyId, await ventasUnidas(db, companyId, facturas))).map((p) => p.id);
+/** Las partidas de cobro unidas a estas: las de las mismas facturas de la app y las que rebaja un mismo abono, contra una factura o contra la partida. */
+async function hermanasDeVenta(db: Db, companyId: string, filas: Array<{ id: string; tipo: string; incomeInvoiceId: string | null }>): Promise<string[]> {
+  const cobros = filas.filter((f) => f.tipo === 'COBRO');
+  if (!cobros.length) return [];
+  const out = new Set(cobros.map((f) => f.id));
+  const facturas = new Set<string>();
+  let nuevas = [...new Set(cobros.map((f) => f.incomeInvoiceId).filter((x): x is string => !!x))];
+  for (let partidas = [...out]; partidas.length || nuevas.length; ) {
+    const unidas = nuevas.length ? (await ventasUnidas(db, companyId, nuevas)).filter((id) => !facturas.has(id)) : [];
+    for (const id of [...nuevas, ...unidas]) facturas.add(id);
+    const deFacturas = (await partidasDeVentas(db, companyId, unidas)).map((p) => p.id).filter((id) => !out.has(id));
+    for (const id of deFacturas) out.add(id);
+    const abonos = await db.incomeInvoiceRectificada.findMany({
+      where: { companyId, partidaPendienteId: { in: [...partidas, ...deFacturas] }, rectificativa: { estadoDocumento: 'FINAL' } },
+      select: { rectificativa: { select: { enlacesRectifica: { select: { originalId: true, partidaPendienteId: true } } } } },
+    });
+    const enlaces = abonos.flatMap((a) => a.rectificativa.enlacesRectifica);
+    partidas = [...new Set(enlaces.map((e) => e.partidaPendienteId).filter((x): x is string => !!x && !out.has(x)))];
+    for (const id of partidas) out.add(id);
+    nuevas = [...new Set(enlaces.map((e) => e.originalId).filter((x): x is string => !!x && !facturas.has(x)))];
+  }
+  return [...out];
 }
 
 /** Las originales de estas ventas (de una rectificativa, las que rectifica) y las unidas a ellas por un mismo abono: lo que se devuelve de el puede bajar el pendiente de cualquiera. */
@@ -1128,7 +1146,7 @@ async function ventasUnidas(db: Db, companyId: string, facturaIds: string[]): Pr
 }
 
 /** Bloquea una partida y las que comparten abonos con ella (FOR UPDATE, en orden de id): al cobrarla o anular un cobro cambia lo que queda en todas. */
-async function bloquearConHermanas(tx: TransaccionBD, companyId: string, f: FilaHermana & { id: string }): Promise<string[]> {
+async function bloquearConHermanas(tx: TransaccionBD, companyId: string, f: FilaHermana): Promise<string[]> {
   const ids = [...new Set([f.id, ...(await partidasHermanas(tx, companyId, [f]))])].sort();
   for (const id of ids) await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${id} FOR UPDATE`;
   return ids.filter((id) => id !== f.id);
