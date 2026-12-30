@@ -14,7 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { clasificarTablas, condicionBorrado, ordenDeBorrado, ordenDeRestauracion, REGLAS, MARCAS_AUDITORIA } from '../services/vaciadoProduccion/tablas';
-import { cadenaSql, literalSql, restaurarFicheros, RestauracionCortada } from '../services/vaciadoProduccion/copia';
+import { cadenaSql, literalSql, restaurarCopia, restaurarFicheros, RestauracionCortada } from '../services/vaciadoProduccion/copia';
 import { comprobarEsquema, esquemaCorrecto, motivosEsquema, ocultador, urlDelScript } from '../services/vaciadoProduccion/bd';
 import { almacenBlob, almacenDisco, empresaDeClave, esDeLaApp, PREFIJOS_APP, rutaLocalDe, sinAlmacen } from '../services/vaciadoProduccion/almacen';
 import { capturarSalida, causaFalloBase, estaDentro, main, repoQueLaContiene, textoRestauracionCortada } from '../services/vaciadoProduccion/cli';
@@ -446,6 +446,30 @@ describe('restauración cortada y ficheros solos', () => {
     const ficheros = textoRestauracionCortada(new RestauracionCortada('red', 'ficheros', 'lecturas/a.pdf'), 'C:\\copias\\x', tapar).join('\n');
     expect(ficheros).toContain('--restaurar-ficheros');
     expect(ficheros).not.toContain('--borrar');
+  });
+
+  it('un texto con separadores de línea invisibles (U+2028, U+2029, U+0085) se restaura entero', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'vaciado-lineas-'));
+    try {
+      const tabla = clasificarTablas().tablas.find((t) => t.nombre === 'Customer')!;
+      const cabecera = `INSERT INTO \`Customer\` (${tabla.columnas.map((c) => `\`${c.nombre}\``).join(', ')}) VALUES `;
+      const inserts = ['Calle Mayor\u20285, bajo', 'Nave\u2029B', 'Pol.\u00853\r\n2'].map((t) => `${cabecera}(${tabla.columnas.map(() => cadenaSql(t)).join(', ')})`);
+      const sql = `${inserts.join(';\n')};\n`;
+      mkdirSync(path.join(tmp, 'tablas'));
+      writeFileSync(path.join(tmp, 'tablas', '001-Customer.sql'), sql);
+      const tablas = [{ tabla: 'Customer', destino: 'VACIAR', filas: 3, fichero: 'tablas/001-Customer.sql', bytes: Buffer.byteLength(sql) }];
+      writeFileSync(path.join(tmp, 'manifiesto.json'), JSON.stringify({ formato: 1, creada: 'x', base: { nombre: 'conta', version: 'x' }, codigo: null, almacen: 'ninguno', admins: [], tablas, ficheros: [] }));
+      const ejecutadas: string[] = [];
+      const db = {
+        $queryRawUnsafe: async () => [{ n: 0n }],
+        $executeRawUnsafe: async (q: string) => (q.startsWith('INSERT') ? ejecutadas.push(q) && 1 : 0),
+        $transaction: async (f: (tx: unknown) => Promise<unknown>) => f(db),
+      } as unknown as PrismaClient;
+      await restaurarCopia({ db, tablas: [tabla], almacen: sinAlmacen('sin clave'), carpeta: tmp });
+      expect(ejecutadas).toEqual(inserts);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('--restaurar-ficheros sube solo los que faltan, sin tocar la base, y no sube nada si la copia está mal', async () => {
