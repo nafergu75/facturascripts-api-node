@@ -1061,6 +1061,22 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     expect((await mayor(s, 'proveedores')).saldo).toBe(500);
   });
 
+  it('un abono de 2025 devuelto entero cuando la factura quedaba a favor por menos: lo que se vuelve a deber sale en la lista', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    await en2025(() => pagar(g, '2025-06-03', 1149.5));
+    const a = await abono25(s, [g]);
+    await pagar(a, '2026-01-15');
+    const p = await llegaPago(s, -60.5, g);
+    await prisma.$transaction((tx) => recalcularEstadoPartidas(tx, E, [p]));
+    expect((await mayor(s, 'proveedores')).saldo).toBe(60.5);
+    expect(await queda(p)).toBe(60.5);
+    expect((await listarPartidas(E, { tipos: ['PAGO'], tercero: s, estado: 'ABIERTAS' })).totales.pagos.pendiente).toBe(60.5);
+    await pagarPartida(p);
+    expect(await queda(p)).toBe(0);
+    expect((await mayor(s, 'proveedores')).saldo).toBe(0);
+    expect((await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: p } })).estado).toBe('LIQUIDADA');
+  });
 });
 
 describe('una carga de verdad, con cobros y pagos de enero ya apuntados', () => {

@@ -95,10 +95,14 @@ export interface PartidaVista {
 type Db = TransaccionBD | typeof prisma;
 type FilaPartida = Awaited<ReturnType<typeof prisma.partidaPendiente.findFirstOrThrow>>;
 
-/** Estado a partir de lo liquidado, con el signo de la partida. Al reves, se debe mas que al principio (un abono que la rebajaba se uso en otra cosa). */
+/**
+ * Estado a partir de lo liquidado, con el signo de la partida. Al reves, se debe mas que al principio (un abono que la rebajaba se uso
+ * en otra cosa). Y por lo mismo, una a favor puede pasar a deberse: no esta liquidada.
+ */
 export function estadoPartida(inicial: number, liquidado: number): EstadoPartida {
   const hecho = aCentimos(liquidado) * (inicial < 0 ? -1 : 1);
   if (hecho <= 0) return 'PENDIENTE';
+  if (inicial < 0 && hecho > -aCentimos(inicial)) return 'PARCIAL';
   return hecho >= Math.abs(aCentimos(inicial)) ? 'LIQUIDADA' : 'PARCIAL';
 }
 
