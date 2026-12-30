@@ -399,18 +399,20 @@ async function enPendienteDeGestoria(db: Tx | typeof prisma, companyId: string, 
   const monedaCuenta = todas.length ? (await perfilEmpresa(companyId, db)).monedaCuenta : '';
   const partidas = todas.filter((p) => p.moneda === monedaCuenta);
   if (!partidas.length) return nada;
-  const [gestoria, queda, { totalFactura, totalFacturaDoc }] = await Promise.all([
+  const [gestoria, { totalFactura, totalFacturaDoc }] = await Promise.all([
     ventaSegunGestoria(db, companyId, invoiceId, originalId),
-    pendientePorPartida(db, companyId, partidas.map((p) => p.id)),
     db.incomeInvoice.findFirstOrThrow({ where: { id: invoiceId, companyId }, select: { totalFactura: true, totalFacturaDoc: true } }),
   ]);
+  const queda = await pendientePorPartida(db, companyId, [...new Set([...partidas.map((p) => p.id), ...gestoria.grupo.partidas])]);
   // Las partidas van en la moneda de cuenta: a la de la factura, en proporcion a su total.
   const enDoc = (cent: number) => (totalFacturaDoc === null || !Number(totalFactura) ? cent / 100 : round2(((cent / 100) * Number(totalFacturaDoc)) / Number(totalFactura)));
   const enPartidas = partidas.reduce((s, p) => s + aCentimos(queda.get(p.id) ?? 0), 0);
   // En el pendiente de otra factura, lo suyo es lo que se debe de ella, menos el recibo de antes que se anulo despues.
   const alli = enOtra ? Math.max(0, Math.min(enPartidas, gestoria.debe - gestoria.repuesto)) : enPartidas;
-  // En la factura solo se vuelve a cobrar un cobro de antes que se anulo despues; en una sustituta de despues, tambien lo que sube.
-  const aqui = Math.max(0, Math.min(gestoria.debe + gestoria.rectificativas - alli, gestoria.repuesto));
+  // Lo que se debe y no esta en ningun pendiente: un abono de antes que se devolvio al cliente despues.
+  const suelto = Math.max(0, Math.min(gestoria.grupo.devuelto, gestoria.grupo.debe - gestoria.grupo.partidas.reduce((s, id) => s + aCentimos(queda.get(id) ?? 0), 0)));
+  // En la factura solo se vuelve a cobrar eso y un cobro de antes que se anulo despues; en una sustituta de despues, tambien lo que sube.
+  const aqui = Math.max(0, Math.min(gestoria.debe + gestoria.rectificativas - alli, gestoria.repuesto + suelto));
   // Menos si se cobro en la factura antes de que la gestoria trajera su pendiente. Uno negativo (a favor del cliente) no la rebaja.
   const debe = Math.max(0, Math.min(gestoria.debe - Math.min(0, alli), Math.max(0, alli) + aqui));
   const abierta = partidas.find((p) => (queda.get(p.id) ?? 0) > 0) ?? partidas[0];

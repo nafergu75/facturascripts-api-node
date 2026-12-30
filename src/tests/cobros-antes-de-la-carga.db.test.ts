@@ -776,6 +776,110 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
   });
 
+  it('un abono de 2025 devuelto al cliente en enero y el recibo de la factura, por el banco: se debe entera y se puede cobrar', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await cobrar(f);
+    await cobrar(await fechar(await abonar(f, 200), '2025-12-01'), '2026-01-20');
+    const p = await llegaPendiente(c, 968, f);
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    await anular(f);
+    expect(await ficha(c)).toEqual({ pendiente: 1210, aFavor: 0 });
+    await pagarPartida(p);
+    expect(await ficha(c)).toEqual({ pendiente: 242, aFavor: 0 });
+    expect((await listarCobros(E, 'INGRESO', f)).enPendienteDeGestoria?.cobrableAqui).toBe(242);
+    await cobrar(f, hoyEspana());
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    expect((await mayor(c)).saldo).toBe(0);
+    await expect(cobrar(f, hoyEspana())).rejects.toBeDefined();
+  });
+
+  it('cobrada en dos recibos y la gestoría solo contó uno: devuelto el otro, se debe lo que ella dijo', async () => {
+    for (const contado of [317, 893]) {
+      const c = await nuevoCliente();
+      const f = await emitir(c);
+      await en2025(() => cobrar(f, '2025-12-10', contado));
+      await en2025(() => cobrar(f, '2025-12-11', 1210 - contado));
+      const p = await llegaPendiente(c, 1210 - contado, f);
+      expect(await ficha(c)).toEqual({ pendiente: 1210 - contado, aFavor: 0 });
+      const suelto = await prisma.invoicePayment.findFirstOrThrow({ where: { companyId: E, invoiceType: 'INGRESO', invoiceId: f, importe: 1210 - contado } });
+      await anularCobroFactura(E, 'INGRESO', f, suelto.id, { fecha: hoyEspana() });
+      expect(await ficha(c)).toEqual({ pendiente: 1210 - contado, aFavor: 0 });
+      expect((await listarCobros(E, 'INGRESO', f)).enPendienteDeGestoria?.cobrableAqui).toBe(0);
+      await pagarPartida(p);
+      expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    }
+  });
+
+  it('el cobro sin contar de la que sube, con un abono en la misma factura: devuelto un recibo, ni se cobra dos veces ni falta nada', async () => {
+    // Devuelto el de la que sube, que la gestoría no contó.
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await fechar(await abonar(f, 200), '2025-12-01');
+    const r = await sube25(f);
+    await en2025(() => cobrar(r, '2025-12-10'));
+    const p = await llegaPendiente(c, 1089, f); // 1210 - 242 + 121
+    expect(await ficha(c)).toEqual({ pendiente: 1089, aFavor: 0 });
+    await anular(r);
+    expect(await ficha(c)).toEqual({ pendiente: 1089, aFavor: 0 });
+    expect((await listarCobros(E, 'INGRESO', r)).enPendienteDeGestoria?.cobrableAqui).toBe(0);
+    await pagarPartida(p);
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    // Devuelto el de la factura, que sí contó.
+    const d = await nuevoCliente();
+    const g = await emitir(d);
+    await en2025(() => cobrar(g, '2025-06-03'));
+    await fechar(await abonar(g, 50), '2025-12-01');
+    const s = await sube25(g);
+    await en2025(() => cobrar(s, '2025-12-10'));
+    await llegaPendiente(d, 60.5, g); // 0 - 60,50 + 121
+    await anular(g);
+    expect(await ficha(d)).toEqual({ pendiente: 1270.5, aFavor: 0 });
+    expect((await listarCobros(E, 'INGRESO', g)).enPendienteDeGestoria?.cobrableAqui).toBe(1210);
+  });
+
+  it('dos rectificativas que suben, una de dos facturas y otra de una, cobradas en 2025 sin que la gestoría contara ninguna: la ficha dice todo lo que se debe', async () => {
+    for (const alReves of [false, true]) {
+      const c = await nuevoCliente();
+      const [f1, f2] = [await emitir(c), await emitir(c)];
+      let s = alReves ? await sube25(f1) : '';
+      const r = await fechar(await abonarVarias(c, [f1, f2], [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01');
+      s ||= await sube25(f1);
+      await en2025(() => cobrar(r, '2025-12-10'));
+      await en2025(() => cobrar(s, '2025-12-10'));
+      const ps = [await llegaPendiente(c, 1452, f1), await llegaPendiente(c, 1331, f2)];
+      expect(await ficha(c)).toEqual({ pendiente: 2783, aFavor: 0 });
+      await anular(s);
+      expect(await ficha(c)).toEqual({ pendiente: 2783, aFavor: 0 });
+      expect((await listarCobros(E, 'INGRESO', s)).enPendienteDeGestoria?.cobrableAqui).toBe(0);
+      await pagarPartida(ps[0]);
+      expect(await ficha(c)).toEqual({ pendiente: 1331, aFavor: 0 });
+      await pagarPartida(ps[1]);
+      expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    }
+  });
+
+  it('el cobro sin contar de una rectificativa de una factura no se achaca a otra de dos por el mismo total que sí se contó', async () => {
+    for (const alReves of [false, true]) {
+      const c = await nuevoCliente();
+      const [f1, f2] = [await emitir(c), await emitir(c)];
+      const crearS = async () => fechar(await abonarVarias(c, [f2], [-200], 'CAMBIO_PRECIO'), '2025-12-01');
+      let s = alReves ? await crearS() : '';
+      const r = await fechar(await abonarVarias(c, [f1, f2], [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01');
+      s ||= await crearS();
+      await en2025(() => cobrar(r, '2025-12-10'));
+      await en2025(() => cobrar(s, '2025-12-10'));
+      // La gestoría contó el cobro de r y no el de s.
+      const ps = [await llegaPendiente(c, 1210, f1), await llegaPendiente(c, 1452, f2)];
+      expect(await ficha(c)).toEqual({ pendiente: 2662, aFavor: 0 });
+      await anular(r);
+      expect(await ficha(c)).toEqual({ pendiente: 2904, aFavor: 0 });
+      expect((await listarCobros(E, 'INGRESO', r)).enPendienteDeGestoria?.cobrableAqui).toBe(242);
+      for (const p of ps) await pagarPartida(p);
+      await cobrar(r, hoyEspana());
+      expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    }
+  });
 });
 
 describe('una compra de 2025 pagada en la app antes de la carga', () => {
