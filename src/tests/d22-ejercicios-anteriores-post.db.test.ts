@@ -28,7 +28,7 @@ async function guardar(permisos: string[], cuerpo: object) {
   app.use(errorMiddleware);
   const r = await request(app).post(`/companies/${E}/accounting/closures/prior-years`).send(cuerpo);
   expect(r.status).toBe(201);
-  return r.body.data.datos as { ingresos: string; datosJSON: string | null };
+  return r.body.data.datos as { id: string; companyId: string; ingresos: string; datosJSON: string | null };
 }
 
 const CUENTAS = [
@@ -59,7 +59,9 @@ describe('D22: respuesta del POST de ejercicios anteriores', () => {
     const antes = await guardado(2024);
     const fila = await guardar(SIN, { ejercicio: 2024, ingresos: 500 });
     expect(Number(fila.ingresos)).toBe(500);
-    expect(JSON.stringify(fila)).not.toMatch(/Fulano|46[05]0\d|1873|987/);
+    // Sin los identificadores: el de la empresa lleva la hora y puede contener esas cifras por casualidad.
+    const { id: _id, companyId: _empresa, ...datos } = fila;
+    expect(JSON.stringify(datos)).not.toMatch(/Fulano|46[05]0\d|1873[.,]45|987[.,]65/);
     expect(JSON.parse(fila.datosJSON!).cuentas).toEqual(FUNDIDAS);
     expect(await guardado(2024)).toBe(antes);
   });
