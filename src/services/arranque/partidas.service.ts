@@ -22,7 +22,7 @@ import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { hoyEspana } from '../../utils/fechas';
 import { conReintento, esClaveRepetida } from '../../utils/reintento';
-import { GASTO_VIGENTE } from '../../domain/factura-gasto.model';
+import { fechaContableGasto, GASTO_VIGENTE } from '../../domain/factura-gasto.model';
 import { CLAVE_IDEMPOTENCIA, CLAVE_IDEMPOTENCIA_NO_VALIDA } from '../../schemas/entradas.schemas';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
@@ -400,11 +400,14 @@ async function pagadoEnCompras(db: Db, companyId: string, filas: Array<FilaEnlac
   const ids = [...new Set(suyas.map((f) => f.expenseInvoiceId!))];
   if (!ids.length) return [];
   const desde = [...(await aperturaPorCarga(db, companyId, suyas.map((f) => f.cargaId))).values()].sort()[0] ?? '0000-01-01';
-  const rectificativas = await db.expenseInvoice.findMany({
-    where: { companyId, ...GASTO_VIGENTE, fechaEmision: { lt: desde }, id: { notIn: ids }, rectifica: { some: { originalId: { in: ids } } } },
-    select: { id: true, totalFactura: true, rectifica: { select: { originalId: true } } },
-    orderBy: [{ fechaEmision: 'asc' }, { id: 'asc' }],
-  });
+  // Las contabilizadas antes de la apertura: la de diciembre registrada en enero no la tiene la gestoria.
+  const rectificativas = (
+    await db.expenseInvoice.findMany({
+      where: { companyId, ...GASTO_VIGENTE, fechaEmision: { lt: desde }, id: { notIn: ids }, rectifica: { some: { originalId: { in: ids } } } },
+      select: { id: true, fechaEmision: true, fechaRegistro: true, totalFactura: true, rectifica: { select: { originalId: true } } },
+      orderBy: [{ fechaEmision: 'asc' }, { id: 'asc' }],
+    })
+  ).filter((r) => fechaContableGasto(r) < desde);
   const { activos, anulados } = await movidoDesde(db, companyId, 'GASTO', [...ids, ...rectificativas.map((r) => r.id)], desde, hasta);
   if (!activos.size) return [];
   const conPendiente = rectificativas.length ? await db.partidaPendiente.findMany({ where: { companyId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: { in: rectificativas.map((r) => r.id) } }, select: { expenseInvoiceId: true } }) : [];

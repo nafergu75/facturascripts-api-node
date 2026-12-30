@@ -407,6 +407,8 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     await retirar2025();
   };
   const rectifica = (ids: string[]) => ({ tipo: 'I', causa: 'DEVOLUCION', originales: ids.map((id) => ({ id, base: -100 / ids.length, cuota: -21 / ids.length })), yaPagada: true });
+  /** Rectificativa que sube 100 euros mas IVA cada factura. */
+  const sube = (ids: string[]) => ({ tipo: 'I', causa: 'ERROR_DERECHO', originales: ids.map((id) => ({ id, base: 100, cuota: 21 })), yaPagada: true });
 
   it('pagada entera o en parte: solo se paga lo que falta, y al anular el pago vuelve a deberse', async () => {
     const s = await nuevoProveedor();
@@ -480,6 +482,16 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     const p = await llegaPago(s, -121, gs[1]);
     expect(await queda(p)).toBe(0);
     await expect(pagarPartida(p)).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('una rectificativa de diciembre registrada en enero no está en el pendiente de la factura: su pago no lo baja', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    const r = await comprar(s, 100, { fechaEmision: '2025-12-28', fechaRegistro: '2026-01-05', rectificativa: sube([g]) });
+    await pagar(r, '2026-01-15');
+    const p = await llegaPago(s, 1210, g);
+    expect(await queda(p)).toBe(1210);
+    expect(await mayor(s, 'proveedores')).toEqual({ saldo: 1210, pendiente: 1210 });
   });
 
   it('en dos subcuentas: un abono aplicado baja una sola vez, donde quede algo por pagar', async () => {
