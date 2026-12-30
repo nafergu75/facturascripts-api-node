@@ -148,12 +148,15 @@ type FilaEnlace = { id: string; tipo: string; supplierId: string | null; incomeI
  * quede algo tras lo pagado en ellas (`pagado`, en euros).
  */
 async function compensadoPorPartida(db: Db, companyId: string, filas: Array<FilaEnlace & { importePendiente: number }>, pagado: Map<string, number>, hasta?: string): Promise<Map<string, number>> {
-  const pagos = filas.filter((f) => f.tipo === 'PAGO');
+  const pagos = filas.filter((f) => f.tipo === 'PAGO').sort((a, b) => (a.id < b.id ? -1 : 1));
   const out = new Map<string, number>();
   if (!pagos.length) return out;
   const apertura = await aperturaPorCarga(db, companyId, pagos.map((f) => f.cargaId));
   const desde = [...apertura.values()].sort()[0] ?? '0000-01-01';
-  const enlazadas = pagos.map((f) => f.expenseInvoiceId).filter((x): x is string => !!x);
+  const deFuera = (supplierId: string | null | undefined, numero: string | null) => `${supplierId}|${numeroComparable(numero)}`;
+  /** Las partidas de cada factura: por su id en la app o, si no esta en ella, por su proveedor y su numero. */
+  const partidasDe = agrupar(pagos.filter((f) => f.expenseInvoiceId || f.supplierId), (f) => f.expenseInvoiceId ?? deFuera(f.supplierId, f.numeroDocumento));
+  const enlazadas = [...new Set(pagos.map((f) => f.expenseInvoiceId).filter((x): x is string => !!x))];
   const proveedores = [...new Set(pagos.filter((f) => !f.expenseInvoiceId).map((f) => f.supplierId).filter((x): x is string => !!x))];
   const abonosProveedor = proveedores.length
     ? await db.expenseInvoice.findMany({ where: { companyId, supplierId: { in: proveedores }, totalFactura: { lt: 0 } }, select: { id: true, supplierId: true } })
@@ -168,32 +171,20 @@ async function compensadoPorPartida(db: Db, companyId: string, filas: Array<Fila
     where: { companyId, estado: 'ACTIVO', fecha: { gte: desde, ...(hasta ? { lte: hasta } : {}) }, OR: condiciones },
     select: { abonoId: true, facturaId: true, numeroFuera: true, fecha: true, importe: true },
   });
-  for (const f of pagos) {
-    const inicio = apertura.get(f.cargaId) ?? desde;
-    let cent = 0;
+  for (const [factura, suyas] of partidasDe) {
+    const inicio = apertura.get(suyas[0].cargaId) ?? desde;
+    let resta = 0;
     for (const c of cs) {
       if (c.fecha < inicio) continue;
-      const importe = aCentimos(Number(c.importe));
-      if (f.expenseInvoiceId) {
-        if (c.facturaId === f.expenseInvoiceId) cent += importe;
-        else if (c.abonoId === f.expenseInvoiceId) cent -= importe;
-      } else if (!c.facturaId && f.supplierId && proveedorDeAbono.get(c.abonoId) === f.supplierId && numeroComparable(c.numeroFuera) === numeroComparable(f.numeroDocumento)) {
-        cent += importe;
-      }
+      if ((c.facturaId ?? deFuera(proveedorDeAbono.get(c.abonoId), c.numeroFuera)) === factura) resta += aCentimos(Number(c.importe));
+      if (c.abonoId === factura) resta -= aCentimos(Number(c.importe));
     }
-    if (cent) out.set(f.id, cent / 100);
-  }
-  for (const suyas of agrupar(pagos.filter((f) => f.expenseInvoiceId && out.has(f.id)), (f) => f.expenseInvoiceId!).values()) {
-    if (suyas.length < 2) continue;
-    suyas.sort((a, b) => (a.id < b.id ? -1 : 1));
-    let resta = aCentimos(out.get(suyas[0].id)!);
     for (const f of suyas) {
       const queda = aCentimos(f.importePendiente - (pagado.get(f.id) ?? 0));
       // Lo que no cabe en ninguna, en la ultima.
       const cabe = f === suyas.at(-1) ? resta : resta > 0 ? Math.min(resta, Math.max(0, queda)) : Math.max(resta, Math.min(0, queda));
       resta -= cabe;
       if (cabe) out.set(f.id, cabe / 100);
-      else out.delete(f.id);
     }
   }
   return out;
@@ -857,10 +848,23 @@ export async function partidasDeVentas(db: Db, companyId: string, facturaIds: st
   });
 }
 
-/** Las partidas vivas de las mismas facturas de la app que estas (con ellas, si lo estan): comparten sus abonos y lo cobrado o pagado en la factura. */
-async function partidasHermanas(db: Db, companyId: string, filas: Array<{ tipo: string; incomeInvoiceId: string | null; expenseInvoiceId: string | null }>): Promise<string[]> {
-  const compras = [...new Set(filas.filter((f) => f.tipo === 'PAGO').map((f) => f.expenseInvoiceId).filter((x): x is string => !!x))];
-  return [...(await hermanasDeVenta(db, companyId, filas)), ...(await partidasDeCompras(db, companyId, compras)).map((p) => p.id)];
+type FilaHermana = Pick<FilaEnlace, 'tipo' | 'supplierId' | 'incomeInvoiceId' | 'expenseInvoiceId' | 'numeroDocumento'>;
+
+/** Las partidas vivas de las mismas facturas que estas (con ellas, si lo estan): comparten sus abonos y lo cobrado o pagado en la factura de la app. */
+async function partidasHermanas(db: Db, companyId: string, filas: FilaHermana[]): Promise<string[]> {
+  const pagos = filas.filter((f) => f.tipo === 'PAGO');
+  const compras = [...new Set(pagos.map((f) => f.expenseInvoiceId).filter((x): x is string => !!x))];
+  // De una factura que no esta en la app: las del mismo proveedor y numero, en otra subcuenta.
+  const deFuera = pagos.filter((f) => !f.expenseInvoiceId && f.supplierId);
+  const numeros = new Set(deFuera.map((f) => `${f.supplierId}|${numeroComparable(f.numeroDocumento)}`));
+  const candidatas = numeros.size
+    ? await db.partidaPendiente.findMany({ where: { companyId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: null, supplierId: { in: [...new Set(deFuera.map((f) => f.supplierId!))] } }, select: { id: true, supplierId: true, numeroDocumento: true } })
+    : [];
+  return [
+    ...(await hermanasDeVenta(db, companyId, filas)),
+    ...(await partidasDeCompras(db, companyId, compras)).map((p) => p.id),
+    ...candidatas.filter((p) => numeros.has(`${p.supplierId}|${numeroComparable(p.numeroDocumento)}`)).map((p) => p.id),
+  ];
 }
 
 /** Estas compras y las unidas a ellas por una misma rectificativa (de una rectificativa, las que rectifica). */
@@ -902,7 +906,7 @@ async function ventasUnidas(db: Db, companyId: string, facturaIds: string[]): Pr
 }
 
 /** Bloquea una partida y las que comparten abonos con ella (FOR UPDATE, en orden de id): al cobrarla o anular un cobro cambia lo que queda en todas. */
-async function bloquearConHermanas(tx: TransaccionBD, companyId: string, f: { id: string; tipo: string; incomeInvoiceId: string | null; expenseInvoiceId: string | null }): Promise<string[]> {
+async function bloquearConHermanas(tx: TransaccionBD, companyId: string, f: FilaHermana & { id: string }): Promise<string[]> {
   const ids = [...new Set([f.id, ...(await partidasHermanas(tx, companyId, [f]))])].sort();
   for (const id of ids) await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE id = ${id} FOR UPDATE`;
   return ids.filter((id) => id !== f.id);

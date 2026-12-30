@@ -549,6 +549,26 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     expect(await Promise.all(ps.map(queda))).toEqual([0, 0]);
   });
 
+  it('en dos subcuentas y sin estar en la app: el abono baja una sola vez', async () => {
+    const s = await nuevoProveedor();
+    const ps = [await llegaPago(s, 600, null, undefined, 'FX-9'), await llegaPago(s, 610, null, '4100003996', 'fx-9')].sort();
+    const a = await comprar(s, -100, { fechaEmision: '2026-01-05', rectificativa: deOtra() });
+    await aplicarAbono(E, a, { numeroFuera: 'FX-9', fechaFuera: '2025-06-02' });
+    // Lo mismo de una en una que en la lista.
+    const deUnaEnUna = await Promise.all(ps.map(queda));
+    expect(deUnaEnUna[0] + deUnaEnUna[1]).toBe(1089);
+    const { partidas, totales } = await listarPartidas(E, { tipos: ['PAGO'], tercero: s });
+    expect(ps.map((id) => partidas.find((x) => x.id === id)!.pendiente)).toEqual(deUnaEnUna);
+    expect(totales.pagos.pendiente).toBe(1089);
+    // Pagada una, el abono que queda se aplica a lo que falta de la otra, y no más.
+    await pagarPartida(ps[0]);
+    const falta = (await queda(ps[0])) + (await queda(ps[1]));
+    const b = await comprar(s, -1000, { fechaEmision: '2026-01-06', rectificativa: deOtra() });
+    expect((await aplicarAbono(E, b, { numeroFuera: 'FX-9', fechaFuera: '2025-06-02' })).importe).toBe(falta);
+    expect(await Promise.all(ps.map(queda))).toEqual([0, 0]);
+    expect((await listarPartidas(E, { tipos: ['PAGO'], tercero: s, estado: 'ABIERTAS' })).partidas).toEqual([]);
+  });
+
   it('en dos subcuentas: el pago baja cada euro una sola vez', async () => {
     const s = await nuevoProveedor();
     const g = await comprar(s);
