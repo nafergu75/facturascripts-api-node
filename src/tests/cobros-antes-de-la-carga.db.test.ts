@@ -607,6 +607,28 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
   });
 
+  it('dos rectificativas que suben, una de dos facturas y otra de una: devuelto un recibo, se debe y se cobra todo, se creara antes la que se creara', async () => {
+    for (const alReves of [false, true]) {
+      const c = await nuevoCliente();
+      const [f1, f2] = [await emitir(c), await emitir(c)];
+      await en2025(() => cobrar(f1, '2025-07-01'));
+      const crear = [
+        async () => fechar(await abonarVarias(c, [f1, f2], [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01'),
+        () => sube25(f2),
+      ];
+      if (alReves) crear.reverse();
+      for (const hacer of crear) await hacer();
+      const ps = [await llegaPendiente(c, 242, f1), await llegaPendiente(c, 1331, f2)];
+      await anular(f1);
+      // Con alReves = false sale 2662 y 1089
+      expect(await ficha(c)).toEqual({ pendiente: 2783, aFavor: 0 });
+      expect((await listarCobros(E, 'INGRESO', f1)).enPendienteDeGestoria?.cobrableAqui).toBe(1210);
+      for (const p of ps) await pagarPartida(p);
+      await cobrar(f1, hoyEspana());
+      expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+    }
+  });
+
   it('un abono contra una factura de la app y un pendiente de fuera: el detalle y la lista dicen lo mismo, y se cobra todo', async () => {
     for (const alReves of [false, true]) {
       const c = await nuevoCliente();
@@ -631,6 +653,21 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
       for (const p of ps) await pagarPartida(p);
       expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
     }
+  });
+
+  it('una rectificativa de dos facturas entera en el pendiente de una, y en la otra un cobro que la gestoría no contó: ni de menos ni dos veces', async () => {
+    const c = await nuevoCliente();
+    const [f1, f2] = [await emitir(c), await emitir(c)];
+    await en2025(() => cobrar(f2, '2025-07-01'));
+    await fechar(await abonarVarias(c, [f1, f2], [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01');
+    const ps = [await llegaPendiente(c, 1452, f1), await llegaPendiente(c, 1210, f2)];
+    expect(await Promise.all(ps.map(queda))).toEqual([1452, 1210]);
+    // Sale 2541
+    expect(await ficha(c)).toEqual({ pendiente: 2662, aFavor: 0 });
+    await anular(f2);
+    expect(await ficha(c)).toEqual({ pendiente: 2662, aFavor: 0 });
+    // Sale 121
+    expect((await listarCobros(E, 'INGRESO', f2)).enPendienteDeGestoria?.cobrableAqui).toBe(0);
   });
 
 });

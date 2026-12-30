@@ -191,6 +191,8 @@ export function rectificativasIncluidas(facturas: VentaParaCobros[], cobradoPorI
     });
     return { suyas, resta: debia };
   });
+  // Antes las que solo pueden estar en un pendiente: las de varias van donde quede sitio.
+  filas.sort((a, b) => a.suyas.length - b.suyas.length);
   const poner = (limite: (x: { factura: string; toca: number; r: RectificativaIncluida }) => number) => {
     for (const f of filas) {
       for (const x of f.suyas) {
@@ -201,6 +203,8 @@ export function rectificativasIncluidas(facturas: VentaParaCobros[], cobradoPorI
       }
     }
   };
+  // Si en el de una falta justo lo que se debia de ella, la dejo entera ahi.
+  poner((x) => (cabe.get(x.factura) === filas.find((f) => f.suyas.includes(x))!.resta ? Infinity : 0));
   poner((x) => Math.min(x.toca, cabe.get(x.factura) ?? 0));
   poner((x) => cabe.get(x.factura) ?? 0);
   poner((x) => x.toca - x.r.debia);
