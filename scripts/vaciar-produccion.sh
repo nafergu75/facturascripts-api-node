@@ -4,9 +4,8 @@
 # administradores globales, y los ficheros guardados de la app. Solo datos:
 # el esquema no se toca.
 #
-# Lo lanza el usuario desde Git Bash, en la carpeta del backend con la version
-# publicada y este script (desde integracion-6: backend-pub, con la rama que se
-# haya publicado; antes de publicarla, backend-ocrz, rama vaciar-produccion):
+# Lo lanza el usuario desde Git Bash, en una carpeta del backend con la version
+# publicada (D:/Escritorio/conta-app/vaciado):
 #   ENV_PROD=../backend/.env.vercel-prod.local bash scripts/vaciar-produccion.sh            (simula)
 #   ENV_PROD=../backend/.env.vercel-prod.local bash scripts/vaciar-produccion.sh --borrar   (borra)
 #   ENV_PROD=... bash scripts/vaciar-produccion.sh --comprobar
@@ -45,9 +44,8 @@ TXT
   echo "Se lanza desde Git Bash, en ESTA carpeta (la del script):"
   echo "  cd \"$CARPETA\""
   echo "Ahora está en la rama ${RAMA:-?} (código $COMMIT). La carpeta tiene que tener el código"
-  echo "publicado más este script: desde que se publica integracion-6, backend-pub con la rama"
-  echo "publicada; antes, backend-ocrz con la rama vaciar-produccion. Si se ha publicado otra"
-  echo "versión después, pide antes que se actualice; si no, el script se parará sin tocar nada."
+  echo "publicado. Si se ha publicado otra versión después, pide antes que se actualice; si cambia"
+  echo "la base de datos, el script se parará sin tocar nada."
   cat <<'TXT'
 
   0. Antes de nada: haz una copia de seguridad en TiDB Cloud (mira
