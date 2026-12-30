@@ -12,6 +12,7 @@ import { cobrosDelCliente } from '../services/fichaCliente.service';
 import { pendientesSegunFacturas } from '../services/informesContables.service';
 import { anularLiquidacion, detallePartida, liquidarPartida, listarPartidas, partidasConMovimientos, recalcularEstadoPartidas, resumenPendiente } from '../services/arranque/partidas.service';
 import { aFavorDeAbonos } from '../services/rectificativasVenta.service';
+import { propuestasDeMovimiento } from '../services/conciliacionAsiento.service';
 import { anularCompensacion, aplicarAbono } from '../services/compensacionesGasto.service';
 import { registrarGasto } from '../services/expense-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
@@ -109,6 +110,14 @@ const mayor = async (tercero: string, tipo: 'clientes' | 'proveedores' = 'client
   const saldo = lineas.reduce((s, l) => s + (venta ? 1 : -1) * (cent(l.debe) - cent(l.haber)), apertura) / 100;
   const pendiente = (await pendientesSegunFacturas(E, tipo, hasta, { conPartidas: true })).filter((f) => f.terceroId === tercero).reduce((s, f) => s + cent(f.importePendiente), 0) / 100;
   return { saldo, pendiente };
+};
+
+/** Con que facturas se propone casar un movimiento del banco. */
+let banco = '';
+const propuestas = async (importe: number) => {
+  banco ||= (await prisma.bankAccount.create({ data: { companyId: E, iban: 'ES9121000418450200051332', bancoNombre: 'Banco', subcuentaCodigo: '5720001', activa: true } as never })).id;
+  const mv = await prisma.bankMovement.create({ data: { companyId: E, cuentaBancariaId: banco, fecha: hoyEspana(), concepto: 'TRANSFERENCIA', importe, conciliado: false, origen: 'MANUAL' } as never });
+  return (await propuestasDeMovimiento(E, mv.id)).facturas.map((x) => x.id);
 };
 
 beforeAll(async () => {
@@ -485,6 +494,22 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     }
   });
 
+  it('la que está en el pendiente de su factura no se propone para conciliar, salvo su recibo devuelto', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    const r = await sube25(f);
+    const p = await llegaPendiente(c, 1331, f);
+    expect(await propuestas(121)).not.toContain(r);
+    await pagarPartida(p);
+    expect(await propuestas(121)).not.toContain(r);
+    const g = await emitir(c);
+    const s = await sube25(g);
+    await en2025(() => cobrar(s, '2025-12-10'));
+    await llegaPendiente(c, 1210, g);
+    await anular(s);
+    expect(await propuestas(121)).toContain(s);
+  });
+
   it('la que sube, cobrada en 2025 sin que la gestoría lo contara y devuelta: no se cobra dos veces', async () => {
     for (const repetida of [true, false]) {
       const c = await nuevoCliente();
@@ -740,6 +765,7 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     const r = await comprar(s, 100, { fechaEmision: '2026-01-05', rectificativa: sube([g]) });
     await pasarA2025(r);
     const p = await llegaPago(s, 1331, g);
+    expect(await propuestas(-121)).not.toContain(r);
     await expect(pagar(r, hoyEspana())).rejects.toMatchObject({ statusCode: 409, details: { partidaId: p } });
     await pagarPartida(p);
     await expect(pagar(r, hoyEspana())).rejects.toMatchObject({ statusCode: 409 });
@@ -755,6 +781,7 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     const p = await llegaPago(s, 1210, g);
     await expect(pagar(r, hoyEspana())).rejects.toBeDefined();
     await anular(r, 'GASTO');
+    expect(await propuestas(-121)).toContain(r);
     await pagar(r, hoyEspana());
     expect(await queda(p)).toBe(1210);
     expect((await mayor(s, 'proveedores')).saldo).toBe(1210);
