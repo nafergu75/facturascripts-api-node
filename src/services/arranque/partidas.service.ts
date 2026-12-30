@@ -321,10 +321,15 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
   if (!cobrado.size) return [];
   // Un recibo de antes devuelto y vuelto a cobrar no salda el pendiente. Si la gestoria no lo habia contado, no se debe otra vez: si lo salda.
   const sinContar = anulados.size ? await anuladoSinContar(db, companyId) : new Map<string, number>();
-  for (const [id, cent] of anulados) cobrado.set(id, (cobrado.get(id) ?? 0) - cent + (sinContar.get(id) ?? 0));
   // El abono que tiene su propio pendiente se devuelve en el, aunque no este entre los pedidos.
   const conPendiente = await db.partidaPendiente.findMany({ where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { in: docs.filter((d) => Number(d.totalFactura) < 0).map((d) => d.id) } }, select: { incomeInvoiceId: true } });
   const conPartida = new Set(conPendiente.map((f) => f.incomeInvoiceId!));
+  /** Lo anulado que se vuelve a deber. Lo que no conto la gestoria sale en la factura que contaba entonces (la sustituta), no en la del recibo. */
+  const sinRecuperar = (ids: string[]) => {
+    const devuelto = ids.reduce((s, id) => s + (anulados.get(id) ?? 0), 0);
+    const noContado = ids.reduce((s, id) => s + (sinContar.get(id) ?? 0), 0);
+    return devuelto > 0 ? Math.max(0, devuelto - Math.max(0, noContado)) : Math.min(0, devuelto - Math.min(0, noContado));
+  };
   const out: CobroEnFactura[] = [];
   for (const o of originales) {
     const partidas = suyas.filter((f) => original.get(f.incomeInvoiceId!) === o).sort((a, b) => Number(!a.customerId) - Number(!b.customerId) || (a.id < b.id ? -1 : 1));
@@ -333,7 +338,7 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
     const familia = docs.filter((d) => d.id === o || (d.tipoRectificativa === 'S' && d.facturaOriginalId === o));
     const deAntes = familia.filter((d) => d.fechaEmision < inicio);
     const sustitutas = familia.filter((d) => d.fechaEmision >= inicio);
-    const suma = (ds: typeof docs) => ds.reduce((s, d) => s + (cobrado.get(d.id) ?? 0), 0);
+    const suma = (ds: typeof docs) => ds.reduce((s, d) => s + (cobrado.get(d.id) ?? 0), 0) - sinRecuperar(ds.map((d) => d.id));
     const total = (d?: (typeof docs)[number]) => aCentimos(Number(d?.totalFactura ?? 0));
     if (total(deAntes.at(-1)) < 0) out.push({ facturaId: o, partidas: conSigno(-1), centimos: Math.min(0, suma(deAntes)) });
     else {

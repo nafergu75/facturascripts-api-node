@@ -272,6 +272,20 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
   });
 
+  it('sustituida en 2025, con un cobro de la original que la gestoría no contó: devuelto y cobrado en la sustituta, no se debe', async () => {
+    for (const aNombreDe of ['original', 'sustituta']) {
+      const c = await nuevoCliente();
+      const f = await emitir(c);
+      await en2025(() => cobrar(f, '2025-06-03', 500));
+      const s = await fechar(await sustituir(f, 900), '2025-12-01');
+      await anular(f);
+      await cobrar(s, hoyEspana());
+      const p = await llegaPendiente(c, 1089, aNombreDe === 'original' ? f : s);
+      expect(await queda(p)).toBe(0);
+      expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    }
+  });
+
   it('las listas y los totales de lo pendiente lo descuentan', async () => {
     const antes = await resumenPendiente(E);
     const c = await nuevoCliente();
