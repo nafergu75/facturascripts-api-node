@@ -322,7 +322,9 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
   // Un recibo de antes devuelto y vuelto a cobrar no salda el pendiente. Si la gestoria no lo habia contado, no se debe otra vez: si lo salda.
   const sinContar = anulados.size ? await anuladoSinContar(db, companyId) : new Map<string, number>();
   for (const [id, cent] of anulados) cobrado.set(id, (cobrado.get(id) ?? 0) - cent + (sinContar.get(id) ?? 0));
-  const conPartida = new Set(enlazadas.map((f) => f.incomeInvoiceId!));
+  // El abono que tiene su propio pendiente se devuelve en el, aunque no este entre los pedidos.
+  const conPendiente = await db.partidaPendiente.findMany({ where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { in: docs.filter((d) => Number(d.totalFactura) < 0).map((d) => d.id) } }, select: { incomeInvoiceId: true } });
+  const conPartida = new Set(conPendiente.map((f) => f.incomeInvoiceId!));
   const out: CobroEnFactura[] = [];
   for (const o of originales) {
     const partidas = suyas.filter((f) => original.get(f.incomeInvoiceId!) === o).sort((a, b) => Number(!a.customerId) - Number(!b.customerId) || (a.id < b.id ? -1 : 1));
