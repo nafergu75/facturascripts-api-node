@@ -281,7 +281,8 @@ for i in "${!ADMINS_ID[@]}"; do
   echo "  $((i + 1))) ${ADMINS_EMAIL[$i]} ($estado)"
 done
 ELEGIDOS=""
-read -rp "Pulsa Intro para conservarlos todos, o escribe los números de los que se quedan (por ejemplo 1 o 1,2): " ELEGIDOS || true
+echo "Cada uno de los que se queden podrá entrar en todas las empresas que se den de alta después."
+read -rp "Escribe el número del que se queda (o varios, separados por comas). Con Intro se quedan todos: " ELEGIDOS || true
 ELEGIDOS="$(printf '%s' "$ELEGIDOS" | tr -d '[:space:]')"
 CONSERVAR=()
 if [ -z "$ELEGIDOS" ]; then

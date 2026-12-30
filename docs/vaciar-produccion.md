@@ -70,7 +70,7 @@ ENV_PROD=../backend/.env.vercel-prod.local bash scripts/vaciar-produccion.sh --b
 Por orden:
 
 1. Repite la simulación.
-2. Te enseña los administradores globales. Pulsa Intro para conservarlos todos, o escribe los números de los que se quedan (por ejemplo `1`).
+2. Te enseña los administradores globales, numerados. Escribe **el número del tuyo**. Con Intro se quedan todos, y cada uno podrá entrar en todas las empresas que des de alta después. Mira que en «Se quedan solo estos administradores» sale únicamente tu correo.
 3. Te dice dónde va a dejar la copia: `C:\Users\NACHO PC\Documents\conta-copia-AAAAMMDD-HHMM`. Ojo: no es la carpeta «Documentos» que sale en el Explorador, que en este equipo está dentro de OneDrive. Así la copia no se sube a la nube. Para abrirla, pega esa ruta en la barra del Explorador.
 4. Te pide que escribas **`BORRAR TODO`**, en mayúsculas. Cualquier otra cosa cancela sin tocar nada.
 5. **Copia local completa**: todas las filas de todas las tablas y todos los ficheros de la app. La comprueba al terminar. Si falla, no borra nada.

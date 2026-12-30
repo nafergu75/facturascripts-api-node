@@ -102,6 +102,14 @@ describe('vaciar-produccion.sh: la conexión', () => {
 });
 
 describe('vaciar-produccion.sh: administradores y prueba de acceso', () => {
+  it('se queda solo el que se elige, y avisa de a qué tiene acceso cada uno', () => {
+    const r = lanzar(['--borrar'], '\n2\nBORRAR TODO\n\n');
+    expect(r.salida).toContain('1) demo@x.test');
+    expect(r.salida).toContain('Cada uno de los que se queden podrá entrar en todas las empresas');
+    expect(r.salida).toContain('Se quedan solo estos administradores: jefe@x.test\n');
+    expect(r.llamadas.map((l) => [l.orden, l.conservar])).toEqual([['simular', ''], ['borrar', 'a2']]);
+  });
+
   it('la contraseña llega tal cual, también si empieza por una barra', () => {
     for (const clave of ['/Hola1234', 'ab=/cd12', 'Hola/1234', 'ñandú 12$']) {
       const r = lanzar(['--comprobar'], `\n\n${clave}\n`);
