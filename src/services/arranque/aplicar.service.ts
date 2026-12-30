@@ -32,7 +32,7 @@ import { aplicarBancos, saldos572 } from './bancos.service';
 import { claveActivo, clavePartida } from './definitiva';
 import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
-import { recalcularEstadoPartidas } from './partidas.service';
+import { cobradoEnSuFactura, recalcularEstadoPartidas } from './partidas.service';
 
 export const FASES = ['EJERCICIOS', 'PLAN_Y_TERCEROS', 'HISTORICO', 'APERTURA', 'CARTERA', 'INMOVILIZADO', 'BANCOS', 'COMPARATIVO', 'FINAL'] as const;
 export type Fase = (typeof FASES)[number];
@@ -505,13 +505,14 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
     sinDetalle: p.sinDetalle,
   }));
   for (let i = 0; i < filas.length; i += 1000) await tx.partidaPendiente.createMany({ data: filas.slice(i, i + 1000) });
-  // Las de una factura de la app que ya tiene abonos de este ejercicio no empiezan enteras.
-  const conFactura = await tx.partidaPendiente.findMany({ where: { companyId: c.companyId, cargaId: c.id, tipo: 'COBRO', incomeInvoiceId: { not: null } }, select: { id: true } });
+  // Las de una factura de la app con cobros, pagos o abonos de este ejercicio no empiezan enteras.
+  const conFactura = await tx.partidaPendiente.findMany({ where: { companyId: c.companyId, cargaId: c.id, estado: { not: 'ANULADA' }, OR: [{ incomeInvoiceId: { not: null } }, { expenseInvoiceId: { not: null } }] }, select: { id: true } });
   await recalcularEstadoPartidas(tx, c.companyId, conFactura.map((p) => p.id));
+  const yaMovidas = (await cobradoEnSuFactura(tx, c.companyId, conFactura.map((p) => p.id))).size;
   creado.partidas = filas.length;
   const cobros = filas.filter((f) => f.tipo === 'COBRO').length;
   const textoSiguen = siguen.size ? `; ${varios(siguen.size, 'factura con cobros o pagos sigue', 'facturas con cobros o pagos siguen')} como estaban` : '';
-  return `${varios(cobros, 'factura pendiente de cobro', 'facturas pendientes de cobro')} y ${varios(filas.length - cobros, 'de pago', 'de pago')}${a.cartera.sinDetalle.length ? ` (${varios(a.cartera.sinDetalle.length, 'saldo sin detalle', 'saldos sin detalle')})` : ''}${textoSiguen}.`;
+  return `${varios(cobros, 'factura pendiente de cobro', 'facturas pendientes de cobro')} y ${varios(filas.length - cobros, 'de pago', 'de pago')}${a.cartera.sinDetalle.length ? ` (${varios(a.cartera.sinDetalle.length, 'saldo sin detalle', 'saldos sin detalle')})` : ''}${textoSiguen}.${yaMovidas ? ` ${varios(yaMovidas, `ya tenía cobros o pagos de ${c.ejercicio} en la app y se han descontado`, `ya tenían cobros o pagos de ${c.ejercicio} en la app y se han descontado`)}.` : ''}`;
 }
 
 /** 6. Inmovilizado: fichas con la amortizacion acumulada a 31-12; la de 2027 empieza el 1-1-2027 (D2 si no cuadra). */

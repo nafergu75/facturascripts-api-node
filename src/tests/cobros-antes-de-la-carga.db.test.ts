@@ -1,0 +1,396 @@
+/**
+ * Facturas de la app del año que llevo la gestoria (2025, apertura del 1-1-2026) que se cobraron o
+ * pagaron en la app en 2026 ANTES de traer la carga: su pendiente entra entero (la gestoria no sabe
+ * nada de 2026), pero lo ya cobrado o pagado en la factura cuenta en el. No se cobra ni se paga dos
+ * veces y el mayor cuadra. Necesita MySQL.
+ */
+import { describe, it, expect, beforeAll } from '@jest/globals';
+import { prisma } from '../config/database';
+import { incomeInvoicesService } from '../services/income-invoices.service';
+import { anularCobroFactura, listarCobros, registrarCobroFactura } from '../services/cobrosPagos.service';
+import { cobrosDelCliente } from '../services/fichaCliente.service';
+import { pendientesSegunFacturas } from '../services/informesContables.service';
+import { detallePartida, liquidarPartida, listarPartidas, partidasConMovimientos, resumenPendiente } from '../services/arranque/partidas.service';
+import { aFavorDeAbonos } from '../services/rectificativasVenta.service';
+import { registrarGasto } from '../services/expense-invoices.service';
+import { AccountingEngineController } from '../controllers/accounting-engine.controller';
+import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
+import { hoyEspana } from '../utils/fechas';
+import { AJUSTES_A, CLIENTES_A, ficherosEmpresaA, PROVEEDORES_A } from './fixtures/arranque/generar';
+import { empresaDePrueba, traerCarga } from './fixtures/arranque/importar';
+
+const E = `antes-carga-${Date.now()}`;
+let carga = '';
+let n = 0;
+
+const linea = (precioUnitario: number, cantidad = 1) => ({ descripcion: 'Servicio', cantidad, precioUnitario, tipoIva: 21 });
+/** NIF de sociedad valido (B + 7 cifras + control). */
+const nif = (i: number) => {
+  const d = String(7_100_000 + i);
+  const suma = [...d].reduce((s, x, k) => s + (k % 2 ? Number(x) : [...String(Number(x) * 2)].reduce((a, y) => a + Number(y), 0)), 0);
+  return `B${d}${(10 - (suma % 10)) % 10}`;
+};
+/** Los asientos de la app de 2025, retirados: es lo que hace la carga al traer ese año de la gestoria. */
+const retirar2025 = () =>
+  prisma.journalEntry.updateMany({ where: { companyId: E, estado: 'POSTED', fecha: { lt: new Date('2026-01-01T00:00:00Z') } }, data: { estado: 'SUSTITUIDO' } });
+const en2025 = async <T>(hacer: () => Promise<T>): Promise<T> => {
+  await prisma.fiscalYear.updateMany({ where: { companyId: E }, data: { llevanza: 'APP' } });
+  try {
+    return await hacer();
+  } finally {
+    await prisma.fiscalYear.updateMany({ where: { companyId: E }, data: { llevanza: 'EXTERNA' } });
+    await retirar2025();
+  }
+};
+const cent = (x: unknown) => Math.round(Number(x ?? 0) * 100);
+
+// ------------------------------- Ventas
+
+const nuevoCliente = async () => {
+  n += 1;
+  return (await prisma.customer.create({ data: { companyId: E, nombreFiscal: `Cliente ${n} SL`, nifCif: nif(n), subcuenta430: `4300003${String(n).padStart(3, '0')}` } })).id;
+};
+const emitir = async (customerId: string, base = 1000) =>
+  (await en2025(() => incomeInvoicesService.crearIngreso({ companyId: E, customer: { id: customerId }, fechaEmision: '2025-06-02', fechaVencimiento: '2099-12-31', lineas: [linea(base)] }))).id;
+const cobrar = (id: string, fecha = '2026-01-15', importe?: number) => registrarCobroFactura(E, 'INGRESO', id, { fecha, caja: true, ...(importe !== undefined ? { importe } : {}) });
+/** La carga, que llega despues: trae lo que quedaba a 31-12. */
+const llegaPendiente = async (customerId: string, importePendiente: number, incomeInvoiceId?: string) => {
+  const c = await prisma.customer.findUniqueOrThrow({ where: { id: customerId } });
+  const p = await prisma.partidaPendiente.create({
+    data: { companyId: E, cargaId: carga, tipo: 'COBRO', subcuenta: c.subcuenta430!, customerId, numeroDocumento: `F-${c.subcuenta430}-${importePendiente}`, fechaDocumento: '2025-06-02', importePendiente, incomeInvoiceId },
+  });
+  return p.id;
+};
+const contabilizar = async ({ id }: { id: string }) => {
+  const { journalEntryId } = await new AccountingEngineController().contabilizarFacturaIngreso(E, id, 'AUTO');
+  await prisma.journalEntry.update({ where: { id: journalEntryId }, data: { estado: 'POSTED' } });
+  return id;
+};
+const abonar = async (id: string, base = 100) => contabilizar(await incomeInvoicesService.crearRectificativa(E, id, { motivo: 'Descuento', lineas: [linea(base, -1)] }));
+const sustituir = async (id: string, base: number) => contabilizar(await incomeInvoicesService.crearRectificativa(E, id, { motivo: 'Precio mal', tipoRectificativa: 'S', lineas: [linea(base)] }));
+const fechar = async (id: string, fecha: string) => {
+  await prisma.journalEntry.updateMany({ where: { companyId: E, invoiceId: id }, data: { fecha: new Date(`${fecha}T00:00:00Z`) } });
+  await prisma.incomeInvoice.update({ where: { id }, data: { fechaEmision: fecha } });
+  await retirar2025();
+  return id;
+};
+const anular = async (invoiceId: string, tipo: 'INGRESO' | 'GASTO' = 'INGRESO') => {
+  const pago = await prisma.invoicePayment.findFirstOrThrow({ where: { companyId: E, invoiceType: tipo, invoiceId, estado: 'ACTIVO' }, orderBy: { fecha: 'asc' } });
+  return anularCobroFactura(E, tipo, invoiceId, pago.id, { fecha: hoyEspana() });
+};
+const queda = async (id: string) => (await detallePartida(E, id, ['COBRO', 'PAGO'])).pendiente;
+const pagarPartida = (id: string, importe?: number) => liquidarPartida(E, id, { caja: true, ...(importe !== undefined ? { importe } : {}) }, 'u');
+const ficha = async (c: string) => {
+  const { totales, aFavor } = await cobrosDelCliente(E, c);
+  return { pendiente: totales.pendiente, aFavor };
+};
+/** Mayor del cliente o del proveedor: el saldo contable (apertura mas asientos de 2026) y lo pendiente segun las facturas. */
+const mayor = async (tercero: string, tipo: 'clientes' | 'proveedores' = 'clientes', hasta = hoyEspana()) => {
+  const venta = tipo === 'clientes';
+  const cuenta = venta
+    ? (await prisma.customer.findUniqueOrThrow({ where: { id: tercero } })).subcuenta430!
+    : (await prisma.supplier.findUniqueOrThrow({ where: { id: tercero } })).subcuenta400!;
+  const apertura = (await prisma.partidaPendiente.findMany({ where: { companyId: E, ...(venta ? { customerId: tercero } : { supplierId: tercero }) } })).reduce((s, p) => s + cent(p.importePendiente), 0);
+  const lineas = await prisma.journalEntryLine.findMany({
+    where: { companyId: E, accountCode: cuenta, entry: { estado: 'POSTED', fecha: { gte: new Date('2026-01-01T00:00:00Z'), lte: new Date(`${hasta}T00:00:00Z`) } } },
+    select: { debe: true, haber: true },
+  });
+  const saldo = lineas.reduce((s, l) => s + (venta ? 1 : -1) * (cent(l.debe) - cent(l.haber)), apertura) / 100;
+  const pendiente = (await pendientesSegunFacturas(E, tipo, hasta, { conPartidas: true })).filter((f) => f.terceroId === tercero).reduce((s, f) => s + cent(f.importePendiente), 0) / 100;
+  return { saldo, pendiente };
+};
+
+beforeAll(async () => {
+  await prisma.company.create({ data: { id: E, name: 'Antes de la Carga SL', fsBaseUrl: 'http://localhost', fsApiKeyEnc: 'k' } });
+  await prisma.legalConfig.create({ data: { companyId: E, denominacion: 'Antes de la Carga SL', nif: 'B40000005' } });
+  await prisma.ajustesFiscales.create({ data: { companyId: E, inicioEnApp: '2026-01-01' } });
+  await asegurarPlanContableEmpresa(E);
+  await prisma.fiscalYear.create({ data: { companyId: E, label: '2025', fechaInicio: '2025-01-01', fechaFin: '2025-12-31', llevanza: 'EXTERNA' } });
+  carga = (await prisma.cargaArranque.create({ data: { companyId: E, ejercicio: 2026, version: 1, tipo: 'PROVISIONAL', estado: 'CONFIRMADA', ficheros: [], resumen: { confirmacion: { corte: '2025-12-31' } }, createdBy: 'test' } })).id;
+}, 60_000);
+
+describe('una venta de 2025 cobrada en la app antes de la carga', () => {
+  it('cobrada entera: su pendiente ya está saldado y no se cobra otra vez', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await cobrar(f);
+    const p = await llegaPendiente(c, 1210, f);
+    expect(await detallePartida(E, p, ['COBRO'])).toMatchObject({ importeInicial: 1210, liquidado: 1210, enFactura: 1210, compensado: 0, pendiente: 0, liquidaciones: [] });
+    await expect(pagarPartida(p)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await listarCobros(E, 'INGRESO', f)).toMatchObject({ importePendiente: 0, estado: 'PAID' });
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+    // Antes del cobro se debía entera.
+    expect(await mayor(c, 'clientes', '2026-01-10')).toEqual({ saldo: 1210, pendiente: 1210 });
+    // Es un cobro de la factura, no del pendiente: no impide repetir ni deshacer la carga.
+    expect((await partidasConMovimientos(prisma, E, [p])).size).toBe(0);
+  });
+
+  it('cobrada en parte: solo se cobra lo que falta, y al anular el cobro vuelve a deberse', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await cobrar(f, '2026-01-15', 500);
+    const p = await llegaPendiente(c, 1210, f);
+    expect(await queda(p)).toBe(710);
+    await expect(pagarPartida(p, 1210)).rejects.toMatchObject({ statusCode: 400 });
+    await pagarPartida(p, 700);
+    expect(await mayor(c)).toEqual({ saldo: 10, pendiente: 10 });
+    await pagarPartida(p);
+    expect(await detallePartida(E, p, ['COBRO'])).toMatchObject({ pendiente: 0, estado: 'LIQUIDADA' });
+    await anular(f);
+    expect(await detallePartida(E, p, ['COBRO'])).toMatchObject({ pendiente: 500, estado: 'PARCIAL', enFactura: 0 });
+    expect(await ficha(c)).toEqual({ pendiente: 500, aFavor: 0 });
+    expect(await mayor(c)).toEqual({ saldo: 500, pendiente: 500 });
+    // Se cobra en el pendiente: la factura no lo deja.
+    await expect(cobrar(f, hoyEspana())).rejects.toMatchObject({ statusCode: 409 });
+    await pagarPartida(p);
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+  });
+
+  it('con un cobro de 2025 que el banco devuelve después: se debe solo ese recibo', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await en2025(() => cobrar(f, '2025-06-03', 500));
+    await cobrar(f, '2026-01-15', 710);
+    const p = await llegaPendiente(c, 710, f);
+    expect(await queda(p)).toBe(0);
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+    await anular(f);
+    const r = await listarCobros(E, 'INGRESO', f);
+    expect(r.importePendiente).toBe(500);
+    expect((await queda(p)) + r.enPendienteDeGestoria!.cobrableAqui).toBe(500);
+    expect(await mayor(c)).toEqual({ saldo: 500, pendiente: 500 });
+  });
+
+  it('un recibo de 2025 devuelto y cobrado otra vez antes de la carga no salda el resto', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await en2025(() => cobrar(f, '2025-06-03', 500));
+    await anular(f);
+    await cobrar(f, hoyEspana(), 500);
+    const p = await llegaPendiente(c, 710, f);
+    expect(await queda(p)).toBe(710);
+    expect(await mayor(c)).toEqual({ saldo: 710, pendiente: 710 });
+  });
+
+  it('un cobro de 2025 que la gestoría no contó, anulado y repetido en 2026: no se debe nada', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await en2025(() => cobrar(f, '2025-06-03'));
+    await anular(f);
+    await cobrar(f, hoyEspana());
+    const p = await llegaPendiente(c, 1210, f);
+    expect(await queda(p)).toBe(0);
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+  });
+
+  it('con un abono de 2026: lo que ya no cabe en el pendiente queda a favor del cliente', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await cobrar(f);
+    const a = await abonar(f);
+    const p = await llegaPendiente(c, 1210, f);
+    expect(await queda(p)).toBe(0);
+    expect((await aFavorDeAbonos(prisma, E, [a])).get(a)).toBe(121);
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 121 });
+    expect(await mayor(c)).toEqual({ saldo: -121, pendiente: -121 });
+    await cobrar(a, hoyEspana());
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+  });
+
+  it('sustituida en 2026: por más, se debe la diferencia; por menos, sobra', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await cobrar(f);
+    const s = await sustituir(f, 1300);
+    const p = await llegaPendiente(c, 1210, f);
+    expect(await queda(p)).toBe(0);
+    expect(await listarCobros(E, 'INGRESO', s)).toMatchObject({ importePendiente: 363, enPendienteDeGestoria: { importe: 0, cobrableAqui: 363 } });
+    expect(await mayor(c)).toEqual({ saldo: 363, pendiente: 363 });
+    await cobrar(s, hoyEspana());
+    expect(await queda(p)).toBe(0);
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+
+    const d = await nuevoCliente();
+    const g = await emitir(d);
+    await cobrar(g);
+    await sustituir(g, 900);
+    const q = await llegaPendiente(d, 1210, g);
+    expect(await queda(q)).toBe(0);
+    expect(await mayor(d)).toEqual({ saldo: -121, pendiente: -121 });
+  });
+
+  it('cobrada en la sustituta de 2026: lo que sube es suyo y lo demás salda el pendiente', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    const s = await sustituir(f, 1300);
+    await cobrar(s, hoyEspana(), 563);
+    const p = await llegaPendiente(c, 1210, f);
+    expect(await queda(p)).toBe(1010);
+    expect(await listarCobros(E, 'INGRESO', s)).toMatchObject({ importePendiente: 1010, enPendienteDeGestoria: { importe: 1010, cobrableAqui: 0 } });
+    expect(await mayor(c)).toEqual({ saldo: 1010, pendiente: 1010 });
+    await pagarPartida(p);
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+  });
+
+  it('un abono de 2025 ya devuelto en enero no se devuelve otra vez, a su nombre o al de la factura', async () => {
+    for (const aNombreDe of ['abono', 'factura']) {
+      const c = await nuevoCliente();
+      const f = await emitir(c);
+      await en2025(() => cobrar(f, '2025-06-03'));
+      const a = await fechar(await abonar(f), '2025-12-01');
+      await cobrar(a, '2026-01-15', 50);
+      const p = await llegaPendiente(c, -121, aNombreDe === 'abono' ? a : f);
+      expect(await queda(p)).toBe(-71);
+      expect(await mayor(c)).toEqual({ saldo: -71, pendiente: -71 });
+      await expect(pagarPartida(p, -121)).rejects.toMatchObject({ statusCode: 400 });
+      await pagarPartida(p);
+      expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+      expect((await aFavorDeAbonos(prisma, E, [a])).get(a)).toBe(0);
+    }
+  });
+
+  it('las listas y los totales de lo pendiente lo descuentan', async () => {
+    const antes = await resumenPendiente(E);
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await cobrar(f, '2026-01-15', 210);
+    await llegaPendiente(c, 1210, f);
+    const { partidas } = await listarPartidas(E, { tipos: ['COBRO'], tercero: c });
+    expect(partidas).toMatchObject([{ pendiente: 1000, liquidado: 210, enFactura: 210 }]);
+    const ahora = await resumenPendiente(E);
+    expect(Math.round((ahora.cobros.pendiente - antes.cobros.pendiente) * 100)).toBe(100_000);
+  });
+});
+
+describe('una compra de 2025 pagada en la app antes de la carga', () => {
+  const nuevoProveedor = async () => {
+    n += 1;
+    return (await prisma.supplier.create({ data: { companyId: E, nombreFiscal: `Proveedor ${n} SL`, nifCif: nif(n), subcuenta400: `4000003${String(n).padStart(3, '0')}` } })).id;
+  };
+  const comprar = async (supplierId: string, base = 1000, extra: object = {}) => {
+    n += 1;
+    const datos = { proveedor: { id: supplierId }, numeroFacturaProveedor: `G-${n}`, fechaEmision: '2025-06-02', tipoGasto: 'COMPRA', lineas: [{ descripcion: 'Material', cantidad: 1, precioUnitario: base, tipoIva: 21, cuenta: '600' }], ...extra };
+    return (await en2025(() => registrarGasto(E, datos as never, { contabilizar: 'POSTED' }))).factura.id;
+  };
+  const pagar = (id: string, fecha = '2026-01-15', importe?: number) => registrarCobroFactura(E, 'GASTO', id, { fecha, caja: true, ...(importe !== undefined ? { importe } : {}) });
+  const llegaPago = async (supplierId: string, importePendiente: number, expenseInvoiceId: string, subcuenta?: string) => {
+    const s = await prisma.supplier.findUniqueOrThrow({ where: { id: supplierId } });
+    const p = await prisma.partidaPendiente.create({
+      data: { companyId: E, cargaId: carga, tipo: 'PAGO', subcuenta: subcuenta ?? s.subcuenta400!, supplierId, numeroDocumento: `G-${expenseInvoiceId}`, fechaDocumento: '2025-06-02', importePendiente, expenseInvoiceId },
+    });
+    return p.id;
+  };
+
+  it('pagada entera o en parte: solo se paga lo que falta, y al anular el pago vuelve a deberse', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    await pagar(g, '2026-01-15', 1000);
+    const p = await llegaPago(s, 1210, g);
+    expect(await detallePartida(E, p, ['PAGO'])).toMatchObject({ pendiente: 210, liquidado: 1000, enFactura: 1000, compensado: 0 });
+    expect(await mayor(s, 'proveedores')).toEqual({ saldo: 210, pendiente: 210 });
+    await expect(pagarPartida(p, 1210)).rejects.toMatchObject({ statusCode: 400 });
+    await pagarPartida(p);
+    expect(await detallePartida(E, p, ['PAGO'])).toMatchObject({ pendiente: 0, estado: 'LIQUIDADA' });
+    await anular(g, 'GASTO');
+    expect(await detallePartida(E, p, ['PAGO'])).toMatchObject({ pendiente: 1000, estado: 'PARCIAL' });
+    expect(await mayor(s, 'proveedores')).toEqual({ saldo: 1000, pendiente: 1000 });
+  });
+
+  it('un pago de 2025 devuelto y repetido antes de la carga no salda el resto', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    await en2025(() => pagar(g, '2025-06-03', 500));
+    await anular(g, 'GASTO');
+    await pagar(g, hoyEspana(), 500);
+    const p = await llegaPago(s, 710, g);
+    expect(await queda(p)).toBe(710);
+    expect(await mayor(s, 'proveedores')).toEqual({ saldo: 710, pendiente: 710 });
+  });
+
+  it('un pago de 2025 que la gestoría no contó, devuelto y repetido: no se paga otra vez', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    await en2025(() => pagar(g, '2025-06-03'));
+    await anular(g, 'GASTO');
+    await pagar(g, hoyEspana());
+    const p = await llegaPago(s, 1210, g);
+    expect(await queda(p)).toBe(0);
+  });
+
+  it('un abono del proveedor ya devuelto en enero no se cobra otra vez', async () => {
+    const s = await nuevoProveedor();
+    const a = await comprar(s, -100, { fechaEmision: '2026-01-05', rectificativa: { tipo: 'I', causa: 'DEVOLUCION', originales: [{ numero: 'OTRA-1', fecha: '2025-06-01' }], yaPagada: true } });
+    // Como si se hubiera registrado en 2025, cuando aun no se habia presentado el 303.
+    await prisma.expenseInvoice.update({ where: { id: a }, data: { fechaEmision: '2025-12-05', fechaRegistro: '2025-12-05' } });
+    await prisma.journalEntry.updateMany({ where: { companyId: E, invoiceId: a }, data: { fecha: new Date('2025-12-05T00:00:00Z') } });
+    await retirar2025();
+    await pagar(a, '2026-01-15', 21);
+    const p = await llegaPago(s, -121, a);
+    expect(await queda(p)).toBe(-100);
+    expect(await mayor(s, 'proveedores')).toEqual({ saldo: -100, pendiente: -100 });
+  });
+
+  it('en dos subcuentas: el pago baja cada euro una sola vez', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    await pagar(g, '2026-01-15', 700);
+    const uno = await llegaPago(s, 600, g);
+    const dos = await llegaPago(s, 610, g, '4100003999');
+    expect((await queda(uno)) + (await queda(dos))).toBe(510);
+    const { totales } = await listarPartidas(E, { tipos: ['PAGO'], tercero: s });
+    expect(totales.pagos.pendiente).toBe(510);
+  });
+});
+
+describe('una carga de verdad, con cobros y pagos de enero ya apuntados', () => {
+  const R = `antes-carga-real-${Date.now()}`;
+  const USUARIO = 'u';
+  const cliente = CLIENTES_A.find((c) => c.subcuenta === '4300000002')!;
+  const [uno, dos] = ['4000000001', '4000000002'].map((x) => PROVEEDORES_A.find((p) => p.subcuenta === x)!);
+  const id: Record<string, string> = {};
+  let textoCartera = '';
+
+  beforeAll(async () => {
+    await empresaDePrueba(R);
+    await asegurarPlanContableEmpresa(R);
+    id.cliente = (await prisma.customer.create({ data: { companyId: R, nombreFiscal: cliente.nombre, nifCif: cliente.nif } })).id;
+    for (const [k, p] of Object.entries({ uno, dos })) id[k] = (await prisma.supplier.create({ data: { companyId: R, nombreFiscal: p.nombre, nifCif: p.nif } })).id;
+    const venta = await incomeInvoicesService.crearIngreso({ companyId: R, customer: { id: id.cliente }, fechaEmision: '2026-02-20', fechaVencimiento: '2027-01-20', lineas: [linea(5000)] });
+    await prisma.incomeInvoice.update({ where: { id: venta.id }, data: { numeroCompleto: 'A-2026-002' } });
+    const compra = async (supplierId: string, base: number) =>
+      (
+        await registrarGasto(
+          R,
+          { proveedor: { id: supplierId }, numeroFacturaProveedor: 'FD-12', fechaEmision: '2026-03-15', tipoGasto: 'COMPRA', lineas: [{ descripcion: 'Material', cantidad: 1, precioUnitario: base, tipoIva: 21, cuenta: '600' }] } as never,
+          { contabilizar: 'POSTED' },
+        )
+      ).factura.id;
+    // El mismo número en dos proveedores: la que trae la gestoría pendiente es la de Proveedor Dos.
+    const gastos = { dos: await compra(id.dos, 2000), uno: await compra(id.uno, 300) };
+    id.gastoDos = gastos.dos;
+    id.gastoUno = gastos.uno;
+    await registrarCobroFactura(R, 'INGRESO', venta.id, { fecha: '2027-01-10', caja: true });
+    await registrarCobroFactura(R, 'GASTO', gastos.dos, { fecha: '2027-01-10', caja: true, importe: 420 });
+    await registrarCobroFactura(R, 'GASTO', gastos.uno, { fecha: '2027-01-10', caja: true });
+    const { pasos } = await traerCarga(R, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    textoCartera = JSON.stringify(pasos);
+  }, 180_000);
+
+  const partida = (numeroDocumento: string) => prisma.partidaPendiente.findFirstOrThrow({ where: { companyId: R, numeroDocumento } });
+
+  it('la venta queda saldada y la compra, por lo que falta', async () => {
+    const venta = await partida('A-2026-002');
+    expect(venta.estado).toBe('LIQUIDADA');
+    await expect(liquidarPartida(R, venta.id, { fecha: '2027-01-20', caja: true }, USUARIO)).rejects.toMatchObject({ statusCode: 409 });
+    const compra = await partida('FD-12');
+    expect(compra).toMatchObject({ estado: 'PARCIAL', expenseInvoiceId: id.gastoDos });
+    expect((await detallePartida(R, compra.id, ['PAGO'])).pendiente).toBe(2000);
+    expect(textoCartera).toContain('2 ya tenían cobros o pagos de 2027 en la app y se han descontado');
+  });
+
+  it('la de otro proveedor con el mismo número no se mezcla: ni la enlaza ni la baja', async () => {
+    expect(await prisma.partidaPendiente.count({ where: { companyId: R, expenseInvoiceId: id.gastoUno } })).toBe(0);
+    expect((await detallePartida(R, (await partida('FP-77')).id, ['PAGO'])).pendiente).toBe(2420);
+  });
+});

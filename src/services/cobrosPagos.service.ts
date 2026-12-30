@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { partidaDeFactura, partidasDeVentas, pendientePorPartida } from './arranque/partidas.service';
+import { partidaDeFactura, partidasDeVentas, pendientePorPartida, recalcularPartidasDeFactura } from './arranque/partidas.service';
 import { ventaSegunGestoria } from './cobrosGestoria.service';
 import { aCentimos, importeTexto } from '../utils/money';
 import { fechaTexto, hoyEspana } from '../utils/fechas';
@@ -1079,6 +1079,7 @@ async function registrarCobroEnBD(
       // Una factura de venta "cobrada a mano" (legacy) no llega aqui: su pendiente es 0.
       await actualizarEstadoFactura(tx, actual, tipo);
       if (devolucionCliente) await recalcularPartidasDeAbono(tx, companyId, invoiceId);
+      await recalcularPartidasDeFactura(tx, companyId, tipo, invoiceId);
       // D37a: el rastro va en esta misma transaccion: si no se puede escribir, no queda el cobro
       // ni su asiento. Solo con usuario (las llamadas internas sin usuario no dejan fila).
       if (datos.userId) {
@@ -1235,6 +1236,7 @@ async function anularCobroEnBD(
       await soltarMovimientosDelCobro(tx, companyId, pago);
       await actualizarEstadoFactura(tx, f, tipo);
       if (tipo === 'INGRESO' && f.totalFactura < 0) await recalcularPartidasDeAbono(tx, companyId, invoiceId);
+      await recalcularPartidasDeFactura(tx, companyId, tipo, invoiceId);
       // D37a: el rastro, en la misma transaccion que la anulacion.
       if (opciones.userId) {
         await registrarAuditoriaEnTransaccion(tx, {

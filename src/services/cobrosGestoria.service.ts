@@ -7,7 +7,7 @@
  */
 import { prisma, type TransaccionBD } from '../config/database';
 import { aCentimos } from '../utils/money';
-import { aperturaPorCarga } from './arranque/partidas.service';
+import { aperturaPorCarga } from './arranque/aperturaCarga';
 import { esSubcuentaGenerica } from './terceros/numeracion';
 import { llevanzaExterna } from './periodos.service';
 import { monedaDeCuenta } from './perfilEmpresa.service';
