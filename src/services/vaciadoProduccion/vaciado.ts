@@ -27,6 +27,8 @@ export const PARADA_ESQUEMA =
 
 /** Marcas que el vaciado y la restauracion dejan en AuditLog. */
 export const [ACCION_VACIADO, ACCION_RESTAURADO] = MARCAS_AUDITORIA;
+/** USUARIO_DESCONOCIDO de auth.service.ts, sin importarlo: cargaria la configuracion de la app. */
+const SIN_USUARIO = '-';
 
 export interface Contexto {
   db: PrismaClient;
@@ -598,6 +600,11 @@ export async function comprobar(ctx: Contexto, manifiesto?: Manifiesto | null): 
 /** Filas de una tabla PARCIAL que no deberian quedar (de empresas o de usuarios que ya no existen). */
 async function huerfanasDe(db: PrismaClient, t: Tabla, admins: readonly string[]): Promise<number> {
   const usuarios = `(SELECT ${id('id')} FROM ${id('User')})`;
+  // Despues del vaciado se puede cerrar una sesion antigua de un usuario borrado: esas filas son nuevas, no restos.
+  // Sin la marca del vaciado cuentan todas. Los LOGIN_FALLIDO de un correo sin usuario ('-') no cuentan nunca.
+  const marca = `FROM ${id('AuditLog')} m WHERE m.${id('action')} = '${ACCION_VACIADO}'`;
+  const anterior = (fecha: string) =>
+    `(NOT EXISTS (SELECT 1 ${marca}) OR EXISTS (SELECT 1 ${marca} AND m.${id('timestamp')} > ${id(t.nombre)}.${id(fecha)}))`;
   switch (t.nombre) {
     case 'User':
       return contar(db, 'User', { sql: `${id('isGlobalAdmin')} = 0`, params: [] });
@@ -605,7 +612,7 @@ async function huerfanasDe(db: PrismaClient, t: Tabla, admins: readonly string[]
       // Los crea cualquier inicio de sesion posterior al vaciado: no son restos.
       return 0;
     case 'RevokedToken':
-      return contar(db, 'RevokedToken', { sql: `${id('userId')} NOT IN ${usuarios}`, params: [] });
+      return contar(db, 'RevokedToken', { sql: `${id('userId')} NOT IN ${usuarios} AND ${anterior('revokedAt')}`, params: [] });
     case 'CarmenContador':
       return contar(db, 'CarmenContador', {
         sql: `${id('clave')} LIKE 'empresa:%' OR (${id('clave')} LIKE 'usuario:%' AND SUBSTRING_INDEX(SUBSTRING_INDEX(${id('clave')}, ':', 2), ':', -1) NOT IN ${usuarios})`,
@@ -614,7 +621,10 @@ async function huerfanasDe(db: PrismaClient, t: Tabla, admins: readonly string[]
     case 'ChartOfAccounts':
       return contar(db, 'ChartOfAccounts', { sql: `${id('companyId')} IS NOT NULL`, params: [] });
     case 'AuditLog':
-      return contar(db, 'AuditLog', { sql: `${id('companyId')} IS NOT NULL OR ${id('userId')} NOT IN ${usuarios}`, params: [] });
+      return contar(db, 'AuditLog', {
+        sql: `${id('companyId')} IS NOT NULL OR (${id('userId')} <> '${SIN_USUARIO}' AND ${id('userId')} NOT IN ${usuarios} AND ${anterior('timestamp')})`,
+        params: [],
+      });
     case 'VerifactuBitacora':
       return contar(db, 'VerifactuBitacora', { sql: `${id('companyId')} IS NOT NULL OR ${id('usuarioId')} NOT IN ${usuarios}`, params: [] });
     default: {
