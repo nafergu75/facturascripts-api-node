@@ -85,8 +85,7 @@ async function pendientes(tx: TransaccionBD, companyId: string, fs: Array<{ id: 
       const otro = enOtro.get(f.id);
       if (!otro) return [f.id, queda];
       const signo = total < 0 ? -1 : 1;
-      const alli = otro.partidas.reduce((s, id) => s + Math.max(0, signo * aCentimos(quedaPartida.get(id) ?? 0)), 0);
-      return [f.id, signo * Math.max(0, Math.min(signo * queda, alli + signo * otro.sinReponer))];
+      return [f.id, signo * Math.max(0, Math.min(signo * queda, signo * (otro.alli + otro.aqui)))];
     }),
   );
 }
