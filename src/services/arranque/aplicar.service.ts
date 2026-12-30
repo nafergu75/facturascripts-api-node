@@ -32,7 +32,7 @@ import { aplicarBancos, saldos572 } from './bancos.service';
 import { claveActivo, clavePartida } from './definitiva';
 import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
-import { cobradoEnSuFactura, recalcularEstadoPartidas } from './partidas.service';
+import { cobradoEnSuFactura, partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
 
 export const FASES = ['EJERCICIOS', 'PLAN_Y_TERCEROS', 'HISTORICO', 'APERTURA', 'CARTERA', 'INMOVILIZADO', 'BANCOS', 'COMPARATIVO', 'FINAL'] as const;
 export type Fase = (typeof FASES)[number];
@@ -58,6 +58,13 @@ export interface EstadoFase {
   cursor?: number;
   total?: number;
   resultado?: string;
+}
+
+/** La factura de la app a la que estaba enlazada una partida (para volver a dejarla al deshacer la carga). */
+export interface EnlaceDePartida {
+  id: string;
+  incomeInvoiceId: string | null;
+  expenseInvoiceId: string | null;
 }
 
 /** Asientos del diario que se graban en cada llamada. */
@@ -460,6 +467,26 @@ async function faseApertura({ tx, c, a, estado, anterior, creado }: ContextoFase
   return `Asiento ${asiento.numero} con ${varios(a.apertura.lineas.length, 'línea', 'líneas')}${previas.length ? ` (sustituye a ${previas.map((p) => p.numeroAsiento).join(', ')})` : ''}.`;
 }
 
+/**
+ * Las partidas que siguen de la carga anterior, con la factura de la app que les toca segun este analisis: la de
+ * antes pudo enlazarse a otra. La que no tenia factura y ya lleva un abono «de fuera de la app» se queda sin ella,
+ * que es como cuenta ese abono. Devuelve los enlaces que tenian las que cambian.
+ */
+async function enlazarMantenidas(tx: TransaccionBD, companyId: string, a: AnalisisCarga): Promise<EnlaceDePartida[]> {
+  const enCartera = new Set(a.cartera!.partidas.map(clavePartida));
+  const toca = new Map(a.repeticion.partidasMantenidas.filter((p) => enCartera.has(p.clave)).map((p) => [p.id, a.cartera!.facturas.get(p.clave)]));
+  const previas = await tx.partidaPendiente.findMany({ where: { companyId, id: { in: [...toca.keys()] } }, select: { id: true, incomeInvoiceId: true, expenseInvoiceId: true } });
+  const conMovimientos = await partidasConMovimientos(tx, companyId, previas.filter((p) => !p.incomeInvoiceId && !p.expenseInvoiceId).map((p) => p.id));
+  const cambian: EnlaceDePartida[] = [];
+  for (const p of previas) {
+    const nuevo = { incomeInvoiceId: toca.get(p.id)?.incomeInvoiceId ?? null, expenseInvoiceId: toca.get(p.id)?.expenseInvoiceId ?? null };
+    if ((nuevo.incomeInvoiceId === p.incomeInvoiceId && nuevo.expenseInvoiceId === p.expenseInvoiceId) || conMovimientos.get(p.id)?.abonos) continue;
+    await tx.partidaPendiente.update({ where: { id: p.id }, data: nuevo });
+    cambian.push(p);
+  }
+  return cambian;
+}
+
 /** 5. Cartera pendiente: partidas por subcuenta, sin asientos ni IVA (D3: «Saldo sin detalle» por la diferencia). */
 async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase): Promise<string> {
   if (!a.cartera || !(a.cartera.partidas.length + a.cartera.sinDetalle.length)) {
@@ -476,7 +503,7 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
     if (anular.length) await tx.partidaPendiente.updateMany({ where: { id: { in: anular.map((p) => p.id) } }, data: { estado: 'ANULADA' } });
     if (mantenidas.length) await tx.partidaPendiente.updateMany({ where: { id: { in: mantenidas } }, data: { cargaId: c.id } });
     anterior.partidasAnuladas = anular.map((p) => p.id);
-    anterior.partidasMovidas = { cargaId: vigente.id, ids: mantenidas };
+    anterior.partidasMovidas = { cargaId: vigente.id, ids: mantenidas, enlaces: await enlazarMantenidas(tx, c.companyId, a) };
   }
   const subcuentas = [...new Set([...a.cartera.partidas, ...a.cartera.sinDetalle].map((p) => p.subcuenta))];
   const [clientes, proveedores] = await Promise.all([

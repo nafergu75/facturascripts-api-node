@@ -30,7 +30,7 @@ import type { CreadoPorPlan } from '../puestaEnMarcha/planAnterior';
 import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
 import { AISLAMIENTO_CARGA } from './aislamiento';
 import { longitudSubcuentasGuardada } from '../terceros/subcuentas';
-import { NOTA_CUENTA_DESHECHA, numeroDe } from './aplicar.service';
+import { NOTA_CUENTA_DESHECHA, numeroDe, type EnlaceDePartida } from './aplicar.service';
 import { deshacerBancos } from './bancos.service';
 import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
 import { cargaDeEmpresa, validarEjercicio, type CargaFila } from './cargas.service';
@@ -256,9 +256,10 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
     const retirados = (anterior.activosRetirados as string[] | undefined) ?? [];
     if (retirados.length) await tx.activoFijo.updateMany({ where: { companyId, id: { in: retirados } }, data: { activo: true } });
     // Facturas pendientes.
-    const partidasMovidas = anterior.partidasMovidas as { cargaId: string; ids: string[] } | undefined;
+    const partidasMovidas = anterior.partidasMovidas as { cargaId: string; ids: string[]; enlaces?: EnlaceDePartida[] } | undefined;
     await tx.partidaPendiente.updateMany({ where: { companyId, cargaId: c.id, estado: { not: 'ANULADA' }, id: { notIn: partidasMovidas?.ids ?? [] } }, data: { estado: 'ANULADA' } });
     if (partidasMovidas?.ids.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: partidasMovidas.ids } }, data: { cargaId: partidasMovidas.cargaId } });
+    for (const { id, ...enlace } of partidasMovidas?.enlaces ?? []) await tx.partidaPendiente.updateMany({ where: { companyId, id }, data: enlace });
     const anuladas = anterior.partidasAnuladas;
     if (Array.isArray(anuladas) && anuladas.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: anuladas as string[] }, estado: 'ANULADA' }, data: { estado: 'PENDIENTE' } });
     // Las que vuelven y las que se habian mantenido: comparten los abonos de una misma factura.

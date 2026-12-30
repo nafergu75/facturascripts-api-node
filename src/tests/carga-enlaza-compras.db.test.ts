@@ -7,7 +7,8 @@ import { describe, it, expect } from '@jest/globals';
 import { prisma } from '../config/database';
 import { anularGasto, registrarGasto } from '../services/expense-invoices.service';
 import { registrarCobroFactura } from '../services/cobrosPagos.service';
-import { detallePartida, liquidarPartida } from '../services/arranque/partidas.service';
+import { deshacerCarga } from '../services/arranque/deshacer.service';
+import { anularLiquidacion, detallePartida, liquidarPartida } from '../services/arranque/partidas.service';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
 import { AJUSTES_A, CARTERA_A, csv, ficherosEmpresaA, ficherosEmpresaB, filasCartera, libro, NIF, PLAN_A, PROVEEDORES_A, type PartidaPrueba } from './fixtures/arranque/generar';
 import { empresaDePrueba, traerCarga } from './fixtures/arranque/importar';
@@ -131,5 +132,51 @@ describe('la compra de la app que corresponde a cada factura pendiente de la ges
     const p = await partida(E, 'FP-77');
     expect(p).toMatchObject({ expenseInvoiceId: fp, estado: 'LIQUIDADA' });
     expect(await partida(E, 'FD-12')).toMatchObject({ expenseInvoiceId: fd, estado: 'PARCIAL' });
+  }, 120_000);
+});
+
+describe('repetir la carga con una factura pendiente que ya tiene pagos propios', () => {
+  it('la enlaza con su compra si antes lo estaba a la de otro proveedor, y al deshacer vuelve como estaba', async () => {
+    const E = await empresa();
+    const uno = await proveedor(E, 'Proveedor Uno SL', NIF.uno);
+    const dos = await proveedor(E, 'Proveedor Dos SA', NIF.dos);
+    const gDos = await comprar(E, dos, 'FD-12', 2000);
+    const gUno = await comprar(E, uno, 'FD-12', 300);
+    await pagar(E, gDos, 420);
+    await pagar(E, gUno);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const { id } = await partida(E, 'FD-12');
+    // Como la dejaba la version anterior, que solo miraba el numero.
+    await prisma.partidaPendiente.update({ where: { id }, data: { expenseInvoiceId: gUno } });
+    await liquidarPartida(E, id, { fecha: '2027-01-15', caja: true, importe: 100 }, 'u');
+    const { r } = await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    expect(await partida(E, 'FD-12')).toMatchObject({ id, expenseInvoiceId: gDos, cargaId: r.carga.id });
+    expect(await queda(E, id)).toBe(1900);
+    const [pago] = (await detallePartida(E, id, ['PAGO'])).liquidaciones;
+    await anularLiquidacion(E, pago.id, {}, 'u');
+    await deshacerCarga(E, 2027, r.carga.id, {}, 'u');
+    expect((await partida(E, 'FD-12')).expenseInvoiceId).toBe(gUno);
+  }, 120_000);
+
+  it('la que no tenía enlace lo recibe, salvo si ya se le aplicó un abono como factura de fuera de la app', async () => {
+    for (const conAbono of [false, true]) {
+      const E = await empresa();
+      const dos = await proveedor(E, 'Proveedor Dos SA', NIF.dos);
+      const g = await comprar(E, dos, 'FD-12', 2000);
+      await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+      const { id } = await partida(E, 'FD-12');
+      // Como la dejaba la version anterior si el numero estaba escrito de otra forma.
+      await prisma.partidaPendiente.update({ where: { id }, data: { expenseInvoiceId: null, supplierId: dos } });
+      await liquidarPartida(E, id, { fecha: '2027-01-15', caja: true, importe: 100 }, 'u');
+      if (conAbono) {
+        const abono = await prisma.expenseInvoice.create({ data: { companyId: E, supplierId: dos, fechaEmision: '2027-02-01', numeroFacturaProveedor: 'AB-1', totalFactura: -121, estado: 'ACCOUNTED', serie: 'G', numero: 77, numeroCompleto: 'G-2027-077', fechaVencimiento: '2027-02-01' } });
+        await prisma.compensacionGasto.create({ data: { companyId: E, abonoId: abono.id, numeroFuera: 'FD-12', fechaFuera: '2026-03-15', fecha: '2027-02-01', importe: 121, origen: 'MANUAL' } });
+      }
+      const debe = conAbono ? 2199 : 2320;
+      expect(await queda(E, id)).toBe(debe);
+      await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+      expect((await partida(E, 'FD-12')).expenseInvoiceId).toBe(conAbono ? null : g);
+      expect(await queda(E, id)).toBe(debe);
+    }
   }, 120_000);
 });
