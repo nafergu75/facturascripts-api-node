@@ -203,7 +203,8 @@ probar_acceso() {
     return 0
   fi
   local codigo=0
-  VACIADO_EMAIL="$email" VACIADO_CLAVE="$clave" orden acceso || codigo=$?
+  # Sin la exclusion, Git Bash cambia una contrasena que empiece por / como si fuera una ruta.
+  MSYS2_ENV_CONV_EXCL=VACIADO_CLAVE VACIADO_EMAIL="$email" VACIADO_CLAVE="$clave" orden acceso || codigo=$?
   clave=""
   return $codigo
 }

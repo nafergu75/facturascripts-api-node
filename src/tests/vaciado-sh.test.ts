@@ -100,3 +100,13 @@ describe('vaciar-produccion.sh: la conexión', () => {
     expect(lanzar([], '\n', 'mysql://u:127.0.0.1@gateway99.prod.invalid:4000/conta').llamadas).toEqual([]);
   });
 });
+
+describe('vaciar-produccion.sh: administradores y prueba de acceso', () => {
+  it('la contraseña llega tal cual, también si empieza por una barra', () => {
+    for (const clave of ['/Hola1234', 'ab=/cd12', 'Hola/1234', 'ñandú 12$']) {
+      const r = lanzar(['--comprobar'], `\n\n${clave}\n`);
+      expect(r.llamadas.filter((l) => l.orden === 'acceso').map((l) => l.clave)).toEqual([clave]);
+      expect(r.salida).not.toContain(clave);
+    }
+  });
+});
