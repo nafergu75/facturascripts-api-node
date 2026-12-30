@@ -802,15 +802,15 @@ interface ConLaGestoria {
 async function conLaGestoria(companyId: string, ventas: VentaDelMayor[], finExterna: string, hasta: string): Promise<ConLaGestoria> {
   const ids = [...new Set(ventas.filter((f) => f.tipoRectificativa === 'S').map((f) => f.facturaOriginalId).filter((x): x is string => !!x))];
   const repuesto = await cobrosAnuladosDespues(companyId, finExterna, hasta);
-  // Si ya entonces la sustituyo otra, la cuenta es de la sustituta: con sus cobros.
+  // Si ya entonces la sustituyo otra, la cuenta es de la sustituta: con los cobros de las dos (el anulado puede ser de cualquiera).
   const sustitutas = repuesto.size
     ? await prisma.incomeInvoice.findMany({
-        where: { companyId, estadoDocumento: 'FINAL', tipoRectificativa: 'S', facturaOriginalId: { in: [...repuesto.keys()] }, fechaEmision: { lte: finExterna } },
+        where: { companyId, estadoDocumento: 'FINAL', tipoRectificativa: 'S', OR: [{ facturaOriginalId: { in: [...repuesto.keys()] } }, { id: { in: [...repuesto.keys()] } }], fechaEmision: { lte: finExterna } },
         select: { id: true, facturaOriginalId: true },
       })
     : [];
   const sustituta = new Map(sustitutas.map((x) => [x.facturaOriginalId!, x.id]));
-  const conCobros = [...new Set([...ids, ...repuesto.keys(), ...sustituta.values()])];
+  const conCobros = [...new Set([...ids, ...repuesto.keys(), ...sustituta.keys(), ...sustituta.values()])];
   const [originales, cobros, enPartidas, deAntes] = await Promise.all([
     ids.length ? prisma.incomeInvoice.findMany({ where: { companyId, id: { in: ids }, fechaEmision: { lte: finExterna } }, select: { id: true, totalFactura: true } }) : [],
     conCobros.length

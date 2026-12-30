@@ -355,6 +355,18 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     }
   });
 
+  it('un recibo de una sustituta de 2025 devuelto después, con el resto cobrado en enero: casa con el mayor', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    const s = await fechar(await sustituir(f, 900), '2025-06-20');
+    await en2025(() => cobrar(s, '2025-07-03', 500));
+    await cobrar(s, '2026-01-15', 589);
+    await llegaPendiente(c, 589, s);
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+    await anular(s);
+    expect(await mayor(c)).toEqual({ saldo: 500, pendiente: 500 });
+  });
+
   it('las listas y los totales de lo pendiente lo descuentan', async () => {
     const antes = await resumenPendiente(E);
     const c = await nuevoCliente();
