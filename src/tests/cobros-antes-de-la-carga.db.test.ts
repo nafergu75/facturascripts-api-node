@@ -1006,6 +1006,21 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     expect(totales.pagos.pendiente).toBe(510);
   });
 
+  it('un abono de 2025 aplicado a otra factura, con un pago de 2025 que la gestoría no contó y el banco devolvió: ya no rebaja la suya', async () => {
+    // Con el pago entero devuelto por el banco, o con uno de 300 que sigue ahí.
+    for (const parte of [undefined, 300]) {
+      const s = await nuevoProveedor();
+      const [g, h] = [await comprar(s), await comprar(s)];
+      await en2025(() => pagar(g, '2025-12-10', parte));
+      const a = await abono25(s, [g]);
+      if (!parte) await anular(g, 'GASTO');
+      await aplicarAbono(E, a, { facturaId: h, fecha: '2026-01-10' });
+      // La gestoría no contó el pago: 1210 - 121 del abono.
+      const ps = [await llegaPago(s, 1089, g), await llegaPago(s, 1210, h)];
+      expect(await Promise.all(ps.map(queda))).toEqual([1210, 1089]);
+    }
+  });
+
   it('una que sube dos facturas, todo pagado en enero y devuelto el abono de una de ellas: no se debe nada', async () => {
     for (const k of [0, 1]) {
       const s = await nuevoProveedor();

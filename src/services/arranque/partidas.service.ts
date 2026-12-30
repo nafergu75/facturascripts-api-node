@@ -560,19 +560,25 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
     const queBajan = suma(bajan.map((r) => Math.max(0, -quedaba.get(r.id)!)));
     /** Lo que la gestoria dejo de menos entre todas, sin contar los abonos. */
     const deMenos = suma(grupo.map((g) => quedaba.get(g)! - enPartida(g))) + queSuben;
-    descontado.set(grupo, Math.min(queBajan, Math.max(0, deMenos)));
     for (const g of grupo) {
       const suyo = suma(suben.map((r) => Math.round((r.partes.get(g) ?? 0) * Math.max(0, quedaba.get(r.id)!) / r.total)));
       hueco.set(g, Math.max(0, quedaba.get(g)! + suyo - enPartida(g)));
     }
     // De lo devuelto por el banco, lo que ya estaba en la partida es que no lo conto: primero de las facturas y luego de las que las suben.
-    let sinContar = anulados.size ? Math.max(0, signo * (queBajan - deMenos)) : 0;
-    for (const id of [...grupo, ...suben.map((r) => r.id)]) {
-      const quita = Math.min(sinContar, Math.abs(devuelto.get(id) ?? 0));
-      if (!quita) continue;
-      devuelto.set(id, devuelto.get(id)! - Math.sign(devuelto.get(id)!) * quita);
-      sinContar -= quita;
-    }
+    const noConto = (docs: string[], cent: number) => {
+      let resta = Math.max(0, cent);
+      for (const id of anulados.size ? docs : []) {
+        const quita = Math.min(resta, Math.abs(devuelto.get(id) ?? 0));
+        if (!quita) continue;
+        devuelto.set(id, devuelto.get(id)! - Math.sign(devuelto.get(id)!) * quita);
+        resta -= quita;
+      }
+      return Math.max(0, cent) - resta;
+    };
+    const conto = signo * noConto([...grupo, ...suben.map((r) => r.id)], signo * (queBajan - deMenos));
+    // Uno que sigue pagado y no conto: solo si la diferencia es justo ese pago.
+    const pagado = deMenos < 0 && deAntes.some((x) => grupo.includes(x.invoiceId) && aCentimos(Number(x._sum.importe ?? 0)) === queBajan - deMenos) ? queBajan - deMenos : 0;
+    descontado.set(grupo, Math.min(queBajan, Math.max(0, deMenos + (conto || pagado))));
   }
 
   /** Lo pagado de mas en una factura, o en una rectificativa que sube varias: no cabe en sus partidas. */
