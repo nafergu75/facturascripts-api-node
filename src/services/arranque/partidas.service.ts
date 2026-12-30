@@ -910,15 +910,35 @@ export async function descontadoDePartidas(companyId: string, hasta?: string, so
   return out;
 }
 
+interface PartidaDeVentas {
+  id: string;
+  numeroDocumento: string;
+  moneda: string;
+  cargaId: string;
+}
+
 /** Partidas de cobro vivas de unas facturas de venta de la app: las enlazadas a ellas o a su sustituta. */
-export async function partidasDeVentas(db: Db, companyId: string, facturaIds: string[]): Promise<Array<{ id: string; numeroDocumento: string; moneda: string }>> {
+export async function partidasDeVentas(db: Db, companyId: string, facturaIds: string[]): Promise<PartidaDeVentas[]> {
   if (!facturaIds.length) return [];
   const sustitutas = await db.incomeInvoice.findMany({ where: { companyId, facturaOriginalId: { in: facturaIds }, tipoRectificativa: 'S', estadoDocumento: 'FINAL' }, select: { id: true } });
   return db.partidaPendiente.findMany({
     where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: { in: [...facturaIds, ...sustitutas.map((s) => s.id)] } },
-    select: { id: true, numeroDocumento: true, moneda: true },
+    select: { id: true, numeroDocumento: true, moneda: true, cargaId: true },
     orderBy: { id: 'asc' },
   });
+}
+
+/** De una rectificativa de venta de antes de la apertura que sube y no tiene su propio pendiente, las partidas de las facturas que rectifica: la gestoria la dejo en ellas. */
+export async function partidasDeRectificativa(db: Db, companyId: string, id: string): Promise<PartidaDeVentas[]> {
+  const r = await db.incomeInvoice.findFirst({
+    where: { id, companyId, estadoDocumento: 'FINAL', totalFactura: { gt: 0 }, OR: [{ tipoRectificativa: null }, { tipoRectificativa: { not: 'S' } }] },
+    select: { fechaEmision: true, facturaOriginalId: true, enlacesRectifica: { select: { originalId: true } } },
+  });
+  const originales = r ? [r.facturaOriginalId, ...r.enlacesRectifica.map((e) => e.originalId)].filter((x): x is string => !!x) : [];
+  if (!r || !originales.length || (await partidasDeVentas(db, companyId, [id])).length) return [];
+  const partidas = await partidasDeVentas(db, companyId, [...new Set(originales)]);
+  const apertura = await aperturaPorCarga(db, companyId, partidas.map((p) => p.cargaId));
+  return partidas.filter((p) => r.fechaEmision < (apertura.get(p.cargaId) ?? '0000-01-01'));
 }
 
 type FilaHermana = Pick<FilaEnlace, 'tipo' | 'supplierId' | 'incomeInvoiceId' | 'expenseInvoiceId' | 'numeroDocumento'>;
@@ -1368,7 +1388,7 @@ export async function conciliarMovimientoConPartida(companyId: string, movimient
  * Partida abierta que esta enlazada a una factura de la app (emitida o
  * recibida en 2026 y que la gestoria tiene pendiente). Su cobro va contra la
  * partida, no contra la factura: asi no se cobra dos veces la misma deuda.
- * De una rectificativa de compra que la gestoria dejo en el pendiente de su factura, ese.
+ * De una rectificativa que la gestoria dejo en el pendiente de su factura, ese.
  */
 export async function partidaDeFactura(companyId: string, tipo: 'INGRESO' | 'GASTO', invoiceId: string): Promise<{ id: string; numeroDocumento: string } | null> {
   const select = { id: true, numeroDocumento: true } as const;
@@ -1376,7 +1396,8 @@ export async function partidaDeFactura(companyId: string, tipo: 'INGRESO' | 'GAS
     where: { companyId, estado: { not: 'ANULADA' }, ...(tipo === 'INGRESO' ? { incomeInvoiceId: invoiceId } : { expenseInvoiceId: invoiceId }) },
     select,
   });
-  if (suya || tipo === 'INGRESO') return suya;
+  if (suya) return suya;
+  if (tipo === 'INGRESO') return (await partidasDeRectificativa(prisma, companyId, invoiceId))[0] ?? null;
   const otra = (await comprasEnOtroPendiente(prisma, companyId, [invoiceId])).get(invoiceId);
   return otra && !otra.sinReponer ? prisma.partidaPendiente.findFirst({ where: { companyId, id: { in: otra.partidas } }, select, orderBy: { id: 'asc' } }) : null;
 }

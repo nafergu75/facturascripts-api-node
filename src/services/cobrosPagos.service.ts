@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { partidaDeFactura, partidasDeVentas, pendientePorPartida, recalcularPartidasDeFactura } from './arranque/partidas.service';
+import { partidaDeFactura, partidasDeRectificativa, partidasDeVentas, pendientePorPartida, recalcularPartidasDeFactura } from './arranque/partidas.service';
 import { ventaSegunGestoria } from './cobrosGestoria.service';
 import { aCentimos, importeTexto } from '../utils/money';
 import { fechaTexto, hoyEspana } from '../utils/fechas';
@@ -384,12 +384,17 @@ async function sustitucionVenta(db: Tx | typeof prisma, companyId: string, invoi
   return { ...SIN_SUSTITUCION, original: o, cobradoOriginal, ...(await enPendienteDeGestoria(db, companyId, invoiceId, o.id)) };
 }
 
-/** De una venta que la gestoria trajo como pendiente (o cuya original trajo, si es una S): lo cobrado segun ella, lo que queda alli y lo que se cobra en la factura. */
+/**
+ * De una venta que la gestoria trajo como pendiente (o cuya original trajo, si es una S): lo cobrado segun ella, lo que queda alli y lo
+ * que se cobra en la factura. Una rectificativa que sube puede estar en el pendiente de la factura que rectifica.
+ */
 async function enPendienteDeGestoria(db: Tx | typeof prisma, companyId: string, invoiceId: string, originalId: string | null = null): Promise<Pick<SustitucionVenta, 'cobradoGestoria' | 'partida'>> {
   const nada = { cobradoGestoria: SIN_SUSTITUCION.cobradoGestoria, partida: null };
   // Con una BD simulada sin la tabla: como antes.
   if (typeof (db as unknown as { partidaPendiente?: { findMany?: unknown } }).partidaPendiente?.findMany !== 'function') return nada;
-  const todas = await partidasDeVentas(db, companyId, [originalId ?? invoiceId]);
+  const suyas = await partidasDeVentas(db, companyId, [originalId ?? invoiceId]);
+  const enOtra = !suyas.length && !originalId;
+  const todas = enOtra ? await partidasDeRectificativa(db, companyId, invoiceId) : suyas;
   // Un pendiente en otra moneda no se cobra desde alli: no limita nada.
   const monedaCuenta = todas.length ? (await perfilEmpresa(companyId, db)).monedaCuenta : '';
   const partidas = todas.filter((p) => p.moneda === monedaCuenta);
@@ -401,9 +406,11 @@ async function enPendienteDeGestoria(db: Tx | typeof prisma, companyId: string, 
   ]);
   // Las partidas van en la moneda de cuenta: a la de la factura, en proporcion a su total.
   const enDoc = (cent: number) => (totalFacturaDoc === null || !Number(totalFactura) ? cent / 100 : round2(((cent / 100) * Number(totalFacturaDoc)) / Number(totalFactura)));
-  const alli = partidas.reduce((s, p) => s + aCentimos(queda.get(p.id) ?? 0), 0);
+  const enPartidas = partidas.reduce((s, p) => s + aCentimos(queda.get(p.id) ?? 0), 0);
+  // En el pendiente de otra factura, lo suyo es lo que se debe de ella, menos el recibo de antes que se anulo despues.
+  const alli = enOtra ? Math.max(0, Math.min(enPartidas, gestoria.debe - gestoria.repuesto)) : enPartidas;
   // En la factura solo se vuelve a cobrar un cobro de antes que se anulo despues; en una sustituta de despues, tambien lo que sube.
-  const aqui = Math.max(0, Math.min(gestoria.debe - alli, gestoria.repuesto));
+  const aqui = Math.max(0, Math.min(gestoria.debe + gestoria.rectificativas - alli, gestoria.repuesto));
   // Menos si se cobro en la factura antes de que la gestoria trajera su pendiente. Uno negativo (a favor del cliente) no la rebaja.
   const debe = Math.max(0, Math.min(gestoria.debe - Math.min(0, alli), Math.max(0, alli) + aqui));
   const abierta = partidas.find((p) => (queda.get(p.id) ?? 0) > 0) ?? partidas[0];
