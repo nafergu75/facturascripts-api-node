@@ -495,7 +495,7 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
     tipo: p.tipo,
     subcuenta: p.subcuenta,
     ...ficha.get(p.subcuenta),
-    ...(a.cartera!.facturas.get(`${p.tipo}|${p.documento}`) ?? {}),
+    ...(a.cartera!.facturas.get(clavePartida(p)) ?? {}),
     numeroDocumento: p.documento,
     fechaDocumento: p.fecha ?? null,
     fechaVencimiento: p.vencimiento ?? null,

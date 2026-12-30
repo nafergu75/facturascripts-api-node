@@ -24,7 +24,7 @@ import { cuentasDePygOficial, type ActivoLeido, type PartidaLeida } from './extr
 import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './historico';
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
 import { puntosVivos } from './vivas.service';
-import { analizarRepeticion, type AnalisisRepeticion } from './definitiva';
+import { analizarRepeticion, clavePartida, type AnalisisRepeticion } from './definitiva';
 import { trabajadoresDe } from './paraLector';
 
 /** Ejercicio de destino de la carga (por ahora solo 2027) y el que se trae. */
@@ -65,6 +65,7 @@ export interface AnalisisCarga {
   listado: TerceroDelListado[];
   plan: VistaPlan;
   apertura: { fecha: string; lineas: Array<LineaApertura & { nombre: string }>; sustituye: Array<{ id: string; numero: string }>; eneroNoAbierto: boolean } | null;
+  /** `facturas`: por clavePartida, la factura de la app que ya estaba registrada. */
   cartera: (ResultadoCartera & { facturas: Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }> }) | null;
   inmovilizado: { activos: ActivoResuelto[]; diferencias: Array<{ codigo: string; fichas: number; saldo: number; diferencia: number }>; sinCuenta: number } | null;
   /** D1: la carga trae sumas y saldos o diario de 2026, asi que 2026 pasa a llevado fuera. */
@@ -353,8 +354,22 @@ export async function analizarCarga(
         : [],
     ]);
     const facturas = new Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }>();
-    for (const v of ventas) if (v.numeroCompleto) facturas.set(`COBRO|${v.numeroCompleto}`, { incomeInvoiceId: v.id });
-    for (const c of compras) if (c.numeroFacturaProveedor) facturas.set(`PAGO|${c.numeroFacturaProveedor}`, { expenseInvoiceId: c.id });
+    const planDe = new Map(plan.terceros.map((t) => [t.codigo, t]));
+    const ventaDe = new Map(ventas.map((v) => [v.numeroCompleto, v.id]));
+    const comprasDe = new Map<string | null, typeof compras>();
+    for (const c of compras) comprasDe.set(c.numeroFacturaProveedor, [...(comprasDe.get(c.numeroFacturaProveedor) ?? []), c]);
+    for (const p of r.partidas) {
+      if (p.tipo === 'COBRO') {
+        const venta = ventaDe.get(p.documento);
+        if (venta) facturas.set(clavePartida(p), { incomeInvoiceId: venta });
+        continue;
+      }
+      // Dos proveedores pueden tener el mismo numero: la del proveedor de la subcuenta. Si no se sabe cual es, solo si no hay duda.
+      const t = planDe.get(p.subcuenta);
+      const mismas = comprasDe.get(p.documento) ?? [];
+      const suyas = t?.ficha ? mismas.filter((c) => c.supplierId === t.ficha!.id) : mismas;
+      if (suyas.length === 1) facturas.set(clavePartida(p), { expenseInvoiceId: suyas[0].id });
+    }
     cartera = { ...r, facturas };
   }
 
