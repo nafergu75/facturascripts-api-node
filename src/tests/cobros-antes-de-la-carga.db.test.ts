@@ -432,6 +432,79 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(await ficha(d)).toEqual({ pendiente: 0, aFavor: 0 });
   });
 
+  it('cobrado el pendiente y devuelto después el recibo de 2025: se vuelve a cobrar entero en la factura', async () => {
+    for (const parte of [undefined, 50]) {
+      const c = await nuevoCliente();
+      const f = await emitir(c);
+      await en2025(() => cobrar(f, '2025-06-03'));
+      const r = await sube25(f);
+      const p = await llegaPendiente(c, 121, f);
+      await pagarPartida(p, parte);
+      await anular(f);
+      const debe = 1331 - (parte ?? 121);
+      expect(await mayor(c)).toEqual({ saldo: debe, pendiente: debe });
+      expect(await ficha(c)).toEqual({ pendiente: debe, aFavor: 0 });
+      await cobrar(f, hoyEspana(), 1210);
+      if (parte) await pagarPartida(p);
+      await expect(cobrar(r, hoyEspana())).rejects.toBeDefined();
+      expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+      expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    }
+  });
+
+  it('sube dos facturas, cada parte en su pendiente: cobrado uno y devuelto el recibo de la otra, se cobra entero', async () => {
+    const c = await nuevoCliente();
+    const [f1, f2] = [await emitir(c), await emitir(c)];
+    await en2025(() => cobrar(f1, '2025-06-03', 500));
+    await fechar(await abonarVarias(c, [f1, f2], [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01');
+    const p = await llegaPendiente(c, 831, f1);
+    await pagarPartida(await llegaPendiente(c, 1331, f2));
+    await anular(f1);
+    expect((await listarCobros(E, 'INGRESO', f1)).enPendienteDeGestoria).toMatchObject({ importe: 831, cobrableAqui: 500 });
+    await cobrar(f1, hoyEspana(), 500);
+    await pagarPartida(p);
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+  });
+
+  it('sube dos facturas y la gestoría la dejó entera en una: la ficha dice lo que el mayor', async () => {
+    for (const [enero, orden] of [[false, 1], [true, 1], [true, -1]] as const) {
+      const c = await nuevoCliente();
+      const fs = [await emitir(c), await emitir(c)].sort((x, y) => (x < y ? -orden : orden));
+      const r = await fechar(await abonarVarias(c, fs, [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01');
+      if (enero) await cobrar(r, '2026-01-15');
+      const ps = [await llegaPendiente(c, 1452, fs[0]), await llegaPendiente(c, 1210, fs[1])];
+      const debe = enero ? 2420 : 2662;
+      expect(await mayor(c)).toEqual({ saldo: debe, pendiente: debe });
+      expect(await ficha(c)).toEqual({ pendiente: debe, aFavor: 0 });
+      for (const p of ps) {
+        await pagarPartida(p);
+        expect(await ficha(c)).toEqual({ pendiente: p === ps[0] ? 1210 : 0, aFavor: 0 });
+      }
+      expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+    }
+  });
+
+  it('la que sube, cobrada en 2025 sin que la gestoría lo contara y devuelta: no se cobra dos veces', async () => {
+    for (const repetida of [true, false]) {
+      const c = await nuevoCliente();
+      const f = await emitir(c);
+      const r = await sube25(f);
+      await en2025(() => cobrar(r, '2025-12-10'));
+      const p = await llegaPendiente(c, 1331, f);
+      expect(await ficha(c)).toEqual({ pendiente: 1331, aFavor: 0 });
+      await anular(r);
+      if (repetida) await prisma.partidaPendiente.update({ where: { id: p }, data: { estado: 'ANULADA' } });
+      if (repetida) await cobrar(r, hoyEspana());
+      if (repetida) await prisma.partidaPendiente.update({ where: { id: p }, data: { estado: 'PENDIENTE' } });
+      await expect(cobrar(r, hoyEspana())).rejects.toBeDefined();
+      expect(await queda(p)).toBe(repetida ? 1210 : 1331);
+      expect(await ficha(c)).toEqual({ pendiente: repetida ? 1210 : 1331, aFavor: 0 });
+      await pagarPartida(p);
+      expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    }
+  });
+
   it('sustituida en 2025, con un cobro de la original que la gestoría no contó: devuelto y cobrado en la sustituta, no se debe', async () => {
     for (const aNombreDe of ['original', 'sustituta']) {
       const c = await nuevoCliente();

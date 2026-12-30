@@ -35,7 +35,7 @@ export interface PartidaDeVenta {
  * que la app tiene a su favor y la gestoria no trajo ya se le devolvio (menos lo que se devolvio
  * despues en la app): sale en negativo en la factura a la que le sobraba o, sin ella, en su abono.
  * Una factura que la app tiene sin cobrar no cambia. Lo que debian sus rectificativas que suben
- * tambien esta en su pendiente (rectificativasIncluidas). Puro.
+ * tambien esta en su pendiente (rectificativasIncluidas); en ellas, en negativo lo cobrado que la gestoria no conto. Puro.
  */
 export function cobradoFuera(
   facturas: VentaParaCobros[],
@@ -52,12 +52,12 @@ export function cobradoFuera(
     pendiente.set(id, (pendiente.get(id) ?? 0) + p.pendiente);
   }
   const out = new Map(facturas.filter((f) => pendiente.has(vigente(f.id))).map((f) => [f.id, 0]));
-  const incluidas = rectificativasIncluidas(facturas, partidas);
+  const incluidas = rectificativasIncluidas(facturas, cobradoPorId, cobradoAntes, partidas);
   for (const rs of incluidas.values()) for (const r of rs) out.set(r.id, 0);
   const ventas = sinCobradasAMano(facturas, out);
   const reparto = repartoDeCobros(ventas, cobradoPorId);
-  /** Lo que debian entonces las rectificativas que estan en el pendiente de una factura. */
-  const deRectificativas = (id: string) => (incluidas.get(id) ?? []).reduce((s, r) => s + debidoDe(r, ventas, (f) => reparto.propio(f, cobradoAntes)), 0);
+  /** Lo que debian entonces, segun la app, las rectificativas que estan en el pendiente de una factura. */
+  const deRectificativas = (id: string) => (incluidas.get(id) ?? []).reduce((s, r) => s + r.debia - r.sinContar, 0);
   // Un abono con su propio pendiente no esta descontado de la factura.
   const conPartida = new Set(partidas.map((p) => p.incomeInvoiceId));
   const abonos = abonosPorVenta(ventas, reparto, cobradoAntes, conPartida);
@@ -77,6 +77,11 @@ export function cobradoFuera(
     out.set(f.id, total > 0 ? Math.max(fuera, queda > 0 ? -sinAnular - sinDescontar : -enLaApp) : Math.min(fuera, Math.max(0, -sinAnular)));
     // Un abono que la gestoria no desconto de la factura.
     if (total > 0) sobra.set(f.id, Math.min(-enLaApp - fuera, -(abonos.get(f.id) ?? 0)));
+  }
+  // Como en la factura: de lo cobrado en ellas que la gestoria no conto se quita lo que no se ha anulado.
+  for (const f of ventas) {
+    const sinContar = [...incluidas.values()].flat().reduce((s, r) => s + (r.id === f.id ? r.sinContar : 0), 0);
+    if (sinContar) out.set(f.id, -Math.min(sinContar, reparto.propio(f, activos)));
   }
   const debia = new Map<string, number>();
   for (const f of ventas) {
@@ -124,22 +129,30 @@ export function cobradoFuera(
   return out;
 }
 
-/** Una rectificativa que sube, dentro del pendiente de una factura: lo que le toca a esta, en centimos. */
+/** Una rectificativa que sube, dentro del pendiente de una factura, en centimos. */
 interface RectificativaIncluida {
   id: string;
-  parte: number;
+  /** Lo que se debia de ella en ese pendiente a la apertura. */
+  debia: number;
+  /** De eso, lo que ya se habia cobrado en la app y la gestoria no conto. */
+  sinContar: number;
+  /** De eso, lo cobrado desde la apertura (leer). */
+  cobrado: number;
 }
 
 /**
  * Por factura con pendiente (la que contaba entonces), sus rectificativas que suben y no tienen el suyo:
- * la gestoria las dejo en el de la factura. De varias facturas, a cada una su parte; la de las que no
- * tienen pendiente, a la primera que lo tenga. Puro.
+ * la gestoria las dejo en el de la factura. De varias facturas, a cada una su parte y, si no cabe en su pendiente,
+ * a las otras: la gestoria pudo dejarla entera en una. Lo que un pendiente tiene de mas sobre lo que se debia, sin que
+ * lo expliquen un abono o un cobro de la factura, es que no conto lo cobrado en la rectificativa. Puro.
  */
-export function rectificativasIncluidas(facturas: VentaParaCobros[], partidas: PartidaDeVenta[]): Map<string, RectificativaIncluida[]> {
-  const { vigente, sustituta } = repartoDeCobros(facturas, new Map());
+export function rectificativasIncluidas(facturas: VentaParaCobros[], cobradoPorId: Map<string, number>, cobradoAntes: Map<string, number>, partidas: PartidaDeVenta[]): Map<string, RectificativaIncluida[]> {
+  const { vigente, sustituta } = repartoDeCobros(facturas, cobradoPorId);
   const conPartida = new Set(partidas.map((p) => p.incomeInvoiceId));
-  const conPendiente = new Set(partidas.map((p) => vigente(p.incomeInvoiceId)));
-  const out = new Map<string, RectificativaIncluida[]>();
+  const pendiente = new Map<string, number>();
+  for (const p of partidas) pendiente.set(vigente(p.incomeInvoiceId), (pendiente.get(vigente(p.incomeInvoiceId)) ?? 0) + p.pendiente);
+  /** Por rectificativa, la parte de cada factura con pendiente; la de las demas, a la primera. */
+  const partesDe = new Map<string, Map<string, number>>();
   for (const f of facturas) {
     const total = aCentimos(f.totalFactura);
     if (total <= 0 || f.tipoRectificativa === 'S' || sustituta.has(f.id) || conPartida.has(f.id)) continue;
@@ -147,23 +160,64 @@ export function rectificativasIncluidas(facturas: VentaParaCobros[], partidas: P
     let resto = total;
     for (const p of f.partes ?? [{ originalId: f.facturaOriginalId ?? null, total: f.totalFactura }]) {
       const o = p.originalId && vigente(p.originalId);
-      if (!o || !conPendiente.has(o)) continue;
+      if (!o || !pendiente.has(o)) continue;
       partes.set(o, (partes.get(o) ?? 0) + aCentimos(p.total));
       resto -= aCentimos(p.total);
     }
     const [primera] = partes.keys();
     if (!primera) continue;
     partes.set(primera, partes.get(primera)! + resto);
-    for (const [o, parte] of partes) out.set(o, [...(out.get(o) ?? []), { id: f.id, parte }]);
+    partesDe.set(f.id, partes);
+  }
+  const out = new Map<string, RectificativaIncluida[]>();
+  if (!partesDe.size) return out;
+
+  const manda = new Map<string, number>([...facturas.filter((f) => pendiente.has(vigente(f.id))).map((f) => f.id), ...partesDe.keys()].map((id) => [id, 0]));
+  const ventas = sinCobradasAMano(facturas, manda);
+  const porId = new Map(ventas.map((f) => [f.id, f]));
+  const reparto = repartoDeCobros(ventas, cobradoPorId);
+  const abonos = abonosPorVenta(ventas, reparto, cobradoAntes, conPartida);
+  const enLaApp = (id: string) => reparto.propio(porId.get(id)!, cobradoAntes) + reparto.heredado(id, cobradoAntes);
+  /** Lo que cabe en cada pendiente ademas de lo que se debia de su factura. */
+  const cabe = new Map([...pendiente].filter(([id]) => porId.has(id)).map(([id, queda]) => [id, queda - (aCentimos(porId.get(id)!.totalFactura) + (abonos.get(id) ?? 0) - enLaApp(id))]));
+  const filas = [...partesDe].map(([id, partes]) => {
+    const total = aCentimos(porId.get(id)!.totalFactura);
+    const debia = Math.max(0, total - reparto.propio(porId.get(id)!, cobradoAntes));
+    let resta = debia;
+    const suyas = [...partes].map(([factura, parte], i) => {
+      const toca = i === partes.size - 1 ? resta : Math.min(resta, Math.round((parte * debia) / total));
+      resta -= toca;
+      return { factura, toca, r: { id, debia: 0, sinContar: 0, cobrado: 0 } };
+    });
+    return { suyas, resta: debia };
+  });
+  const poner = (limite: (x: { factura: string; toca: number; r: RectificativaIncluida }) => number) => {
+    for (const f of filas) {
+      for (const x of f.suyas) {
+        const cent = Math.max(0, Math.min(f.resta, limite(x)));
+        x.r.debia += cent;
+        f.resta -= cent;
+        cabe.set(x.factura, (cabe.get(x.factura) ?? 0) - cent);
+      }
+    }
+  };
+  poner((x) => Math.min(x.toca, cabe.get(x.factura) ?? 0));
+  poner((x) => cabe.get(x.factura) ?? 0);
+  poner((x) => x.toca - x.r.debia);
+  poner(() => Infinity);
+  for (const { suyas } of filas) {
+    let cobrado = reparto.propio(porId.get(suyas[0].r.id)!, cobradoAntes);
+    for (const { factura, r } of suyas) {
+      if ((pendiente.get(factura) ?? 0) > 0) {
+        r.sinContar = Math.max(0, Math.min(cobrado, (cabe.get(factura) ?? 0) - enLaApp(factura) + (abonos.get(factura) ?? 0)));
+        r.debia += r.sinContar;
+        cobrado -= r.sinContar;
+        cabe.set(factura, (cabe.get(factura) ?? 0) - r.sinContar);
+      }
+      out.set(factura, [...(out.get(factura) ?? []), r]);
+    }
   }
   return out;
-}
-
-/** Lo que se debe de esa parte de la rectificativa, segun lo cobrado en ella. */
-function debidoDe(r: RectificativaIncluida, ventas: VentaParaCobros[], cobrado: (f: VentaParaCobros) => number): number {
-  const f = ventas.find((x) => x.id === r.id)!;
-  const total = aCentimos(f.totalFactura);
-  return Math.round((r.parte * Math.max(0, total - cobrado(f))) / total);
 }
 
 /**
@@ -191,6 +245,8 @@ interface Apertura {
   activos: Map<string, number>;
   partidas: PartidaDeVenta[];
   incluidas: Map<string, RectificativaIncluida[]>;
+  /** Por factura, lo cobrado de antes que la gestoria no conto y que se anulo despues (anuladoSinContar). */
+  sinContar: Map<string, number>;
 }
 
 /**
@@ -332,34 +388,67 @@ async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas:
   for (const dia of new Set([...apertura.values(), ...(cerradas.size ? [cerrada!.dia] : [])])) {
     const suyas = partidas.filter((p) => apertura.get(p.cargaId) === dia).map((p) => ({ incomeInvoiceId: p.incomeInvoiceId!, pendiente: aCentimos(Number(p.importePendiente)) }));
     const deEntonces = facturas.filter((f) => f.fechaEmision < dia);
-    const a: Apertura = { dia, facturas: deEntonces, cobradoAntes: sumarCobros(dia), activos: sumarCobros(dia, true), partidas: suyas, incluidas: rectificativasIncluidas(deEntonces, suyas) };
+    const [cobradoAntes, activos] = [sumarCobros(dia), sumarCobros(dia, true)];
+    const a: Apertura = { dia, facturas: deEntonces, cobradoAntes, activos, partidas: suyas, incluidas: rectificativasIncluidas(deEntonces, cobrado, cobradoAntes, suyas), sinContar: new Map() };
     aperturas.push(a);
+    if ([...cobradoAntes].some(([id, euros]) => euros !== activos.get(id))) {
+      const conTodos = cobradoFuera(deEntonces, cobrado, cobradoAntes, suyas);
+      for (const [id, cent] of cobradoFuera(deEntonces, cobrado, cobradoAntes, suyas, undefined, activos)) if (cent !== (conTodos.get(id) ?? 0)) a.sinContar.set(id, cent - (conTodos.get(id) ?? 0));
+    }
     for (const [id, cent] of cobradoFuera(a.facturas, cobrado, a.cobradoAntes, suyas, dia === cerrada?.dia ? cerradas : undefined, a.activos)) sumar(id, cent);
   }
   const deQuien = new Map(partidas.map((p) => [p.id, p.incomeInvoiceId!]));
   for (const p of pagos) sumar(deQuien.get(p.invoiceId)!, aCentimos(Number(p._sum.importe ?? 0)));
-  // Lo cobrado que no cabe en la factura es de las rectificativas que estan en su pendiente.
-  const incluidas = aperturas.flatMap((a) => [...a.incluidas]);
-  if (incluidas.length) {
-    for (const [, rs] of incluidas) for (const r of rs) sumar(r.id, 0);
+  // De lo cobrado en los pendientes, lo que no era de la factura es de las rectificativas que estan en ellos.
+  for (const a of aperturas) {
+    if (!a.incluidas.size) continue;
+    const incluidas = [...a.incluidas.values()].flat();
+    for (const r of incluidas) sumar(r.id, 0);
+    /** Lo que se cobro en ellas desde la apertura, sin lo que solo repite un recibo devuelto, ya baja el pendiente (cobradoEnVentas). */
+    for (const id of new Set(incluidas.map((r) => r.id))) {
+      let directo = Math.max(0, -repuestoDe(a, cobrado, [id]));
+      for (const r of incluidas) {
+        if (r.id !== id) continue;
+        r.cobrado = Math.min(directo, r.debia);
+        directo -= r.cobrado;
+      }
+    }
     const ventas = sinCobradasAMano(facturas, segunGestoria);
     const total = new Map(cobrado);
     for (const [id, cent] of segunGestoria) total.set(id, (total.get(id) ?? 0) + cent / 100);
     const reparto = repartoDeCobros(ventas, total);
     const abonos = abonosPorVenta(ventas, reparto, total, new Set(partidas.map((p) => p.incomeInvoiceId!)));
-    for (const [id, rs] of incluidas) {
+    for (const [id, rs] of a.incluidas) {
       const f = ventas.find((x) => x.id === reparto.vigente(id))!;
-      let sobra = -(aCentimos(f.totalFactura) + (abonos.get(f.id) ?? 0) - reparto.propio(f, total) - reparto.heredado(f.id, total));
+      // Un recibo suyo de antes que devolvio el banco se debe aparte: no lo cubre lo cobrado en el pendiente.
+      const familia = ventas.filter((x) => reparto.vigente(x.id) === f.id).map((x) => x.id);
+      let sobra = Math.max(0, repuestoDe(a, cobrado, familia)) - (aCentimos(f.totalFactura) + (abonos.get(f.id) ?? 0) - reparto.propio(f, total) - reparto.heredado(f.id, total));
       for (const r of rs) {
-        const pasa = Math.min(Math.max(0, sobra), debidoDe(r, ventas, (x) => reparto.propio(x, total)));
+        const pasa = Math.min(Math.max(0, sobra), r.debia - r.cobrado);
         if (!pasa) continue;
         sumar(id, -pasa);
         sumar(r.id, pasa);
+        r.cobrado += pasa;
         sobra -= pasa;
       }
     }
   }
   return { facturas, cobrado, segunGestoria, aperturas };
+}
+
+/**
+ * De estas ventas, en centimos, lo cobrado antes de la apertura que conto la gestoria, se anulo despues y no se ha
+ * vuelto a cobrar. En negativo, lo cobrado desde la apertura. Puro.
+ */
+function repuestoDe(a: Apertura, cobrado: Map<string, number>, ids: string[]): number {
+  return ids.reduce((s, id) => s + aCentimos(a.cobradoAntes.get(id) ?? 0) - aCentimos(cobrado.get(id) ?? 0) - (a.sinContar.get(id) ?? 0), 0);
+}
+
+/** Por rectificativa que sube y no tiene su propio pendiente, en que facturas la dejo la gestoria y cuanto se debia de ella en cada una, en centimos. Solo lee. */
+export async function rectificativasEnPendientes(db: Db, companyId: string): Promise<Map<string, Array<{ facturaId: string; debia: number }>>> {
+  const out = new Map<string, Array<{ facturaId: string; debia: number }>>();
+  for (const a of (await leer(db, companyId, {}))?.aperturas ?? []) for (const [facturaId, rs] of a.incluidas) for (const r of rs) out.set(r.id, [...(out.get(r.id) ?? []), { facturaId, debia: r.debia }]);
+  return out;
 }
 
 /**
@@ -381,7 +470,7 @@ export async function cobradoSegunGestoria(db: Db, companyId: string, q: Opcione
  * devuelve o se compensa en el: de la factura no se descuenta. `repuesto`: lo cobrado (a ella y a su
  * original) antes de la apertura que se anulo despues y no se ha vuelto a cobrar; sin limite (Infinity) en
  * una sustituta de despues, que tambien se cobra en lo que sube. `rectificativas`: lo que se debe de las que
- * suben y estan en el mismo pendiente. Solo lee.
+ * suben y estan en el mismo pendiente, sin sus recibos devueltos. Solo lee.
  */
 export async function ventaSegunGestoria(db: Db, companyId: string, id: string, originalId: string | null = null): Promise<{ cobrado: number; debe: number; repuesto: number; rectificativas: number }> {
   const d = await leer(db, companyId, { facturaId: id });
@@ -393,13 +482,12 @@ export async function ventaSegunGestoria(db: Db, companyId: string, id: string, 
   const reparto = repartoDeCobros(ventas, cobrado);
   // Con su pendiente, o ya emitida cuando la gestoria trajo el de su original.
   const suya = d.aperturas.find((a) => a.facturas.some((x) => x.id === id) && (a.partidas.some((p) => p.incomeInvoiceId === id || p.incomeInvoiceId === originalId) || [...a.incluidas.values()].some((rs) => rs.some((r) => r.id === id))));
-  const anuladoDe = (x: string | null) => (x ? aCentimos(suya?.cobradoAntes.get(x) ?? 0) - aCentimos(d.cobrado.get(x) ?? 0) : 0);
   const conPartida = new Set(d.aperturas.flatMap((a) => a.partidas.map((p) => p.incomeInvoiceId)));
   return {
     cobrado: (d.segunGestoria.get(id) ?? 0) + (originalId ? (d.segunGestoria.get(originalId) ?? 0) : 0),
     debe: aCentimos(f.totalFactura) + (abonosPorVenta(ventas, reparto, cobrado, conPartida).get(id) ?? 0) - reparto.propio(ventas.find((x) => x.id === id)!, cobrado) - reparto.heredado(id, cobrado),
-    repuesto: suya ? Math.max(0, anuladoDe(id) + anuladoDe(originalId)) : originalId ? Infinity : 0,
-    rectificativas: [id, originalId].flatMap((x) => (x && suya?.incluidas.get(x)) || []).reduce((s, r) => s + debidoDe(r, ventas, (x) => reparto.propio(x, cobrado)), 0),
+    repuesto: suya ? Math.max(0, repuestoDe(suya, d.cobrado, originalId ? [id, originalId] : [id])) : originalId ? Infinity : 0,
+    rectificativas: [id, originalId].flatMap((x) => (x && suya?.incluidas.get(x)) || []).reduce((s, r) => s + r.debia - r.cobrado, 0),
   };
 }
 
@@ -408,15 +496,8 @@ export async function ventaSegunGestoria(db: Db, companyId: string, id: string, 
  * apertura que la gestoria no conto y que se anulo despues. Su contraasiento sube el saldo, pero no se debe otra vez. Solo lee.
  */
 export async function anuladoSinContar(db: Db, companyId: string): Promise<Map<string, number>> {
-  const d = await leer(db, companyId, {});
   const out = new Map<string, number>();
-  for (const a of d?.aperturas ?? []) {
-    const conTodos = cobradoFuera(a.facturas, d!.cobrado, a.cobradoAntes, a.partidas);
-    for (const [id, cent] of cobradoFuera(a.facturas, d!.cobrado, a.cobradoAntes, a.partidas, undefined, a.activos)) {
-      const x = cent - (conTodos.get(id) ?? 0);
-      if (x) out.set(id, (out.get(id) ?? 0) + x);
-    }
-  }
+  for (const a of (await leer(db, companyId, {}))?.aperturas ?? []) for (const [id, cent] of a.sinContar) out.set(id, (out.get(id) ?? 0) + cent);
   return out;
 }
 

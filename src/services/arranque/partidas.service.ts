@@ -27,7 +27,7 @@ import { CLAVE_IDEMPOTENCIA, CLAVE_IDEMPOTENCIA_NO_VALIDA } from '../../schemas/
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
-import { anuladoSinContar } from '../cobrosGestoria.service';
+import { anuladoSinContar, rectificativasEnPendientes } from '../cobrosGestoria.service';
 import { monedaDeCuenta } from '../perfilEmpresa.service';
 import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
 import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from '../subcuentaBanco.service';
@@ -423,11 +423,22 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
     }
   }
   // Las rectificativas de antes sin su propio pendiente estan en el de la factura. De varias facturas, la gestoria pudo dejarlo en cualquiera de ellas.
+  const originalDe = new Map(docs.map((d) => [d.id, (d.tipoRectificativa === 'S' && d.facturaOriginalId) || d.id]));
+  let dondeEstan: Awaited<ReturnType<typeof rectificativasEnPendientes>> | undefined;
   for (const r of docs.filter((d) => d.tipoRectificativa !== 'S' && !conPartida.has(d.id))) {
     const rectificadas = [...new Set(r.enlacesRectifica.length ? r.enlacesRectifica.map((e) => e.originalId) : [r.facturaOriginalId])];
     const suyas = rectificadas.flatMap((o) => (o && deOriginal.has(o) ? [deOriginal.get(o)!] : [])).filter((x) => r.fechaEmision < x.inicio);
     const sube = total(r) > 0;
-    out.push({ facturaId: r.id, partidas: suyas.flatMap((x) => (sube ? x.debe : x.aFavor)), centimos: sube ? Math.max(0, suma([r])) : Math.min(0, suma([r])) });
+    let centimos = sube ? Math.max(0, suma([r])) : Math.min(0, suma([r]));
+    if (sube && centimos && suyas.length > 1) {
+      dondeEstan ??= await rectificativasEnPendientes(db, companyId);
+      for (const { facturaId, debia } of dondeEstan.get(r.id) ?? []) {
+        const suya = Math.min(centimos, debia);
+        out.push({ facturaId: r.id, partidas: deOriginal.get(originalDe.get(facturaId) ?? facturaId)?.debe ?? [], centimos: suya });
+        centimos -= suya;
+      }
+    }
+    out.push({ facturaId: r.id, partidas: suyas.flatMap((x) => (sube ? x.debe : x.aFavor)), centimos });
   }
   return out.filter((c) => c.centimos && c.partidas.length);
 }
