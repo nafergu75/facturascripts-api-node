@@ -713,6 +713,68 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(await ficha(b.c)).toEqual({ pendiente: 1331, aFavor: 0 });
     expect((await listarCobros(E, 'INGRESO', b.f)).enPendienteDeGestoria?.cobrableAqui).toBe(1210);
   });
+
+  it('dos rectificativas que suben lo mismo, una de dos facturas y otra de una, cada parte en su pendiente: la ficha dice todo lo que se debe', async () => {
+    for (const alReves of [false, true]) {
+      const c = await nuevoCliente();
+      const [f1, f2] = [await emitir(c), await emitir(c)];
+      const crear = [
+        async () => fechar(await abonarVarias(c, [f1, f2], [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01'),
+        () => sube25(f1),
+      ];
+      if (alReves) crear.reverse();
+      for (const hacer of crear) await hacer();
+      const ps = [await llegaPendiente(c, 1452, f1), await llegaPendiente(c, 1331, f2)];
+      // Sale 2662
+      expect(await ficha(c)).toEqual({ pendiente: 2783, aFavor: 0 });
+      await pagarPartida(ps[0]);
+      // Sale 1210
+      expect(await ficha(c)).toEqual({ pendiente: 1331, aFavor: 0 });
+      await pagarPartida(ps[1]);
+      expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+    }
+  });
+
+  it('el cobro sin contar de una rectificativa de dos facturas no se achaca a otra de una que sí se contó', async () => {
+    for (const [devuelta, antes] of [['deUna', 'deDos'], ['deDos', 'deDos'], ['deUna', 'deUna'], ['deDos', 'deUna']]) {
+      const c = await nuevoCliente();
+      const [f1, f2] = [await emitir(c), await emitir(c)];
+      let s = antes === 'deUna' ? await sube25(f1) : '';
+      const r = await fechar(await abonarVarias(c, [f1, f2], [-100, -100], 'CAMBIO_PRECIO'), '2025-12-01');
+      s ||= await sube25(f1);
+      await en2025(() => cobrar(r, '2025-12-10'));
+      await en2025(() => cobrar(s, '2025-12-10'));
+      // La gestoría contó el cobro de s y no el de r.
+      await llegaPendiente(c, 1331, f1);
+      await llegaPendiente(c, 1331, f2);
+      expect(await ficha(c)).toEqual({ pendiente: 2662, aFavor: 0 });
+      const x = devuelta === 'deUna' ? s : r;
+      await anular(x);
+      // Sale 2662 con la de una y 2783 con la de dos
+      expect(await ficha(c)).toEqual({ pendiente: devuelta === 'deUna' ? 2783 : 2662, aFavor: 0 });
+      // Sale 0 con la de una y 121 con la de dos
+      expect((await listarCobros(E, 'INGRESO', x)).enPendienteDeGestoria?.cobrableAqui).toBe(devuelta === 'deUna' ? 121 : 0);
+    }
+  });
+
+  it('un abono de 2025 devuelto en enero y el recibo sin contar de la que sube devuelto por el banco: lo que se debe se puede cobrar', async () => {
+    const c = await nuevoCliente();
+    const f = await emitir(c);
+    await cobrar(f);
+    const a = await fechar(await abonar(f, 200), '2025-12-01');
+    await cobrar(a, '2026-01-20');
+    const r = await sube25(f);
+    await en2025(() => cobrar(r, '2025-12-10'));
+    // La gestoría no contó el cobro de r: 1210 - 242 + 121.
+    const p = await llegaPendiente(c, 1089, f);
+    await anular(r);
+    expect(await queda(p)).toBe(0);
+    expect(await ficha(c)).toEqual({ pendiente: 121, aFavor: 0 });
+    // Sale 0
+    expect((await listarCobros(E, 'INGRESO', r)).enPendienteDeGestoria?.cobrableAqui).toBe(121);
+    await cobrar(r, hoyEspana());
+    expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
+  });
 });
 
 describe('una compra de 2025 pagada en la app antes de la carga', () => {

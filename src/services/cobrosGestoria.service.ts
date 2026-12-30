@@ -79,10 +79,9 @@ export function cobradoFuera(
     if (total > 0) sobra.set(f.id, Math.min(-enLaApp - fuera, -(abonos.get(f.id) ?? 0)));
   }
   // Como en la factura: de lo cobrado en ellas que la gestoria no conto se quita lo que no se ha anulado.
-  for (const f of ventas) {
-    const sinContar = [...incluidas.values()].flat().reduce((s, r) => s + (r.id === f.id ? r.sinContar : 0), 0);
-    if (sinContar) out.set(f.id, -Math.min(sinContar, reparto.propio(f, activos)));
-  }
+  const sinContar = new Map<string, number>();
+  for (const rs of incluidas.values()) for (const r of rs) if (r.sinContar) sinContar.set(r.id, (sinContar.get(r.id) ?? 0) + r.sinContar);
+  for (const f of sinContar.size ? ventas : []) if (sinContar.has(f.id)) out.set(f.id, -Math.min(sinContar.get(f.id)!, reparto.propio(f, activos)));
   const debia = new Map<string, number>();
   for (const f of ventas) {
     let devuelto = -(out.get(f.id) ?? 0);
@@ -191,32 +190,37 @@ export function rectificativasIncluidas(facturas: VentaParaCobros[], cobradoPorI
     });
     return { suyas, resta: debia };
   });
-  // Antes las que solo pueden estar en un pendiente: las de varias van donde quede sitio.
-  filas.sort((a, b) => a.suyas.length - b.suyas.length);
-  const poner = (limite: (x: { factura: string; toca: number; r: RectificativaIncluida }) => number) => {
+  const poner = (limite: (x: { factura: string; toca: number; r: RectificativaIncluida }, resta: number, suyas: number) => number) => {
     for (const f of filas) {
       for (const x of f.suyas) {
-        const cent = Math.max(0, Math.min(f.resta, limite(x)));
+        const cent = Math.max(0, Math.min(f.resta, limite(x, f.resta, f.suyas.length)));
         x.r.debia += cent;
         f.resta -= cent;
         cabe.set(x.factura, (cabe.get(x.factura) ?? 0) - cent);
       }
     }
   };
+  // Antes las que solo pueden estar en un pendiente: las de varias van donde quede sitio.
+  poner((x, resta, suyas) => (suyas === 1 ? (cabe.get(x.factura) ?? 0) : 0));
   // Si en el de una falta justo lo que se debia de ella, la dejo entera ahi.
-  poner((x) => (cabe.get(x.factura) === filas.find((f) => f.suyas.includes(x))!.resta ? Infinity : 0));
+  poner((x, resta) => (cabe.get(x.factura) === resta ? Infinity : 0));
   poner((x) => Math.min(x.toca, cabe.get(x.factura) ?? 0));
   poner((x) => cabe.get(x.factura) ?? 0);
   poner((x) => x.toca - x.r.debia);
   poner(() => Infinity);
-  for (const { suyas } of filas) {
-    let cobrado = reparto.propio(porId.get(suyas[0].r.id)!, cobradoAntes);
+  /** Lo que un pendiente tiene de mas sin que lo expliquen un cobro o un abono de la factura. */
+  const deMas = (factura: string) => ((pendiente.get(factura) ?? 0) > 0 ? Math.max(0, (cabe.get(factura) ?? 0) - enLaApp(factura) + (abonos.get(factura) ?? 0)) : 0);
+  const cobradoEn = (f: (typeof filas)[number]) => reparto.propio(porId.get(f.suyas[0].r.id)!, cobradoAntes);
+  // Antes aquella cuyo cobro es justo lo que tienen de mas todos sus pendientes, y la de mas facturas.
+  const explica = new Map(filas.map((f) => [f, cobradoEn(f) > 0 && f.suyas.reduce((s, x) => s + deMas(x.factura), 0) === cobradoEn(f) ? f.suyas.length : 0]));
+  for (const fila of [...filas].sort((a, b) => explica.get(b)! - explica.get(a)!)) {
+    const { suyas } = fila;
+    let cobrado = cobradoEn(fila);
     for (const { factura, r } of suyas) {
       if ((pendiente.get(factura) ?? 0) > 0) {
         // Antes que ella explican lo que falta un cobro o un abono de la factura, salvo que sea justo lo cobrado en ella.
         const falta = cabe.get(factura) ?? 0;
-        const [deFactura, deAbonos] = [enLaApp(factura), -(abonos.get(factura) ?? 0)];
-        r.sinContar = falta === cobrado && falta !== deFactura && falta !== deAbonos ? cobrado : Math.max(0, Math.min(cobrado, falta - deFactura - deAbonos));
+        r.sinContar = falta === cobrado && falta !== enLaApp(factura) && !abonos.get(factura) ? cobrado : Math.min(cobrado, deMas(factura));
         r.debia += r.sinContar;
         cobrado -= r.sinContar;
         cabe.set(factura, (cabe.get(factura) ?? 0) - r.sinContar);
@@ -412,24 +416,27 @@ async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas:
     const incluidas = [...a.incluidas.values()].flat();
     for (const r of incluidas) sumar(r.id, 0);
     /** Lo que se cobro en ellas desde la apertura, sin lo que solo repite un recibo devuelto, ya baja el pendiente (cobradoEnVentas). */
-    for (const id of new Set(incluidas.map((r) => r.id))) {
-      let directo = Math.max(0, -repuestoDe(a, cobrado, [id]));
-      for (const r of incluidas) {
-        if (r.id !== id) continue;
-        r.cobrado = Math.min(directo, r.debia);
-        directo -= r.cobrado;
-      }
+    const directo = new Map(incluidas.map((r) => [r.id, Math.max(0, -repuestoDe(a, cobrado, [r.id]))]));
+    for (const r of incluidas) {
+      r.cobrado = Math.min(directo.get(r.id)!, r.debia);
+      directo.set(r.id, directo.get(r.id)! - r.cobrado);
     }
     const ventas = sinCobradasAMano(facturas, segunGestoria);
     const total = new Map(cobrado);
     for (const [id, cent] of segunGestoria) total.set(id, (total.get(id) ?? 0) + cent / 100);
     const reparto = repartoDeCobros(ventas, total);
     const abonos = abonosPorVenta(ventas, reparto, total, new Set(partidas.map((p) => p.incomeInvoiceId!)), true);
+    const porId = new Map(ventas.map((x) => [x.id, x]));
+    const familias = new Map<string, string[]>();
+    for (const x of ventas) {
+      const suya = familias.get(reparto.vigente(x.id));
+      if (suya) suya.push(x.id);
+      else familias.set(reparto.vigente(x.id), [x.id]);
+    }
     for (const [id, rs] of a.incluidas) {
-      const f = ventas.find((x) => x.id === reparto.vigente(id))!;
+      const f = porId.get(reparto.vigente(id))!;
       // Un recibo suyo de antes que devolvio el banco se debe aparte: no lo cubre lo cobrado en el pendiente.
-      const familia = ventas.filter((x) => reparto.vigente(x.id) === f.id).map((x) => x.id);
-      let sobra = Math.max(0, repuestoDe(a, cobrado, familia)) - (aCentimos(f.totalFactura) + (abonos.get(f.id) ?? 0) - reparto.propio(f, total) - reparto.heredado(f.id, total));
+      let sobra = Math.max(0, repuestoDe(a, cobrado, familias.get(f.id)!)) - (aCentimos(f.totalFactura) + (abonos.get(f.id) ?? 0) - reparto.propio(f, total) - reparto.heredado(f.id, total));
       for (const r of rs) {
         const pasa = Math.min(Math.max(0, sobra), r.debia - r.cobrado);
         if (!pasa) continue;
