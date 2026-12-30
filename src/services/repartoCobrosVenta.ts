@@ -87,13 +87,15 @@ export function repartoDeCobros(facturas: VentaParaCobros[], cobradoPorId: Map<s
  * Lo que restan a cada factura vigente sus rectificativas en negativo por
  * diferencias, en centimos (negativo): lo que les queda, sin lo ya devuelto al
  * cliente (`cobros`). Con varias originales, a cada una su parte; las filas de
- * fuera de la app o de un periodo no restan de ninguna. `sin`: abonos que no cuentan.
+ * fuera de la app o de un periodo no restan de ninguna. `sin`: abonos que no cuentan. `enteras`: lo devuelto
+ * no se reparte entre las originales; a cada una, su parte entera mientras quede abono (solo se devuelve lo que a otra le sobra).
  */
 export function abonosPorVenta(
   facturas: VentaParaCobros[],
   { sustituta, vigente, propio }: ReturnType<typeof repartoDeCobros>,
   cobros: Map<string, number>,
   sin: Set<string> = new Set(),
+  enteras = false,
 ): Map<string, number> {
   const abonos = new Map<string, number>();
   for (const f of facturas) {
@@ -104,7 +106,7 @@ export function abonosPorVenta(
       const total = aCentimos(f.totalFactura);
       for (const p of f.partes) {
         if (!p.originalId) continue;
-        const parte = Math.round((aCentimos(p.total) * abono) / total);
+        const parte = enteras ? Math.max(aCentimos(p.total), abono) : Math.round((aCentimos(p.total) * abono) / total);
         if (parte < 0) sumarEn(abonos, vigente(p.originalId), parte);
       }
     } else if (f.facturaOriginalId) sumarEn(abonos, vigente(f.facturaOriginalId), abono);

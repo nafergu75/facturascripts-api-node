@@ -589,6 +589,24 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     expect(Math.round((ahora.cobros.pendiente - antes.cobros.pendiente) * 100)).toBe(100_000);
   });
 
+  it('un abono de dos facturas, una con una rectificativa que sube en su pendiente: devuelto lo que sobra, no se devuelve otra vez', async () => {
+    const c = await nuevoCliente();
+    const [f1, f2] = [await emitir(c), await emitir(c)];
+    await en2025(() => cobrar(f2, '2025-07-01'));
+    await sube25(f2);
+    await cobrar(f1);
+    const p1 = await llegaPendiente(c, 1210, f1);
+    const p2 = await llegaPendiente(c, 121, f2);
+    const a = await abonarVarias(c, [f1, f2], [100, 100]);
+    expect([await queda(p1), await queda(p2)]).toEqual([0, 0]);
+    expect((await aFavorDeAbonos(prisma, E, [a])).get(a)).toBe(121);
+    await cobrar(a, hoyEspana());
+    // Sale 60.5
+    expect((await aFavorDeAbonos(prisma, E, [a])).get(a)).toBe(0);
+    await expect(cobrar(a, hoyEspana())).rejects.toMatchObject({ statusCode: 400 });
+    expect(await mayor(c)).toEqual({ saldo: 0, pendiente: 0 });
+  });
+
   it('un abono contra una factura de la app y un pendiente de fuera: el detalle y la lista dicen lo mismo, y se cobra todo', async () => {
     for (const alReves of [false, true]) {
       const c = await nuevoCliente();

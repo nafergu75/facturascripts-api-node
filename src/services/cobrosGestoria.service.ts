@@ -417,7 +417,7 @@ async function leer(db: Db, companyId: string, q: Opciones): Promise<{ facturas:
     const total = new Map(cobrado);
     for (const [id, cent] of segunGestoria) total.set(id, (total.get(id) ?? 0) + cent / 100);
     const reparto = repartoDeCobros(ventas, total);
-    const abonos = abonosPorVenta(ventas, reparto, total, new Set(partidas.map((p) => p.incomeInvoiceId!)));
+    const abonos = abonosPorVenta(ventas, reparto, total, new Set(partidas.map((p) => p.incomeInvoiceId!)), true);
     for (const [id, rs] of a.incluidas) {
       const f = ventas.find((x) => x.id === reparto.vigente(id))!;
       // Un recibo suyo de antes que devolvio el banco se debe aparte: no lo cubre lo cobrado en el pendiente.
