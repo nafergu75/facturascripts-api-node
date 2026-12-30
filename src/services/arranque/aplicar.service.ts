@@ -110,7 +110,7 @@ export async function confirmarCarga(companyId: string, ejercicioRaw: unknown, c
     estado: 'APLICANDO',
     fases: json(fases),
     confirmadaPor: userId,
-    resumen: json({ ...objeto(c.resumen), confirmacion: { huella, firma: firmaEntrada(c), nivel: a.comprobaciones.nivel, comprobaciones: a.comprobaciones, en: new Date().toISOString() } }),
+    resumen: json({ ...objeto(c.resumen), confirmacion: { huella, firma: firmaEntrada(c), corte: corteDeSaldos(a), nivel: a.comprobaciones.nivel, comprobaciones: a.comprobaciones, en: new Date().toISOString() } }),
     creado: json({}),
     anterior: json({}),
   };
@@ -271,6 +271,17 @@ const FUNCIONES: Record<Fase, (ctx: ContextoFase) => Promise<string>> = {
   COMPARATIVO: faseComparativo,
   FINAL: faseFinal,
 };
+
+/**
+ * Hasta que dia llegan los saldos de la gestoria (null sin ellos): la fecha del sumas y saldos (sin
+ * ella se toma como 31-12, y se avisa) o, si salen del diario, la de su ultimo asiento (31-12 en el cierre definitivo).
+ */
+export function corteDeSaldos(a: AnalisisCarga): string | null {
+  if (!a.saldos) return null;
+  const fin = `${a.ejercicio - 1}-12-31`;
+  if (a.saldos.origen === 'SUMAS_Y_SALDOS') return a.datos.sumasSaldos?.fechaCorte ?? fin;
+  return a.tipoCarga === 'DEFINITIVA' ? fin : a.diario?.resumen.hasta || null;
+}
 
 /** 0. Ejercicios: 2026 y 2027; con sumas y saldos o diario, 2026 pasa a llevado fuera (D1) y se retira lo apuntado en 2026 en la app. */
 async function faseEjercicios({ tx, c, a, anterior, creado }: ContextoFase): Promise<string> {

@@ -3,7 +3,7 @@ import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
 import { partidaDeFactura, partidasDeVentas, pendientePorPartida } from './arranque/partidas.service';
-import { sustitutaSegunGestoria } from './cobrosGestoria.service';
+import { ventaSegunGestoria } from './cobrosGestoria.service';
 import { aCentimos, importeTexto } from '../utils/money';
 import { fechaTexto, hoyEspana } from '../utils/fechas';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from './periodos.service';
@@ -24,7 +24,7 @@ import { subcuentaClienteParaApunte, subcuentaProveedorParaApunte } from './terc
 import { esSubcuentaGenerica } from './terceros/numeracion';
 import { conReintento, esClaveRepetida } from '../utils/reintento';
 import { CLAVE_IDEMPOTENCIA, CLAVE_IDEMPOTENCIA_NO_VALIDA } from '../schemas/entradas.schemas';
-import { aFavorDeAbonos, recalcularPartidasDeAbono } from './rectificativasVenta.service';
+import { aFavorDeAbonos, aFavorEnPartidas, recalcularPartidasDeAbono } from './rectificativasVenta.service';
 import { asegurarSubcuentaBancoEnPlan, exigirSubcuentaDeBanco, nombreSubcuentaBanco } from './subcuentaBanco.service';
 import { errorFalloBD, type QueHacerFalloBD } from '../utils/errores-bd';
 import { registrarAuditoriaEnTransaccion } from './auditoria.service';
@@ -161,9 +161,10 @@ export interface ResumenCobros {
    */
   cobradoEnOriginal?: { id: string; numeroCompleto: string | null; importe: number; importeCuenta: number };
   /**
-   * Ventas, en una rectificativa por sustitucion cuya original trajo la gestoria
-   * como pendiente: lo que queda alli y se cobra alli (`importe`, en la moneda de cuenta) y lo que
-   * se puede cobrar en esta (`cobrableAqui`, en la moneda de la factura).
+   * Ventas que la gestoria trajo como pendientes (o, en una rectificativa por sustitucion, su
+   * original): lo que queda alli y se cobra alli (`importe`, en la moneda de cuenta) y lo que
+   * se puede cobrar en esta (`cobrableAqui`, en la moneda de la factura): lo que sube la sustituta o
+   * un cobro de antes que se anulo despues. En un abono, lo mismo con lo que se devuelve al cliente.
    */
   enPendienteDeGestoria?: { partidaId: string; numeroDocumento: string; importe: number; cobrableAqui: number };
   cobros: CobroResp[];
@@ -348,8 +349,8 @@ interface SustitucionVenta {
   cobradoOriginal: { doc: number; cuenta: number };
   /** De la original y de la S, si la gestoria las trajo como pendientes: lo cobrado fuera de la app o en ese pendiente. */
   cobradoGestoria: { doc: number; cuenta: number };
-  /** Lo que queda en ese pendiente (se cobra alli) y lo que, descontados tambien los abonos, se cobra en la S. */
-  partida: { id: string; numeroDocumento: string; queda: number; cobrableAqui: number } | null;
+  /** Lo que queda en ese pendiente (se cobra alli) y lo que, descontados tambien los abonos, se cobra en la factura. `debe`: lo que se debe en total. */
+  partida: { id: string; numeroDocumento: string; queda: number; cobrableAqui: number; debe?: { doc: number; cuenta: number } } | null;
 }
 
 const SIN_SUSTITUCION: SustitucionVenta = { sustituidaPor: null, original: null, cobradoOriginal: { doc: 0, cuenta: 0 }, cobradoGestoria: { doc: 0, cuenta: 0 }, partida: null };
@@ -357,7 +358,7 @@ const SIN_SUSTITUCION: SustitucionVenta = { sustituidaPor: null, original: null,
 async function sustitucionVenta(db: Tx | typeof prisma, companyId: string, invoiceId: string): Promise<SustitucionVenta> {
   // Con una BD simulada sin la tabla de enlaces: como antes.
   if (typeof (db as unknown as { incomeInvoiceRectificada?: { findFirst?: unknown } }).incomeInvoiceRectificada?.findFirst !== 'function') return SIN_SUSTITUCION;
-  const f = await db.incomeInvoice.findFirst({ where: { id: invoiceId, companyId }, select: { esRectificativa: true, tipoRectificativa: true, facturaOriginalId: true } });
+  const f = await db.incomeInvoice.findFirst({ where: { id: invoiceId, companyId }, select: { esRectificativa: true, tipoRectificativa: true, facturaOriginalId: true, totalFactura: true } });
   if (!f) return SIN_SUSTITUCION;
   if (!f.esRectificativa) {
     const enlace = await db.incomeInvoiceRectificada.findFirst({
@@ -370,9 +371,9 @@ async function sustitucionVenta(db: Tx | typeof prisma, companyId: string, invoi
         where: { companyId, facturaOriginalId: invoiceId, estadoDocumento: 'FINAL', tipoRectificativa: 'S', enlacesRectifica: { none: {} } },
         select: { id: true, numeroCompleto: true },
       }));
-    return s ? { ...SIN_SUSTITUCION, sustituidaPor: s } : SIN_SUSTITUCION;
+    return s ? { ...SIN_SUSTITUCION, sustituidaPor: s } : { ...SIN_SUSTITUCION, ...(await enPendienteDeGestoria(db, companyId, invoiceId)) };
   }
-  if (f.tipoRectificativa !== 'S') return SIN_SUSTITUCION;
+  if (f.tipoRectificativa !== 'S') return aCentimos(Number(f.totalFactura)) > 0 ? { ...SIN_SUSTITUCION, ...(await enPendienteDeGestoria(db, companyId, invoiceId)) } : SIN_SUSTITUCION;
   const enlace = await db.incomeInvoiceRectificada.findFirst({
     where: { companyId, rectificativaId: invoiceId, originalId: { not: null } },
     select: { original: { select: { id: true, numeroCompleto: true } } },
@@ -380,27 +381,51 @@ async function sustitucionVenta(db: Tx | typeof prisma, companyId: string, invoi
   const o = enlace?.original ?? (f.facturaOriginalId ? await db.incomeInvoice.findFirst({ where: { id: f.facturaOriginalId, companyId }, select: { id: true, numeroCompleto: true } }) : null);
   if (!o) return SIN_SUSTITUCION;
   const cobradoOriginal = await sumaActivos(db, companyId, 'INGRESO', o.id);
-  const todas = await partidasDeVentas(db, companyId, [o.id]);
+  return { ...SIN_SUSTITUCION, original: o, cobradoOriginal, ...(await enPendienteDeGestoria(db, companyId, invoiceId, o.id)) };
+}
+
+/** De una venta que la gestoria trajo como pendiente (o cuya original trajo, si es una S): lo cobrado segun ella, lo que queda alli y lo que se cobra en la factura. */
+async function enPendienteDeGestoria(db: Tx | typeof prisma, companyId: string, invoiceId: string, originalId: string | null = null): Promise<Pick<SustitucionVenta, 'cobradoGestoria' | 'partida'>> {
+  const nada = { cobradoGestoria: SIN_SUSTITUCION.cobradoGestoria, partida: null };
+  // Con una BD simulada sin la tabla: como antes.
+  if (typeof (db as unknown as { partidaPendiente?: { findMany?: unknown } }).partidaPendiente?.findMany !== 'function') return nada;
+  const todas = await partidasDeVentas(db, companyId, [originalId ?? invoiceId]);
   // Un pendiente en otra moneda no se cobra desde alli: no limita nada.
   const monedaCuenta = todas.length ? (await perfilEmpresa(companyId, db)).monedaCuenta : '';
   const partidas = todas.filter((p) => p.moneda === monedaCuenta);
-  if (!partidas.length) return { ...SIN_SUSTITUCION, original: o, cobradoOriginal };
+  if (!partidas.length) return nada;
   const [gestoria, queda, { totalFactura, totalFacturaDoc }] = await Promise.all([
-    sustitutaSegunGestoria(db, companyId, invoiceId, o.id),
+    ventaSegunGestoria(db, companyId, invoiceId, originalId),
     pendientePorPartida(db, companyId, partidas.map((p) => p.id)),
     db.incomeInvoice.findFirstOrThrow({ where: { id: invoiceId, companyId }, select: { totalFactura: true, totalFacturaDoc: true } }),
   ]);
   // Las partidas van en la moneda de cuenta: a la de la factura, en proporcion a su total.
   const enDoc = (cent: number) => (totalFacturaDoc === null || !Number(totalFactura) ? cent / 100 : round2(((cent / 100) * Number(totalFacturaDoc)) / Number(totalFactura)));
-  const alli = partidas.reduce((s, p) => s + Math.max(0, aCentimos(queda.get(p.id) ?? 0)), 0);
+  const alli = partidas.reduce((s, p) => s + aCentimos(queda.get(p.id) ?? 0), 0);
+  // En la factura solo se vuelve a cobrar un cobro de antes que se anulo despues; en una sustituta de despues, tambien lo que sube.
+  const aqui = Math.max(0, Math.min(gestoria.debe - alli, gestoria.repuesto));
+  // Menos si se cobro en la factura antes de que la gestoria trajera su pendiente. Uno negativo (a favor del cliente) no la rebaja.
+  const debe = Math.max(0, Math.min(gestoria.debe - Math.min(0, alli), Math.max(0, alli) + aqui));
   const abierta = partidas.find((p) => (queda.get(p.id) ?? 0) > 0) ?? partidas[0];
   return {
-    ...SIN_SUSTITUCION,
-    original: o,
-    cobradoOriginal,
     cobradoGestoria: { doc: enDoc(gestoria.cobrado), cuenta: gestoria.cobrado / 100 },
-    partida: { id: abierta.id, numeroDocumento: abierta.numeroDocumento, queda: alli / 100, cobrableAqui: enDoc(Math.max(0, gestoria.debe - alli)) },
+    partida: { id: abierta.id, numeroDocumento: abierta.numeroDocumento, queda: Math.max(0, alli) / 100, cobrableAqui: enDoc(aqui), debe: { doc: enDoc(debe), cuenta: debe / 100 } },
   };
+}
+
+/**
+ * De un abono que la gestoria trajo pendiente de devolver: lo que queda alli y lo que, de lo que hay a
+ * favor del cliente (`aFavor`, en la moneda de la factura), se devuelve en el (una devolucion de antes que se anulo despues).
+ */
+async function abonoEnPendiente(db: Tx | typeof prisma, companyId: string, f: FacturaBase, aFavor: number): Promise<SustitucionVenta['partida']> {
+  if (typeof (db as unknown as { partidaPendiente?: { findFirst?: unknown } }).partidaPendiente?.findFirst !== 'function') return null;
+  const p = await db.partidaPendiente.findFirst({ where: { companyId, tipo: 'COBRO', estado: { not: 'ANULADA' }, incomeInvoiceId: f.id }, orderBy: { id: 'asc' }, select: { id: true, numeroDocumento: true } });
+  if (!p) return null;
+  // Sin ella (null): el pendiente va en otra moneda.
+  const alli = (await aFavorEnPartidas(db, companyId, [f.id])).get(f.id);
+  if (alli === undefined) return null;
+  const alliDoc = round2(((alli / 100) * f.totalDoc) / f.totalFactura);
+  return { ...p, queda: alli / 100, cobrableAqui: Math.max(0, round2(aFavor - alliDoc)) };
 }
 
 /** Recalcula el estado de pago de una factura de gasto (pagos, devoluciones y compensaciones). */
@@ -704,19 +729,24 @@ export async function listarCobros(companyId: string, tipo: TipoDocumento, invoi
   const cobradoCuenta = round2(activos.reduce((s, p) => s + p.importe, 0) + compensado);
   // Venta por sustitucion: lo cobrado a la original cuenta en la S; la original sustituida ya no se cobra.
   const sust = tipo === 'INGRESO' ? await sustitucionVenta(prisma, companyId, invoiceId) : SIN_SUSTITUCION;
-  // Con un pendiente de la gestoria, la S no esta «cobrada a mano» aunque naciera PAID.
+  // Con un pendiente de la gestoria no esta «cobrada a mano», aunque se guardara PAID.
   const estadoGuardado = sust.partida ? 'PENDING' : f.estado;
   const conOriginal = round2(cobrado + sust.cobradoOriginal.doc + sust.cobradoGestoria.doc);
   const conOriginalCuenta = round2(cobradoCuenta + sust.cobradoOriginal.cuenta + sust.cobradoGestoria.cuenta);
+  // De la que trajo la gestoria como pendiente, lo que se debe entre alli y aqui.
+  const deLaGestoria = sust.original ? undefined : sust.partida?.debe;
   const enDoc = { totalFactura: f.totalDoc, fechaVencimiento: f.fechaVencimiento };
   const estado =
     tipo === 'INGRESO'
       ? cobradaSinCobros(tipo, estadoGuardado, conOriginal)
         ? 'PAID'
-        : estadoTrasCobros(tipo, enDoc, conOriginal)
+        : estadoTrasCobros(tipo, enDoc, deLaGestoria ? f.totalDoc - deLaGestoria.doc : conOriginal)
       : estadoTrasCobros(tipo, enDoc, cobrado);
   const pendiente = (total: number, c: number, conO: number) =>
     sust.sustituidaPor ? 0 : sust.original ? Math.max(0, calcularPendiente(tipo, total, estadoGuardado, conO)) : calcularPendiente(tipo, total, f.estado, c);
+  const abonoVenta = tipo === 'INGRESO' && aCentimos(f.totalFactura) < 0;
+  const aFavor = abonoVenta ? ((await aFavorDeAbonos(prisma, companyId, [invoiceId])).get(invoiceId) ?? 0) : 0;
+  const deGestoria = abonoVenta ? await abonoEnPendiente(prisma, companyId, f, aFavor) : sust.partida;
   return {
     invoiceId: f.id,
     tipo,
@@ -727,11 +757,11 @@ export async function listarCobros(companyId: string, tipo: TipoDocumento, invoi
     importeCobrado: cobrado,
     importeCompensado: compensado,
     esAbono: aCentimos(f.totalFactura) < 0,
-    ...(tipo === 'INGRESO' && aCentimos(f.totalFactura) < 0 ? { aFavor: (await aFavorDeAbonos(prisma, companyId, [invoiceId])).get(invoiceId) ?? 0 } : {}),
-    importePendiente: pendiente(f.totalDoc, cobrado, conOriginal),
+    ...(abonoVenta ? { aFavor } : {}),
+    importePendiente: deLaGestoria?.doc ?? pendiente(f.totalDoc, cobrado, conOriginal),
     totalFacturaCuenta: f.totalFactura,
     importeCobradoCuenta: cobradoCuenta,
-    importePendienteCuenta: pendiente(f.totalFactura, cobradoCuenta, conOriginalCuenta),
+    importePendienteCuenta: deLaGestoria?.cuenta ?? pendiente(f.totalFactura, cobradoCuenta, conOriginalCuenta),
     estado,
     cuentaTercero: await cuentaTerceroParaVer(companyId, tipo, invoiceId),
     ...(sust.sustituidaPor ? { sustituidaPor: sust.sustituidaPor } : {}),
@@ -744,8 +774,8 @@ export async function listarCobros(companyId: string, tipo: TipoDocumento, invoi
           },
         }
       : {}),
-    ...(sust.partida
-      ? { enPendienteDeGestoria: { partidaId: sust.partida.id, numeroDocumento: sust.partida.numeroDocumento, importe: sust.partida.queda, cobrableAqui: sust.partida.cobrableAqui } }
+    ...(deGestoria
+      ? { enPendienteDeGestoria: { partidaId: deGestoria.id, numeroDocumento: deGestoria.numeroDocumento, importe: deGestoria.queda, cobrableAqui: deGestoria.cobrableAqui } }
       : {}),
     cobros: filas.map((p) => aCobroResp(p, numeros)),
   };
@@ -850,12 +880,15 @@ async function registrarCobroEnBD(
   const t = esAbono ? textosAbono(tipo) : TXT[tipo];
   fase.t = t;
   // Factura de 2026 que la gestoria trajo pendiente: se cobra (o se paga) contra su partida, no dos veces.
+  // Salvo lo que ya no esta alli: un cobro (o una devolucion) de antes que se anulo despues.
   const enlazada = await partidaDeFactura(companyId, tipo, invoiceId);
-  if (enlazada) {
+  const sustAntes = tipo === 'INGRESO' && !esAbono ? await sustitucionVenta(prisma, companyId, invoiceId) : SIN_SUSTITUCION;
+  const enSuPendiente =
+    enlazada && devolucionCliente ? await abonoEnPendiente(prisma, companyId, f, (await aFavorDeAbonos(prisma, companyId, [invoiceId])).get(invoiceId) ?? 0) : sustAntes.partida;
+  if (enlazada && aCentimos(enSuPendiente?.cobrableAqui ?? 0) <= 0) {
     throw conflict(`Esta factura está entre las pendientes de 2026 que trajo la gestoría (${enlazada.numeroDocumento}): ${conArticulo(t)} se apunta desde allí.`, { codigo: 'FACTURA_CON_PARTIDA_2026', partidaId: enlazada.id });
   }
   // Venta sustituida por una rectificativa por sustitucion: lo que se debe es la sustituta.
-  const sustAntes = tipo === 'INGRESO' && !esAbono ? await sustitucionVenta(prisma, companyId, invoiceId) : SIN_SUSTITUCION;
   if (sustAntes.sustituidaPor) {
     const otra = sustAntes.sustituidaPor.numeroCompleto ?? 'rectificativa que la sustituye';
     throw conflict(`La factura ${f.numeroCompleto ?? ''} está sustituida por la ${otra}: ${conArticulo(t)} se apunta en la ${otra}.`, {
@@ -943,18 +976,20 @@ async function registrarCobroEnBD(
           devolucionCliente ? { codigo: 'DEVOLUCION_EXCEDE', campo: 'importe' } : undefined,
         );
       }
-      // Sustituye a una factura que la gestoria trajo pendiente: lo que queda alli se cobra alli y lo
+      // La gestoria la trajo pendiente (a ella o a la que sustituye): lo que queda alli se cobra alli y lo
       // que han rebajado los abonos no se cobra.
-      const alli = sust.partida?.queda ?? 0;
-      const aqui = sust.partida ? Math.min(pendiente, sust.partida.cobrableAqui) : pendiente;
+      const deGestoria = aFavor !== null && enlazada ? await abonoEnPendiente(tx, companyId, actual, aFavor) : sust.partida;
+      const alli = deGestoria?.queda ?? 0;
+      const aqui = deGestoria ? Math.min(pendiente, deGestoria.cobrableAqui) : pendiente;
       if (sust.partida && alli === 0 && aCentimos(aqui) <= 0) throw badRequest(`La factura ${numero} ya está ${t.cobrado}: no queda nada pendiente.`);
-      if (sust.partida && alli > 0 && (aCentimos(aqui) <= 0 || (solicitado !== undefined && aCentimos(solicitado) > aCentimos(aqui)))) {
-        const donde = `entre las facturas pendientes de 2026 que trajo la gestoría (${sust.partida.numeroDocumento})`;
+      if (deGestoria && alli > 0 && (aCentimos(aqui) <= 0 || (solicitado !== undefined && aCentimos(solicitado) > aCentimos(aqui)))) {
+        const donde = `entre las facturas pendientes de 2026 que trajo la gestoría (${deGestoria.numeroDocumento})`;
+        const quien = sust.original ? 'La factura que sustituye' : esAbono ? 'Este abono' : 'Esta factura';
         throw conflict(
           aCentimos(aqui) <= 0
-            ? `La factura que sustituye está ${donde}: el cobro se apunta desde allí.`
-            : `La factura que sustituye está ${donde}: ${importeTexto(alli)} se cobran desde allí y aquí, como mucho, ${aqui.toFixed(2).replace('.', ',')} ${simbolo}.`,
-          { codigo: 'FACTURA_CON_PARTIDA_2026', partidaId: sust.partida.id },
+            ? `${quien} está ${donde}: ${conArticulo(t)} se apunta desde allí.`
+            : `${quien} está ${donde}: ${importeTexto(alli)} se ${esAbono ? 'devuelven' : 'cobran'} desde allí y aquí, como mucho, ${aqui.toFixed(2).replace('.', ',')} ${simbolo}.`,
+          { codigo: 'FACTURA_CON_PARTIDA_2026', partidaId: deGestoria.id },
         );
       }
       const importeDoc = solicitado === undefined ? aqui : round2(solicitado);
@@ -962,7 +997,7 @@ async function registrarCobroEnBD(
       if (aCentimos(importeDoc) > aCentimos(aqui)) {
         throw badRequest(
           devolucionCliente
-            ? `El importe (${importeDoc.toFixed(2).replace('.', ',')} ${simbolo}) supera lo que queda a favor del cliente (${pendiente.toFixed(2).replace('.', ',')} ${simbolo}).`
+            ? `El importe (${importeDoc.toFixed(2).replace('.', ',')} ${simbolo}) supera lo que queda a favor del cliente (${aqui.toFixed(2).replace('.', ',')} ${simbolo}).`
             : esAbono
               ? `El importe (${importeDoc.toFixed(2)} ${simbolo}) supera lo que queda a tu favor en el abono (${pendiente.toFixed(2)} ${simbolo}).`
               : `El importe (${importeDoc.toFixed(2)} ${simbolo}) supera lo pendiente de la factura (${aqui.toFixed(2)} ${simbolo}).`,

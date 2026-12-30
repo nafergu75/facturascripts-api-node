@@ -16,6 +16,7 @@ import { notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
 import { aCentimos } from '../utils/money';
 import { repartoDeCobros, type VentaParaCobros } from './repartoCobrosVenta';
+import { anuladoSinContar } from './cobrosGestoria.service';
 import { calcularPendiente, cobradoPorFactura } from './cobrosPagos.service';
 import { saldosDelEjercicio, tipoAsiento, type AsientoSimple } from './contabilidadDatos.service';
 import { fuenteEjercicioAnterior } from './fuenteEjercicioAnterior';
@@ -755,13 +756,14 @@ export async function pendientesSegunFacturas(companyId: string, tipo: TipoTerce
           // Con la gestoria: fuera las que se contabilizaron en un año que llevo ella.
           .filter((f) => !finExterna || fechaContableGasto(f) > finExterna)
           .map(({ supplierId, estadoPago, fechaRegistro: _r, ...f }) => ({ ...f, terceroId: supplierId, estado: estadoPago }));
-  const deFacturas = (tipo === 'clientes' ? ventasConPendiente(facturas as VentaDelMayor[], await cobradoPorFactura(companyId, tipoDoc), cobrado, finExterna ? await conLaGestoria(companyId, facturas as VentaDelMayor[], finExterna, hasta) : undefined) : facturas.map((f) => {
+  const gestoria = tipo === 'clientes' && finExterna ? await conLaGestoria(companyId, facturas as VentaDelMayor[], finExterna, hasta) : undefined;
+  const deFacturas = (tipo === 'clientes' ? ventasConPendiente(facturas as VentaDelMayor[], await cobradoPorFactura(companyId, tipoDoc), cobrado, gestoria) : facturas.map((f) => {
       const total = Number(f.totalFactura);
       return { ...f, totalFactura: total, importePendiente: calcularPendiente(tipoDoc, total, f.estado, cobrado.get(f.id) ?? 0) };
     })
   ).filter((f) => f.importePendiente !== 0);
   if (!finExterna) return deFacturas;
-  return [...deFacturas, ...(await partidasComoFacturas(companyId, tipo, hasta))];
+  return [...deFacturas, ...(gestoria?.repuestas ?? []), ...(await partidasComoFacturas(companyId, tipo, hasta))];
 }
 
 type VentaDelMayor = VentaParaCobros & Omit<FacturaPendiente, 'importePendiente'>;
@@ -789,27 +791,76 @@ function ventasConPendiente(ventas: VentaDelMayor[], cobradoTodo: Map<string, nu
 
 /** Lo que hace falta para no contar dos veces lo que ya esta en las partidas de la gestoria, en centimos. */
 interface ConLaGestoria {
-  /** Total de las originales de años de la gestoria, mas lo que se les cobro en la app despues (rebaja el saldo). */
+  /** Total de las originales de años de la gestoria, mas lo que se les cobro en la app despues (rebaja el saldo) y menos los cobros de antes que se anularon despues (lo suben). */
   originales: Map<string, number>;
   /** Lo que cada rectificativa ya ha rebajado de una partida: la partida sale sin ello. */
   rebajado: Map<string, number>;
+  /** Facturas de años de la gestoria con cobros de entonces anulados despues (recibo devuelto): lo que han vuelto a deber y no se ha cobrado otra vez. */
+  repuestas: FacturaPendiente[];
 }
 
 async function conLaGestoria(companyId: string, ventas: VentaDelMayor[], finExterna: string, hasta: string): Promise<ConLaGestoria> {
   const ids = [...new Set(ventas.filter((f) => f.tipoRectificativa === 'S').map((f) => f.facturaOriginalId).filter((x): x is string => !!x))];
-  const [originales, cobros, rebajado] = await Promise.all([
+  const repuesto = await cobrosAnuladosDespues(companyId, finExterna, hasta);
+  // Si ya entonces la sustituyo otra, la cuenta es de la sustituta: con sus cobros.
+  const sustitutas = repuesto.size
+    ? await prisma.incomeInvoice.findMany({
+        where: { companyId, estadoDocumento: 'FINAL', tipoRectificativa: 'S', facturaOriginalId: { in: [...repuesto.keys()] }, fechaEmision: { lte: finExterna } },
+        select: { id: true, facturaOriginalId: true },
+      })
+    : [];
+  const sustituta = new Map(sustitutas.map((x) => [x.facturaOriginalId!, x.id]));
+  const conCobros = [...new Set([...ids, ...repuesto.keys(), ...sustituta.values()])];
+  const [originales, cobros, rebajado, deAntes] = await Promise.all([
     ids.length ? prisma.incomeInvoice.findMany({ where: { companyId, id: { in: ids }, fechaEmision: { lte: finExterna } }, select: { id: true, totalFactura: true } }) : [],
-    ids.length
+    conCobros.length
       ? prisma.invoicePayment.groupBy({
           by: ['invoiceId'],
-          where: { companyId, invoiceType: 'INGRESO', estado: 'ACTIVO', invoiceId: { in: ids }, fecha: { gt: finExterna, lte: hasta } },
+          where: { companyId, invoiceType: 'INGRESO', estado: 'ACTIVO', invoiceId: { in: conCobros }, fecha: { gt: finExterna, lte: hasta } },
           _sum: { importe: true },
         })
       : [],
     rebajadoPorRectificativa(companyId, hasta, { conFicha: true }),
+    repuesto.size
+      ? prisma.incomeInvoice.findMany({
+          where: { companyId, id: { in: [...repuesto.keys()].map((id) => sustituta.get(id) ?? id), notIn: ids }, estadoDocumento: 'FINAL', fechaEmision: { lte: finExterna } },
+          select: { id: true, customerId: true, numeroCompleto: true, fechaEmision: true, fechaVencimiento: true, totalFactura: true, estado: true },
+          orderBy: { fechaEmision: 'asc' },
+        })
+      : [],
   ]);
-  const cobrado = new Map(cobros.map((c) => [c.invoiceId, aCentimos(Number(c._sum.importe ?? 0))]));
-  return { originales: new Map(originales.map((o) => [o.id, aCentimos(Number(o.totalFactura)) + (cobrado.get(o.id) ?? 0)])), rebajado };
+  const saldo = new Map<string, number>();
+  const sumar = (id: string, cent: number) => saldo.set(sustituta.get(id) ?? id, (saldo.get(sustituta.get(id) ?? id) ?? 0) + cent);
+  for (const [id, cent] of repuesto) sumar(id, cent);
+  // Lo que la gestoria no habia contado no se debe otra vez.
+  for (const [id, cent] of repuesto.size ? await anuladoSinContar(prisma, companyId) : []) {
+    const x = saldo.get(id) ?? 0;
+    saldo.set(id, x > 0 ? Math.max(0, x - Math.max(0, cent)) : Math.min(0, x - Math.min(0, cent)));
+  }
+  for (const c of cobros) sumar(c.invoiceId, -aCentimos(Number(c._sum.importe ?? 0)));
+  const debe = (id: string) => saldo.get(id) ?? 0;
+  return {
+    originales: new Map(originales.map((o) => [o.id, aCentimos(Number(o.totalFactura)) - debe(o.id)])),
+    rebajado,
+    repuestas: deAntes.map(({ customerId, ...f }) => ({ ...f, totalFactura: Number(f.totalFactura), terceroId: customerId, importePendiente: debe(f.id) / 100 })).filter((f) => f.importePendiente !== 0),
+  };
+}
+
+/** Por factura, en centimos, los cobros de ventas hasta `finExterna` anulados con un contraasiento de despues (hasta `hasta`): suben el saldo del cliente. */
+async function cobrosAnuladosDespues(companyId: string, finExterna: string, hasta: string): Promise<Map<string, number>> {
+  const anulados = await prisma.invoicePayment.findMany({
+    where: { companyId, invoiceType: 'INGRESO', estado: 'ANULADO', anulacionEntryId: { not: null }, fecha: { lte: finExterna } },
+    select: { invoiceId: true, importe: true, anulacionEntryId: true },
+  });
+  const out = new Map<string, number>();
+  if (!anulados.length) return out;
+  const contras = await prisma.journalEntry.findMany({
+    where: { companyId, id: { in: anulados.map((p) => p.anulacionEntryId!) }, estado: 'POSTED', fecha: { gt: new Date(`${finExterna}T00:00:00Z`), lte: new Date(`${hasta}T00:00:00Z`) } },
+    select: { id: true },
+  });
+  const vigentes = new Set(contras.map((c) => c.id));
+  for (const p of anulados) if (vigentes.has(p.anulacionEntryId!)) out.set(p.invoiceId, (out.get(p.invoiceId) ?? 0) + aCentimos(Number(p.importe)));
+  return out;
 }
 
 /** Fin del ultimo ejercicio que llevo la gestoria y acabo antes de `hasta` (null si no hay). */
