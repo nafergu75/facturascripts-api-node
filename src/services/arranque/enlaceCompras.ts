@@ -37,8 +37,8 @@ type Motivo = 1 | 2 | 3 | 4;
 /**
  * `enlaces`: por clavePartida, el id de su compra. Entre las de su mismo numero (funcion pura):
  *  1. La del proveedor con el NIF que da la gestoria.
- *  2. La del proveedor que se llama igual.
- *  3. La unica con ese importe (el total, o lo que quedaba de ella al cerrar el año).
+ *  2. La del proveedor que se llama igual que en su ficha o que en otra subcuenta suya.
+ *  3. De las que quedan, la unica con ese importe (el total, o lo que quedaba de ella al cerrar el año).
  *  4. La que ya tenia (`previas`, al repetir la carga).
  * Una de otro proveedor, con un NIF bueno distinto del que da la gestoria, no vale nunca. La ficha que la app tiene
  * en esa subcuenta no dice nada: las dos numeran desde la 40000001. Dos proveedores no se llevan la misma compra.
@@ -51,20 +51,30 @@ export function enlazarCompras(
   compras: CompraDeLaApp[],
   previas: Map<string, string> = new Map(),
 ): { enlaces: Map<string, string>; sinEnlazar: string[] } {
-  const fichas = new Map(proveedores.map((p) => [p.id, { nif: normalizarNif(p.nifCif), nombre: nombreComparable(p.nombreFiscal) }]));
-  const terceroDe = new Map(terceros.map((t) => [t.codigo, t]));
+  const fichas = new Map(proveedores.map((p) => [p.id, { nif: normalizarNif(p.nifCif), nombres: new Set([nombreComparable(p.nombreFiscal)]) }]));
+  const terceroDe = new Map(terceros.map((t) => [t.codigo, { nif: t.nif ?? '', nombre: nombreComparable(t.nombre), escrito: t.nombre }]));
+  // Como llama la gestoria al proveedor en la subcuenta donde si da su NIF.
+  const sinPais = new Map<string, Array<{ nif: string; nombres: Set<string> }>>();
+  for (const f of fichas.values()) if (f.nif) sinPais.set(f.nif.replace(PAIS, ''), [...(sinPais.get(f.nif.replace(PAIS, '')) ?? []), f]);
+  for (const t of terceroDe.values()) for (const f of sinPais.get(t.nif.replace(PAIS, '')) ?? []) if (mismoNif(f.nif, t.nif)) f.nombres.add(t.nombre);
   const porNumero = new Map<string, CompraDeLaApp[]>();
   for (const c of compras) {
     const numero = numeroComparable(c.numeroFacturaProveedor);
     if (numero) porNumero.set(numero, [...(porNumero.get(numero) ?? []), c]);
   }
 
-  const elegidas: Array<{ clave: string; quien: string; compraId: string; motivo: Motivo }> = [];
+  interface Elegida {
+    partida: PagoPendiente;
+    nif: string;
+    nombre: string;
+    compra: CompraDeLaApp;
+    motivo: Motivo;
+  }
+  const elegidas: Elegida[] = [];
   const posiblesDe = new Map<string, number>();
-  for (const p of partidas) {
-    const t = terceroDe.get(p.subcuenta);
-    const nif = t?.nif ?? '';
-    const nombre = nombreComparable(t?.nombre);
+  /** Se elige por el NIF o el nombre y, las que quedan, por el importe o el enlace de antes entre las compras que no son de otro. */
+  const elegir = (p: PagoPendiente, tomadas?: Set<string>): boolean => {
+    const { nif, nombre } = terceroDe.get(p.subcuenta) ?? { nif: '', nombre: '' };
     const mismas = porNumero.get(numeroComparable(p.documento)) ?? [];
     const cuadra = (c: CompraDeLaApp) => {
       const total = aCentimos(Number(c.totalFactura));
@@ -74,33 +84,45 @@ export function enlazarCompras(
     /** Si hay varias, la del importe. */
     const unica = (cs: CompraDeLaApp[]) => {
       const buenas = cs.length > 1 ? cs.filter(cuadra) : cs;
-      return buenas.length === 1 ? buenas[0].id : undefined;
+      return buenas.length === 1 ? buenas[0] : undefined;
     };
     const suyas = nif ? mismas.filter((c) => mismoNif(fichas.get(c.supplierId)?.nif ?? '', nif)) : [];
     const posibles = suyas.length ? suyas : mismas.filter((c) => !nif || !nifValido(fichas.get(c.supplierId)?.nif));
-    const previa = previas.get(clavePartida(p));
-    const opciones: Array<[Motivo, string | undefined]> = [
-      [1, unica(suyas)],
-      [2, unica(posibles.filter((c) => !!nombre && fichas.get(c.supplierId)?.nombre === nombre))],
-      [3, posibles.filter(cuadra).length === 1 ? posibles.find(cuadra)!.id : undefined],
-      [4, posibles.find((c) => c.id === previa)?.id],
-    ];
     posiblesDe.set(clavePartida(p), posibles.length);
-    const elegida = opciones.find(([, id]) => id);
-    if (elegida) elegidas.push({ clave: clavePartida(p), quien: nif || nombre || p.subcuenta, compraId: elegida[1]!, motivo: elegida[0] });
-  }
+    const opciones: Array<[Motivo, CompraDeLaApp | undefined]> = [];
+    if (!tomadas) opciones.push([1, unica(suyas)], [2, unica(posibles.filter((c) => !!nombre && fichas.get(c.supplierId)?.nombres.has(nombre)))]);
+    else {
+      const libres = posibles.filter((c) => !tomadas.has(c.id));
+      const delImporte = libres.filter(cuadra);
+      opciones.push([3, delImporte.length === 1 ? delImporte[0] : undefined], [4, libres.find((c) => c.id === previas.get(clavePartida(p)))]);
+    }
+    const elegida = opciones.find(([, c]) => c);
+    if (elegida) elegidas.push({ partida: p, nif, nombre, compra: elegida[1]!, motivo: elegida[0] });
+    return !!elegida;
+  };
+  const faltan = partidas.filter((p) => !elegir(p));
+  const tomadas = new Set(elegidas.map((e) => e.compra.id));
+  for (const p of faltan) elegir(p, tomadas);
 
+  const mismoProveedor = (a: Elegida, b: Elegida) =>
+    a.partida.subcuenta === b.partida.subcuenta || (a.motivo === 1 && b.motivo === 1) || (a.nif && b.nif ? mismoNif(a.nif, b.nif) : !!a.nombre && a.nombre === b.nombre);
   const enlaces = new Map<string, string>();
-  for (const compraId of new Set(elegidas.map((e) => e.compraId))) {
-    const suyas = elegidas.filter((e) => e.compraId === compraId);
-    const mejor = Math.min(...suyas.map((e) => e.motivo));
-    const ganan = suyas.filter((e) => e.motivo === mejor);
+  for (const compra of new Set(elegidas.map((e) => e.compra))) {
+    const suyas = elegidas.filter((e) => e.compra === compra).sort((a, b) => a.motivo - b.motivo);
+    const [mejor] = suyas;
     // El mismo proveedor en dos subcuentas (400 y 410) si comparte su compra.
-    if (new Set(ganan.map((e) => e.quien)).size > 1) continue;
-    for (const e of suyas) if (e.quien === ganan[0].quien) enlaces.set(e.clave, compraId);
+    if (suyas.some((e) => e.motivo === mejor.motivo && !mismoProveedor(e, mejor))) continue;
+    let suma = 0;
+    for (const e of suyas) {
+      if (!mismoProveedor(e, mejor)) continue;
+      suma += Math.abs(aCentimos(e.partida.pendiente));
+      // Con el NIF en una sola puede ser otro que se llama igual: entre todas no pueden pasar de lo que vale la compra.
+      if (!!e.nif !== !!mejor.nif && suma > Math.abs(aCentimos(Number(compra.totalFactura)))) continue;
+      enlaces.set(clavePartida(e.partida), compra.id);
+    }
   }
   const sinEnlazar = partidas
     .filter((p) => !enlaces.has(clavePartida(p)) && posiblesDe.get(clavePartida(p)))
-    .map((p) => `${p.documento} · ${terceroDe.get(p.subcuenta)?.nombre || p.subcuenta}`);
+    .map((p) => `${p.documento} · ${terceroDe.get(p.subcuenta)?.escrito || p.subcuenta}`);
   return { enlaces, sinEnlazar };
 }

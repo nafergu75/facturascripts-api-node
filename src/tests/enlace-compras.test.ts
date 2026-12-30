@@ -51,6 +51,24 @@ describe('la gestoría no da el NIF', () => {
 });
 
 describe('la gestoría da el NIF', () => {
+  it('solo en una de las dos subcuentas del proveedor: la misma compra en las dos', () => {
+    const dos = ficha('dos', 'Dos SA', NIF_DELTA);
+    const p = [pago('4000000001', 'F-1', 600, 1210), pago('4100000001', 'F-1', 610, 1210)];
+    const t = [tercero('4000000001', 'Dos SA', NIF_DELTA), tercero('4100000001', 'Dos, S.A.')];
+    expect(enlaces(p, t, [dos], [compra('g', 'dos', 'F-1', 1210)])).toEqual({ '4000000001': 'g', '4100000001': 'g' });
+    // Entre las dos suman mas que la compra: la que no da NIF puede ser de otro que se llama igual.
+    expect(enlaces([pago('4000000001', 'F-1', 1210), pago('4100000001', 'F-1', 300)], t, [dos], [compra('g', 'dos', 'F-1', 1210)])).toEqual({ '4000000001': 'g' });
+    const fr = [tercero('4000000001', 'Fournisseur', 'FR40303265045'), tercero('4100000001', 'Fournisseur', '40303265045')];
+    expect(enlaces(p, fr, [ficha('fr', 'Fournisseur SARL', 'FR40303265045')], [compra('g', 'fr', 'F-1', 1210)])).toEqual({ '4000000001': 'g', '4100000001': 'g' });
+  });
+
+  it('solo de uno de dos proveedores con el mismo número e importe: la otra compra es del otro', () => {
+    const p = [pago('4000000001', '1', 1210), pago('4000000002', '1', 1210)];
+    const t = [tercero('4000000001', 'Uno', NIF_DELTA), tercero('4000000002', 'Suministros')];
+    const fichas = [ficha('u', 'Uno SL', NIF_DELTA), ficha('d', 'Dos Industriales SA', NIF_OTRO)];
+    expect(enlaces(p, t, fichas, [compra('gu', 'u', '1', 1210), compra('gd', 'd', '1', 1210)])).toEqual({ '4000000001': 'gu', '4000000002': 'gd' });
+  });
+
   it('extranjero, con el prefijo del país solo en un lado', () => {
     const p = [pago('4000000002', 'FD-12', 2420)];
     const una = [compra('g', 'fr', 'FD-12', 2420)];
