@@ -775,6 +775,7 @@ describe('una venta de 2025 cobrada en la app antes de la carga', () => {
     await cobrar(r, hoyEspana());
     expect(await ficha(c)).toEqual({ pendiente: 0, aFavor: 0 });
   });
+
 });
 
 describe('una compra de 2025 pagada en la app antes de la carga', () => {
@@ -1349,6 +1350,53 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     expect((await mayor(s, 'proveedores')).saldo).toBe(0);
     // Ahora deja cobrar otros 121
     await expect(pagar(a, hoyEspana())).rejects.toBeDefined();
+  });
+
+  it('una que sube, pagada en 2025 sin que la gestoría lo contara y devuelta, con la factura ya pagada: no se paga dos veces', async () => {
+    for (const [pagado, repetida] of [[1210, false], [1210, true], [500, false], [500, true]] as Array<[number, boolean]>) {
+      const s = await nuevoProveedor();
+      const g = await comprar(s);
+      await en2025(() => pagar(g, '2025-06-03', pagado));
+      const r = await sube25(s, g);
+      await en2025(() => pagar(r, '2025-12-10'));
+      await anular(r, 'GASTO');
+      if (repetida) await pagar(r, hoyEspana());
+      // La gestoría contó el pago de g y no el de r.
+      const p = await llegaPago(s, 1331 - pagado, g);
+      expect(await queda(p)).toBe(1331 - pagado - (repetida ? 121 : 0));
+      await expect(pagar(r, hoyEspana())).rejects.toBeDefined();
+      if (await queda(p)) await pagarPartida(p);
+      await expect(pagar(r, hoyEspana())).rejects.toBeDefined();
+    }
+  });
+
+  it('pagada fuera de la app con el abono ya descontado, y una que sube en el pendiente: lo que devuelve el proveedor se debe', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    const a = await abono25(s, [g]);
+    const r = await sube25(s, g);
+    await en2025(() => pagar(r, '2025-12-10', 50));
+    await pagar(a, '2026-01-15');
+    // La gestoría sabía de un pago de 1089 (1210 - 121): solo queda lo que sube.
+    const p = await llegaPago(s, 71, g);
+    expect(await queda(p)).toBe(192);
+    expect((await mayor(s, 'proveedores')).saldo).toBe(192);
+  });
+
+  it('un abono de dos facturas que la gestoría dejó entero en una, con un pago de esa que no contó: cobrado en enero, se debe todo', async () => {
+    for (const pagado of [500, 1210]) {
+      const s = await nuevoProveedor();
+      const gs = [await comprar(s), await comprar(s)];
+      await en2025(() => pagar(gs[0], '2025-12-10', pagado));
+      const a = await abono25(s, gs);
+      await pagar(a, '2026-01-15');
+      // La gestoría no contó el pago de la primera y le restó el abono entero.
+      const ps = [await llegaPago(s, 1089, gs[0]), await llegaPago(s, 1210, gs[1])];
+      expect((await mayor(s, 'proveedores')).saldo).toBe(2420);
+      expect((await Promise.all(ps.map(queda))).reduce((x, y) => x + y, 0)).toBe(2420);
+      for (const p of ps) if (await queda(p)) await pagarPartida(p);
+      expect((await mayor(s, 'proveedores')).saldo).toBe(0);
+    }
   });
 });
 

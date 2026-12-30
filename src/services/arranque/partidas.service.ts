@@ -32,6 +32,7 @@ import { monedaDeCuenta } from '../perfilEmpresa.service';
 import { soltarMovimientosDeAsiento } from '../movimientosDeAsientos';
 import { exigirSubcuentaDeBanco, nombreSubcuentaBanco } from '../subcuentaBanco.service';
 import { aperturaPorCarga } from './aperturaCarga';
+import { explicarDiferencia, gruposUnidos, type Apunte } from './explicarDiferencia';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -447,17 +448,6 @@ async function cobradoEnVentas(db: Db, companyId: string, filas: Array<FilaEnlac
   return out.filter((c) => c.centimos && c.partidas.length);
 }
 
-/** Las facturas unidas por una misma rectificativa que esta en sus pendientes: entre ellas no se sabe en cual la dejo la gestoria. */
-function gruposDeCompras(facturas: string[], incluidas: CompraIncluida[]): string[][] {
-  const grupoDe = new Map(facturas.map((g) => [g, [g]]));
-  for (const r of incluidas) {
-    const grupos = [...new Set([...r.partes.keys()].map((g) => grupoDe.get(g)).filter((x): x is string[] => !!x))];
-    const [primero, ...otros] = grupos;
-    for (const o of otros) for (const g of o) grupoDe.set(g, primero) && primero.push(g);
-  }
-  return [...new Set(grupoDe.values())];
-}
-
 /** Lo que mueve las partidas de pago ademas de sus propios pagos, en centimos. */
 interface MovidoEnPagos {
   /** Por partida, lo aplicado con abonos. En negativo, lo que la rebajaba un abono de antes que se uso en otra. */
@@ -528,21 +518,21 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
   if (!suyasDe.size) return out;
   const desde = [...suyasDe.values()].flat().map(inicioDe).sort()[0];
   const docs = [...suyasDe.keys(), ...dentro.map((r) => r.id)];
-  const { activos, anulados } = await movidoDesde(db, companyId, 'GASTO', docs, desde, hasta, dentro.length > 0);
+  const { activos, anulados, sueltos } = await movidoDesde(db, companyId, 'GASTO', docs, desde, hasta, dentro.length > 0);
   if (!activos.size && !dentro.length) return out;
   const conHistoria = anulados.size > 0 || dentro.length > 0;
   const compras = await db.expenseInvoice.findMany({ where: { companyId, id: { in: conHistoria ? [...suyasDe.keys()] : [...activos.keys()] } }, select: { id: true, totalFactura: true } });
   const totales = new Map([...compras.map((g) => [g.id, aCentimos(Number(g.totalFactura))] as const), ...dentro.map((r) => [r.id, r.total] as const)]);
   const [deAntes, compensadas] = conHistoria
     ? await Promise.all([
-        db.invoicePayment.groupBy({ by: ['invoiceId'], where: { companyId, invoiceType: 'GASTO', invoiceId: { in: docs }, estado: 'ACTIVO', fecha: { lt: desde } }, _sum: { importe: true } }),
+        db.invoicePayment.findMany({ where: { companyId, invoiceType: 'GASTO', invoiceId: { in: docs }, estado: 'ACTIVO', fecha: { lt: desde } }, select: { invoiceId: true, importe: true }, orderBy: [{ fecha: 'asc' }, { id: 'asc' }] }),
         db.compensacionGasto.findMany({ where: { companyId, estado: 'ACTIVO', fecha: { lt: desde }, OR: [{ facturaId: { in: docs } }, { abonoId: { in: docs } }] }, select: { abonoId: true, facturaId: true, importe: true } }),
       ])
     : [[], []];
   /** Por documento, lo que quedaba de el a la apertura segun la app: su total menos lo pagado (tambien lo que se anulo despues) y lo compensado. */
   const quedaba = new Map(docs.map((id) => [id, (totales.get(id) ?? 0) - (anulados.get(id) ?? 0)]));
-  const pagadoAntes = new Map(deAntes.map((x) => [x.invoiceId, aCentimos(Number(x._sum.importe ?? 0))]));
-  for (const [id, cent] of pagadoAntes) quedaba.set(id, quedaba.get(id)! - cent);
+  const pagados = deAntes.map((x) => ({ id: x.invoiceId, cent: aCentimos(Number(x.importe)) }));
+  for (const { id, cent } of pagados) quedaba.set(id, quedaba.get(id)! - cent);
   for (const c of compensadas) {
     const cent = aCentimos(Number(c.importe));
     if (c.facturaId && quedaba.has(c.facturaId)) quedaba.set(c.facturaId, quedaba.get(c.facturaId)! - cent);
@@ -550,57 +540,72 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
   }
   /** Lo que devolvio el banco de lo pagado antes, si la gestoria lo habia contado: se debe aparte, no esta en la partida. */
   const devuelto = new Map(anulados);
-  /** Lo que la gestoria desconto de los pendientes: de los abonos que estan en ellos, como mucho eso. Por grupo de facturas. */
-  const descontado = new Map<string[], number>();
-  /** Lo mismo por factura, si cada rectificativa que sube esta repartida como dice. */
+  /** Por abono, lo que la gestoria desconto de el en los pendientes. */
+  const descontado = new Map<string, number>();
+  /** Por factura, lo que la gestoria le desconto, si cada rectificativa que sube esta repartida como dice. */
   const hueco = new Map<string, number>();
-  const grupos = conHistoria ? gruposDeCompras([...suyasDe.keys()], dentro) : [];
+  const grupos = conHistoria ? gruposUnidos([...suyasDe.keys()], dentro.map((r) => [...r.partes.keys()])) : [];
+  const devueltosDe = agrupar(sueltos, (p) => p.id);
+  const pagadosDe = agrupar(pagados, (p) => p.id);
+  const suma = (xs: number[]) => xs.reduce((x, y) => x + y, 0);
   for (const grupo of grupos) {
     const suben = dentro.filter((r) => r.total > 0 && grupo.includes([...r.partes.keys()][0]));
     const bajan = dentro.filter((r) => r.total < 0 && grupo.includes([...r.partes.keys()][0]));
-    const signo = totales.get(grupo[0])! < 0 ? -1 : 1;
-    const enPartida = (g: string) => suyasDe.get(g)!.reduce((x, f) => x + aCentimos(f.importePendiente), 0);
-    const suma = (xs: number[]) => xs.reduce((x, y) => x + y, 0);
-    /** Sin signo, la parte de una factura en lo que quedaba de una rectificativa. */
-    const suParte = (r: CompraIncluida, g: string) => Math.round(((r.partes.get(g) ?? 0) * Math.max(0, Math.sign(r.total) * quedaba.get(r.id)!)) / r.total);
-    const queSuben = suma(suben.map((r) => Math.max(0, quedaba.get(r.id)!)));
-    const queBajan = suma(bajan.map((r) => Math.max(0, -quedaba.get(r.id)!)));
-    /** Lo que la gestoria dejo de menos entre todas, sin contar los abonos. */
-    const deMenos = suma(grupo.map((g) => quedaba.get(g)! - enPartida(g))) + queSuben;
+    const enPartida = (g: string) => suma(suyasDe.get(g)!.map((f) => aCentimos(f.importePendiente)));
+    /** Con su signo, lo que quedaba de una rectificativa. */
+    const abierto = (r: CompraIncluida) => (Math.sign(quedaba.get(r.id)!) === Math.sign(r.total) ? quedaba.get(r.id)! : 0);
+    /** Con su signo, lo que toca a cada factura de un importe de un documento: en una rectificativa, segun sus partes. */
+    const partesDe = new Map<string, Map<string, number>>([...grupo.map((g) => [g, new Map([[g, 1]])] as const), ...[...suben, ...bajan].map((r) => [r.id, new Map([...r.partes].map(([g, cent]) => [g, cent / r.total]))] as const)]);
+    const repartido = (id: string, cent: number) => new Map([...partesDe.get(id)!].map(([g, parte]) => [g, Math.round(parte * cent)]));
+    const queBajan = -suma(bajan.map(abierto));
+    /** Lo que deberia haber en el pendiente de cada factura, segun la app, sin los abonos. */
+    const deberia = new Map(grupo.map((g) => [g, quedaba.get(g)!]));
+    for (const r of suben) for (const [g, cent] of repartido(r.id, abierto(r))) deberia.set(g, (deberia.get(g) ?? 0) + cent);
+    const diferencia = new Map(grupo.map((g) => [g, enPartida(g) - deberia.get(g)!]));
+    for (const r of bajan) for (const [g, cent] of repartido(r.id, abierto(r))) diferencia.set(g, (diferencia.get(g) ?? 0) - cent);
+
+    // Lo que pudo ver de otra manera: no conto un pago, lo haya devuelto el banco o no, no desconto un abono o sabia de uno hecho fuera de la app.
+    const ids = [...grupo, ...suben.map((r) => r.id), ...bajan.map((r) => r.id)];
+    const apuntes: Array<Apunte & { id: string; que: 'devuelto' | 'pagado' | 'abono' | 'fuera' }> = [];
+    const apuntar = (que: (typeof apuntes)[number]['que'], id: string, cent: number) => cent && apuntes.push({ id, que, cent, partes: repartido(id, cent) });
+    for (const id of ids) for (const p of devueltosDe.get(id) ?? []) apuntar('devuelto', id, p.cent);
+    for (const id of ids) for (const p of pagadosDe.get(id) ?? []) apuntar('pagado', id, p.cent);
+    for (const r of bajan) apuntar('abono', r.id, -abierto(r));
+    // Fuera se pudo pagar entera o ya con sus abonos descontados.
     for (const g of grupo) {
-      const suyo = suma(suben.map((r) => suParte(r, g)));
-      hueco.set(g, Math.max(0, quedaba.get(g)! + suyo - enPartida(g)));
+      const conAbonos = Math.max(0, bajan.reduce((x, r) => x + (repartido(r.id, abierto(r)).get(g) ?? 0), quedaba.get(g)!));
+      for (const cent of new Set([conAbonos, Math.max(0, quedaba.get(g)!)])) apuntar('fuera', g, -cent);
     }
-    // Lo pagado antes que sigue pagado y no conto: lo que la partida tiene de mas en esa factura (con lo que le bajan los abonos, si asi es justo ese pago).
-    let pagado = 0;
-    for (const g of signo > 0 ? grupo : []) {
-      const deMas = enPartida(g) - quedaba.get(g)! - suma(suben.map((r) => suParte(r, g))) - Math.abs(devuelto.get(g) ?? 0);
-      const suyo = pagadoAntes.get(g) ?? 0;
-      if (deMas > 0 && suyo > 0) pagado += deMas + suma(bajan.map((r) => suParte(r, g))) === suyo ? suyo : Math.min(deMas, suyo);
-    }
-    // De lo devuelto por el banco, lo que ya estaba en la partida es que no lo conto: primero de las facturas y luego de las que las suben.
-    const noConto = (docs: string[], cent: number) => {
-      let resta = Math.max(0, cent);
-      for (const id of anulados.size ? docs : []) {
+    for (const r of suben) apuntar('fuera', r.id, -abierto(r));
+    const vistos = explicarDiferencia(apuntes, diferencia)?.map((i) => apuntes[i]);
+
+    for (const r of bajan) descontado.set(r.id, -abierto(r));
+    if (vistos) {
+      for (const { id, que, cent, partes } of vistos) {
+        if (que === 'devuelto') devuelto.set(id, devuelto.get(id)! - cent);
+        if (!descontado.has(id)) for (const [g, parte] of partes) deberia.set(g, (deberia.get(g) ?? 0) + parte);
+        // Lo cobrado de un abono que devolvio el banco y no conto: sigue descontado en la partida.
+        else if (que !== 'pagado') descontado.set(id, descontado.get(id)! - cent);
+      }
+    } else {
+      // Ninguna explicacion cuadra: lo que la partida tiene de mas, primero lo devuelto por el banco; el resto, un abono sin descontar.
+      const signo = totales.get(grupo[0])! < 0 ? -1 : 1;
+      const deMas = suma([...diferencia.values()]);
+      let resta = Math.max(0, signo * deMas);
+      for (const id of [...grupo, ...suben.map((r) => r.id)]) {
         const quita = Math.min(resta, Math.abs(devuelto.get(id) ?? 0));
         if (!quita) continue;
         devuelto.set(id, devuelto.get(id)! - Math.sign(devuelto.get(id)!) * quita);
         resta -= quita;
       }
-      return Math.max(0, cent) - resta;
-    };
-    const devueltoSinContar = signo * noConto([...grupo, ...suben.map((r) => r.id)], signo * (queBajan - deMenos) - pagado);
-    // Lo cobrado de un abono que devolvio el banco y no conto sigue descontado en la partida: si esta a favor por mas de lo que queda de
-    // los abonos o la diferencia es justo esa. Si no, dejo de menos por algo pagado fuera de la app.
-    const aFavor = Math.max(0, -suma(grupo.map(enPartida)) - queBajan);
-    let abonado = 0;
-    for (const r of signo > 0 ? bajan : []) {
-      const deMas = deMenos - queBajan - abonado;
-      const suyo = noConto([r.id], deMas === Math.abs(devuelto.get(r.id) ?? 0) ? deMas : Math.min(deMas, aFavor - abonado));
-      quedaba.set(r.id, quedaba.get(r.id)! - suyo);
-      abonado += suyo;
+      let queda = Math.min(queBajan, Math.max(0, queBajan - deMas));
+      for (const r of bajan) {
+        const suyo = Math.min(queda, descontado.get(r.id)!);
+        descontado.set(r.id, suyo);
+        queda -= suyo;
+      }
     }
-    descontado.set(grupo, Math.min(queBajan + abonado, Math.max(0, deMenos + devueltoSinContar + pagado)));
+    for (const g of grupo) hueco.set(g, Math.max(0, deberia.get(g)! - enPartida(g)));
   }
 
   /** Lo pagado de mas en una factura, o en una rectificativa que sube varias: no cabe en sus partidas. */
@@ -637,9 +642,7 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
       continue;
     }
     // Un abono: lo que la gestoria desconto de el vuelve a deberse. Primero donde se pago de mas y luego donde lo desconto.
-    const grupo = grupos.find((g) => g.includes([...r.partes.keys()][0]))!;
-    let resto = Math.min(Math.max(0, -quedaba.get(r.id)!), descontado.get(grupo)!);
-    descontado.set(grupo, descontado.get(grupo)! - resto);
+    let resto = descontado.get(r.id)!;
     for (const [cent, doc] of movimientos) {
       let sale = Math.min(-cent, resto);
       const fuera = -cent - sale;
@@ -682,23 +685,25 @@ async function movidoEnPagos(db: Db, companyId: string, filas: FilaPartidaEnlace
 
 /**
  * Por documento, en centimos: sus cobros o pagos activos desde `desde` y los de antes que se anularon desde
- * entonces (con contraasiento: el banco los devolvio). Sin activos no se miran los anulados, salvo con `siempre`.
+ * entonces (con contraasiento: el banco los devolvio), tambien uno a uno (`sueltos`). Sin activos no se miran los anulados, salvo con `siempre`.
  */
-async function movidoDesde(db: Db, companyId: string, tipo: 'INGRESO' | 'GASTO', ids: string[], desde: string, hasta?: string, siempre = false): Promise<{ activos: Map<string, number>; anulados: Map<string, number> }> {
+async function movidoDesde(db: Db, companyId: string, tipo: 'INGRESO' | 'GASTO', ids: string[], desde: string, hasta?: string, siempre = false): Promise<{ activos: Map<string, number>; anulados: Map<string, number>; sueltos: Array<{ id: string; cent: number }> }> {
   const de = { companyId, invoiceType: tipo, invoiceId: { in: ids } };
   const filas = await db.invoicePayment.groupBy({ by: ['invoiceId'], where: { ...de, estado: 'ACTIVO', fecha: { gte: desde, ...(hasta ? { lte: hasta } : {}) } }, _sum: { importe: true } });
   const activos = new Map(filas.map((x) => [x.invoiceId, aCentimos(Number(x._sum.importe ?? 0))]));
   const anulados = new Map<string, number>();
-  if (!activos.size && !siempre) return { activos, anulados };
-  const deAntes = await db.invoicePayment.findMany({ where: { ...de, estado: 'ANULADO', anulacionEntryId: { not: null }, fecha: { lt: desde } }, select: { invoiceId: true, importe: true, anulacionEntryId: true } });
-  if (!deAntes.length) return { activos, anulados };
+  const sueltos: Array<{ id: string; cent: number }> = [];
+  if (!activos.size && !siempre) return { activos, anulados, sueltos };
+  const deAntes = await db.invoicePayment.findMany({ where: { ...de, estado: 'ANULADO', anulacionEntryId: { not: null }, fecha: { lt: desde } }, select: { invoiceId: true, importe: true, anulacionEntryId: true }, orderBy: [{ fecha: 'asc' }, { id: 'asc' }] });
+  if (!deAntes.length) return { activos, anulados, sueltos };
   const contras = await db.journalEntry.findMany({
     where: { companyId, id: { in: deAntes.map((p) => p.anulacionEntryId!) }, fecha: { gte: new Date(`${desde}T00:00:00Z`), ...(hasta ? { lte: new Date(`${hasta}T00:00:00Z`) } : {}) } },
     select: { id: true },
   });
   const vigentes = new Set(contras.map((c) => c.id));
-  for (const p of deAntes) if (vigentes.has(p.anulacionEntryId!)) anulados.set(p.invoiceId, (anulados.get(p.invoiceId) ?? 0) + aCentimos(Number(p.importe)));
-  return { activos, anulados };
+  for (const p of deAntes) if (vigentes.has(p.anulacionEntryId!)) sueltos.push({ id: p.invoiceId, cent: aCentimos(Number(p.importe)) });
+  for (const p of sueltos) anulados.set(p.id, (anulados.get(p.id) ?? 0) + p.cent);
+  return { activos, anulados, sueltos };
 }
 
 /** Lo que suman las rebajas enlazadas a cada partida, en centimos y sin topar (solo las que bajan). */
