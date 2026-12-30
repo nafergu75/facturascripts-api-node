@@ -12,7 +12,7 @@ import { cobrosDelCliente } from '../services/fichaCliente.service';
 import { pendientesSegunFacturas } from '../services/informesContables.service';
 import { detallePartida, liquidarPartida, listarPartidas, partidasConMovimientos, recalcularEstadoPartidas, resumenPendiente } from '../services/arranque/partidas.service';
 import { aFavorDeAbonos } from '../services/rectificativasVenta.service';
-import { aplicarAbono } from '../services/compensacionesGasto.service';
+import { anularCompensacion, aplicarAbono } from '../services/compensacionesGasto.service';
 import { registrarGasto } from '../services/expense-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
@@ -407,6 +407,8 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     await retirar2025();
   };
   const rectifica = (ids: string[]) => ({ tipo: 'I', causa: 'DEVOLUCION', originales: ids.map((id) => ({ id, base: -100 / ids.length, cuota: -21 / ids.length })), yaPagada: true });
+  /** De una factura de fuera de la app. */
+  const deOtra = () => ({ tipo: 'I', causa: 'DESCUENTO', originales: [{ numero: 'OTRA-2', fecha: '2025-06-01' }], yaPagada: true });
   /** Rectificativa que sube 100 euros mas IVA cada factura. */
   const sube = (ids: string[]) => ({ tipo: 'I', causa: 'ERROR_DERECHO', originales: ids.map((id) => ({ id, base: 100, cuota: 21 })), yaPagada: true });
 
@@ -492,6 +494,22 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     const p = await llegaPago(s, 1210, g);
     expect(await queda(p)).toBe(1210);
     expect(await mayor(s, 'proveedores')).toEqual({ saldo: 1210, pendiente: 1210 });
+  });
+
+  it('al anular la aplicación de un abono vuelve a la lista la partida que lo debe, aunque sea la de otra factura', async () => {
+    const s = await nuevoProveedor();
+    const gs = [await comprar(s), await comprar(s)];
+    for (const g of gs) await en2025(() => pagar(g, '2025-06-03'));
+    const r = await comprar(s, 200, { fechaEmision: '2026-01-05', rectificativa: sube(gs) });
+    await pasarA2025(r);
+    const a = await comprar(s, -100, { fechaEmision: '2026-01-05', rectificativa: deOtra() });
+    const ps = [await llegaPago(s, 121, gs[0]), await llegaPago(s, 121, gs[1])].sort();
+    const { id } = await aplicarAbono(E, a, { facturaId: (await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: ps[0] } })).expenseInvoiceId });
+    await pagar(r, hoyEspana(), 121);
+    expect(await Promise.all(ps.map(queda))).toEqual([0, 0]);
+    await anularCompensacion(E, a, id);
+    expect(await Promise.all(ps.map(queda))).toEqual([0, 121]);
+    expect((await listarPartidas(E, { tipos: ['PAGO'], tercero: s, estado: 'ABIERTAS' })).partidas.map((x) => [x.id, x.pendiente])).toEqual([[ps[1], 121]]);
   });
 
   it('en dos subcuentas: un abono aplicado baja una sola vez, donde quede algo por pagar', async () => {

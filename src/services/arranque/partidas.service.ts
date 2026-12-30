@@ -615,7 +615,8 @@ export async function pendientePorPartida(db: Db, companyId: string, ids: string
 /**
  * Partidas de pago vivas que recibe una compensacion de abono: la enlazada a
  * cada factura de la app (por su id) y, para una factura de fuera de la app,
- * la del mismo proveedor con ese numero. Se bloquean (FOR UPDATE, en orden de
+ * la del mismo proveedor con ese numero. Con las unidas a ellas por una misma
+ * rectificativa: lo pagado en esta puede pasar de una a otra. Se bloquean (FOR UPDATE, en orden de
  * id) para que un pago de la partida a la vez no se cruce con la compensacion.
  */
 export async function partidasDeCompensacion(
@@ -623,7 +624,7 @@ export async function partidasDeCompensacion(
   companyId: string,
   q: { facturaIds?: string[]; fuera?: { supplierId: string; numero: string } },
 ): Promise<Array<{ id: string; expenseInvoiceId: string | null; numeroDocumento: string }>> {
-  const ids = (q.facturaIds ?? []).filter(Boolean);
+  const ids = await comprasUnidas(tx, companyId, (q.facturaIds ?? []).filter(Boolean));
   if (!ids.length && !q.fuera) return [];
   const candidatas = await tx.partidaPendiente.findMany({
     where: {
@@ -862,16 +863,21 @@ async function partidasHermanas(db: Db, companyId: string, filas: Array<{ tipo: 
   return [...(await hermanasDeVenta(db, companyId, filas)), ...(await partidasDeCompras(db, companyId, compras)).map((p) => p.id)];
 }
 
-/** Partidas de pago vivas de estas compras y de las unidas a ellas por una misma rectificativa (de una rectificativa, las que rectifica). */
-async function partidasDeCompras(db: Db, companyId: string, facturaIds: string[]): Promise<Array<{ id: string }>> {
-  if (!facturaIds.length) return [];
+/** Estas compras y las unidas a ellas por una misma rectificativa (de una rectificativa, las que rectifica). */
+async function comprasUnidas(db: Db, companyId: string, facturaIds: string[]): Promise<string[]> {
   const unidas = new Set(facturaIds);
   for (let nuevas = facturaIds; nuevas.length; ) {
     const docs = await db.expenseInvoice.findMany({ where: { companyId, ...GASTO_VIGENTE, OR: [{ id: { in: nuevas } }, { rectifica: { some: { originalId: { in: nuevas } } } }] }, select: { rectifica: { select: { originalId: true } } } });
     nuevas = [...new Set(docs.flatMap((d) => d.rectifica.map((e) => e.originalId)).filter((x): x is string => !!x && !unidas.has(x)))];
     for (const id of nuevas) unidas.add(id);
   }
-  return db.partidaPendiente.findMany({ where: { companyId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: { in: [...unidas] } }, select: { id: true }, orderBy: { id: 'asc' } });
+  return [...unidas];
+}
+
+/** Partidas de pago vivas de estas compras y de las unidas a ellas. */
+async function partidasDeCompras(db: Db, companyId: string, facturaIds: string[]): Promise<Array<{ id: string }>> {
+  if (!facturaIds.length) return [];
+  return db.partidaPendiente.findMany({ where: { companyId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: { in: await comprasUnidas(db, companyId, facturaIds) } }, select: { id: true }, orderBy: { id: 'asc' } });
 }
 
 async function hermanasDeVenta(db: Db, companyId: string, filas: Array<{ tipo: string; incomeInvoiceId: string | null }>): Promise<string[]> {
