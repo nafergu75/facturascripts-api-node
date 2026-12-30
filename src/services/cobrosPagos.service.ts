@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { soltarMovimientosDeAsiento } from './movimientosDeAsientos';
 import { prisma, type TransaccionBD as Tx } from '../config/database';
 import { badRequest, conflict, notFound } from '../utils/http-errors';
-import { partidaDeFactura, partidasDeRectificativa, partidasDeVentas, pendientePorPartida, recalcularPartidasDeFactura } from './arranque/partidas.service';
+import { comprasEnOtroPendiente, partidaDeFactura, partidasDeRectificativa, partidasDeVentas, pendientePorPartida, recalcularPartidasDeFactura } from './arranque/partidas.service';
 import { ventaSegunGestoria } from './cobrosGestoria.service';
 import { aCentimos, importeTexto } from '../utils/money';
 import { fechaTexto, hoyEspana } from '../utils/fechas';
@@ -987,7 +987,11 @@ async function registrarCobroEnBD(
       // que han rebajado los abonos no se cobra.
       const deGestoria = aFavor !== null && enlazada ? await abonoEnPendiente(tx, companyId, actual, aFavor) : sust.partida;
       const alli = deGestoria?.queda ?? 0;
-      const aqui = deGestoria ? Math.min(pendiente, deGestoria.cobrableAqui) : pendiente;
+      // Una rectificativa de compra que la gestoria dejo en el pendiente de su factura: como mucho, lo que queda en el y lo que no esta en el.
+      const enOtra = tipo === 'GASTO' ? (await comprasEnOtroPendiente(tx, companyId, [invoiceId])).get(invoiceId) : undefined;
+      const quedaEntre = enOtra ? Math.max(0, round2((s * (enOtra.alli + enOtra.aqui) * actual.totalDoc) / actual.totalFactura / 100)) : Infinity;
+      const aqui = Math.min(pendiente, deGestoria ? deGestoria.cobrableAqui : quedaEntre);
+      if (enOtra && aCentimos(aqui) <= 0) throw badRequest(`${esAbono ? 'El abono' : 'La factura'} ${numero} ya está ${esAbono ? 'devuelto o aplicado' : t.cobrado}: no queda nada pendiente.`);
       if (sust.partida && alli === 0 && aCentimos(aqui) <= 0) throw badRequest(`La factura ${numero} ya está ${t.cobrado}: no queda nada pendiente.`);
       if (deGestoria && alli > 0 && (aCentimos(aqui) <= 0 || (solicitado !== undefined && aCentimos(solicitado) > aCentimos(aqui)))) {
         const donde = `entre las facturas pendientes de 2026 que trajo la gestoría (${deGestoria.numeroDocumento})`;
@@ -1006,7 +1010,7 @@ async function registrarCobroEnBD(
           devolucionCliente
             ? `El importe (${importeDoc.toFixed(2).replace('.', ',')} ${simbolo}) supera lo que queda a favor del cliente (${aqui.toFixed(2).replace('.', ',')} ${simbolo}).`
             : esAbono
-              ? `El importe (${importeDoc.toFixed(2)} ${simbolo}) supera lo que queda a tu favor en el abono (${pendiente.toFixed(2)} ${simbolo}).`
+              ? `El importe (${importeDoc.toFixed(2)} ${simbolo}) supera lo que queda a tu favor en el abono (${aqui.toFixed(2)} ${simbolo}).`
               : `El importe (${importeDoc.toFixed(2)} ${simbolo}) supera lo pendiente de la factura (${aqui.toFixed(2)} ${simbolo}).`,
           devolucionCliente ? { codigo: 'DEVOLUCION_EXCEDE', campo: 'importe' } : undefined,
         );

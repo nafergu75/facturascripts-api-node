@@ -764,6 +764,33 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     expect((await mayor(s, 'proveedores')).saldo).toBe(0);
   });
 
+  it('devuelto por el banco solo en parte: en la rectificativa se paga (o se cobra) lo devuelto, no su total', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    const r = await sube25(s, g);
+    await en2025(() => pagar(r, '2025-12-10', 50));
+    const p = await llegaPago(s, 1281, g);
+    await anular(r, 'GASTO');
+    await pagarPartida(p);
+    expect((await mayor(s, 'proveedores')).saldo).toBe(50);
+    await expect(pagar(r, hoyEspana(), 121)).rejects.toMatchObject({ statusCode: 400 });
+    await pagar(r, hoyEspana());
+    expect((await mayor(s, 'proveedores')).saldo).toBe(0);
+
+    const t = await nuevoProveedor();
+    const k = await comprar(t);
+    await en2025(() => pagar(k, '2025-06-03'));
+    const a = await abono25(t, [k]);
+    await en2025(() => pagar(a, '2025-12-10', 50));
+    const q = await llegaPago(t, -71, k);
+    await anular(a, 'GASTO');
+    await pagarPartida(q);
+    expect((await mayor(t, 'proveedores')).saldo).toBe(-50);
+    await expect(pagar(a, hoyEspana(), 121)).rejects.toMatchObject({ statusCode: 400 });
+    await pagar(a, hoyEspana());
+    expect((await mayor(t, 'proveedores')).saldo).toBe(0);
+  });
+
   it('una que sube, pagada en 2025 sin que la gestoría lo contara y devuelta: no se paga dos veces', async () => {
     for (const repetida of [true, false]) {
       const s = await nuevoProveedor();
