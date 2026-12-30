@@ -399,6 +399,14 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
     return p.id;
   };
 
+  /** Como si se hubiera registrado en 2025, cuando aun no se habia presentado el 303. */
+  const pasarA2025 = async (id: string) => {
+    await prisma.expenseInvoice.update({ where: { id }, data: { fechaEmision: '2025-12-05', fechaRegistro: '2025-12-05' } });
+    await prisma.journalEntry.updateMany({ where: { companyId: E, invoiceId: id }, data: { fecha: new Date('2025-12-05T00:00:00Z') } });
+    await retirar2025();
+  };
+  const rectifica = (ids: string[]) => ({ tipo: 'I', causa: 'DEVOLUCION', originales: ids.map((id) => ({ id, base: -100 / ids.length, cuota: -21 / ids.length })), yaPagada: true });
+
   it('pagada entera o en parte: solo se paga lo que falta, y al anular el pago vuelve a deberse', async () => {
     const s = await nuevoProveedor();
     const g = await comprar(s);
@@ -438,14 +446,39 @@ describe('una compra de 2025 pagada en la app antes de la carga', () => {
   it('un abono del proveedor ya devuelto en enero no se cobra otra vez', async () => {
     const s = await nuevoProveedor();
     const a = await comprar(s, -100, { fechaEmision: '2026-01-05', rectificativa: { tipo: 'I', causa: 'DEVOLUCION', originales: [{ numero: 'OTRA-1', fecha: '2025-06-01' }], yaPagada: true } });
-    // Como si se hubiera registrado en 2025, cuando aun no se habia presentado el 303.
-    await prisma.expenseInvoice.update({ where: { id: a }, data: { fechaEmision: '2025-12-05', fechaRegistro: '2025-12-05' } });
-    await prisma.journalEntry.updateMany({ where: { companyId: E, invoiceId: a }, data: { fecha: new Date('2025-12-05T00:00:00Z') } });
-    await retirar2025();
+    await pasarA2025(a);
     await pagar(a, '2026-01-15', 21);
     const p = await llegaPago(s, -121, a);
     expect(await queda(p)).toBe(-100);
     expect(await mayor(s, 'proveedores')).toEqual({ saldo: -100, pendiente: -100 });
+  });
+
+  it('un abono del proveedor de 2025 que la gestoría dejó a nombre de la factura: lo devuelto en enero cuenta en ella', async () => {
+    const s = await nuevoProveedor();
+    const g = await comprar(s);
+    await en2025(() => pagar(g, '2025-06-03'));
+    const a = await comprar(s, -100, { fechaEmision: '2026-01-05', rectificativa: rectifica([g]) });
+    await pasarA2025(a);
+    await pagar(a, '2026-01-15', 50);
+    const p = await llegaPago(s, -121, g);
+    expect(await queda(p)).toBe(-71);
+    expect(await mayor(s, 'proveedores')).toEqual({ saldo: -71, pendiente: -71 });
+    await pagarPartida(p);
+    expect(await queda(p)).toBe(0);
+    await anular(a, 'GASTO');
+    expect(await detallePartida(E, p, ['PAGO'])).toMatchObject({ pendiente: -50, estado: 'PARCIAL' });
+  });
+
+  it('un abono del proveedor de dos facturas, devuelto en enero: baja lo que haya a favor, en la que esté', async () => {
+    const s = await nuevoProveedor();
+    const gs = [await comprar(s), await comprar(s)];
+    for (const g of gs) await en2025(() => pagar(g, '2025-06-03'));
+    const a = await comprar(s, -100, { fechaEmision: '2026-01-05', rectificativa: rectifica(gs) });
+    await pasarA2025(a);
+    await pagar(a, '2026-01-15');
+    const p = await llegaPago(s, -121, gs[1]);
+    expect(await queda(p)).toBe(0);
+    await expect(pagarPartida(p)).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it('en dos subcuentas: el pago baja cada euro una sola vez', async () => {
