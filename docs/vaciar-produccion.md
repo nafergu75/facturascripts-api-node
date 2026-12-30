@@ -172,7 +172,7 @@ Los **logos** de las empresas no están en Vercel Blob: van dentro de la base (`
 
 ## Cómo está hecho (para quien lo revise)
 
-- **Seguridad de la conexión.** Hay dos comprobaciones distintas:
+- **Seguridad de la conexión.** Fuera de este equipo solo se conecta con el certificado de la base verificado (`sslaccept=strict`, con `scripts/validar-database-url.sh`), como la app. Además hay dos comprobaciones distintas:
   - **El código.** En la carpeta tienen que estar las `MARCAS` de `aplicar-esquema-prod.sh` (se leen de ese fichero y se buscan en su `prisma/schema.prisma`). Esto solo dice que el código de la carpeta es de esa versión; no mira la base.
   - **La base.** Se compara en los dos sentidos con el esquema de ese código: se para si le falta una tabla o una columna, o si tiene una tabla o una columna que esta versión no conoce. Una columna de más se perdería en la copia (que solo guarda las del modelo), por eso también para.
   - No se exige la tabla `_prisma_migrations`: producción se creó con `prisma db push` y no la tiene, así que el script se pararía siempre.

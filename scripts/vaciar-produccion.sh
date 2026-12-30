@@ -117,6 +117,11 @@ FICHERO="${ENV_PROD:-.env.vercel-prod.local}"
 valor_de() { grep -m1 "^$1=" "$2" 2>/dev/null | cut -d= -f2- | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' || true; }
 DATABASE_URL="$(valor_de DATABASE_URL "$FICHERO")"
 [ -n "$DATABASE_URL" ] || { echo "Falta DATABASE_URL en $FICHERO. Abortado."; exit 2; }
+# Fuera de este equipo, solo con el certificado de la base verificado (como la app, D49): la copia lleva todos los datos.
+case "${DATABASE_URL##*@}" in
+  127.0.0.1[:/]* | localhost[:/]*) ;;
+  *) printf '%s' "$DATABASE_URL" | bash scripts/validar-database-url.sh || { echo "No se ha tocado nada."; exit 2; } ;;
+esac
 export DATABASE_URL
 
 # 3) Clave de Vercel Blob para los ficheros (tampoco se muestra).

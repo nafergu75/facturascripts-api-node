@@ -85,3 +85,18 @@ describe('vaciar-produccion.sh: la clave de Vercel Blob', () => {
     for (const r of [sin, con]) expect(r.llamadas.map((l) => l.orden)).toEqual(['simular']);
   });
 });
+
+describe('vaciar-produccion.sh: la conexión', () => {
+  it('fuera de este equipo exige el certificado verificado, como la app; en local no', () => {
+    for (const url of [FUERA, `${FUERA}?sslaccept=accept_invalid_certs`, `${FUERA}?sslaccept=strict&sslaccept=strict`]) {
+      const r = lanzar([], '\n', url);
+      expect([url, r.llamadas, r.codigo]).toEqual([url, [], 2]);
+      expect(r.salida).toContain('sslaccept');
+      expect(r.salida).not.toMatch(/usr4AbCd|ClaveFalsa99|gateway99/);
+    }
+    expect(lanzar([], '\n', `${FUERA}?sslaccept=strict`).llamadas).toHaveLength(1);
+    for (const url of [LOCAL, 'mysql://root@localhost/conta_vaciar_x']) expect(lanzar([], '\n', url).llamadas).toHaveLength(1);
+    // «127.0.0.1» en la contraseña no la hace local.
+    expect(lanzar([], '\n', 'mysql://u:127.0.0.1@gateway99.prod.invalid:4000/conta').llamadas).toEqual([]);
+  });
+});
