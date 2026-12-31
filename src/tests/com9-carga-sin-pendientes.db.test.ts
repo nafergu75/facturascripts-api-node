@@ -1,0 +1,92 @@
+/**
+ * COM9: repetir la carga (otra provisional o la definitiva) cuando la nueva
+ * viene sin nada pendiente de cobro ni de pago. Las facturas pendientes de la
+ * carga anterior tienen que dejar de contar, igual que cuando la nueva trae
+ * otras.
+ *
+ * Necesita MySQL.
+ */
+import { describe, it, expect, beforeAll } from '@jest/globals';
+import { prisma } from '../config/database';
+import { confirmarCarga } from '../services/arranque/aplicar.service';
+import { subirYAnalizar, type RespuestaCarga } from '../services/arranque/cargas.service';
+import { deshacerCarga } from '../services/arranque/deshacer.service';
+import { AJUSTES_A, CARTERA_A, ficherosEmpresaA, ficherosEmpresaADefinitiva, type AsientoPrueba, type FicheroPrueba } from './fixtures/arranque/generar';
+import { aplicarTodo, empresaDePrueba, TODOS, traerCarga, USUARIO_PRUEBA } from './fixtures/arranque/importar';
+
+const SUFIJO = Date.now();
+const AJUSTES_DEF = { ...AJUSTES_A, tipoCarga: 'DEFINITIVA' };
+
+/** La gestoria deja a cero clientes, proveedores y acreedores (contra la cuenta de los socios: los bancos no cambian). */
+const TODO_SALDADO: AsientoPrueba = {
+  numero: 12,
+  fecha: '2026-12-31',
+  concepto: 'Cobros y pagos de diciembre',
+  lineas: [
+    ['4300000001', 0, 6050],
+    ['4300000002', 0, 6050],
+    ['4000000001', 2420, 0],
+    ['4000000002', 2420, 0],
+    ['4100000001', 605, 0],
+    ['1120000000', 6655, 0],
+  ],
+};
+const A_CERO = CARTERA_A.map((p) => ({ ...p, pendiente: 0 }));
+
+/** Los ficheros de la definitiva con todo saldado. La cartera, a cero o sin traerla. */
+function saldados(cartera: 'a cero' | 'sin cartera'): FicheroPrueba[] {
+  const { cartera: laCartera, ...resto } = ficherosEmpresaADefinitiva([TODO_SALDADO], { cartera: A_CERO });
+  return [...Object.values(resto), ...(cartera === 'a cero' ? [laCartera] : [])];
+}
+
+const analizar = (companyId: string, ficheros: FicheroPrueba[], ajustes: unknown) =>
+  subirYAnalizar(companyId, 2027, USUARIO_PRUEBA, ficheros.map((f) => ({ nombre: f.nombre, contenido: f.contenido })), ajustes, TODOS);
+const errores = (r: RespuestaCarga) => r.vista.comprobaciones.puntos.filter((p) => p.nivel === 'ERROR').map((p) => p.texto).join(' | ');
+const vivas = async (companyId: string) =>
+  (await prisma.partidaPendiente.findMany({ where: { companyId, estado: { not: 'ANULADA' } }, select: { numeroDocumento: true }, orderBy: { numeroDocumento: 'asc' } })).map((p) => p.numeroDocumento);
+const DOCUMENTOS_A = CARTERA_A.map((p) => p.documento).sort();
+const cobrar = async (companyId: string, documento: string, importe: number) => {
+  const p = await prisma.partidaPendiente.findFirstOrThrow({ where: { companyId, estado: 'PENDIENTE', numeroDocumento: documento } });
+  await prisma.invoicePayment.create({ data: { companyId, invoiceType: 'PARTIDA', invoiceId: p.id, fecha: '2027-01-20', importe, cuentaTesoreria: '5720000001', estado: 'ACTIVO' } });
+  return p;
+};
+
+describe.each(['a cero', 'sin cartera'] as const)('la carga nueva no trae nada pendiente (%s)', (cartera) => {
+  const E = `com9-${cartera === 'a cero' ? 'cero' : 'sin'}-${SUFIJO}`;
+  let segunda = '';
+  beforeAll(async () => {
+    await empresaDePrueba(E);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+  }, 120_000);
+
+  it('las facturas pendientes de la carga anterior dejan de contar', async () => {
+    expect(await vivas(E)).toEqual(DOCUMENTOS_A);
+    const r = await analizar(E, saldados(cartera), AJUSTES_DEF);
+    expect(errores(r)).toBe('');
+    segunda = r.carga.id;
+    await confirmarCarga(E, 2027, segunda, r.vista.huella, USUARIO_PRUEBA);
+    const pasos = await aplicarTodo(E, segunda);
+    expect(await vivas(E)).toEqual([]);
+    expect(pasos.map((p) => JSON.stringify(p)).join(' ')).toMatch(/5 de la carga anterior dejan de contar/);
+  }, 120_000);
+
+  it('al deshacerla vuelven como estaban', async () => {
+    await deshacerCarga(E, 2027, segunda, {}, USUARIO_PRUEBA);
+    expect(await vivas(E)).toEqual(DOCUMENTOS_A);
+  }, 120_000);
+});
+
+describe('con cobros de 2027 encima', () => {
+  const E = `com9-cobro-${SUFIJO}`;
+  beforeAll(async () => {
+    await empresaDePrueba(E);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    await cobrar(E, 'A-2026-002', 1000);
+  }, 120_000);
+
+  it('si la cartera nueva la trae a cero, avisa y no deja confirmar', async () => {
+    const r = await analizar(E, saldados('a cero'), AJUSTES_DEF);
+    expect(r.vista.puedeConfirmar).toBe(false);
+    expect(errores(r)).toMatch(/ya tiene cobros o pagos de 2027 cambia en la cartera nueva: A-2026-002 \(4300000002\): ya no está/);
+  }, 120_000);
+});

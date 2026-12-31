@@ -494,9 +494,11 @@ async function enlazarMantenidas(tx: TransaccionBD, companyId: string, a: Analis
 
 /** 5. Cartera pendiente: partidas por subcuenta, sin asientos ni IVA (D3: «Saldo sin detalle» por la diferencia). */
 async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase): Promise<string> {
-  if (!a.cartera || !(a.cartera.partidas.length + a.cartera.sinDetalle.length)) {
+  if (!a.cartera) {
     estado.estado = 'OMITIDA';
-    return 'No hay facturas pendientes de cobro ni de pago.';
+    return a.cargaVigente
+      ? 'La carga no trae saldos ni cartera: las facturas pendientes de la carga anterior siguen como estaban.'
+      : 'No hay facturas pendientes de cobro ni de pago.';
   }
   await bloquearEjercicio(tx, c.companyId, c.ejercicio);
   // Repetir la carga: las partidas de la version anterior se anulan, salvo las que ya tienen
@@ -510,6 +512,13 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
     if (mantenidas.length) await tx.partidaPendiente.updateMany({ where: { id: { in: mantenidas } }, data: { cargaId: c.id } });
     anterior.partidasAnuladas = anular.map((p) => p.id);
     anterior.partidasMovidas = { cargaId: vigente.id, ids: mantenidas, enlaces: await enlazarMantenidas(tx, c.companyId, a) };
+  }
+  if (!(a.cartera.partidas.length + a.cartera.sinDetalle.length)) {
+    // COM9: la carga nueva dice que no queda nada pendiente; lo de la anterior ya no cuenta (arriba).
+    const anuladas = ((anterior.partidasAnuladas as string[] | undefined) ?? []).length;
+    creado.partidas = 0;
+    if (!anuladas) estado.estado = 'OMITIDA';
+    return `No hay facturas pendientes de cobro ni de pago${anuladas ? `: ${anuladas === 1 ? 'la' : `las ${anuladas}`} de la carga anterior ${anuladas === 1 ? 'deja' : 'dejan'} de contar` : ''}.`;
   }
   const subcuentas = [...new Set([...a.cartera.partidas, ...a.cartera.sinDetalle].map((p) => p.subcuenta))];
   const [clientes, proveedores] = await Promise.all([
