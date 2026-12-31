@@ -408,10 +408,11 @@ describe('dos bienes con el mismo nombre y la misma cuenta', () => {
     await traerCarga(companyId, ficheros, AJUSTES_A);
     return { ficheros, tornos: await prisma.activoFijo.findMany({ where: { companyId, descripcion: 'Torno CNC' } }) };
   };
-  /** La definitiva con un torno menos: el diario trae su venta, con perdida, para que el fichero cuadre con sus cuentas. */
-  const soloUno = (queda: number, vendido: number) => {
+  /** La definitiva con un torno menos: el diario trae su venta, con perdida (y lo que se amortiza el otro en 2026), para que el fichero cuadre con sus cuentas. */
+  const soloUno = (queda: number, vendido: number, dotado = 0) => {
     const venta: AsientoPrueba = { numero: 12, fecha: '2026-12-15', concepto: 'Venta de un torno', lineas: [['2813000000', vendido, 0], ['6710000000', 5000 - vendido, 0], ['2130000000', 0, 5000]] };
-    return { ficheros: Object.values(ficherosEmpresaADefinitiva([venta], { inmovilizado: [{ ...torno, coste: 5000, acumulada: queda }, mesas] })), ajustes: { ...AJUSTES_DEF, resultadoDeclarado: 7200 - 5000 + vendido } };
+    const dotacion: AsientoPrueba[] = dotado ? [{ numero: 13, fecha: '2026-12-31', concepto: 'Amortización de 2026', lineas: [['6810000000', dotado, 0], ['2813000000', 0, dotado]] }] : [];
+    return { ficheros: Object.values(ficherosEmpresaADefinitiva([venta, ...dotacion], { inmovilizado: [{ ...torno, coste: 5000, acumulada: queda }, mesas] })), ajustes: { ...AJUSTES_DEF, resultadoDeclarado: 7200 - 5000 + vendido - dotado } };
   };
   const quedan = async (companyId: string) =>
     (await prisma.activoFijo.findMany({ where: { companyId, descripcion: 'Torno CNC', OR: [{ activo: true }, { fechaBaja: { not: null } }] } })).map((t) => `${Number(t.amortAcumuladaInicial)} ${t.fechaBaja ?? 'en uso'}`).sort();
@@ -432,6 +433,29 @@ describe('dos bienes con el mismo nombre y la misma cuenta', () => {
     await confirmarCarga(E(3), 2027, r.carga.id, r.vista.huella, USUARIO_PRUEBA);
     await aplicarTodo(E(3), r.carga.id);
     expect(await quedan(E(3))).toEqual(['1500 2026-12-15', '1500 en uso']);
+  }, 120_000);
+
+  const conUnoDeBaja = async (companyId: string, [vendido, otro]: [number, number], fechaBaja: string, queda: number) => {
+    const { tornos } = await preparar(companyId, [vendido, otro]);
+    await prisma.activoFijo.update({ where: { id: tornos.find((t) => Number(t.amortAcumuladaInicial) === vendido)!.id }, data: { activo: false, fechaBaja } });
+    const { ficheros, ajustes } = soloUno(queda, vendido, queda - otro);
+    const r = await analizar(companyId, ficheros, ajustes);
+    expect(errores(r)).toBe('');
+    await confirmarCarga(companyId, 2027, r.carga.id, r.vista.huella, USUARIO_PRUEBA);
+    await aplicarTodo(companyId, r.carga.id);
+    return quedan(companyId);
+  };
+
+  it('el que sigue llega con la amortización de 2026, igual a la que tenía el vendido: el vendido no le quita la fila', async () => {
+    expect(await conUnoDeBaja(E(5), [2000, 1000], '2026-12-15', 2000)).toEqual(['2000 2026-12-15', '2000 en uso']);
+  }, 120_000);
+
+  it('el que sigue llega con la amortización de 2026 y los dos tenían la misma: no se para', async () => {
+    expect(await conUnoDeBaja(E(6), [1500, 1500], '2026-12-15', 2000)).toEqual(['1500 2026-12-15', '2000 en uso']);
+  }, 120_000);
+
+  it('la baja se apunta en 2027 y el fichero ya trae uno solo, idéntico: el otro sigue en uso', async () => {
+    expect(await conUnoDeBaja(E(7), [1500, 1500], '2027-01-10', 1500)).toEqual(['1500 2027-01-10', '1500 en uso']);
   }, 120_000);
 
   it('uno de baja con otra amortización y el fichero trae solo el otro: no se confunden, ni al confirmar ni en la fase', async () => {

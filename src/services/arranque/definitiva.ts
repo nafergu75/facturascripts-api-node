@@ -88,7 +88,9 @@ export const ARREGLAR_BIEN_DE_BAJA = 'En Contabilidad > Inmovilizado, marca «Ve
  * Que fila del fichero es cada bien de antes, uno a uno (puede haber dos con el mismo nombre y la
  * misma cuenta). Primero, los que no se pueden rehacer: con amortizacion de este ejercicio o dados
  * de baja en el (el fichero a 31-12 los trae todavia). Despues, los que estan en uso: se retiran y
- * se crean otra vez, pero su fila es suya. Al final, los dados de baja antes: solo si sobra una igual.
+ * se crean otra vez, pero su fila es suya. Al final, los dados de baja antes.
+ * Uno de baja sin amortizar solo coge fila si el fichero trae mas bienes con su nombre y su cuenta que
+ * los que siguen en uso sin fila: si no, es la de uno en uso al que le ha cambiado la amortizacion.
  *  - siguen: se quedan como estan, sin crear su fila;
  *  - cambian: tienen amortizacion y el fichero ya no los trae igual;
  *  - deBaja: de baja, y sobra una fila con su nombre y su cuenta: se crearia otra vez en uso.
@@ -98,13 +100,19 @@ export function emparejarActivos<T extends ActivoPrevio>(previos: T[], filas: Ac
   if (!filas) return { siguen: previos.filter(noSeRehace).map((a) => ({ id: a.id, fila: null as number | null })), cambian: [] as T[], deBaja: [] as T[] };
   const libres = filas.map((f, fila) => ({ fila, clave: claveActivo(f), coste: aCentimos(f.coste), amortizado: aCentimos(f.amortAcumulada) }));
   const clave = (a: T) => claveActivo({ descripcion: a.descripcion, cuentaBien: a.subcuentaBien });
-  const turno = (a: T) => (!noSeRehace(a) ? 1 : a.dotaciones.length || a.fechaBaja! >= `${ejercicio}-01-01` ? 0 : 2);
+  const turno = (a: T) => (a.dotaciones.length ? 0 : !a.fechaBaja ? 2 : a.fechaBaja >= `${ejercicio}-01-01` ? 1 : 3);
   const siguen: Array<{ id: string; fila: number | null }> = [];
   const sinPareja: T[] = [];
-  for (const a of [0, 1, 2].flatMap((t) => previos.filter((x) => turno(x) === t))) {
-    const i = libres.findIndex((n) => n.clave === clave(a) && n.coste === aCentimos(Number(a.coste)) && n.amortizado === aCentimos(Number(a.amortAcumuladaInicial)));
+  const enUsoSinFila = new Set(previos.filter((a) => !noSeRehace(a)));
+  const sobraFila = (a: T) => libres.filter((n) => n.clave === clave(a)).length > [...enUsoSinFila].filter((x) => clave(x) === clave(a)).length;
+  for (const a of [0, 1, 2, 3].flatMap((t) => previos.filter((x) => turno(x) === t))) {
+    const deBajaSinFila = noSeRehace(a) && !a.dotaciones.length && !sobraFila(a);
+    const i = deBajaSinFila ? -1 : libres.findIndex((n) => n.clave === clave(a) && n.coste === aCentimos(Number(a.coste)) && n.amortizado === aCentimos(Number(a.amortAcumuladaInicial)));
     const [n] = i < 0 ? [] : libres.splice(i, 1);
-    if (!noSeRehace(a)) continue;
+    if (!noSeRehace(a)) {
+      if (n) enUsoSinFila.delete(a);
+      continue;
+    }
     if (n) siguen.push({ id: a.id, fila: n.fila });
     else sinPareja.push(a);
   }
@@ -112,7 +120,7 @@ export function emparejarActivos<T extends ActivoPrevio>(previos: T[], filas: Ac
     siguen,
     cambian: sinPareja.filter((a) => a.dotaciones.length),
     // Si el fichero ya no lo trae, no hay nada que hacer.
-    deBaja: sinPareja.filter((a) => !a.dotaciones.length && libres.some((n) => n.clave === clave(a))),
+    deBaja: sinPareja.filter((a) => !a.dotaciones.length && sobraFila(a)),
   };
 }
 
