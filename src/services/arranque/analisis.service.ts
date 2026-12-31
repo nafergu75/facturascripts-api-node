@@ -24,7 +24,7 @@ import { cuentasDePygOficial, type ActivoLeido, type PartidaLeida } from './extr
 import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './historico';
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
 import { puntosVivos } from './vivas.service';
-import { analizarRepeticion, clavePartida, type AnalisisRepeticion } from './definitiva';
+import { analizarRepeticion, cargasAnteriores, clavePartida, type AnalisisRepeticion } from './definitiva';
 import { enlazarCompras, type CompraDeLaApp } from './enlaceCompras';
 import { numeroComparable } from './partidas.service';
 import { trabajadoresDe } from './paraLector';
@@ -361,7 +361,7 @@ export async function analizarCarga(
       const venta = p.tipo === 'COBRO' && ventaDe.get(p.documento);
       if (venta) facturas.set(clavePartida(p), { incomeInvoiceId: venta });
     }
-    const { enlaces, sinEnlazar } = enlazarCompras(pagos, plan.terceros, ctx.proveedores, await conLoPagadoAntes(companyId, compras, pagos, `${anioOrigen}-12-31`), await comprasDeLaVigente(companyId, ctx.vigente?.id));
+    const { enlaces, sinEnlazar } = enlazarCompras(pagos, plan.terceros, ctx.proveedores, await conLoPagadoAntes(companyId, compras, pagos, `${anioOrigen}-12-31`), ctx.vigente ? await comprasDeLaVigente(companyId, ejercicio) : new Map());
     for (const [clave, expenseInvoiceId] of enlaces) facturas.set(clave, { expenseInvoiceId });
     cartera = { ...r, facturas, comprasSinEnlazar: sinEnlazar };
   }
@@ -512,9 +512,9 @@ async function conLoPagadoAntes(companyId: string, compras: CompraDeLaApp[], pag
 }
 
 /** Por clavePartida, la compra a la que enlazo cada pago pendiente la carga que se repite. */
-async function comprasDeLaVigente(companyId: string, cargaId: string | undefined): Promise<Map<string, string>> {
-  if (!cargaId) return new Map();
-  const ps = await prisma.partidaPendiente.findMany({ where: { companyId, cargaId, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: { not: null } }, select: { tipo: true, subcuenta: true, numeroDocumento: true, expenseInvoiceId: true } });
+async function comprasDeLaVigente(companyId: string, ejercicio: number): Promise<Map<string, string>> {
+  const cargas = await cargasAnteriores(prisma, companyId, ejercicio);
+  const ps = await prisma.partidaPendiente.findMany({ where: { companyId, cargaId: { in: cargas }, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: { not: null } }, select: { tipo: true, subcuenta: true, numeroDocumento: true, expenseInvoiceId: true } });
   return new Map(ps.map((p) => [clavePartida({ ...p, documento: p.numeroDocumento }), p.expenseInvoiceId!]));
 }
 

@@ -2,7 +2,7 @@
  * COM9: repetir la carga (otra provisional o la definitiva) cuando la nueva
  * viene sin nada pendiente de cobro ni de pago. Las facturas pendientes de la
  * carga anterior tienen que dejar de contar, igual que cuando la nueva trae
- * otras.
+ * otras. Lo mismo si entre medias hubo una carga sin saldos o sin fichas.
  *
  * Necesita MySQL.
  */
@@ -38,6 +38,10 @@ function saldados(cartera: 'a cero' | 'sin cartera'): FicheroPrueba[] {
   const { cartera: laCartera, ...resto } = ficherosEmpresaADefinitiva([TODO_SALDADO], { cartera: A_CERO });
   return [...Object.values(resto), ...(cartera === 'a cero' ? [laCartera] : [])];
 }
+const sin = (...quita: Array<keyof ReturnType<typeof ficherosEmpresaA>>) =>
+  Object.entries(ficherosEmpresaA())
+    .filter(([k]) => !quita.includes(k as keyof ReturnType<typeof ficherosEmpresaA>))
+    .map(([, f]) => f);
 
 const analizar = (companyId: string, ficheros: FicheroPrueba[], ajustes: unknown) =>
   subirYAnalizar(companyId, 2027, USUARIO_PRUEBA, ficheros.map((f) => ({ nombre: f.nombre, contenido: f.contenido })), ajustes, TODOS);
@@ -88,5 +92,62 @@ describe('con cobros de 2027 encima', () => {
     const r = await analizar(E, saldados('a cero'), AJUSTES_DEF);
     expect(r.vista.puedeConfirmar).toBe(false);
     expect(errores(r)).toMatch(/ya tiene cobros o pagos de 2027 cambia en la cartera nueva: A-2026-002 \(4300000002\): ya no está/);
+  }, 120_000);
+});
+
+describe('tres cargas: la de en medio, sin saldos ni fichas', () => {
+  const E = `com9-tres-${SUFIJO}`;
+  beforeAll(async () => {
+    await empresaDePrueba(E);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    await traerCarga(E, sin('sumasSaldos', 'diario', 'cartera', 'inmovilizado'), { resultadoDeclarado: 7200 });
+  }, 240_000);
+
+  it('la de en medio deja las facturas pendientes y los bienes como estaban', async () => {
+    expect(await vivas(E)).toEqual(DOCUMENTOS_A);
+    expect(await prisma.activoFijo.count({ where: { companyId: E, activo: true } })).toBe(2);
+  });
+
+  it('la tercera no los duplica', async () => {
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    expect(await vivas(E)).toEqual(DOCUMENTOS_A);
+    expect(await prisma.activoFijo.count({ where: { companyId: E, activo: true } })).toBe(2);
+    expect(await prisma.journalEntry.count({ where: { companyId: E, estado: 'POSTED', origen: 'APERTURA' } })).toBe(1);
+    expect(await prisma.journalEntry.count({ where: { companyId: E, estado: 'POSTED', origen: { startsWith: 'HISTORICO' } } })).toBe(11);
+  }, 120_000);
+});
+
+describe('tres cargas, con un cobro y una amortización de 2027 apuntados tras la primera', () => {
+  const E = `com9-vuelta-${SUFIJO}`;
+  const cargaDe = async (version: number) => (await prisma.cargaArranque.findFirstOrThrow({ where: { companyId: E, version } })).id;
+  let beta = '';
+  let torno = '';
+  beforeAll(async () => {
+    await empresaDePrueba(E);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    beta = (await cobrar(E, 'A-2026-002', 1000)).id;
+    torno = (await prisma.activoFijo.findFirstOrThrow({ where: { companyId: E, descripcion: 'Torno CNC' } })).id;
+    await prisma.dotacionAmortizacion.create({ data: { companyId: E, activoFijoId: torno, periodo: '2027-01', importe: 83.33, journalEntryId: `prueba-${E}` } });
+    await traerCarga(E, sin('sumasSaldos', 'diario', 'cartera', 'inmovilizado'), { resultadoDeclarado: 7200 });
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+  }, 240_000);
+
+  it('la factura cobrada y el bien amortizado son los mismos y pasan a la tercera', async () => {
+    const tercera = await cargaDe(3);
+    expect(await vivas(E)).toEqual(DOCUMENTOS_A);
+    expect(await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: beta } })).toMatchObject({ cargaId: tercera, estado: 'PENDIENTE' });
+    expect(await prisma.activoFijo.findUniqueOrThrow({ where: { id: torno } })).toMatchObject({ cargaId: tercera, activo: true });
+    expect(await prisma.activoFijo.count({ where: { companyId: E, activo: true } })).toBe(2);
+  });
+
+  it('al deshacer la tercera y la segunda, todo vuelve a la primera', async () => {
+    await prisma.invoicePayment.updateMany({ where: { companyId: E, invoiceId: beta }, data: { estado: 'ANULADO' } });
+    for (const version of [3, 2]) {
+      await deshacerCarga(E, 2027, await cargaDe(version), {}, USUARIO_PRUEBA);
+      const primera = await cargaDe(1);
+      expect(await vivas(E)).toEqual(DOCUMENTOS_A);
+      expect(await prisma.partidaPendiente.count({ where: { companyId: E, cargaId: primera, estado: { not: 'ANULADA' } } })).toBe(5);
+      expect(await prisma.activoFijo.count({ where: { companyId: E, cargaId: primera, activo: true } })).toBe(2);
+    }
   }, 120_000);
 });

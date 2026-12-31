@@ -247,19 +247,22 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
     await deshacerBancos(tx, companyId, anterior, creado);
     // Inmovilizado.
     const activos = await tx.activoFijo.findMany({ where: { companyId, cargaId: c.id }, select: { id: true } });
-    const movidos = anterior.activosMovidos as { cargaId: string; ids: string[] } | undefined;
+    const movidos = anterior.activosMovidos as { cargaId: string; ids: string[]; deOtras?: Array<{ cargaId: string; ids: string[] }> } | undefined;
     const propios = activos.map((a) => a.id).filter((id) => !(movidos?.ids ?? []).includes(id));
     if (propios.length) {
       await tx.dotacionAmortizacion.deleteMany({ where: { companyId, activoFijoId: { in: propios } } });
       await tx.activoFijo.deleteMany({ where: { companyId, id: { in: propios } } });
     }
     if (movidos?.ids.length) await tx.activoFijo.updateMany({ where: { companyId, id: { in: movidos.ids } }, data: { cargaId: movidos.cargaId } });
+    // Los que ya venian de una carga anterior a la vigente, a la suya.
+    for (const o of movidos?.deOtras ?? []) await tx.activoFijo.updateMany({ where: { companyId, id: { in: o.ids } }, data: { cargaId: o.cargaId } });
     const retirados = (anterior.activosRetirados as string[] | undefined) ?? [];
     if (retirados.length) await tx.activoFijo.updateMany({ where: { companyId, id: { in: retirados } }, data: { activo: true } });
     // Facturas pendientes.
-    const partidasMovidas = anterior.partidasMovidas as { cargaId: string; ids: string[]; enlaces?: EnlaceDePartida[] } | undefined;
+    const partidasMovidas = anterior.partidasMovidas as { cargaId: string; ids: string[]; deOtras?: Array<{ cargaId: string; ids: string[] }>; enlaces?: EnlaceDePartida[] } | undefined;
     await tx.partidaPendiente.updateMany({ where: { companyId, cargaId: c.id, estado: { not: 'ANULADA' }, id: { notIn: partidasMovidas?.ids ?? [] } }, data: { estado: 'ANULADA' } });
     if (partidasMovidas?.ids.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: partidasMovidas.ids } }, data: { cargaId: partidasMovidas.cargaId } });
+    for (const o of partidasMovidas?.deOtras ?? []) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: o.ids } }, data: { cargaId: o.cargaId } });
     for (const { id, ...enlace } of partidasMovidas?.enlaces ?? []) await tx.partidaPendiente.updateMany({ where: { companyId, id }, data: enlace });
     const anuladas = anterior.partidasAnuladas;
     if (Array.isArray(anuladas) && anuladas.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: anuladas as string[] }, estado: 'ANULADA' }, data: { estado: 'PENDIENTE' } });

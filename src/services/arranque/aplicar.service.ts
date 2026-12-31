@@ -29,7 +29,7 @@ import { conReintentoSubcuenta } from '../terceros/subcuentas';
 import { CONCEPTO_APERTURA_ARRANQUE, type AnalisisCarga } from './analisis.service';
 import { analizarCargaGuardada, cargaDeEmpresa, firmaEntrada, validarEjercicio, type CargaFila } from './cargas.service';
 import { aplicarBancos, saldos572 } from './bancos.service';
-import { claveActivo, clavePartida } from './definitiva';
+import { cargasAnteriores, claveActivo, clavePartida, deOtrasCargas } from './definitiva';
 import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
 import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
@@ -507,11 +507,12 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
   const siguen = new Set(a.repeticion.partidasMantenidas.map((p) => p.clave));
   if (vigente) {
     const mantenidas = a.repeticion.partidasMantenidas.map((p) => p.id);
-    const anular = await tx.partidaPendiente.findMany({ where: { companyId: c.companyId, cargaId: vigente.id, estado: { not: 'ANULADA' }, id: { notIn: mantenidas } }, select: { id: true } });
+    const previas = await tx.partidaPendiente.findMany({ where: { companyId: c.companyId, cargaId: { in: await cargasAnteriores(tx, c.companyId, c.ejercicio) }, estado: { not: 'ANULADA' } }, select: { id: true, cargaId: true } });
+    const anular = previas.filter((p) => !mantenidas.includes(p.id));
     if (anular.length) await tx.partidaPendiente.updateMany({ where: { id: { in: anular.map((p) => p.id) } }, data: { estado: 'ANULADA' } });
     if (mantenidas.length) await tx.partidaPendiente.updateMany({ where: { id: { in: mantenidas } }, data: { cargaId: c.id } });
     anterior.partidasAnuladas = anular.map((p) => p.id);
-    anterior.partidasMovidas = { cargaId: vigente.id, ids: mantenidas, enlaces: await enlazarMantenidas(tx, c.companyId, a) };
+    anterior.partidasMovidas = { cargaId: vigente.id, ids: mantenidas, deOtras: deOtrasCargas(previas.filter((p) => mantenidas.includes(p.id)), vigente.id), enlaces: await enlazarMantenidas(tx, c.companyId, a) };
   }
   if (!(a.cartera.partidas.length + a.cartera.sinDetalle.length)) {
     // COM9: la carga nueva dice que no queda nada pendiente; lo de la anterior ya no cuenta (arriba).
@@ -568,11 +569,12 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
   const siguen = new Set(a.repeticion.activosMantenidos.map((x) => x.clave));
   if (vigente) {
     const mantenidos = a.repeticion.activosMantenidos.map((x) => x.id);
-    const previos = await tx.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: vigente.id, activo: true, id: { notIn: mantenidos } }, select: { id: true } });
+    const deAntes = await tx.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: { in: await cargasAnteriores(tx, c.companyId, c.ejercicio) }, activo: true }, select: { id: true, cargaId: true } });
+    const previos = deAntes.filter((x) => !mantenidos.includes(x.id));
     if (previos.length) await tx.activoFijo.updateMany({ where: { id: { in: previos.map((p) => p.id) } }, data: { activo: false } });
     if (mantenidos.length) await tx.activoFijo.updateMany({ where: { id: { in: mantenidos } }, data: { cargaId: c.id } });
     anterior.activosRetirados = previos.map((p) => p.id);
-    anterior.activosMovidos = { cargaId: vigente.id, ids: mantenidos };
+    anterior.activosMovidos = { cargaId: vigente.id, ids: mantenidos, deOtras: deOtrasCargas(deAntes.filter((x) => mantenidos.includes(x.id)), vigente.id) };
   }
   const inicio = `${c.ejercicio}-01-01`;
   const fin = `${c.ejercicio - 1}-12-31`;

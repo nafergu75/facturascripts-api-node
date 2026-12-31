@@ -15,7 +15,7 @@
  *    o cambian, error con la lista.
  *  - Bienes con amortizacion apuntada en 2027: igual.
  */
-import { prisma } from '../../config/database';
+import { prisma, type TransaccionBD } from '../../config/database';
 import { FILTRO_ASIENTOS_APERTURA } from '../../domain/asientosCierre';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
@@ -52,6 +52,23 @@ export interface AnalisisRepeticion {
 
 export const clavePartida = (p: { tipo: string; subcuenta: string; documento: string }) => `${p.tipo}|${p.subcuenta}|${p.documento}`;
 export const claveActivo = (a: { descripcion: string; cuentaBien: string }) => `${a.descripcion.trim().toLowerCase()}|${a.cuentaBien}`;
+
+/**
+ * La carga vigente y las que sustituyo. Una carga sin saldos, sin cartera o sin
+ * inmovilizado deja lo de la anterior como estaba y a su nombre: al repetir otra
+ * vez hay que mirar todas, o esas facturas pendientes y esos bienes se duplican.
+ */
+export async function cargasAnteriores(db: TransaccionBD | typeof prisma, companyId: string, ejercicio: number): Promise<string[]> {
+  const cargas = await db.cargaArranque.findMany({ where: { companyId, ejercicio, estado: { in: ['CONFIRMADA', 'SUSTITUIDA'] } }, select: { id: true } });
+  return cargas.map((c) => c.id);
+}
+
+/** Lo que pasa a la carga nueva y no estaba en la vigente, por la carga en la que estaba (para deshacer). */
+export function deOtrasCargas(filas: Array<{ id: string; cargaId: string | null }>, vigenteId: string): Array<{ cargaId: string; ids: string[] }> {
+  const m = new Map<string, string[]>();
+  for (const f of filas) if (f.cargaId && f.cargaId !== vigenteId) m.set(f.cargaId, [...(m.get(f.cargaId) ?? []), f.id]);
+  return [...m].map(([cargaId, ids]) => ({ cargaId, ids }));
+}
 
 interface Entrada {
   companyId: string;
@@ -136,9 +153,10 @@ export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion
   }
 
   if (e.vigente) {
-    // Facturas pendientes de la carga vigente con cobros o pagos de 2027, o con abonos ya descontados.
+    const cargas = await cargasAnteriores(prisma, e.companyId, e.ejercicio);
+    // Facturas pendientes de la carga vigente (o de una anterior que siguen) con cobros o pagos de 2027, o con abonos ya descontados.
     const partidas = await prisma.partidaPendiente.findMany({
-      where: { companyId: e.companyId, cargaId: e.vigente.id, estado: { not: 'ANULADA' } },
+      where: { companyId: e.companyId, cargaId: { in: cargas }, estado: { not: 'ANULADA' } },
       select: { id: true, tipo: true, subcuenta: true, numeroDocumento: true, importePendiente: true },
     });
     const movimientos = await partidasConMovimientos(prisma, e.companyId, partidas.map((p) => p.id));
@@ -173,7 +191,7 @@ export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion
 
     // Bienes de la carga vigente con amortizacion apuntada.
     const activos = await prisma.activoFijo.findMany({
-      where: { companyId: e.companyId, cargaId: e.vigente.id, activo: true, dotaciones: { some: { anulada: false } } },
+      where: { companyId: e.companyId, cargaId: { in: cargas }, activo: true, dotaciones: { some: { anulada: false } } },
       select: { id: true, descripcion: true, subcuentaBien: true, coste: true, amortAcumuladaInicial: true },
     });
     const bienes = new Map((e.activos ?? []).map((a) => [claveActivo(a), a]));
