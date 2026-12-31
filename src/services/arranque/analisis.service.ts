@@ -24,7 +24,7 @@ import { cuentasDePygOficial, type ActivoLeido, type PartidaLeida } from './extr
 import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './historico';
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
 import { puntosVivos } from './vivas.service';
-import { analizarRepeticion, cargasAnteriores, claveActivo, clavePartida, type AnalisisRepeticion } from './definitiva';
+import { analizarRepeticion, cargasAnteriores, clavePartida, type AnalisisRepeticion } from './definitiva';
 import { enlazarCompras, type CompraDeLaApp } from './enlaceCompras';
 import { numeroComparable } from './partidas.service';
 import { trabajadoresDe } from './paraLector';
@@ -656,9 +656,9 @@ export function vistaDe(a: AnalisisCarga): VistaCarga {
   const fichas = a.plan.resumen.crear + a.plan.resumen.enlazar;
   const historico = a.diario && !a.excluidos.includes('DIARIO') ? a.diario.resumen.asientos : 0;
   // Las que siguen de la carga anterior no se crean.
-  const siguen = new Set([...a.repeticion.partidasMantenidas, ...a.repeticion.activosMantenidos].map((x) => x.clave));
+  const siguen = new Set(a.repeticion.partidasMantenidas.map((x) => x.clave));
   const pendientes = a.cartera ? [...a.cartera.partidas, ...a.cartera.sinDetalle].filter((p) => !siguen.has(clavePartida(p))).length : 0;
-  const bienes = a.inmovilizado && !a.excluidos.includes('INMOVILIZADO') ? a.inmovilizado.activos.filter((x) => !siguen.has(claveActivo(x))).length : 0;
+  const bienes = a.inmovilizado && !a.excluidos.includes('INMOVILIZADO') ? a.inmovilizado.activos.length - a.repeticion.activosMantenidos.filter((x) => x.fila !== null).length : 0;
   const partes = [
     a.plan.cuentasNuevas.length ? varios(a.plan.cuentasNuevas.length, 'cuenta', 'cuentas') : '',
     fichas ? varios(fichas, 'cliente o proveedor', 'clientes y proveedores') : '',
