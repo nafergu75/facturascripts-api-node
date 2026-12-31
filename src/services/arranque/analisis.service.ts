@@ -404,6 +404,11 @@ export async function analizarCarga(
     activos: inmovilizado && !inmovilizadoFuera ? inmovilizado.activos : null,
   });
   erroresEstado.push(...repeticion.errores);
+  // Sin fichero de cartera, las que siguen de la carga anterior ya son parte del saldo de su cliente o proveedor.
+  if (cartera && !datos.cartera && repeticion.partidasMantenidas.length) {
+    const siguen = repeticion.partidasMantenidas.map(({ subcuenta, documento, pendiente, moneda }) => ({ fila: 0, subcuenta, documento, pendiente, moneda }));
+    cartera = { ...cartera, ...cuadrarCartera(siguen, saldosApertura, () => null, nombres) };
+  }
 
   // Cuentas de Tesoreria elegidas a mano para cada 572: tienen que ser de la empresa y de esa subcuenta.
   const elegidas = Object.entries(ajustes.bancos ?? {}).filter(([, b]) => b.bankAccountId);

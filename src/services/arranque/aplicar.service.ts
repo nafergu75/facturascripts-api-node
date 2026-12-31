@@ -475,9 +475,10 @@ async function faseApertura({ tx, c, a, estado, anterior, creado }: ContextoFase
 /**
  * Las partidas que siguen de la carga anterior, con la factura de la app que les toca segun este analisis: la de
  * antes pudo enlazarse a otra. La que no tenia factura y ya lleva un abono «de fuera de la app» se queda sin ella,
- * que es como cuenta ese abono. Devuelve los enlaces que tenian las que cambian.
+ * que es como cuenta ese abono. Sin fichero de cartera no cambian. Devuelve los enlaces que tenian las que cambian.
  */
 async function enlazarMantenidas(tx: TransaccionBD, companyId: string, a: AnalisisCarga): Promise<EnlaceDePartida[]> {
+  if (!a.datos.cartera) return [];
   const enCartera = new Set(a.cartera!.partidas.map(clavePartida));
   const toca = new Map(a.repeticion.partidasMantenidas.filter((p) => enCartera.has(p.clave)).map((p) => [p.id, a.cartera!.facturas.get(p.clave)]));
   const previas = await tx.partidaPendiente.findMany({ where: { companyId, id: { in: [...toca.keys()] } }, select: { id: true, incomeInvoiceId: true, expenseInvoiceId: true } });

@@ -12,7 +12,8 @@
  *  - Los bancos (572) no pueden cambiar: el saldo a 31-12 es un hecho.
  *  - Facturas pendientes con cobros o pagos de 2027, o con abonos del proveedor
  *    ya descontados: siguen si la nueva cartera las trae igual; si desaparecen
- *    o cambian, error con la lista.
+ *    o cambian, error con la lista. Si la carga no trae cartera, siguen y el
+ *    «Saldo sin detalle» es solo lo que les falta hasta el saldo de la apertura.
  *  - Bienes con amortizacion apuntada en 2027: igual.
  */
 import { prisma, type TransaccionBD } from '../../config/database';
@@ -44,7 +45,7 @@ export interface AnalisisRepeticion {
   /** Lineas del asiento complementario (modo COMPLEMENTARIO). */
   ajuste: Array<{ cuenta: string; nombre: string; debe: number; haber: number }>;
   /** Partidas de la carga vigente con cobros o pagos que siguen (la nueva cartera las trae igual). */
-  partidasMantenidas: Array<{ id: string; clave: string }>;
+  partidasMantenidas: Array<{ id: string; clave: string; subcuenta: string; documento: string; pendiente: number; moneda: string }>;
   /** Bienes de la carga vigente con amortizacion apuntada que siguen igual. */
   activosMantenidos: Array<{ id: string; clave: string }>;
   errores: string[];
@@ -157,7 +158,7 @@ export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion
     // Facturas pendientes de la carga vigente (o de una anterior que siguen) con cobros o pagos de 2027, o con abonos ya descontados.
     const partidas = await prisma.partidaPendiente.findMany({
       where: { companyId: e.companyId, cargaId: { in: cargas }, estado: { not: 'ANULADA' } },
-      select: { id: true, tipo: true, subcuenta: true, numeroDocumento: true, importePendiente: true },
+      select: { id: true, tipo: true, subcuenta: true, numeroDocumento: true, importePendiente: true, moneda: true },
     });
     const movimientos = await partidasConMovimientos(prisma, e.companyId, partidas.map((p) => p.id));
     const nuevas = new Map((e.partidas ?? []).map((p) => [clavePartida(p), p]));
@@ -165,13 +166,9 @@ export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion
     let conAbonos = false;
     for (const p of partidas.filter((x) => movimientos.has(x.id))) {
       const clave = clavePartida({ tipo: p.tipo, subcuenta: p.subcuenta, documento: p.numeroDocumento });
-      if (!e.partidas) {
-        out.partidasMantenidas.push({ id: p.id, clave });
-        continue;
-      }
       const n = nuevas.get(clave);
-      if (n && aCentimos(n.pendiente) === aCentimos(Number(p.importePendiente))) {
-        out.partidasMantenidas.push({ id: p.id, clave });
+      if (!e.partidas || (n && aCentimos(n.pendiente) === aCentimos(Number(p.importePendiente)))) {
+        out.partidasMantenidas.push({ id: p.id, clave, subcuenta: p.subcuenta, documento: p.numeroDocumento, pendiente: Number(p.importePendiente), moneda: p.moneda });
         continue;
       }
       const abonos = movimientos.get(p.id)!.abonos;

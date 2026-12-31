@@ -54,6 +54,13 @@ const cobrar = async (companyId: string, documento: string, importe: number) => 
   await prisma.invoicePayment.create({ data: { companyId, invoiceType: 'PARTIDA', invoiceId: p.id, fecha: '2027-01-20', importe, cuentaTesoreria: '5720000001', estado: 'ACTIVO' } });
   return p;
 };
+/** Lo que queda por cobrar o pagar en cada subcuenta segun las partidas vivas, sin descontar lo cobrado este año. */
+const pendientePorSubcuenta = async (companyId: string) => {
+  const ps = await prisma.partidaPendiente.findMany({ where: { companyId, estado: { not: 'ANULADA' } }, select: { subcuenta: true, importePendiente: true } });
+  const m: Record<string, number> = {};
+  for (const p of ps) m[p.subcuenta] = Math.round(((m[p.subcuenta] ?? 0) + Number(p.importePendiente)) * 100) / 100;
+  return m;
+};
 
 describe.each(['a cero', 'sin cartera'] as const)('la carga nueva no trae nada pendiente (%s)', (cartera) => {
   const E = `com9-${cartera === 'a cero' ? 'cero' : 'sin'}-${SUFIJO}`;
@@ -149,5 +156,46 @@ describe('tres cargas, con un cobro y una amortización de 2027 apuntados tras l
       expect(await prisma.partidaPendiente.count({ where: { companyId: E, cargaId: primera, estado: { not: 'ANULADA' } } })).toBe(5);
       expect(await prisma.activoFijo.count({ where: { companyId: E, cargaId: primera, activo: true } })).toBe(2);
     }
+  }, 120_000);
+});
+
+describe('sin fichero de cartera y con algo ya cobrado de lo pendiente', () => {
+  const E = (n: number) => `com9-detalle${n}-${SUFIJO}`;
+  const SALDOS = { '4300000001': 6050, '4300000002': 6050, '4000000001': 2420, '4000000002': 2420, '4100000001': 605 };
+
+  it('cada cliente y proveedor queda con el saldo de la apertura, sin contar dos veces la que sigue', async () => {
+    await empresaDePrueba(E(1));
+    await traerCarga(E(1), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const beta = await cobrar(E(1), 'A-2026-002', 1000);
+    const { r } = await traerCarga(E(1), sin('cartera'), AJUSTES_A);
+    expect(await pendientePorSubcuenta(E(1))).toEqual(SALDOS);
+    expect(await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: beta.id } })).toMatchObject({ cargaId: r.carga.id, estado: 'PENDIENTE' });
+    // Los otros cuatro, con su saldo sin detalle.
+    expect(await prisma.partidaPendiente.count({ where: { companyId: E(1), estado: { not: 'ANULADA' }, sinDetalle: true } })).toBe(4);
+  }, 120_000);
+
+  it('si la apertura nueva deja a cero al cliente, la que sigue queda compensada', async () => {
+    await empresaDePrueba(E(2));
+    await traerCarga(E(2), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    await cobrar(E(2), 'A-2026-002', 1000);
+    await traerCarga(E(2), saldados('sin cartera'), AJUSTES_DEF);
+    expect(await pendientePorSubcuenta(E(2))).toEqual({ '4300000002': 0 });
+  }, 120_000);
+
+  it('un «Saldo sin detalle» ya cobrado en parte sigue, y lo que cambia el saldo va aparte', async () => {
+    const DOC = 'Saldo sin detalle a 31-12-2026';
+    const MENOS: AsientoPrueba = { numero: 12, fecha: '2026-12-31', concepto: 'Abono a Beta', lineas: [['4300000002', 0, 50], ['1120000000', 50, 0]] };
+    await empresaDePrueba(E(3));
+    await traerCarga(E(3), sin('cartera'), AJUSTES_A);
+    const beta = await prisma.partidaPendiente.findFirstOrThrow({ where: { companyId: E(3), subcuenta: '4300000002', numeroDocumento: DOC } });
+    await prisma.invoicePayment.create({ data: { companyId: E(3), invoiceType: 'PARTIDA', invoiceId: beta.id, fecha: '2027-01-20', importe: 1000, cuentaTesoreria: '5720000001', estado: 'ACTIVO' } });
+    const { cartera: _cartera, ...resto } = ficherosEmpresaADefinitiva([MENOS]);
+    await traerCarga(E(3), Object.values(resto), AJUSTES_DEF);
+    expect(await pendientePorSubcuenta(E(3))).toEqual({ ...SALDOS, '4300000002': 6000 });
+    const suyas = await prisma.partidaPendiente.findMany({ where: { companyId: E(3), subcuenta: '4300000002', estado: { not: 'ANULADA' } }, orderBy: { importePendiente: 'desc' } });
+    expect(suyas.map((p) => [p.numeroDocumento, Number(p.importePendiente), p.sinDetalle])).toEqual([
+      [DOC, 6050, true],
+      [`${DOC} (2)`, -50, true],
+    ]);
   }, 120_000);
 });

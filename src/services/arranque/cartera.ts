@@ -117,7 +117,11 @@ export function cuadrarCartera(
     const diferencia = round2(saldoApertura - sumaPartidas);
     cuadre.push({ subcuenta, tipo, saldoApertura, sumaPartidas, diferencia, partidas: deLaSubcuenta.length });
     if (aCentimos(diferencia) !== 0) {
-      sinDetalle.push({ tipo, subcuenta, nombre: nombres.get(subcuenta) ?? deLaSubcuenta[0]?.nombre ?? '', documento: DOCUMENTO_SIN_DETALLE, pendiente: diferencia, moneda: 'EUR', sinDetalle: true });
+      // Si ya hay una partida «Saldo sin detalle» que sigue de la carga anterior, la nueva lleva otro nombre.
+      const usados = new Set(deLaSubcuenta.map((p) => p.documento));
+      let documento = DOCUMENTO_SIN_DETALLE;
+      for (let n = 2; usados.has(documento); n++) documento = `${DOCUMENTO_SIN_DETALLE} (${n})`;
+      sinDetalle.push({ tipo, subcuenta, nombre: nombres.get(subcuenta) ?? deLaSubcuenta[0]?.nombre ?? '', documento, pendiente: diferencia, moneda: 'EUR', sinDetalle: true });
     }
   }
   return { partidas, cuadre, sinDetalle, sinTercero, repetidas };
