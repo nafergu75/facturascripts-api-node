@@ -11,6 +11,7 @@ import { prisma } from '../config/database';
 import { aplicarFase, confirmarCarga } from '../services/arranque/aplicar.service';
 import { subirYAnalizar, type RespuestaCarga } from '../services/arranque/cargas.service';
 import { deshacerCarga } from '../services/arranque/deshacer.service';
+import { actualizarActivo } from '../services/arranque/inmovilizado.service';
 import { registrarGasto } from '../services/expense-invoices.service';
 import { AJUSTES_A, CARTERA_A, DIARIO_A, filasDiario, ficherosEmpresaA, ficherosEmpresaADefinitiva, INMOVILIZADO_A, libro, PLAN_A, SALDOS_A, type AsientoPrueba, type FicheroPrueba } from './fixtures/arranque/generar';
 import { aplicarTodo, empresaDePrueba, TODOS, traerCarga, USUARIO_PRUEBA } from './fixtures/arranque/importar';
@@ -334,8 +335,8 @@ describe('un bien vendido entre confirmar la carga y su fase', () => {
     for (let i = 0; i < 20; i++) if ((await aplicarFase(E, 2027, r.carga.id, USUARIO_PRUEBA)).siguiente === 'INMOVILIZADO') break;
     const torno = await prisma.activoFijo.findFirstOrThrow({ where: { companyId: E, descripcion: 'Torno CNC', activo: true } });
     await prisma.activoFijo.update({ where: { id: torno.id }, data: { activo: false, fechaBaja: '2027-02-28' } });
-    await expect(aplicarFase(E, 2027, r.carga.id, USUARIO_PRUEBA)).rejects.toThrow(/Torno CNC.*baja.*Corrige su ficha/);
-    await prisma.activoFijo.update({ where: { id: torno.id }, data: { amortAcumuladaInicial: 3100 } });
+    await expect(aplicarFase(E, 2027, r.carga.id, USUARIO_PRUEBA)).rejects.toThrow(/Torno CNC.*baja.*corrige su ficha/i);
+    await actualizarActivo(E, torno.id, { amortAcumuladaInicial: 3100 }, USUARIO_PRUEBA);
     await aplicarTodo(E, r.carga.id);
     const tornos = await prisma.activoFijo.findMany({ where: { companyId: E, descripcion: 'Torno CNC' } });
     expect(tornos.map((t) => [t.id, t.activo, t.fechaBaja])).toEqual([[torno.id, false, '2027-02-28']]);
@@ -407,6 +408,11 @@ describe('dos bienes con el mismo nombre y la misma cuenta', () => {
     await traerCarga(companyId, ficheros, AJUSTES_A);
     return { ficheros, tornos: await prisma.activoFijo.findMany({ where: { companyId, descripcion: 'Torno CNC' } }) };
   };
+  /** La definitiva con un torno menos: el diario trae su venta, con perdida, para que el fichero cuadre con sus cuentas. */
+  const soloUno = (queda: number, vendido: number) => {
+    const venta: AsientoPrueba = { numero: 12, fecha: '2026-12-15', concepto: 'Venta de un torno', lineas: [['2813000000', vendido, 0], ['6710000000', 5000 - vendido, 0], ['2130000000', 0, 5000]] };
+    return { ficheros: Object.values(ficherosEmpresaADefinitiva([venta], { inmovilizado: [{ ...torno, coste: 5000, acumulada: queda }, mesas] })), ajustes: { ...AJUSTES_DEF, resultadoDeclarado: 7200 - 5000 + vendido } };
+  };
   const quedan = async (companyId: string) =>
     (await prisma.activoFijo.findMany({ where: { companyId, descripcion: 'Torno CNC', OR: [{ activo: true }, { fechaBaja: { not: null } }] } })).map((t) => `${Number(t.amortAcumuladaInicial)} ${t.fechaBaja ?? 'en uso'}`).sort();
 
@@ -415,6 +421,31 @@ describe('dos bienes con el mismo nombre y la misma cuenta', () => {
     await prisma.activoFijo.update({ where: { id: tornos[0].id }, data: { activo: false, fechaBaja: '2027-02-28' } });
     await traerCarga(E(1), ficheros, AJUSTES_DEF);
     expect(await quedan(E(1))).toEqual(['1500 2027-02-28', '1500 en uso']);
+  }, 120_000);
+
+  it('si uno se dio de baja en 2026 y el fichero trae solo el otro, el otro sigue en uso', async () => {
+    const { tornos } = await preparar(E(3), [1500, 1500]);
+    await prisma.activoFijo.update({ where: { id: tornos[0].id }, data: { activo: false, fechaBaja: '2026-12-15' } });
+    const { ficheros, ajustes } = soloUno(1500, 1500);
+    const r = await analizar(E(3), ficheros, ajustes);
+    expect(errores(r)).toBe('');
+    await confirmarCarga(E(3), 2027, r.carga.id, r.vista.huella, USUARIO_PRUEBA);
+    await aplicarTodo(E(3), r.carga.id);
+    expect(await quedan(E(3))).toEqual(['1500 2026-12-15', '1500 en uso']);
+  }, 120_000);
+
+  it('uno de baja con otra amortización y el fichero trae solo el otro: no se confunden, ni al confirmar ni en la fase', async () => {
+    const { tornos } = await preparar(E(4), [2000, 1000]);
+    const vendido = tornos.find((t) => Number(t.amortAcumuladaInicial) === 2000)!;
+    const { ficheros, ajustes } = soloUno(1000, 2000);
+    const r = await analizar(E(4), ficheros, ajustes);
+    expect(errores(r)).toBe('');
+    await confirmarCarga(E(4), 2027, r.carga.id, r.vista.huella, USUARIO_PRUEBA);
+    await prisma.activoFijo.update({ where: { id: vendido.id }, data: { activo: false, fechaBaja: '2027-01-10' } });
+    await aplicarTodo(E(4), r.carga.id);
+    expect(await quedan(E(4))).toEqual(['1000 en uso', '2000 2027-01-10']);
+    const otra = await analizar(E(4), ficheros, ajustes);
+    expect(errores(otra)).toBe('');
   }, 120_000);
 
   it('con distinta amortización y los dos amortizados en 2027, siguen los dos', async () => {

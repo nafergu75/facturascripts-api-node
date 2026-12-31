@@ -29,7 +29,7 @@ import { conReintentoSubcuenta } from '../terceros/subcuentas';
 import { CONCEPTO_APERTURA_ARRANQUE, type AnalisisCarga } from './analisis.service';
 import { analizarCargaGuardada, cargaDeEmpresa, firmaEntrada, validarEjercicio, type CargaFila } from './cargas.service';
 import { aplicarBancos, saldos572 } from './bancos.service';
-import { cargasAnteriores, claveActivo, clavePartida, deOtrasCargas, lista } from './definitiva';
+import { ACTIVOS_DE_ANTES, ARREGLAR_BIEN_DE_BAJA, CAMPOS_ACTIVO_PREVIO, cargasAnteriores, clavePartida, deOtrasCargas, emparejarActivos, lista } from './definitiva';
 import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
 import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
@@ -573,29 +573,28 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
   // Repetir la carga: las fichas de la version anterior se retiran, salvo las que ya tienen amortizacion
   // apuntada, o estan de baja, y el fichero nuevo trae igual: esas siguen (pasan a esta carga).
   const vigente = await tx.cargaArranque.findFirst({ where: { companyId: c.companyId, ejercicio: c.ejercicio, estado: 'CONFIRMADA' }, select: { id: true } });
-  const siguen = new Set(a.repeticion.activosMantenidos.map((x) => x.fila));
+  let siguen = new Set<number | null>();
   if (vigente) {
-    const mantenidos = a.repeticion.activosMantenidos.map((x) => x.id);
     // El mismo bloqueo que toma una amortizacion: la que llegue mientras cambian los bienes espera, y los ve.
     await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE companyId = ${c.companyId} FOR UPDATE`;
-    const cargas = await cargasAnteriores(tx, c.companyId, c.ejercicio);
-    // Dado de baja despues de confirmar y con otro coste u otra amortizacion en el fichero: no es ninguno de los que
-    // siguen y se crearia otra vez en uso.
-    const vendidos = await tx.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: { in: cargas }, fechaBaja: { not: null }, id: { notIn: mantenidos } }, select: { descripcion: true, subcuentaBien: true } });
-    const porCrear = new Set(a.inmovilizado.activos.filter((_, fila) => !siguen.has(fila)).map(claveActivo));
-    const repetidos = vendidos.filter((x) => porCrear.has(claveActivo({ descripcion: x.descripcion, cuentaBien: x.subcuentaBien }))).map((x) => x.descripcion);
-    if (repetidos.length) {
-      throw conflict(`${lista(repetidos)} ${repetidos.length === 1 ? 'se ha dado' : 'se han dado'} de baja y el fichero lo trae con otro coste u otra amortización. Corrige su ficha (Contabilidad > Inmovilizado) para que coincida y continúa la importación, o deshaz la carga.`);
-    }
     const deAntes = await tx.activoFijo.findMany({
-      where: { companyId: c.companyId, cargaId: { in: cargas }, OR: [{ activo: true }, { id: { in: mantenidos } }] },
-      select: { id: true, cargaId: true, descripcion: true, dotaciones: { where: { anulada: false }, select: { id: true }, take: 1 } },
+      where: { companyId: c.companyId, cargaId: { in: await cargasAnteriores(tx, c.companyId, c.ejercicio) }, ...ACTIVOS_DE_ANTES },
+      select: CAMPOS_ACTIVO_PREVIO,
     });
-    const previos = deAntes.filter((x) => !mantenidos.includes(x.id));
-    const dotados = previos.filter((x) => x.dotaciones.length).map((x) => x.descripcion);
-    if (dotados.length) {
-      throw conflict(`${lista(dotados)} ${dotados.length === 1 ? 'tiene' : 'tienen'} amortización de ${c.ejercicio} apuntada después de confirmar la carga. Continúa la importación y, si vuelve a salir este aviso, anúlala antes en Contabilidad > Inmovilizado.`);
+    // Se emparejan otra vez aqui, con el bloqueo puesto: vale lo que haya ahora, no lo que habia al analizar.
+    const bienes = emparejarActivos(deAntes, a.inmovilizado.activos, c.ejercicio);
+    const cambian = bienes.cambian.map((x) => x.descripcion);
+    if (cambian.length) {
+      throw conflict(`${lista(cambian)} ${cambian.length === 1 ? 'tiene' : 'tienen'} amortización de ${c.ejercicio} apuntada después de confirmar la carga. Anúlala antes en Contabilidad > Inmovilizado y continúa la importación.`);
     }
+    const deBaja = bienes.deBaja.map((x) => x.descripcion);
+    if (deBaja.length) {
+      throw conflict(`${lista(deBaja)} ${deBaja.length === 1 ? 'está de baja y el fichero lo trae' : 'están de baja y el fichero los trae'} con otro coste u otra amortización. ${ARREGLAR_BIEN_DE_BAJA} y continúa la importación.`);
+    }
+    siguen = new Set(bienes.siguen.map((x) => x.fila));
+    const mantenidos = bienes.siguen.map((x) => x.id);
+    // Los de baja que el fichero ya no trae se quedan en su carga.
+    const previos = deAntes.filter((x) => !x.fechaBaja && !mantenidos.includes(x.id));
     if (previos.length) await tx.activoFijo.updateMany({ where: { id: { in: previos.map((p) => p.id) } }, data: { activo: false } });
     if (mantenidos.length) await tx.activoFijo.updateMany({ where: { id: { in: mantenidos } }, data: { cargaId: c.id } });
     anterior.activosRetirados = previos.map((p) => p.id);
