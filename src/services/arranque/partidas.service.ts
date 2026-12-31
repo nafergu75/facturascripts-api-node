@@ -27,6 +27,7 @@ import { CLAVE_IDEMPOTENCIA, CLAVE_IDEMPOTENCIA_NO_VALIDA } from '../../schemas/
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { cuentaCajaEmpresa } from '../cuentaCaja.service';
+import { asegurarCajaEnPlan } from '../nominas/plan';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { anuladoSinContar, rectificativasEnPendientes } from '../cobrosGestoria.service';
 import { monedaDeCuenta } from '../perfilEmpresa.service';
@@ -1476,6 +1477,7 @@ export async function liquidarPartida(
       }
 
       const tercero = { cuenta: f.subcuenta, nombre: await nombreSubcuenta(tx, companyId, f) };
+      if (!tesoreria.bankAccountId) await asegurarCajaEnPlan(tx, companyId, tesoreria.cuenta);
       const apuntes = apuntesLiquidacion(tipo, importe, comisionSigno, { tesoreria: { cuenta: tesoreria.cuenta, nombre: tesoreria.nombre }, tercero });
       const asiento = await asientoTesoreria(tx, companyId, {
         prefijo: t.prefijo,

@@ -18,15 +18,16 @@ import { borrarEmpresasDePrueba, empresaConNomina, empresaNueva, Y } from './b9-
 
 let n = 0;
 /** Un asiento en firme de caja contra capital. `importe` negativo: sale dinero. */
-const apunte = (E: string, cuenta: string, importe: number, origen = 'MANUAL') =>
+const apunte = (E: string, cuenta: string, importe: number, origen = 'MANUAL', mas: { mes?: number; estado?: string; invoiceType?: string } = {}) =>
   prisma.journalEntry.create({
     data: {
       companyId: E,
-      fecha: new Date(Date.UTC(Y, 0, 2)),
+      fecha: new Date(Date.UTC(Y, mas.mes ?? 0, 2)),
+      invoiceType: mas.invoiceType,
       numeroAsiento: `PRU-${String(++n).padStart(5, '0')}`,
       descripcion: 'Caja de mentira',
       origen,
-      estado: 'POSTED',
+      estado: mas.estado ?? 'POSTED',
       lineas: {
         create: [
           { companyId: E, accountCode: cuenta, accountName: 'Caja', debe: Math.max(importe, 0), haber: Math.max(-importe, 0) },
@@ -80,6 +81,30 @@ describe('todo lo que se mueve en efectivo va a la misma cuenta de caja', () => 
   }, 60_000);
 });
 
+describe('la caja puesta en las reglas contables', () => {
+  const regla = (E: string) => prisma.reglasContables.create({ data: { companyId: E, data: { nominas: { caja: '570009' } } } });
+
+  it('si no está en el plan, el cobro y el pago la dan de alta, como las nóminas', async () => {
+    const E = await empresaConNomina('caja-regla', true);
+    await regla(E);
+    await cobrarVentaEnCaja(E);
+    expect(await prisma.chartOfAccounts.findFirst({ where: { companyId: E, codigo: '570009' }, select: { parentCodigo: true, activo: true } })).toEqual({ parentCodigo: '570', activo: true });
+    const E2 = await empresaConNomina('caja-regla2', true);
+    await regla(E2);
+    await pagarPartidaEnCaja(E2);
+    expect(await prisma.chartOfAccounts.count({ where: { companyId: E2, codigo: '570009' } })).toBe(1);
+  }, 60_000);
+
+  it('si está desactivada, no se apunta y se dice', async () => {
+    const E = await empresaConNomina('caja-apagada', true);
+    await regla(E);
+    await enPlan(E, '570009', false);
+    await expect(cobrarVentaEnCaja(E)).rejects.toThrow(/570009.*desactivada/);
+    await expect(pagarPartidaEnCaja(E)).rejects.toThrow(/570009.*desactivada/);
+    expect(await cajas(E)).toEqual({});
+  }, 60_000);
+});
+
 describe('qué cuenta es la caja de la empresa', () => {
   const caso = async (preparar: (E: string) => Promise<unknown>) => {
     const E = await empresaNueva('caja-cual');
@@ -128,6 +153,61 @@ describe('qué cuenta es la caja de la empresa', () => {
         await enPlan(E, '570001');
         await apunte(E, '570', 5);
         for (let i = 0; i < 4; i++) await apunte(E, '570001', 10);
+      }),
+    ).toBe('570');
+  });
+
+  it('la gestoría solo trae la apertura y hay más cobros sueltos en la 570: la de la gestoría', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '57000000');
+        await apunte(E, '57000000', 3000, 'APERTURA');
+        for (const mes of [1, 2]) await apunte(E, '570', 5, 'TESORERIA', { mes });
+        for (const mes of [1, 2, 3]) await apunte(E, '57000000', -100, 'NOMINA_PAGO', { mes });
+      }),
+    ).toBe('57000000');
+  });
+
+  it('la única caja de la gestoría es la 57000001: un apunte suelto en la 570 no la cambia', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '57000001');
+        await apunte(E, '57000001', 3000, 'APERTURA');
+        for (const mes of [1, 2, 3]) await apunte(E, '57000001', 10, 'TESORERIA', { mes });
+        await apunte(E, '570', 50, 'AJUSTE_MANUAL', { mes: 4 });
+      }),
+    ).toBe('57000001');
+  });
+
+  it('un asiento en borrador no decide', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '57000001');
+        await enPlan(E, '570000');
+        await apunte(E, '57000001', 10);
+        await apunte(E, '570000', 50, 'AJUSTE_MANUAL', { estado: 'DRAFT' });
+      }),
+    ).toBe('57000001');
+  });
+
+  it('los pagos del 111 con el fallo antiguo cuentan como los de nóminas: manda la 570', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '570000');
+        for (const mes of [3, 6]) await apunte(E, '570000', -90, 'TESORERIA', { mes, invoiceType: 'MODELO_111' });
+        await apunte(E, '570', 3000, 'MANUAL', { mes: 7 });
+      }),
+    ).toBe('570');
+  });
+
+  it('la caja principal vacía al cerrar el año sigue siendo la principal', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '570001');
+        await apunte(E, '570', 5, 'MANUAL', { mes: -11 });
+        await apunte(E, '570001', 5, 'MANUAL', { mes: -10 });
+        await apunte(E, '570', -5, 'MANUAL', { mes: -9 });
+        for (const mes of [0, 1, 2]) await apunte(E, '570001', 5, 'APERTURA', { mes });
       }),
     ).toBe('570');
   });

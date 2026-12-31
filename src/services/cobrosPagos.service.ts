@@ -17,6 +17,7 @@ import {
 } from '../domain/divisas';
 import { CONTABLE_RULES } from './accounting-engine.service';
 import { cuentaCajaEmpresa } from './cuentaCaja.service';
+import { asegurarCajaEnPlan } from './nominas/plan';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import { referenciaParaComprobar, tipoReferencia } from './tiposCambio.service';
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
@@ -1053,6 +1054,7 @@ async function registrarCobroEnBD(
       // La subcuenta del tercero que uso la factura (o la suya, si aun no tiene asiento).
       const tercero = await cuentaTerceroDeFactura(tx, companyId, tipo, invoiceId);
       if (tesoreria.altaEnPlan) await asegurarSubcuentaBancoEnPlan(tx, companyId, tesoreria.cuenta, tesoreria.altaEnPlan);
+      else if (!tesoreria.bankAccountId) await asegurarCajaEnPlan(tx, companyId, tesoreria.cuenta);
       const apuntes = apuntesDeCobro(calculo.apuntes, {
         tesoreria: { cuenta: tesoreria.cuenta, nombre: tesoreria.nombre },
         tercero: { cuenta: tercero.codigo, nombre: tercero.nombre },
