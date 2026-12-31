@@ -253,6 +253,38 @@ d('vaciado de producción (base local de usar y tirar)', () => {
     expect(codigo).toBe(0);
   }, 10 * MINUTOS);
 
+  it('--comprobar: sigue correcta si después alguien falla al entrar con un correo borrado o cierra una sesión antigua', async () => {
+    expect(acceso(URL_BD, 'ya.no.existe@vaciado.test', 'x').codigo).toBe(4);
+    expect(await db.auditLog.count({ where: { action: 'LOGIN_FALLIDO', userId: '-' } })).toBeGreaterThan(0);
+    await db.revokedToken.create({ data: { jti: 'sid:sesion-antigua', userId: 'usuario-borrado', expiresAt: new Date(Date.now() + 86_400_000) } });
+    await db.auditLog.create({ data: { userId: 'usuario-borrado', action: 'LOGOUT', resourceType: 'AUTH' } });
+    const { codigo, salida } = lanzar(['--comprobar'], '\n');
+    expect(salida).toContain('COMPROBACIÓN CORRECTA: la base está a cero.');
+    expect(codigo).toBe(0);
+
+    // Lo que ya estaba antes del vaciado sí es un resto.
+    await db.revokedToken.create({ data: { jti: 'sid:resto', userId: 'usuario-borrado', expiresAt: new Date(), revokedAt: new Date('2026-01-01') } });
+    await db.auditLog.create({ data: { userId: 'usuario-borrado', action: 'CREAR', resourceType: 'X', timestamp: new Date('2026-01-01') } });
+    const resto = lanzar(['--comprobar'], '\n');
+    expect(resto.salida).toContain('AuditLog: quedan 1 fila de empresas o de usuarios borrados');
+    expect(resto.salida).toContain('RevokedToken: quedan 1 fila de empresas o de usuarios borrados');
+    expect(resto.codigo).toBe(4);
+    await db.revokedToken.deleteMany({ where: { userId: 'usuario-borrado' } });
+    await db.auditLog.deleteMany({ where: { userId: { in: ['usuario-borrado', '-'] } } });
+  }, 10 * MINUTOS);
+
+  it('prueba de acceso: con la contraseña provisional caducada lo dice, en vez de darla por mala', async () => {
+    await db.user.update({ where: { id: datos.adminId }, data: { debeCambiarContrasena: true, contrasenaProvisionalHasta: new Date('2026-01-01') } });
+    try {
+      const r = acceso(URL_BD, datos.adminEmail, datos.adminClave);
+      expect(r.salida).toMatch(/caducad/i);
+      expect(r.salida).not.toContain('no son correctos');
+      expect(r.codigo).toBe(4);
+    } finally {
+      await db.user.update({ where: { id: datos.adminId }, data: { debeCambiarContrasena: false, contrasenaProvisionalHasta: null } });
+    }
+  }, 10 * MINUTOS);
+
   it('prueba de acceso: si la base falla no enseña servidor ni usuario, y distingue la contraseña mala', () => {
     const u = new URL(URL_BD);
     u.username = 'usr4AbCd';

@@ -14,15 +14,11 @@ El script lo lanzas tú desde Git Bash, igual que `aplicar-esquema-prod.sh`. Lee
 
 ## Antes de empezar
 
-- **Desde qué carpeta.** Tiene que tener a la vez la versión publicada y este script.
-  - Desde que se publique `integracion-6` (que ya lleva este script, VERI*FACTU F1 y las plantillas A y B, con su esquema): `backend-pub`, en la rama publicada.
-  - Mientras producción siga sin el esquema de `integracion-6` (el 14-10-2026, `41e6134`): `backend-ocrz`, en la rama `vaciar-produccion` (el esquema de `a6ace96`, que es el mismo).
-  - Para comprobarlo, en Git Bash: `cd` a esa carpeta y después `git branch --show-current`.
-  - Si después se publica otra versión, pide antes que se actualice.
-  - `bash scripts/vaciar-produccion.sh --ayuda` también te dice la carpeta y la rama.
-  - Si la base no tiene exactamente el esquema del código de la carpeta (le falta o le sobra una tabla o una columna), el script se para sin tocar nada.
+- **Cuándo.** Antes de emitir ninguna factura con fecha de 2027. En cuanto hay una en una empresa que no sea la de pruebas de VERI*FACTU, el script se para y no hay opción para seguir. Cuenta también una de mentira en una empresa inventada.
+- **Desde qué carpeta.** `D:\Escritorio\conta-app\vaciado`, que tiene la versión publicada y este script. Si después se publica otra versión, pide antes que se actualice. Si la base no tiene exactamente el esquema del código de la carpeta (le falta o le sobra una tabla o una columna), el script se para sin tocar nada.
+- **Con qué usuario te quedas.** Entra antes en la app con él y comprueba que puedes. Si hay más de un administrador global (por ejemplo, uno de demostración), decide cuál se queda.
 - Cierra la app en el navegador y no la uses mientras dura. Si algo cambia mientras se hace la copia, el script se para sin borrar.
-- Ten a mano la clave de Vercel Blob (más abajo explico dónde está). Sin ella se borra la base, pero los ficheros se quedan en Vercel Blob.
+- Ten a mano la clave de Vercel Blob (más abajo explico dónde está) y no borres sin ella: la copia iría sin los ficheros y se quedarían en Vercel Blob.
 - Comprueba que tienes sitio en el disco para la copia: ocupa más o menos lo mismo que los datos y los ficheros.
 
 ## Paso 1. Copia de seguridad en TiDB Cloud
@@ -34,20 +30,20 @@ Además de la copia que hace el script en tu ordenador, ten una en TiDB Cloud:
 3. Si te deja hacer una copia manual en ese momento, hazla y espera a que termine.
 4. Si tu plan permite exportar los datos (apartado **Import/Export**), puedes descargar también un fichero con todo.
 
+**La copia de TiDB caduca.** En el plan gratuito se guarda 1 día; en los de pago, de 1 a 30. Mira en ese apartado cuántos días son en el tuyo: pasado ese plazo, solo queda la copia de tu ordenador.
+
 Los nombres de los menús de TiDB Cloud pueden cambiar. Si no encuentras el apartado, busca «Backup & Restore» en su ayuda. No he podido comprobar qué opciones tiene tu plan.
 
 ## Paso 2. Simulación (no borra nada)
 
 ```bash
-cd "/c/Users/NACHO PC/Desktop/conta-app/backend-pub"
+cd /d/Escritorio/conta-app/vaciado
 ENV_PROD=../backend/.env.vercel-prod.local bash scripts/vaciar-produccion.sh
 ```
 
-(o `backend-ocrz` si todavía no se ha publicado `integracion-6`; ver «Desde qué carpeta»).
-
 `ENV_PROD` es el mismo fichero que usas con `aplicar-esquema-prod.sh`. La ruta es relativa a la carpeta desde la que lo lanzas.
 
-Si no encuentra la clave de Vercel Blob, te la pide. Pégala con clic derecho > Paste o con Mayúsculas+Insert (Ctrl+V no pega en Git Bash). No se ve al pegarla. Si pulsas Intro sin pegar nada, sigue sin los ficheros.
+Si no encuentra la clave de Vercel Blob, te la pide. Pégala con clic derecho > Paste o con Mayúsculas+Insert (Ctrl+V no pega en Git Bash). No se ve al pegarla. Sabrás que ha valido si en el resumen sale un número de ficheros. Si pulsas Intro sin pegar nada, sigue sin los ficheros.
 
 Te enseña:
 
@@ -70,7 +66,7 @@ ENV_PROD=../backend/.env.vercel-prod.local bash scripts/vaciar-produccion.sh --b
 Por orden:
 
 1. Repite la simulación.
-2. Te enseña los administradores globales. Pulsa Intro para conservarlos todos, o escribe los números de los que se quedan (por ejemplo `1`).
+2. Te enseña los administradores globales, numerados. Escribe **el número del tuyo**. Con Intro se quedan todos, y cada uno podrá entrar en todas las empresas que des de alta después. Mira que en «Se quedan solo estos administradores» sale únicamente tu correo.
 3. Te dice dónde va a dejar la copia: `C:\Users\NACHO PC\Documents\conta-copia-AAAAMMDD-HHMM`. Ojo: no es la carpeta «Documentos» que sale en el Explorador, que en este equipo está dentro de OneDrive. Así la copia no se sube a la nube. Para abrirla, pega esa ruta en la barra del Explorador.
 4. Te pide que escribas **`BORRAR TODO`**, en mayúsculas. Cualquier otra cosa cancela sin tocar nada.
 5. **Copia local completa**: todas las filas de todas las tablas y todos los ficheros de la app. La comprueba al terminar. Si falla, no borra nada.
@@ -93,7 +89,7 @@ Comprueba que no queda ninguna empresa ni dato de ninguna empresa, que solo qued
 
 Tiene sentido justo después del borrado. Cuando des de alta empresas, dirá que no cuadra, y es normal.
 
-Para comprobarlo a mano: entra en la app con tu usuario. Tiene que salir Administración y ninguna empresa. Da de alta una empresa y emite su primera factura: será la **A-1**. La primera rectificativa será la **R-1** y la primera proforma la **PC-1**. Si en Configuración > Facturación marcas «Vendo cerámica y materiales de construcción», aparecen la serie B y la PB (proformas de cerámica); si marcas «Repercuto el IEEPNR», la PA (proformas de envases). Todas empiezan en 1.
+Para comprobarlo a mano: entra en la app con tu usuario. Tiene que salir Administración y ninguna empresa. **No emitas una factura para probar**: las emitidas no se pueden borrar. La primera de cada empresa será la **A-1**. La primera rectificativa será la **R-1** y la primera proforma la **PC-1**. Si en Configuración > Facturación marcas «Vendo cerámica y materiales de construcción», aparecen la serie B y la PB (proformas de cerámica); si marcas «Repercuto el IEEPNR», la PA (proformas de envases). Todas empiezan en 1.
 
 ## Si algo sale mal
 
@@ -108,7 +104,7 @@ Para comprobarlo a mano: entra en la app con tu usuario. Tiene que salir Adminis
      ```
 
      Te pide que escribas `RESTAURAR COPIA`. Antes de meter nada comprueba la copia entera (tablas, columnas y ficheros). Después vuelve a meter todas las filas y sube los ficheros a Vercel Blob (con la clave), en la misma dirección que tenían.
-  2. **La de TiDB Cloud** (paso 1). Es la red de seguridad si la local falla. Se restaura desde el apartado Backup de TiDB Cloud. Ojo: si restauras «en el mismo clúster», se pierde todo lo que hayas hecho después de esa copia.
+  2. **La de TiDB Cloud** (paso 1). Es la red de seguridad si la local falla. Se restaura desde el apartado Backup de TiDB Cloud. En los planes Starter y Essential crea una base **nueva**, sin los usuarios de la antigua: hay que crear su usuario, cambiar `DATABASE_URL` en Vercel y en `.env.vercel-prod.local`, y volver a desplegar. Mientras no se haga, la app sigue viendo la base vacía. Antes de cambiarla, lee «Restauración de copias» en `README-DEPLOY.md` (qué comprobar y qué pasa con la clave de cifrado). Si llega el caso, pide ayuda antes de tocar nada. Si tu plan deja restaurar «en el mismo clúster», se pierde todo lo que hayas hecho después de esa copia.
      - **Esa copia solo tiene la base, no los ficheros**: cuando la restaures, los ficheros ya se habrán borrado de Vercel Blob y las facturas, lecturas y PDF apuntarán a ficheros que no existen. Súbelos desde la copia local, sin tocar la base:
 
        ```bash
@@ -126,15 +122,15 @@ Para comprobarlo a mano: entra en la app con tu usuario. Tiene que salir Adminis
 
 Los ficheros de la app están en Vercel Blob privado. Para verlos, copiarlos y borrarlos, el script necesita la clave `BLOB_READ_WRITE_TOKEN` (empieza por `vercel_blob_rw_`).
 
-Dónde está: en Vercel, proyecto `facturascripts-api-node`, pestaña **Storage**, en el almacén Blob conectado. Allí aparece la variable `BLOB_READ_WRITE_TOKEN` para copiarla (a veces dentro de un apartado tipo «.env.local» o «Quickstart»). También está en **Settings > Environment Variables** del proyecto, si deja ver su valor.
+Dónde está: en Vercel, proyecto `facturascripts-api-node`, **Settings > Environment Variables**, variable `BLOB_READ_WRITE_TOKEN` (tres puntos > Edit, si deja ver su valor). A veces también en la pestaña **Storage**, dentro del almacén Blob conectado. No cambies ni revoques nada allí: la app publicada usa esa misma clave para leer y guardar ficheros.
 
 Puedes:
 
-- pegarla cuando el script la pida;
+- pegarla cuando el script la pida (vale sola, entre comillas o con su nombre delante);
 - añadir una línea `BLOB_READ_WRITE_TOKEN=...` al fichero `.env.vercel-prod.local`;
 - o guardarla en otro fichero e indicarlo con `ENV_BLOB=ruta`.
 
-Si borras sin la clave, los ficheros se quedan en Vercel Blob. Nadie los puede ver desde la app, pero ocupan sitio. Para borrarlos después, repite `--borrar` con la clave: la base ya está vacía y solo borrará los ficheros (antes hace su copia).
+Si borras sin la clave, los ficheros se quedan en Vercel Blob. Nadie los puede ver desde la app, pero ocupan sitio. Solo si **todavía no has dado de alta ninguna empresa**, puedes repetir `--borrar` con la clave para borrarlos (antes hace su copia). Si ya has dado de alta alguna, **no lo repitas**: la borraría con todo lo suyo.
 
 ## Qué se hace con cada tabla
 
@@ -156,6 +152,7 @@ Las tablas salen del esquema de Prisma, no de una lista escrita a mano: si maña
 | `CarmenContador` | El gasto de la IA del mes en toda la plataforma (`global:`), así el tope de 5 € sigue contando bien, y los contadores del administrador. |
 | `ChartOfAccounts` | Las cuentas del plan base común (sin empresa), si las hay. Las de las empresas se borran. |
 | `AuditLog` | Los cambios de los ajustes de la plataforma que hizo el administrador. Al terminar se añade una fila `VACIADO_PRODUCCION` con el resumen y la carpeta de la copia. |
+| `LimiteIntento` | Nada: son los contadores de intentos de entrar, que caducan solos en minutos. Los que aparezcan después son de los accesos posteriores al borrado. |
 | `VerifactuBitacora` | Los sucesos de VERI*FACTU de toda la plataforma (sin empresa) que no tienen usuario o que hizo el administrador. Los de las empresas y los de los usuarios que se borran, fuera. |
 
 **Se conservan enteras:**
@@ -172,14 +169,14 @@ Los **logos** de las empresas no están en Vercel Blob: van dentro de la base (`
 
 ## Cómo está hecho (para quien lo revise)
 
-- **Seguridad de la conexión.** Hay dos comprobaciones distintas:
+- **Seguridad de la conexión.** Fuera de este equipo solo se conecta con el certificado de la base verificado (`sslaccept=strict`, con `scripts/validar-database-url.sh`), como la app. Además hay dos comprobaciones distintas:
   - **El código.** En la carpeta tienen que estar las `MARCAS` de `aplicar-esquema-prod.sh` (se leen de ese fichero y se buscan en su `prisma/schema.prisma`). Esto solo dice que el código de la carpeta es de esa versión; no mira la base.
   - **La base.** Se compara en los dos sentidos con el esquema de ese código: se para si le falta una tabla o una columna, o si tiene una tabla o una columna que esta versión no conoce. Una columna de más se perdería en la copia (que solo guarda las del modelo), por eso también para.
   - No se exige la tabla `_prisma_migrations`: producción se creó con `prisma db push` y no la tiene, así que el script se pararía siempre.
   - La restauración hace la misma comprobación de la base y, además, mira que las columnas de cada tabla de la copia son las de esta versión, antes de meter nada.
 - **Orden y lotes.** Se borra cada tabla después de todas las que la apuntan con una clave ajena, así ni `RESTRICT` frena ni `CASCADE` o `SET NULL` tienen trabajo. Los padres e hijas de la misma tabla (plan de cuentas, familias de productos, categorías de tesorería) se sueltan antes. Cada `DELETE ... LIMIT 500` (50 en tablas con binarios) es su propia transacción, muy por debajo del límite de TiDB. No hace falta ir empresa por empresa: se borra todo y los lotes ya acotan cada transacción.
 - **VERI*FACTU.** Hoy la app no envía nada a la AEAT. Desde la fase F1, las facturas que se emiten con VERI*FACTU en pruebas llevan su registro encadenado (`VerifactuRegistro`, con la cabeza de la cadena en `VerifactuCadena`). La app no deja cambiar ni borrar esos registros (`config/inmutabilidadVerifactu.ts`); el script los borra con SQL, como todo lo demás, y en el orden de las claves ajenas (antes que sus facturas). El script se para y avisa en vez de borrar si alguna empresa tiene VERI*FACTU activo o el entorno de producción de la AEAT, o si hay registros de la AEAT de verdad: filas con `entorno = 'PRODUCCION'` en una tabla de VERI*FACTU, o filas en una tabla que parezca de registros (huella, estado de envío o CSV) y no tenga columna `entorno`. Lo del entorno de pruebas de la AEAT no tiene efecto fiscal y se borra como lo demás.
-- **Facturas que hay que conservar.** El script también se para si hay facturas emitidas (estado FINAL) desde el 1-1-2027, fecha en que empieza la llevanza en la app (`INICIO_LLEVANZA_APP`), en empresas reales, es decir, las que no son de pruebas de VERI*FACTU. Hay que conservarlas 4 años y este script no es para borrarlas. Los borradores, las proformas, las facturas anteriores a esa fecha y las de empresas de pruebas no lo paran.
+- **Facturas que hay que conservar.** El script también se para si hay facturas emitidas (estado FINAL) desde el 1-1-2027, fecha en que empieza la llevanza en la app (`INICIO_LLEVANZA_APP`), en empresas reales, es decir, las que no son de pruebas de VERI*FACTU. Hay que conservarlas 4 años y este script no es para borrarlas. El aviso dice de qué empresa y qué facturas son. Los borradores, las proformas, las facturas anteriores a esa fecha y las de empresas de pruebas no lo paran.
 - **Copia local.** Una sentencia `INSERT` por línea, con los valores leídos como texto (los binarios en hexadecimal), en `tablas/`, más los ficheros en `ficheros/` y un `manifiesto.json`. Las tablas que se conservan entran con `INSERT IGNORE` al restaurar.
 - **Ficheros.** Solo se borran los de las carpetas de primer nivel que usa la app (`PREFIJOS_APP` en `almacen.ts`). Un test avisa si aparece código nuevo que guarde ficheros.
 - **Nunca se escribe la URL de la base.** Los mensajes de error pasan por un filtro que tapa la URL, el usuario, la contraseña, el servidor y la clave de Vercel Blob.

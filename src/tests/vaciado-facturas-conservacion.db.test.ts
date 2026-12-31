@@ -45,6 +45,17 @@ describe('F5-09: parada por facturas dentro del plazo de conservación', () => {
     expect(sinTabla.$queryRawUnsafe).not.toHaveBeenCalled();
   });
 
+  it('dice de qué empresa y qué factura son, para saber si es una de prueba', async () => {
+    const filas = [
+      { empresa: 'PRUEBAS FICTICIAS, S.L.', numero: 'A-1', fecha: '2027-01-02' },
+      { empresa: 'PRUEBAS FICTICIAS, S.L.', numero: null, fecha: '2027-01-03' },
+    ];
+    const db = { $queryRawUnsafe: async (sql: string) => (/COUNT\(\*\)/.test(sql) ? [{ n: 7n }] : filas) } as unknown as Pick<PrismaClient, '$queryRawUnsafe'>;
+    const [parada] = await comprobarFacturasReales(db, TABLAS);
+    expect(parada).toContain('PRUEBAS FICTICIAS, S.L.: A-1 (2027-01-02), sin número (2027-01-03)');
+    expect(parada).toContain('y 5 más');
+  });
+
   it('en la base: solo cuentan las FINAL desde 2027 de empresas reales', async () => {
     const ROLLBACK = new Error('rollback');
     let deltas: number[] = [];

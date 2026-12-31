@@ -21,7 +21,6 @@
 import { createHash } from 'crypto';
 import { createReadStream, promises as fsp } from 'fs';
 import * as path from 'path';
-import * as readline from 'readline';
 import type { PrismaClient } from '@prisma/client';
 import { id, ordenDeRestauracion, type Destino, type Tabla } from './tablas';
 import { num, plural } from './bd';
@@ -322,6 +321,25 @@ async function columnasDeFichero(fichero: string): Promise<string[]> {
   }
 }
 
+/**
+ * Las lineas de un fichero de tabla, una sentencia en cada una. Solo separa
+ * «\n»: readline corta tambien en U+2028 y U+2029, que pueden venir dentro de
+ * un texto, y dejaba el INSERT a medias.
+ */
+async function* lineasDe(fichero: string): AsyncGenerator<string> {
+  let resto = '';
+  for await (const trozo of createReadStream(fichero, { encoding: 'utf8' })) {
+    if (!trozo.includes('\n')) {
+      resto += trozo;
+      continue;
+    }
+    const partes = (resto + trozo).split('\n');
+    resto = partes.pop()!;
+    yield* partes;
+  }
+  if (resto) yield resto;
+}
+
 /** Ruta en disco de un fichero de la copia. */
 const rutaEnCopia = (carpeta: string, local: string) => path.join(carpeta, ...local.split('/'));
 
@@ -434,8 +452,7 @@ export async function restaurarCopia(o: OpcionesRestaurar): Promise<ResultadoRes
       tablaActual = t.tabla;
       let n = 0;
       if (t.filas) {
-        const lector = readline.createInterface({ input: createReadStream(path.join(carpeta, t.fichero), { encoding: 'utf8' }), crlfDelay: Infinity });
-        for await (const linea of lector) {
+        for await (const linea of lineasDe(path.join(carpeta, t.fichero))) {
           if (!linea.trim()) continue;
           if (!linea.startsWith('INSERT ')) throw new Error(`${t.fichero}: línea que no es un INSERT.`);
           // Sin comprobar claves ajenas mientras se inserta: las referencias a la
