@@ -157,6 +157,19 @@ describe('memoria', () => {
     expect(fila('Valor neto contable')).toBe(1800);
   });
 
+  it('notas 5 y 6: un banco en descubierto es deuda y no resta del efectivo, como en el balance', () => {
+    const e = entrada();
+    e.saldos.balance.clear();
+    for (const [cuenta, saldo] of [['5720001', 1000], ['5720002', -400], ['570', 300], ['570000', -250], ['1000000', -650]] as Array<[string, number]>) e.saldos.balance.set(cuenta, saldo);
+    const m = generarMemoria(e);
+    const fila = (nota: string, texto: RegExp) => notaN(m, nota).tablas[0].filas.find((f) => texto.test(f.texto))!.valores[0];
+    const partida = (codigo: string) => calcularBalanceModelo(e.saldos.balance, 0, 0).partidas.find((p) => p.codigo === codigo)!.importe;
+    expect(fila('5', /^Efectivo/)).toBe(1050);
+    expect(partida('B.VII')).toBe(1050);
+    expect(fila('6', /entidades de crédito a corto/)).toBe(400);
+    expect(partida('D.II')).toBe(400);
+  });
+
   it('notas 5 y 6: cada subcuenta de cliente y proveedor por su saldo, como el balance', () => {
     const asientos = [
       ...ASIENTOS,
