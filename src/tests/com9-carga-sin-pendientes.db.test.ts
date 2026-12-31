@@ -11,7 +11,7 @@ import { prisma } from '../config/database';
 import { confirmarCarga } from '../services/arranque/aplicar.service';
 import { subirYAnalizar, type RespuestaCarga } from '../services/arranque/cargas.service';
 import { deshacerCarga } from '../services/arranque/deshacer.service';
-import { AJUSTES_A, CARTERA_A, ficherosEmpresaA, ficherosEmpresaADefinitiva, type AsientoPrueba, type FicheroPrueba } from './fixtures/arranque/generar';
+import { AJUSTES_A, CARTERA_A, DIARIO_A, filasDiario, ficherosEmpresaA, ficherosEmpresaADefinitiva, libro, PLAN_A, SALDOS_A, type AsientoPrueba, type FicheroPrueba } from './fixtures/arranque/generar';
 import { aplicarTodo, empresaDePrueba, TODOS, traerCarga, USUARIO_PRUEBA } from './fixtures/arranque/importar';
 
 const SUFIJO = Date.now();
@@ -168,6 +168,7 @@ describe('sin fichero de cartera y con algo ya cobrado de lo pendiente', () => {
     await traerCarga(E(1), Object.values(ficherosEmpresaA()), AJUSTES_A);
     const beta = await cobrar(E(1), 'A-2026-002', 1000);
     const { r } = await traerCarga(E(1), sin('cartera'), AJUSTES_A);
+    expect(r.vista.confirmacion).toMatch(/ 4 facturas pendientes/); // la que sigue no se crea
     expect(await pendientePorSubcuenta(E(1))).toEqual(SALDOS);
     expect(await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: beta.id } })).toMatchObject({ cargaId: r.carga.id, estado: 'PENDIENTE' });
     // Los otros cuatro, con su saldo sin detalle.
@@ -190,12 +191,67 @@ describe('sin fichero de cartera y con algo ya cobrado de lo pendiente', () => {
     const beta = await prisma.partidaPendiente.findFirstOrThrow({ where: { companyId: E(3), subcuenta: '4300000002', numeroDocumento: DOC } });
     await prisma.invoicePayment.create({ data: { companyId: E(3), invoiceType: 'PARTIDA', invoiceId: beta.id, fecha: '2027-01-20', importe: 1000, cuentaTesoreria: '5720000001', estado: 'ACTIVO' } });
     const { cartera: _cartera, ...resto } = ficherosEmpresaADefinitiva([MENOS]);
-    await traerCarga(E(3), Object.values(resto), AJUSTES_DEF);
+    const { r } = await traerCarga(E(3), Object.values(resto), AJUSTES_DEF);
+    expect(r.vista.comprobaciones.puntos.find((p) => p.clave === 'cartera:cuadre')?.texto).toMatch(/^En 5 clientes o proveedores las facturas pendientes no suman su saldo/);
+    expect(r.vista.cartera).toMatchObject({ partidas: 0, sinDetalle: 5 });
     expect(await pendientePorSubcuenta(E(3))).toEqual({ ...SALDOS, '4300000002': 6000 });
     const suyas = await prisma.partidaPendiente.findMany({ where: { companyId: E(3), subcuenta: '4300000002', estado: { not: 'ANULADA' } }, orderBy: { importePendiente: 'desc' } });
     expect(suyas.map((p) => [p.numeroDocumento, Number(p.importePendiente), p.sinDetalle])).toEqual([
       [DOC, 6050, true],
       [`${DOC} (2)`, -50, true],
     ]);
+  }, 120_000);
+});
+
+describe('sin fichero de cartera, con pendientes en cuentas que no son 430, 400 ni 410', () => {
+  const E = `com9-anticipo-${SUFIJO}`;
+  const ANTICIPO: AsientoPrueba = { numero: 13, fecha: '2026-12-31', concepto: 'Anticipo de Alfa', lineas: [['1120000000', 500, 0], ['4380000001', 0, 500]] };
+  it('lo pendiente de la 438 no se pierde si sigue en la apertura', async () => {
+    await empresaDePrueba(E);
+    const cartera = [...CARTERA_A, { ...CARTERA_A[0], subcuenta: '4380000001', documento: 'ANT-1', importe: -500, pendiente: -500 }];
+    await traerCarga(E, Object.values(ficherosEmpresaADefinitiva([ANTICIPO], { cartera })), AJUSTES_A);
+    const { cartera: _cartera, ...resto } = ficherosEmpresaADefinitiva([ANTICIPO, TODO_SALDADO]);
+    await traerCarga(E, Object.values(resto), AJUSTES_DEF);
+    expect(await pendientePorSubcuenta(E)).toEqual({ '4380000001': -500 });
+  }, 120_000);
+});
+
+describe('una carga sin saldos no toca lo que dice la apertura que ya hay', () => {
+  const E = (n: number) => `com9-solo${n}-${SUFIJO}`;
+  const SALDOS = { '4300000001': 6050, '4300000002': 6050, '4000000001': 2420, '4000000002': 2420, '4100000001': 605 };
+  const { plan, cartera } = ficherosEmpresaA();
+
+  it('solo la cartera, que faltaba: cada cliente y proveedor queda con su saldo, ya con el detalle', async () => {
+    await empresaDePrueba(E(1));
+    await traerCarga(E(1), sin('cartera'), AJUSTES_A);
+    const { r } = await traerCarga(E(1), [cartera], {});
+    expect(r.vista.comprobaciones.puntos.map((p) => p.clave)).not.toContain('cartera:cuadre');
+    expect(await vivas(E(1))).toEqual(DOCUMENTOS_A);
+    expect(await pendientePorSubcuenta(E(1))).toEqual(SALDOS);
+  }, 120_000);
+
+  it('solo una cartera con todo a cero: avisa y el saldo sigue pendiente, sin detalle', async () => {
+    await empresaDePrueba(E(2));
+    await traerCarga(E(2), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const { r } = await traerCarga(E(2), [ficherosEmpresaADefinitiva([], { cartera: A_CERO }).cartera], {});
+    expect(r.vista.comprobaciones.puntos.map((p) => p.clave)).toContain('cartera:cuadre');
+    expect(await pendientePorSubcuenta(E(2))).toEqual(SALDOS);
+  }, 120_000);
+
+  it('solo la cartera en una empresa sin apertura: las facturas, sin inventar saldos en contra', async () => {
+    await empresaDePrueba(E(3));
+    await traerCarga(E(3), [plan, cartera], {});
+    expect(await vivas(E(3))).toEqual(DOCUMENTOS_A);
+    expect(await pendientePorSubcuenta(E(3))).toEqual(SALDOS);
+  }, 120_000);
+
+  it('un diario con el cierre dentro (todo a cero) no quita las facturas pendientes', async () => {
+    const CIERRE: AsientoPrueba = { numero: 11, fecha: '2026-12-31', concepto: 'Cierre', lineas: SALDOS_A.filter((x) => x.saldo !== 0).map((x) => [x.codigo, x.saldo < 0 ? -x.saldo : 0, x.saldo > 0 ? x.saldo : 0]) };
+    await empresaDePrueba(E(4));
+    await traerCarga(E(4), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    await traerCarga(E(4), [{ nombre: 'diario_con_cierre.xlsx', contenido: libro([['Diario', filasDiario([...DIARIO_A, CIERRE], PLAN_A)]]) }], {});
+    expect(await prisma.journalEntry.count({ where: { companyId: E(4), estado: 'POSTED', origen: 'APERTURA' } })).toBe(1);
+    expect(await vivas(E(4))).toEqual(DOCUMENTOS_A);
+    expect(await pendientePorSubcuenta(E(4))).toEqual(SALDOS);
   }, 120_000);
 });

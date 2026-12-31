@@ -515,7 +515,7 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
     anterior.partidasAnuladas = anular.map((p) => p.id);
     anterior.partidasMovidas = { cargaId: vigente.id, ids: mantenidas, deOtras: deOtrasCargas(previas.filter((p) => mantenidas.includes(p.id)), vigente.id), enlaces: await enlazarMantenidas(tx, c.companyId, a) };
   }
-  if (!(a.cartera.partidas.length + a.cartera.sinDetalle.length)) {
+  if (!(a.cartera.partidas.length + a.cartera.sinDetalle.length + siguen.size)) {
     // COM9: la carga nueva dice que no queda nada pendiente; lo de la anterior ya no cuenta (arriba).
     const anuladas = ((anterior.partidasAnuladas as string[] | undefined) ?? []).length;
     creado.partidas = 0;
@@ -554,7 +554,7 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
   const yaMovidas = (await recalcularEstadoPartidas(tx, c.companyId, conFactura.map((p) => p.id))).size;
   creado.partidas = filas.length;
   const cobros = filas.filter((f) => f.tipo === 'COBRO').length;
-  const textoSiguen = siguen.size ? `; ${varios(siguen.size, 'factura con cobros o pagos sigue', 'facturas con cobros o pagos siguen')} como estaban` : '';
+  const textoSiguen = siguen.size ? `; ${varios(siguen.size, 'factura de la carga anterior sigue como estaba', 'facturas de la carga anterior siguen como estaban')}` : '';
   return `${varios(cobros, 'factura pendiente de cobro', 'facturas pendientes de cobro')} y ${varios(filas.length - cobros, 'de pago', 'de pago')}${a.cartera.sinDetalle.length ? ` (${varios(a.cartera.sinDetalle.length, 'saldo sin detalle', 'saldos sin detalle')})` : ''}${textoSiguen}.${yaMovidas ? ` ${varios(yaMovidas, `ya tenía cobros o pagos de ${c.ejercicio} en la app y se han descontado`, `ya tenían cobros o pagos de ${c.ejercicio} en la app y se han descontado`)}.` : ''}`;
 }
 

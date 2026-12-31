@@ -62,13 +62,20 @@ export const tipoDeSubcuenta = (subcuenta: string): TipoPartida | null => (subcu
 /**
  * Resuelve cada partida a su subcuenta (con `resolver`, que mira el NIF o el
  * nombre cuando la fila no trae la subcuenta) y cuadra contra los saldos de la
- * apertura (deudor positivo).
+ * apertura (deudor positivo). Sin saldos (null) no hay con que cuadrar: ni
+ * diferencias ni «Saldo sin detalle».
+ *
+ * Al repetir una carga sin fichero de cartera: `otras` son las subcuentas que
+ * ya tenian algo pendiente (la 438, la 431...), que tambien cuentan si tienen
+ * saldo; y `sinDetallePrevias`, los «Saldo sin detalle» que siguen de la carga
+ * anterior, que se descuentan de los nuevos pero no son facturas.
  */
 export function cuadrarCartera(
   leidas: PartidaLeida[],
-  saldosApertura: Map<string, number>,
+  saldosApertura: Map<string, number> | null,
   resolver: (p: PartidaLeida) => string | null,
   nombres: Map<string, string> = new Map(),
+  { otras = [], sinDetallePrevias = [] }: { otras?: string[]; sinDetallePrevias?: Array<{ subcuenta: string; documento: string; pendiente: number }> } = {},
 ): ResultadoCartera {
   const sinTercero: ResultadoCartera['sinTercero'] = [];
   const porClave = new Map<string, PartidaResuelta>();
@@ -102,9 +109,11 @@ export function cuadrarCartera(
     });
   }
   const partidas = [...porClave.values()];
+  if (!saldosApertura) return { partidas, cuadre: [], sinDetalle: [], sinTercero, repetidas };
 
   // Cuadre por subcuenta: las que tienen partidas y las de terceros con saldo.
-  const subcuentas = new Set<string>([...partidas.map((p) => p.subcuenta)]);
+  const subcuentas = new Set<string>([...partidas, ...sinDetallePrevias].map((p) => p.subcuenta).filter((c) => tipoDeSubcuenta(c)));
+  for (const c of otras) if (tipoDeSubcuenta(c) && aCentimos(saldosApertura.get(c) ?? 0) !== 0) subcuentas.add(c);
   for (const [c, s] of saldosApertura) if (aCentimos(s) !== 0 && esSubcuentaDeTercero(c)) subcuentas.add(c);
   const cuadre: CuadreSubcuenta[] = [];
   const sinDetalle: PartidaResuelta[] = [];
@@ -116,12 +125,13 @@ export function cuadrarCartera(
     const sumaPartidas = round2(deLaSubcuenta.reduce((s, p) => s + p.pendiente, 0));
     const diferencia = round2(saldoApertura - sumaPartidas);
     cuadre.push({ subcuenta, tipo, saldoApertura, sumaPartidas, diferencia, partidas: deLaSubcuenta.length });
-    if (aCentimos(diferencia) !== 0) {
-      // Si ya hay una partida «Saldo sin detalle» que sigue de la carga anterior, la nueva lleva otro nombre.
-      const usados = new Set(deLaSubcuenta.map((p) => p.documento));
+    const previas = sinDetallePrevias.filter((p) => p.subcuenta === subcuenta);
+    const pendiente = round2(diferencia - previas.reduce((s, p) => s + p.pendiente, 0));
+    if (aCentimos(pendiente) !== 0) {
+      // El «Saldo sin detalle» que sigue de la carga anterior ya usa ese nombre: el nuevo lleva otro.
       let documento = DOCUMENTO_SIN_DETALLE;
-      for (let n = 2; usados.has(documento); n++) documento = `${DOCUMENTO_SIN_DETALLE} (${n})`;
-      sinDetalle.push({ tipo, subcuenta, nombre: nombres.get(subcuenta) ?? deLaSubcuenta[0]?.nombre ?? '', documento, pendiente: diferencia, moneda: 'EUR', sinDetalle: true });
+      for (let n = 2; previas.some((p) => p.documento === documento); n++) documento = `${DOCUMENTO_SIN_DETALLE} (${n})`;
+      sinDetalle.push({ tipo, subcuenta, nombre: nombres.get(subcuenta) ?? deLaSubcuenta[0]?.nombre ?? '', documento, pendiente, moneda: 'EUR', sinDetalle: true });
     }
   }
   return { partidas, cuadre, sinDetalle, sinTercero, repetidas };

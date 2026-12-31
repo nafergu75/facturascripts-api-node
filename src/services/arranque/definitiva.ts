@@ -45,7 +45,7 @@ export interface AnalisisRepeticion {
   /** Lineas del asiento complementario (modo COMPLEMENTARIO). */
   ajuste: Array<{ cuenta: string; nombre: string; debe: number; haber: number }>;
   /** Partidas de la carga vigente con cobros o pagos que siguen (la nueva cartera las trae igual). */
-  partidasMantenidas: Array<{ id: string; clave: string; subcuenta: string; documento: string; pendiente: number; moneda: string }>;
+  partidasMantenidas: Array<{ id: string; clave: string; subcuenta: string; documento: string; pendiente: number; moneda: string; sinDetalle: boolean }>;
   /** Bienes de la carga vigente con amortizacion apuntada que siguen igual. */
   activosMantenidos: Array<{ id: string; clave: string }>;
   errores: string[];
@@ -158,7 +158,7 @@ export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion
     // Facturas pendientes de la carga vigente (o de una anterior que siguen) con cobros o pagos de 2027, o con abonos ya descontados.
     const partidas = await prisma.partidaPendiente.findMany({
       where: { companyId: e.companyId, cargaId: { in: cargas }, estado: { not: 'ANULADA' } },
-      select: { id: true, tipo: true, subcuenta: true, numeroDocumento: true, importePendiente: true, moneda: true },
+      select: { id: true, tipo: true, subcuenta: true, numeroDocumento: true, importePendiente: true, moneda: true, sinDetalle: true },
     });
     const movimientos = await partidasConMovimientos(prisma, e.companyId, partidas.map((p) => p.id));
     const nuevas = new Map((e.partidas ?? []).map((p) => [clavePartida(p), p]));
@@ -168,7 +168,7 @@ export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion
       const clave = clavePartida({ tipo: p.tipo, subcuenta: p.subcuenta, documento: p.numeroDocumento });
       const n = nuevas.get(clave);
       if (!e.partidas || (n && aCentimos(n.pendiente) === aCentimos(Number(p.importePendiente)))) {
-        out.partidasMantenidas.push({ id: p.id, clave, subcuenta: p.subcuenta, documento: p.numeroDocumento, pendiente: Number(p.importePendiente), moneda: p.moneda });
+        out.partidasMantenidas.push({ id: p.id, clave, subcuenta: p.subcuenta, documento: p.numeroDocumento, pendiente: Number(p.importePendiente), moneda: p.moneda, sinDetalle: p.sinDetalle });
         continue;
       }
       const abonos = movimientos.get(p.id)!.abonos;
