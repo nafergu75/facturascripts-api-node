@@ -35,16 +35,18 @@ jobs:
   #    14-10-2026 «Registrar cobro» dio un 500 a los 30 s por eso. Con varias
   #    conexiones no se ve (la guarda de config/guardaTransaccion lo caza
   #    igualmente; esto lo comprueba como en produccion).
-  tests:
-    name: Tests (${{ matrix.pool }})
+  # Cada vuelta va en dos mitades, cada una en su maquina y con su MySQL: el 31-12-2026
+  # la suite entera ya pasaba de los 30 minutos y GitHub la cortaba a medias.
+  partes:
+    name: Parte ${{ matrix.parte }} de 2 (${{ matrix.pool }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        pool: [varias conexiones, 'una conexion, como en produccion']
+        parte: [1, 2]
         include:
-          - pool: varias conexiones
-            parametros: ''
           - pool: una conexion, como en produccion
             parametros: '?connection_limit=1&pool_timeout=10'
 
@@ -93,4 +95,21 @@ jobs:
       # pero en un proceso aparte que Jest reinicia al pasar de 1,5 GB. Con --runInBand
       # todo iba en el proceso principal y el 21-12-2026 se quedo sin memoria (4 GB).
       - name: Tests
-        run: npx jest --maxWorkers=1 --workerIdleMemoryLimit=1536MB
+        run: npx jest --maxWorkers=1 --workerIdleMemoryLimit=1536MB --shard=${{ matrix.parte }}/2
+
+  # La proteccion de main exige estos dos nombres: no cambiarlos sin cambiar la regla.
+  # Con always() se ejecutan aunque falle una parte; sin el quedarian omitidos y GitHub
+  # da por bueno un trabajo omitido.
+  tests:
+    name: Tests (${{ matrix.pool }})
+    needs: partes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        pool: [varias conexiones, 'una conexion, como en produccion']
+    steps:
+      - name: Todas las partes han pasado
+        run: test "${{ needs.partes.result }}" = success
