@@ -8,6 +8,7 @@
 import { randomUUID } from 'crypto';
 import { prisma, type TransaccionBD } from '../../config/database';
 import type { CuentasNominas } from '../../domain/nominas.model';
+import { cuentaCajaEmpresa } from '../cuentaCaja.service';
 import { obtenerReglas } from '../reglasContables.service';
 import { longitudSubcuentasGuardada } from '../terceros/subcuentas';
 import { crearCuentasNuevas, prepararPlanEmpresa, type CuentaNueva } from '../puestaEnMarcha/planCuentas';
@@ -30,10 +31,10 @@ export async function longitudCuentasEmpresa(companyId: string, db: TransaccionB
   return longitudMasHabitual([...lineas.map((l) => l.accountCode), ...propias.map((c) => c.codigo)]);
 }
 
-/** Cuentas de nominas de la empresa (reglas contables + longitud de su plan). */
+/** Cuentas de nominas de la empresa (reglas contables + longitud de su plan). La caja, la misma que usan los cobros y pagos. */
 export async function cuentasNominasEmpresa(companyId: string): Promise<{ cuentas: CuentasNominas; longitud: number }> {
-  const [reglas, longitud] = await Promise.all([obtenerReglas(companyId), longitudCuentasEmpresa(companyId)]);
-  return { cuentas: resolverCuentasNominas(reglas.nominas, longitud), longitud };
+  const [reglas, longitud, caja] = await Promise.all([obtenerReglas(companyId), longitudCuentasEmpresa(companyId), cuentaCajaEmpresa(companyId)]);
+  return { cuentas: { ...resolverCuentasNominas(reglas.nominas, longitud), caja: caja.codigo }, longitud };
 }
 
 /** Cuentas del PGC que usan las nominas y no estan en el plan base de la app. */
