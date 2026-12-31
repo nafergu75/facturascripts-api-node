@@ -184,7 +184,7 @@ describe('qué cuenta es la caja de la empresa', () => {
       await caso(async (E) => {
         await enPlan(E, '57000001');
         await enPlan(E, '570000');
-        await apunte(E, '57000001', 10);
+        await apunte(E, '57000001', 10, 'APERTURA');
         await apunte(E, '570000', 50, 'AJUSTE_MANUAL', { estado: 'DRAFT' });
       }),
     ).toBe('57000001');
@@ -198,6 +198,68 @@ describe('qué cuenta es la caja de la empresa', () => {
         await apunte(E, '570', 3000, 'MANUAL', { mes: 7 });
       }),
     ).toBe('570');
+  });
+
+  it('la gestoría trae la principal a cero y el dinero en la segunda: la principal', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '57000000');
+        await enPlan(E, '57000001');
+        await apunte(E, '57000001', 200, 'APERTURA');
+      }),
+    ).toBe('57000000');
+  });
+
+  it('en el diario de la gestoría la segunda caja empieza antes: la principal', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '57000000');
+        await enPlan(E, '57000001');
+        await apunte(E, '57000001', 200, 'HISTORICO_APERTURA');
+        for (const mes of [1, 2, 3]) await apunte(E, '57000000', 10, 'HISTORICO', { mes });
+      }),
+    ).toBe('57000000');
+  });
+
+  it('un apunte de la segunda caja con fecha anterior no cambia la caja', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '570001');
+        for (const mes of [1, 2, 3]) await apunte(E, '570', 10, 'TESORERIA', { mes });
+        await apunte(E, '570001', 300, 'AJUSTE_MANUAL');
+      }),
+    ).toBe('570');
+  });
+
+  it('anular el primer cobro no cambia la caja', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '570001');
+        await apunte(E, '570', 10, 'TESORERIA', { estado: 'REVERSED' });
+        await apunte(E, '570001', 300, 'AJUSTE_MANUAL', { mes: 1 });
+        for (const mes of [2, 3]) await apunte(E, '570', 10, 'TESORERIA', { mes });
+      }),
+    ).toBe('570');
+  });
+
+  it('dar de alta y usar una caja de tienda no la convierte en la de la empresa', async () => {
+    expect(await caso((E) => enPlan(E, '570001'))).toBe('570');
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '570001');
+        await apunte(E, '570001', 300, 'AJUSTE_MANUAL');
+      }),
+    ).toBe('570');
+  });
+
+  it('un asiento manual anulado con su contraasiento no decide', async () => {
+    expect(
+      await caso(async (E) => {
+        await enPlan(E, '57000000');
+        await apunte(E, '570', 300, 'AJUSTE_MANUAL', { mes: 1, invoiceType: 'MANUAL_ANULADO' });
+        await apunte(E, '570', -300, 'AJUSTE_MANUAL', { mes: 2, invoiceType: 'MANUAL_ANULACION' });
+      }),
+    ).toBe('57000000');
   });
 
   it('la caja principal vacía al cerrar el año sigue siendo la principal', async () => {
