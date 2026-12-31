@@ -29,7 +29,7 @@ import { conReintentoSubcuenta } from '../terceros/subcuentas';
 import { CONCEPTO_APERTURA_ARRANQUE, type AnalisisCarga } from './analisis.service';
 import { analizarCargaGuardada, cargaDeEmpresa, firmaEntrada, validarEjercicio, type CargaFila } from './cargas.service';
 import { aplicarBancos, saldos572 } from './bancos.service';
-import { cargasAnteriores, clavePartida, deOtrasCargas, lista } from './definitiva';
+import { cargasAnteriores, claveActivo, clavePartida, deOtrasCargas, lista } from './definitiva';
 import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
 import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
@@ -578,8 +578,17 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
     const mantenidos = a.repeticion.activosMantenidos.map((x) => x.id);
     // El mismo bloqueo que toma una amortizacion: la que llegue mientras cambian los bienes espera, y los ve.
     await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE companyId = ${c.companyId} FOR UPDATE`;
+    const cargas = await cargasAnteriores(tx, c.companyId, c.ejercicio);
+    // Dado de baja despues de confirmar y con otro coste u otra amortizacion en el fichero: no es ninguno de los que
+    // siguen y se crearia otra vez en uso.
+    const vendidos = await tx.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: { in: cargas }, fechaBaja: { not: null }, id: { notIn: mantenidos } }, select: { descripcion: true, subcuentaBien: true } });
+    const porCrear = new Set(a.inmovilizado.activos.filter((_, fila) => !siguen.has(fila)).map(claveActivo));
+    const repetidos = vendidos.filter((x) => porCrear.has(claveActivo({ descripcion: x.descripcion, cuentaBien: x.subcuentaBien }))).map((x) => x.descripcion);
+    if (repetidos.length) {
+      throw conflict(`${lista(repetidos)} ${repetidos.length === 1 ? 'se ha dado' : 'se han dado'} de baja y el fichero lo trae con otro coste u otra amortización. Corrige su ficha (Contabilidad > Inmovilizado) para que coincida y continúa la importación, o deshaz la carga.`);
+    }
     const deAntes = await tx.activoFijo.findMany({
-      where: { companyId: c.companyId, cargaId: { in: await cargasAnteriores(tx, c.companyId, c.ejercicio) }, OR: [{ activo: true }, { id: { in: mantenidos } }] },
+      where: { companyId: c.companyId, cargaId: { in: cargas }, OR: [{ activo: true }, { id: { in: mantenidos } }] },
       select: { id: true, cargaId: true, descripcion: true, dotaciones: { where: { anulada: false }, select: { id: true }, take: 1 } },
     });
     const previos = deAntes.filter((x) => !mantenidos.includes(x.id));

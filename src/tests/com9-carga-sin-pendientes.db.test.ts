@@ -11,6 +11,7 @@ import { prisma } from '../config/database';
 import { aplicarFase, confirmarCarga } from '../services/arranque/aplicar.service';
 import { subirYAnalizar, type RespuestaCarga } from '../services/arranque/cargas.service';
 import { deshacerCarga } from '../services/arranque/deshacer.service';
+import { registrarGasto } from '../services/expense-invoices.service';
 import { AJUSTES_A, CARTERA_A, DIARIO_A, filasDiario, ficherosEmpresaA, ficherosEmpresaADefinitiva, INMOVILIZADO_A, libro, PLAN_A, SALDOS_A, type AsientoPrueba, type FicheroPrueba } from './fixtures/arranque/generar';
 import { aplicarTodo, empresaDePrueba, TODOS, traerCarga, USUARIO_PRUEBA } from './fixtures/arranque/importar';
 
@@ -319,6 +320,65 @@ describe('algo se apunta entre confirmar la carga y su fase', () => {
     await prisma.dotacionAmortizacion.create({ data: { companyId: E(2), activoFijoId: torno.id, periodo: '2027-01', importe: 83.33, journalEntryId: `prueba-${E(2)}` } });
     await expect(aplicarFase(E(2), 2027, r.carga.id, USUARIO_PRUEBA)).rejects.toThrow(/Torno CNC.*después de confirmar/);
     expect(await prisma.activoFijo.count({ where: { companyId: E(2), activo: true } })).toBe(2);
+  }, 120_000);
+});
+
+describe('un bien vendido entre confirmar la carga y su fase', () => {
+  const E = `com9-entreventa-${SUFIJO}`;
+  it('si el fichero lo trae con otra amortización, la fase para y dice cuál; al corregir su ficha, sigue', async () => {
+    await empresaDePrueba(E);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const definitiva = ficherosEmpresaADefinitiva([{ numero: 12, fecha: '2026-12-31', concepto: 'Amortización complementaria', lineas: [['6810000000', 100, 0], ['2813000000', 0, 100]] }], { inmovilizado: INMOVILIZADO_A.map((b, i) => (i === 0 ? { ...b, acumulada: 3100 } : b)) });
+    const r = await analizar(E, Object.values(definitiva), { ...AJUSTES_DEF, resultadoDeclarado: 7100 });
+    await confirmarCarga(E, 2027, r.carga.id, r.vista.huella, USUARIO_PRUEBA);
+    for (let i = 0; i < 20; i++) if ((await aplicarFase(E, 2027, r.carga.id, USUARIO_PRUEBA)).siguiente === 'INMOVILIZADO') break;
+    const torno = await prisma.activoFijo.findFirstOrThrow({ where: { companyId: E, descripcion: 'Torno CNC', activo: true } });
+    await prisma.activoFijo.update({ where: { id: torno.id }, data: { activo: false, fechaBaja: '2027-02-28' } });
+    await expect(aplicarFase(E, 2027, r.carga.id, USUARIO_PRUEBA)).rejects.toThrow(/Torno CNC.*baja.*Corrige su ficha/);
+    await prisma.activoFijo.update({ where: { id: torno.id }, data: { amortAcumuladaInicial: 3100 } });
+    await aplicarTodo(E, r.carga.id);
+    const tornos = await prisma.activoFijo.findMany({ where: { companyId: E, descripcion: 'Torno CNC' } });
+    expect(tornos.map((t) => [t.id, t.activo, t.fechaBaja])).toEqual([[torno.id, false, '2027-02-28']]);
+  }, 120_000);
+});
+
+describe('un abono de 2027 descontado de una factura que está dos veces', () => {
+  const E = (n: number) => `com9-abono${n}-${SUFIJO}`;
+  /** Un abono de 121 € del proveedor de FP-77, descontado de esa factura de 2026. */
+  const abonar = async (companyId: string) => {
+    const p = await prisma.partidaPendiente.findFirstOrThrow({ where: { companyId, numeroDocumento: 'FP-77', estado: { not: 'ANULADA' } } });
+    await registrarGasto(
+      companyId,
+      { proveedor: { id: p.supplierId! }, numeroFacturaProveedor: 'AB-1', fechaEmision: '2027-01-20', tipoGasto: 'COMPRA', lineas: [{ descripcion: 'Devolución', cantidad: 1, precioUnitario: -100, tipoIva: 21, cuenta: '608' }], rectificativa: { tipo: 'I', causa: 'DEVOLUCION', originales: [{ numero: 'FP-77', fecha: '2026-03-10' }], yaPagada: false } },
+      { contabilizar: 'POSTED' },
+    );
+    return p;
+  };
+  const otraFila = async (companyId: string, id: string, data: { subcuenta?: string; cargaId?: string }) => {
+    const { id: _i, createdAt: _c, updatedAt: _u, ...p } = await prisma.partidaPendiente.findUniqueOrThrow({ where: { id } });
+    return prisma.partidaPendiente.create({ data: { ...p, estado: 'PENDIENTE', ...data } });
+  };
+
+  it('en otra subcuenta del proveedor: repetir la carga no se queda parada', async () => {
+    await empresaDePrueba(E(1));
+    await traerCarga(E(1), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const p = await abonar(E(1));
+    await otraFila(E(1), p.id, { subcuenta: '4100000077' });
+    await traerCarga(E(1), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    expect(await vivas(E(1))).toEqual(DOCUMENTOS_A);
+    expect((await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: p.id } })).estado).toBe('PARCIAL');
+  }, 120_000);
+
+  it('en una copia del fallo antiguo: la carga de la copia se puede deshacer', async () => {
+    await empresaDePrueba(E(2));
+    await traerCarga(E(2), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const p = await abonar(E(2));
+    const { r } = await traerCarga(E(2), sin('sumasSaldos', 'diario', 'cartera', 'inmovilizado'), { resultadoDeclarado: 7200 });
+    const copia = await otraFila(E(2), p.id, { cargaId: r.carga.id });
+    expect((await deshacerCarga(E(2), 2027, r.carga.id, { simular: true }, USUARIO_PRUEBA)).bloqueos).toEqual([]);
+    await deshacerCarga(E(2), 2027, r.carga.id, {}, USUARIO_PRUEBA);
+    expect((await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: copia.id } })).estado).toBe('ANULADA');
+    expect((await prisma.partidaPendiente.findUniqueOrThrow({ where: { id: p.id } })).estado).toBe('PARCIAL');
   }, 120_000);
 });
 
