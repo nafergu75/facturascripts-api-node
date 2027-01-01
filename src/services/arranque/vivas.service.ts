@@ -133,8 +133,8 @@ export const parecenElMismo = (a: { cuenta: string; coste: unknown }, b: { cuent
 
 /**
  * Bienes dados de alta a mano que parecen estar tambien entre los de la gestoria. `delFichero`: los que
- * va a crear la carga; null con la carga ya importada (los suyos en uso). No cuentan los comprados
- * despues del año de la gestoria ni los que ya estaban de baja al acabarlo. Uno a uno: un bien de
+ * va a crear la carga; null con la carga ya importada (los suyos). No cuentan los comprados despues
+ * del año de la gestoria ni, de unos y otros, los que ya estaban de baja al acabarlo. Uno a uno: un bien de
  * la gestoria, un aviso. Solo avisa: puede haber dos compras iguales.
  */
 export async function puntoBienesRepetidos(companyId: string, ejercicio: number, delFichero: BienDeLaGestoria[] | null): Promise<PuntoComprobacion | null> {
@@ -148,7 +148,7 @@ export async function puntoBienesRepetidos(companyId: string, ejercicio: number,
   if (!aMano.length) return null;
   const libres: BienDeLaGestoria[] = delFichero
     ? [...delFichero]
-    : (await prisma.activoFijo.findMany({ where: { companyId, cargaId: { not: null }, activo: true }, select: { descripcion: true, subcuentaBien: true, fechaAlta: true, coste: true }, orderBy: { id: 'asc' } })).map((x) => ({
+    : (await prisma.activoFijo.findMany({ where: { companyId, cargaId: { not: null }, OR: [{ activo: true }, { fechaBaja: { gt: fin } }] }, select: { descripcion: true, subcuentaBien: true, fechaAlta: true, coste: true }, orderBy: { id: 'asc' } })).map((x) => ({
         descripcion: x.descripcion,
         cuentaBien: x.subcuentaBien,
         fechaAlta: x.fechaAlta,
@@ -166,17 +166,21 @@ export async function puntoBienesRepetidos(companyId: string, ejercicio: number,
   const repetidos = aMano.filter((m) => pareja.has(m.id));
   if (!repetidos.length) return null;
   const uno = repetidos.length === 1;
-  const cuando = delFichero ? 'cuando termine la importación ' : '';
-  const si = uno ? 'Si es el mismo' : 'Si son los mismos';
   const fecha = (f: string) => f.split('-').reverse().join('/');
+  // Siempre sobra el apuntado a mano: el de la gestoria cuadra con la apertura, y lleva la baja de verdad.
+  const si = `${uno ? 'Si es el mismo' : 'Si son los mismos'}, ${delFichero ? 'cuando termine la importación ' : ''}`;
+  const enUso = repetidos.filter((m) => !m.fechaBaja);
+  const antes = enUso.some((m) => m.fechaAlta > fin)
+    ? `antes, corrige su fecha de alta, que es de ${ejercicio}, y anula su amortización de ${ejercicio}, si la tiene`
+    : `anula antes su amortización de ${ejercicio}, si la tiene`;
   return {
     clave: PUNTO_BIENES_REPETIDOS,
     nivel: 'AVISO',
     texto:
       `${uno ? '1 bien dado de alta a mano parece' : `${repetidos.length} bienes dados de alta a mano parecen`} estar también ${delFichero ? 'en el fichero' : 'entre los de la gestoría'}: ` +
       `${delFichero ? (uno ? 'quedaría' : 'quedarían') : uno ? 'está' : 'están'} dos veces, con doble amortización.` +
-      (repetidos.some((m) => !m.fechaBaja) ? ` ${si}, ${cuando}da de baja el que apuntaste tú con fecha ${fecha(fin)}, en Contabilidad > Inmovilizado (anula antes su amortización de ${ejercicio}, si la tiene).` : '') +
-      (repetidos.some((m) => m.fechaBaja) ? ` Si es el mismo y ya no lo tienes, ${cuando}da de baja también el que ${delFichero ? 'llega' : 'llegó'} de la gestoría con fecha ${fecha(fin)}, en Contabilidad > Inmovilizado.` : ''),
+      (enUso.length ? ` ${si}da de baja el que apuntaste tú con fecha ${fecha(fin)}, en Contabilidad > Inmovilizado (${antes}).` : '') +
+      (enUso.length < repetidos.length ? ` ${enUso.length ? 'Si el tuyo ya está de baja, ' : si}cambia a ${fecha(fin)} la fecha de baja del que apuntaste tú, en Contabilidad > Inmovilizado, y pon la fecha de baja de verdad en el de la gestoría, si ya no lo tienes.` : ''),
     detalle: repetidos.slice(0, 50).map((m) => `${m.descripcion} (${m.subcuentaBien}, ${importeTexto(Number(m.coste))}${m.fechaBaja ? `, de baja el ${fecha(m.fechaBaja)}` : ''}): en el fichero, ${pareja.get(m.id)!.descripcion}`),
   };
 }

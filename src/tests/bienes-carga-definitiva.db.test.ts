@@ -216,7 +216,7 @@ describe('el aviso de un bien repetido dice la verdad en cada caso', () => {
     await darDeBaja(E('1'), mio.id, '2026-12-31', U);
     expect(await yaImportada(E('1'))).toBeUndefined();
     expect((await deshacerCarga(E('1'), 2027, r.carga.id, { simular: true }, U)).acciones).toContain(
-      'Te quedas sin ninguna ficha en uso de 1 bien que apuntaste tú y diste de baja por estar repetido (Torno a mano): vuelve a darlo de alta en Contabilidad > Inmovilizado si lo sigues teniendo.',
+      'Te quedas sin ninguna ficha en uso de 1 bien que apuntaste tú y diste de baja a 31/12/2026 por estar repetido (Torno a mano). Si lo sigues teniendo, dalo de alta otra vez en Contabilidad > Inmovilizado, con la amortización empezando el 01/01/2027 y lo ya amortizado hasta 31/12/2026.',
     );
   }, 120_000);
 
@@ -229,18 +229,23 @@ describe('el aviso de un bien repetido dice la verdad en cada caso', () => {
     expect(await delResumen(E('2'))).toBeUndefined();
   }, 120_000);
 
-  it('si el tuyo ya está vendido en 2027, el que sobra es el de la gestoría', async () => {
+  it('si el tuyo ya está de baja en 2027, también sobra: su baja pasa a 31/12/2026 y la de verdad, al de la gestoría', async () => {
     await empresaDePrueba(E('3'));
     const mio = await crearActivo(E('3'), A_MANO, U);
     await darDeBaja(E('3'), mio.id, '2027-02-10', U);
     const punto = await delResumen(E('3'));
     expect(punto!.texto).toBe(
-      '1 bien dado de alta a mano parece estar también en el fichero: quedaría dos veces, con doble amortización. Si es el mismo y ya no lo tienes, cuando termine la importación da de baja también el que llega de la gestoría con fecha 31/12/2026, en Contabilidad > Inmovilizado.',
+      '1 bien dado de alta a mano parece estar también en el fichero: quedaría dos veces, con doble amortización. Si es el mismo, cuando termine la importación cambia a 31/12/2026 la fecha de baja del que apuntaste tú, en Contabilidad > Inmovilizado, y pon la fecha de baja de verdad en el de la gestoría, si ya no lo tienes.',
     );
     expect(punto!.detalle).toEqual(['Torno a mano (2130000001, 10.000,00 €, de baja el 10/02/2027): en el fichero, Torno CNC']);
     await traerCarga(E('3'), Object.values(ficherosEmpresaA()), AJUSTES_A);
-    await darDeBaja(E('3'), (await bienes(E('3'), 'Torno CNC'))[0].id, '2026-12-31', U);
+    const [suyo] = await bienes(E('3'), 'Torno CNC');
+    await darDeBaja(E('3'), suyo.id, '2027-02-10', U);
+    // Los dos de baja en 2027: enero y febrero siguen dobles.
+    expect((await yaImportada(E('3')))!.texto).toMatch(/cambia a 31\/12\/2026 la fecha de baja del que apuntaste tú/);
+    await darDeBaja(E('3'), mio.id, '2026-12-31', U);
     expect(await yaImportada(E('3'))).toBeUndefined();
+    expect((await mesesSinDotar(E('3'), '2027-06')).map((m) => [m.periodo, m.bienes])).toEqual([['2027-01', 2], ['2027-02', 2], ['2027-03', 1], ['2027-04', 1], ['2027-05', 1], ['2027-06', 1]]);
   }, 120_000);
 
   it('nombra el que se llama igual, no el primero con el mismo coste; y cuenta el que ya tenía amortización aunque su fecha sea de 2027', async () => {
@@ -248,6 +253,27 @@ describe('el aviso de un bien repetido dice la verdad en cada caso', () => {
     await crearActivo(E('4'), { ...A_MANO, descripcion: 'Torno de Luis', subcuentaBien: '2130000000', fechaAlta: '2027-01-02', coste: 5000, amortAcumuladaInicial: 1500 }, U);
     const punto = await delResumen(E('4'), provisional([{ ...TORNO, descripcion: 'Torno de Marta', coste: 5000, acumulada: 1500 }, { ...TORNO, descripcion: 'Torno de Luis', coste: 5000, acumulada: 1500 }, MESAS]));
     expect(punto!.detalle).toEqual(['Torno de Luis (2130000000, 5.000,00 €): en el fichero, Torno de Luis']);
+    expect(punto!.texto).toMatch(/con fecha 31\/12\/2026, en Contabilidad > Inmovilizado \(antes, corrige su fecha de alta, que es de 2027, y anula su amortización de 2027, si la tiene\)\.$/);
+  }, 120_000);
+
+  it('si el de la gestoría se vende en 2027, sigue avisando del apuntado a mano, ya importada y al repetir', async () => {
+    await empresaDePrueba(E('6'));
+    await crearActivo(E('6'), A_MANO, U);
+    await traerCarga(E('6'), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    await darDeBaja(E('6'), (await bienes(E('6'), 'Torno CNC'))[0].id, '2027-02-10', U);
+    expect((await yaImportada(E('6')))!.texto).toMatch(/da de baja el que apuntaste tú con fecha 31\/12\/2026/);
+    expect((await delResumen(E('6')))!.texto).toMatch(/da de baja el que apuntaste tú con fecha 31\/12\/2026/);
+  }, 120_000);
+
+  it('deshacer dos veces el mismo bien: cuenta uno, no dos', async () => {
+    await empresaDePrueba(E('7'));
+    for (const vez of [1, 2]) {
+      const mio = await crearActivo(E('7'), A_MANO, U);
+      const { r } = await traerCarga(E('7'), Object.values(ficherosEmpresaA()), AJUSTES_A);
+      await darDeBaja(E('7'), mio.id, '2026-12-31', U);
+      const { acciones } = await deshacerCarga(E('7'), 2027, r.carga.id, vez === 2 ? { simular: true } : {}, U);
+      expect(acciones.filter((a) => /^Te quedas sin/.test(a))).toEqual([expect.stringMatching(/de 1 bien que apuntaste tú .* \(Torno a mano\)\./)]);
+    }
   }, 120_000);
 
   it('el que se da de baja a 31/12/2026 no pide la amortización de los años que llevó la gestoría', async () => {
@@ -310,6 +336,11 @@ describe('lo escrito a mano, cuando no está claro o el fichero dice otra cosa',
     const { pasos } = await traerCarga(E(1), ficheros, ajustes);
     expect((await bienes(E(1), 'Torno CNC')).map((t) => Number(t.coeficiente))).toEqual([0, 0]);
     expect(inmovilizado(pasos)).toMatch(/Escribe otra vez el porcentaje de Torno CNC en Contabilidad > Inmovilizado: hay varios con ese nombre y el fichero no deja claro cuál es cada uno/);
+    // Y sigue a la vista, con la carga ya importada, hasta que se pone.
+    const sinPorcentaje = async () => (await comprobacionesArranque(E(1)))!.puntos.find((p) => p.clave === 'inmovilizado:sin-porcentaje');
+    expect(await sinPorcentaje()).toMatchObject({ nivel: 'AVISO', texto: expect.stringMatching(/^2 bienes de la gestoría no tienen porcentaje de amortización: no se están amortizando/), detalle: ['Torno CNC (2130000000, 5.000,00 €)', 'Torno CNC (2130000000, 5.000,00 €)'] });
+    await ponerPorcentaje(E(1), 'Torno CNC', 10, 20);
+    expect(await sinPorcentaje()).toBeUndefined();
   }, 120_000);
 
   it('un 0 escrito en el fichero manda: deja de amortizarse, y lo dice', async () => {
@@ -328,5 +359,10 @@ describe('lo escrito a mano, cuando no está claro o el fichero dice otra cosa',
     const { ficheros, ajustes } = definitiva([{ ...sinDato, acumulada: 4000 }, MESAS], 1000);
     await traerCarga(E(3), ficheros, ajustes);
     expect((await bienes(E(3), 'Torno CNC')).map((t) => [Number(t.coeficiente), Number(t.valorResidual)])).toEqual([[12, 2000]]);
+    // Si ya no cabe (la gestoría trae 8.500 amortizados de 10.000), lo quita y lo dice.
+    const otra = definitiva([{ ...sinDato, acumulada: 8500 }, MESAS], 5500);
+    const { pasos } = await traerCarga(E(3), otra.ficheros, otra.ajustes);
+    expect((await bienes(E(3), 'Torno CNC')).map((t) => Number(t.valorResidual))).toEqual([0]);
+    expect(inmovilizado(pasos)).toMatch(/Revisa el valor residual de Torno CNC en Contabilidad > Inmovilizado: el que tenía no se ha podido conservar/);
   }, 120_000);
 });

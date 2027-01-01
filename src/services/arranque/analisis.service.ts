@@ -472,9 +472,9 @@ export async function analizarCarga(
     }
   }
   if (inmovilizado && !inmovilizadoFuera) {
-    // La fila de un bien de la carga anterior que ya esta de baja no se crea: no hay nada repetido.
+    // La fila de un bien de la carga anterior que ya estaba de baja al acabar el año no se crea: no hay nada repetido.
     const conFila = new Map(repeticion.activosMantenidos.filter((x) => x.fila !== null).map((x) => [x.id, x.fila]));
-    const deBaja = conFila.size ? await prisma.activoFijo.findMany({ where: { companyId, id: { in: [...conFila.keys()] }, fechaBaja: { not: null } }, select: { id: true } }) : [];
+    const deBaja = conFila.size ? await prisma.activoFijo.findMany({ where: { companyId, id: { in: [...conFila.keys()] }, fechaBaja: { lte: `${anioOrigen}-12-31` } }, select: { id: true } }) : [];
     const noSeCrean = new Set(deBaja.map((x) => conFila.get(x.id)));
     const repetidos = await puntoBienesRepetidos(companyId, ejercicio, inmovilizado.activos.filter((_, fila) => !noSeCrean.has(fila)));
     if (repetidos) comprobaciones.puntos.push(repetidos);

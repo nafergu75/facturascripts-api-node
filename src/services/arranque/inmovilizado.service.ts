@@ -21,6 +21,7 @@ import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoF
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
 import { cuentasDeAmortizacion, noSeAmortiza } from './analisis.service';
+import type { PuntoComprobacion } from './comprobaciones';
 import { coeficienteDeVidaUtil, cuotaDelMes, esPeriodo, mesesEntre, primerMes, valorNeto, type ActivoParaAmortizar } from './amortizacion';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -357,6 +358,22 @@ export async function avisoAmortizacionPendiente(companyId: string, hasta: strin
   const ultimo = meses[meses.length - 1].periodo;
   const cuales = meses.length === 1 ? `del mes ${mes(ultimo)}` : `de ${meses.length} meses (de ${mes(meses[0].periodo)} a ${mes(ultimo)})`;
   return `Falta por apuntar la amortización ${cuales}: ${importeTexto(total)}. Calcúlala en Contabilidad > Inmovilizado.`;
+}
+
+/** Bienes de la gestoria en uso que se amortizan y no tienen porcentaje: no se apunta nada de ellos, y hay que decirlo. */
+export async function puntoBienesSinPorcentaje(companyId: string): Promise<PuntoComprobacion | null> {
+  const activos = await prisma.activoFijo.findMany({ where: { companyId, cargaId: { not: null }, activo: true, coeficiente: 0 }, orderBy: [{ descripcion: 'asc' }, { id: 'asc' }] });
+  const sin = activos.filter((a) => !noSeAmortiza(a.subcuentaBien) && aCentimos(Number(a.coste) - Number(a.valorResidual)) > aCentimos(Number(a.amortAcumuladaInicial)));
+  if (!sin.length) return null;
+  const uno = sin.length === 1;
+  return {
+    clave: 'inmovilizado:sin-porcentaje',
+    nivel: 'AVISO',
+    texto:
+      `${uno ? '1 bien de la gestoría no tiene' : `${sin.length} bienes de la gestoría no tienen`} porcentaje de amortización: no se ${uno ? 'está' : 'están'} amortizando. ` +
+      `Escríbelo en su ficha, en Contabilidad > Inmovilizado. Si ${uno ? '' : 'alguno '}no se amortiza, déjalo así.`,
+    detalle: sin.slice(0, 50).map((a) => `${a.descripcion} (${a.subcuentaBien}, ${importeTexto(Number(a.coste))})`),
+  };
 }
 
 interface MesPlan {
