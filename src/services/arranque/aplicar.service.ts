@@ -575,7 +575,7 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
   const vigente = await tx.cargaArranque.findFirst({ where: { companyId: c.companyId, ejercicio: c.ejercicio, estado: 'CONFIRMADA' }, select: { id: true } });
   let siguen = new Set<number | null>();
   /** Lo que tenia el bien de cada fila: el porcentaje y el valor residual escritos a mano no se pierden si el fichero no los trae. */
-  const datosDeAntes = new Map<number, { coeficiente: number; valorResidual: number; seguro: boolean }>();
+  const datosDeAntes = new Map<number, { coeficiente: number; valorResidual: number; seguro: boolean; perdidos: { coeficiente: boolean; valorResidual: boolean } }>();
   if (vigente) {
     // El mismo bloqueo que toma una amortizacion: la que llegue mientras cambian los bienes espera, y los ve.
     await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE companyId = ${c.companyId} FOR UPDATE`;
@@ -596,7 +596,7 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
     }
     siguen = new Set(bienes.siguen.map((x) => x.fila));
     const porId = new Map(deAntes.map((x) => [x.id, x]));
-    for (const { id, fila, seguro } of bienes.rehechos) datosDeAntes.set(fila, { coeficiente: Number(porId.get(id)!.coeficiente), valorResidual: Number(porId.get(id)!.valorResidual), seguro });
+    for (const { id, fila, seguro, perdidos } of bienes.rehechos) datosDeAntes.set(fila, { seguro, perdidos, coeficiente: Number(porId.get(id)!.coeficiente), valorResidual: Number(porId.get(id)!.valorResidual) });
     const mantenidos = bienes.siguen.map((x) => x.id);
     // Los de baja que el fichero ya no trae se quedan en su carga.
     const previos = deAntes.filter((x) => !x.fechaBaja && !mantenidos.includes(x.id));
@@ -634,12 +634,14 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
   creado.activos = nuevos.length;
   const nombres = (xs: typeof nuevos) => [...new Set(xs.map((n) => n.x.descripcion))];
   const conservan = nuevos.filter((n) => n.x.coeficiente === undefined && n.coeficiente > 0).length;
-  const sinAclarar = nombres(nuevos.filter((n) => n.x.coeficiente === undefined && n.suyo && !n.suyo.seguro && n.suyo.coeficiente > 0));
+  const sinAclarar = nombres(nuevos.filter((n) => n.x.coeficiente === undefined && n.suyo && !n.suyo.seguro && n.suyo.perdidos.coeficiente));
+  const sinResidual = nombres(nuevos.filter((n) => n.x.sinValorResidual && n.suyo && (n.suyo.seguro ? n.suyo.valorResidual !== n.valorResidual : n.suyo.perdidos.valorResidual)));
   const paran = nombres(nuevos.filter((n) => n.x.coeficiente === 0 && n.suyo && n.suyo.coeficiente > 0));
   return (
     `${varios(nuevos.length, 'bien', 'bienes')} de inmovilizado${siguen.size ? `; ${varios(siguen.size, 'bien de la carga anterior sigue como estaba', 'bienes de la carga anterior siguen como estaban')}` : ''}` +
     `${conservan ? `; ${varios(conservan, 'bien conserva', 'bienes conservan')} el porcentaje de amortización que ${conservan === 1 ? 'tenía' : 'tenían'}` : ''}.` +
     (sinAclarar.length ? ` Escribe otra vez el porcentaje de ${lista(sinAclarar)} en Contabilidad > Inmovilizado: hay varios con ese nombre y el fichero no deja claro cuál es cada uno.` : '') +
+    (sinResidual.length ? ` Revisa el valor residual de ${lista(sinResidual)} en Contabilidad > Inmovilizado: el que ${sinResidual.length === 1 ? 'tenía' : 'tenían'} no se ha podido conservar.` : '') +
     (paran.length ? ` ${lista(paran)} ${paran.length === 1 ? 'deja de amortizarse: el fichero no le pone porcentaje' : 'dejan de amortizarse: el fichero no les pone porcentaje'}.` : '')
   );
 }

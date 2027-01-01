@@ -69,6 +69,33 @@ describe('varios bienes con el mismo nombre y la misma cuenta', () => {
     expect(seguros([bien('A', '2022-01-01', 5000, 2000)], sinFecha)).toEqual([false]);
   });
 
+  it('con la misma fecha y distinto coste, el coste dice cuál es cada uno: no se cambian los datos', () => {
+    const A = bien('A', '2022-01-10', 5000, 1000, { coeficiente: 25 });
+    const B = bien('B', '2022-01-10', 8000, 2000);
+    const claras = (previos: Bien[], filas: ReturnType<typeof fila>[]) => {
+      const r = [previos, [...previos].reverse()].map((p) => emparejarActivos(p, filas, 2027).rehechos.map((x) => `${x.id}>${x.fila} ${x.seguro}`).sort());
+      expect(r[1]).toEqual(r[0]);
+      return r[0];
+    };
+    for (const fecha of ['2022-01-10', undefined]) expect(claras([A, B], [fila(fecha, 5000, 1500), fila(fecha, 8000, 2800)])).toEqual(['A>0 true', 'B>1 true']);
+    // La gestoría corrige la fecha de uno, o no la trae.
+    for (const fecha of ['2024-01-10', undefined]) expect(claras([A, B], [fila(fecha, 5000, 1500), fila('2022-01-10', 8000, 2800)])).toEqual(['A>0 true', 'B>1 true']);
+    // Uno ya no viene: la fila que queda es del que tiene su coste.
+    for (const fecha of ['2022-01-10', undefined]) expect(claras([A, B], [fila(fecha, 8000, 2800)])).toEqual(['B>0 true']);
+    // El que se dio de baja en 2026 y ya no viene no crea dudas.
+    expect(claras([bien('C', '2022-01-10', 8000, 500, { baja: '2026-12-15', coeficiente: 5 }), B], [fila(undefined, 8000, 2800)])).toEqual(['B>0 true']);
+  });
+
+  it('uno vendido se queda con su fila aunque la gestoría quite la del otro, que tiene otro coste', () => {
+    const A = bien('A', '2022-01-10', 900, 300);
+    const B = bien('B', '2022-01-10', 3000, 900, { baja: '2027-02-10' });
+    for (const fecha of ['2022-01-10', undefined]) {
+      expect(enLosDosOrdenes([A, B], [fila(fecha, 3000, 900)])).toEqual({ siguen: ['B>0'], rehechos: [], cambian: [], deBaja: [] });
+      expect(enLosDosOrdenes([A, B], [fila(fecha, 3000, 1200)])).toMatchObject({ siguen: [], deBaja: ['B'] });
+      expect(enLosDosOrdenes([A, B], [fila(fecha, 900, 500), fila(fecha, 3000, 900)])).toEqual({ siguen: ['B>1'], rehechos: ['A>0'], cambian: [], deBaja: [] });
+    }
+  });
+
   it('400 con el mismo nombre se emparejan en menos de dos segundos', () => {
     const fecha = (i: number) => new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10);
     const n = [...Array(400).keys()];
