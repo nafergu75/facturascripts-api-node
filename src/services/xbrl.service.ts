@@ -11,7 +11,7 @@
 // de la taxonomia, Descripcion-PGC2007 §8). Importes con centimos (decimals=2):
 // los totales son sumas exactas de sus desgloses.
 import type { SaldosEjercicio } from './contabilidadDatos.service';
-import { calcularBalanceModelo, calcularPyGModelo, partidaBalance } from '../domain/modelos-cuentas-anuales';
+import { calcularBalanceModelo, calcularPyGModelo, partidaBalance, saldosParaBalance } from '../domain/modelos-cuentas-anuales';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -112,7 +112,7 @@ export function hechosXbrl(saldos: SaldosEjercicio, modelo: ModeloXbrl): HechosX
   // Desgloses por cuenta, en el signo natural de su partida.
   const desglose = new Map<string, number>();
   const sumar = (k: string, v: number) => desglose.set(k, round2((desglose.get(k) ?? 0) + v));
-  for (const [cuenta, saldo] of saldos.balance) {
+  for (const [cuenta, saldo] of saldosParaBalance(saldos.balance)) {
     if (saldo === 0) continue;
     const { partida: p, importe } = partidaBalance(cuenta, saldo);
     if (p === 'A1.I') sumar(/^10[34]/.test(cuenta) ? 'capitalNoExigido' : 'capitalEscriturado', importe);

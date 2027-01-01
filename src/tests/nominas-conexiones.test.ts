@@ -338,9 +338,9 @@ describe('fichero del 190 (diseno de registro del ejercicio 2025)', () => {
 });
 
 describe('cuentas de pago', () => {
-  it('caja (570) y la 471 de la IT con la longitud del plan', () => {
-    expect(cuentasNominasPorDefecto(6)).toMatchObject({ caja: '570000', ssDeudoraIt: '471000' });
-    expect(cuentasNominasPorDefecto(10)).toMatchObject({ caja: '5700000000', ssDeudoraIt: '4710000000' });
+  it('la 471 de la IT con la longitud del plan; la caja, la 570 de toda la app', () => {
+    expect(cuentasNominasPorDefecto(6)).toMatchObject({ caja: '570', ssDeudoraIt: '471000' });
+    expect(cuentasNominasPorDefecto(10)).toMatchObject({ caja: '570', ssDeudoraIt: '4710000000' });
   });
 });
 

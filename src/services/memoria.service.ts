@@ -9,7 +9,7 @@
 import type { AsientoSimple, SaldosEjercicio } from './contabilidadDatos.service';
 import type { CuentasAnualesRM } from '../domain/cuentas-anuales.model';
 import { PGC_BASE } from '../domain/pgc-model';
-import { partidaBalance } from '../domain/modelos-cuentas-anuales';
+import { partidaBalance, saldosParaBalance } from '../domain/modelos-cuentas-anuales';
 import { textoInscripcionRegistral } from './legalConfig.service';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -136,6 +136,22 @@ function tercerosPorPartida(saldos: Map<string, number>): Record<'B.III.1' | 'B.
   return out;
 }
 
+/**
+ * Tesoreria (57) como en el balance: las cajas juntas y cada banco por su saldo.
+ * Un banco en descubierto es deuda (D.II) y no resta del efectivo (B.VII).
+ */
+function tesoreriaPorPartida(saldos: Map<string, number>): { efectivo: number; descubiertos: number } {
+  let efectivo = 0;
+  let descubiertos = 0;
+  for (const [c, v] of saldosParaBalance(saldos)) {
+    if (!c.startsWith('57') || v === 0) continue;
+    const { partida, importe } = partidaBalance(c, v);
+    if (partida === 'D.II') descubiertos += importe;
+    else efectivo += importe;
+  }
+  return { efectivo: round2(efectivo), descubiertos: round2(descubiertos) };
+}
+
 /** Debe y haber del ejercicio en las cuentas de un prefijo. */
 function movimientos(asientos: AsientoSimple[], prefijos: string[]): { debe: number; haber: number } {
   let debe = 0;
@@ -259,7 +275,7 @@ export function generarMemoria(e: EntradaMemoria): Memoria {
       lp: deudor(sal, ['24', '25', '26'], ['249', '259']),
       clientes: t['B.III.1'],
       otros: round2(deudor(sal, ['44', '460', '544', '53', '54', '565', '566'], ['5395', '549']) + t['B.III.3']),
-      efectivo: deudor(sal, ['57']),
+      efectivo: tesoreriaPorPartida(sal).efectivo,
     };
   };
   const afN = af(e.saldos.balance);
@@ -292,7 +308,7 @@ export function generarMemoria(e: EntradaMemoria): Memoria {
     return {
       bancosLp: -deudor(sal, ['170', '174']),
       otrasLp: -deudor(sal, ['15', '16', '17', '18'], ['170', '174']),
-      bancosCp: -deudor(sal, ['520', '527']) + Math.max(0, -deudor(sal, ['57'])),
+      bancosCp: -deudor(sal, ['520', '527']) + tesoreriaPorPartida(sal).descubiertos,
       proveedores: t['D.IV.1'],
       otrosCp: round2(-deudor(sal, ['465', '466', '51', '521', '523', '524', '525', '526', '551', '555', '56'], ['565', '566', '567']) + t['D.IV.2']),
     };
