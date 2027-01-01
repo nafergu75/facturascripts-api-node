@@ -20,7 +20,7 @@ import { aplicarBancos, saldos572 } from './bancos.service';
 import { ajustesDe, limpiarBancos, limpiarDatosFiscales, validarEjercicio, type CargaFila } from './cargas.service';
 import { esPuntoVivo, juntarComprobaciones, type AvisoAceptado, type BancoComprobar, type NivelCarga, type PuntoComprobacion, type ResultadoComprobaciones } from './comprobaciones';
 import type { AjusteBanco, DatosFiscales } from './datos';
-import { puntosVivos, bancosTapados } from './vivas.service';
+import { PUNTO_BIENES_REPETIDOS, puntoBienesRepetidos, puntosVivos, bancosTapados } from './vivas.service';
 
 const objeto = (v: Prisma.JsonValue | null | undefined): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const json = (v: unknown) => v as Prisma.InputJsonValue;
@@ -115,7 +115,9 @@ export async function comprobacionesDeCarga(vigente: CargaFila): Promise<Comprob
       });
     }
   }
-  const sustituir = (clave: string) => esPuntoVivo(clave) || clave === 'terceros:sin-ficha' || (clave === 'resultado-declarado' && declarado !== undefined && declarado !== null);
+  const repetidos = await puntoBienesRepetidos(companyId, ejercicio, null);
+  if (repetidos) extra.push(repetidos);
+  const sustituir = (clave: string) => esPuntoVivo(clave) || clave === PUNTO_BIENES_REPETIDOS || clave === 'terceros:sin-ficha' || (clave === 'resultado-declarado' && declarado !== undefined && declarado !== null);
   const r = juntarComprobaciones(base, [...vivos.puntos, ...extra], anio, resumen.avisosAceptados ?? [], sustituir);
   return {
     ...r,

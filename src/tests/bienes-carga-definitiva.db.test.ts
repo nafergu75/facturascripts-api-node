@@ -13,6 +13,7 @@ import { prisma } from '../config/database';
 import { subirYAnalizar, type RespuestaCarga } from '../services/arranque/cargas.service';
 import { deshacerCarga } from '../services/arranque/deshacer.service';
 import { actualizarActivo, crearActivo, darDeBaja, mesesSinDotar } from '../services/arranque/inmovilizado.service';
+import { comprobacionesArranque } from '../services/arranque/seguimiento.service';
 import type { HttpError } from '../utils/http-errors';
 import { AJUSTES_A, ficherosEmpresaA, ficherosEmpresaADefinitiva, INMOVILIZADO_A, type AsientoPrueba, type FicheroPrueba } from './fixtures/arranque/generar';
 import { empresaDePrueba, TODOS, traerCarga, USUARIO_PRUEBA as U } from './fixtures/arranque/importar';
@@ -97,6 +98,20 @@ describe('deshacer una carga con un bien dado de baja después', () => {
   }, 120_000);
 });
 
+describe('deshacer la definitiva con un bien vendido que la versión anterior trae en uso', () => {
+  it('dice que vuelve en uso, y que hay que darlo de baja otra vez', async () => {
+    const E = `bienes-vuelve-${SUFIJO}`;
+    await empresaDePrueba(E);
+    await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const { r } = await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    const [mesas] = await bienes(E, 'Mesas y sillas');
+    await darDeBaja(E, mesas.id, '2027-03-01', U);
+    expect((await deshacerCarga(E, 2027, r.carga.id, { simular: true }, U)).acciones.filter((a) => /baja/.test(a))).toEqual([
+      'Se pierde la baja de 1 bien (Mesas y sillas, el 01/03/2027), que vuelve en uso con la versión anterior: dale de baja otra vez en Contabilidad > Inmovilizado.',
+    ]);
+  }, 120_000);
+});
+
 describe('bienes que no se amortizan', () => {
   const E = `bienes-terreno-${SUFIJO}`;
   const terreno: Bien = { descripcion: 'Solar', cuenta: '2100000000', cuentaAmort: '', fechaAlta: '2020-05-01', coste: 20000, acumulada: 0, coeficiente: SIN_PORCENTAJE };
@@ -178,6 +193,69 @@ describe('un bien del fichero que ya se dio de alta a mano', () => {
     await crearActivo(D, { descripcion: 'Torno', subcuentaBien: '2130000000', fechaAlta: '2024-01-10', coste: 5000, coeficiente: 10 }, U);
     const r = await analizar(D, provisional([{ ...TORNO, coste: 5000, acumulada: 1500 }, { ...TORNO, coste: 5000, acumulada: 1500 }, MESAS]), AJUSTES_A);
     expect(r.vista.comprobaciones.puntos.find((p) => p.clave === 'inmovilizado:a-mano')?.detalle).toHaveLength(1);
+  }, 120_000);
+});
+
+describe('el aviso de un bien repetido dice la verdad en cada caso', () => {
+  const E = (n: string) => `bienes-rep${n}-${SUFIJO}`;
+  const A_MANO = { descripcion: 'Torno a mano', subcuentaBien: '2130000001', fechaAlta: '2026-01-10', coste: 10000, coeficiente: 10 };
+  const delResumen = async (companyId: string, ficheros = Object.values(ficherosEmpresaA())) =>
+    (await analizar(companyId, ficheros, AJUSTES_A)).vista.comprobaciones.puntos.find((p) => p.clave === 'inmovilizado:a-mano');
+  const yaImportada = async (companyId: string) => (await comprobacionesArranque(companyId))!.puntos.find((p) => p.clave === 'inmovilizado:a-mano');
+
+  it('pide la baja cuando termine la importación; sigue avisando hasta que se hace, y al deshacer lo recuerda', async () => {
+    await empresaDePrueba(E('1'));
+    const mio = await crearActivo(E('1'), A_MANO, U);
+    expect((await delResumen(E('1')))!.texto).toBe(
+      '1 bien dado de alta a mano parece estar también en el fichero: quedaría dos veces, con doble amortización. Si es el mismo, cuando termine la importación da de baja el que apuntaste tú con fecha 31/12/2026, en Contabilidad > Inmovilizado (anula antes su amortización de 2027, si la tiene).',
+    );
+    const { r } = await traerCarga(E('1'), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    expect((await yaImportada(E('1')))!.texto).toBe(
+      '1 bien dado de alta a mano parece estar también entre los de la gestoría: está dos veces, con doble amortización. Si es el mismo, da de baja el que apuntaste tú con fecha 31/12/2026, en Contabilidad > Inmovilizado (anula antes su amortización de 2027, si la tiene).',
+    );
+    await darDeBaja(E('1'), mio.id, '2026-12-31', U);
+    expect(await yaImportada(E('1'))).toBeUndefined();
+    expect((await deshacerCarga(E('1'), 2027, r.carga.id, { simular: true }, U)).acciones).toContain(
+      'Te quedas sin ninguna ficha en uso de 1 bien que apuntaste tú y diste de baja por estar repetido (Torno a mano): vuelve a darlo de alta en Contabilidad > Inmovilizado si lo sigues teniendo.',
+    );
+  }, 120_000);
+
+  it('si el de la gestoría ya está de baja, no avisa: no hay dos', async () => {
+    await empresaDePrueba(E('2'));
+    await crearActivo(E('2'), A_MANO, U);
+    await traerCarga(E('2'), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    await darDeBaja(E('2'), (await bienes(E('2'), 'Torno CNC'))[0].id, '2026-12-31', U);
+    expect(await yaImportada(E('2'))).toBeUndefined();
+    expect(await delResumen(E('2'))).toBeUndefined();
+  }, 120_000);
+
+  it('si el tuyo ya está vendido en 2027, el que sobra es el de la gestoría', async () => {
+    await empresaDePrueba(E('3'));
+    const mio = await crearActivo(E('3'), A_MANO, U);
+    await darDeBaja(E('3'), mio.id, '2027-02-10', U);
+    const punto = await delResumen(E('3'));
+    expect(punto!.texto).toBe(
+      '1 bien dado de alta a mano parece estar también en el fichero: quedaría dos veces, con doble amortización. Si es el mismo y ya no lo tienes, cuando termine la importación da de baja también el que llega de la gestoría con fecha 31/12/2026, en Contabilidad > Inmovilizado.',
+    );
+    expect(punto!.detalle).toEqual(['Torno a mano (2130000001, 10.000,00 €, de baja el 10/02/2027): en el fichero, Torno CNC']);
+    await traerCarga(E('3'), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    await darDeBaja(E('3'), (await bienes(E('3'), 'Torno CNC'))[0].id, '2026-12-31', U);
+    expect(await yaImportada(E('3'))).toBeUndefined();
+  }, 120_000);
+
+  it('nombra el que se llama igual, no el primero con el mismo coste; y cuenta el que ya tenía amortización aunque su fecha sea de 2027', async () => {
+    await empresaDePrueba(E('4'));
+    await crearActivo(E('4'), { ...A_MANO, descripcion: 'Torno de Luis', subcuentaBien: '2130000000', fechaAlta: '2027-01-02', coste: 5000, amortAcumuladaInicial: 1500 }, U);
+    const punto = await delResumen(E('4'), provisional([{ ...TORNO, descripcion: 'Torno de Marta', coste: 5000, acumulada: 1500 }, { ...TORNO, descripcion: 'Torno de Luis', coste: 5000, acumulada: 1500 }, MESAS]));
+    expect(punto!.detalle).toEqual(['Torno de Luis (2130000000, 5.000,00 €): en el fichero, Torno de Luis']);
+  }, 120_000);
+
+  it('el que se da de baja a 31/12/2026 no pide la amortización de los años que llevó la gestoría', async () => {
+    await empresaDePrueba(E('5'));
+    const mio = await crearActivo(E('5'), { ...A_MANO, fechaAlta: '2024-01-10' }, U);
+    await traerCarga(E('5'), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    await darDeBaja(E('5'), mio.id, '2026-12-31', U);
+    expect((await mesesSinDotar(E('5'), '2027-01')).map((m) => m.periodo)).toEqual(['2027-01']);
   }, 120_000);
 });
 

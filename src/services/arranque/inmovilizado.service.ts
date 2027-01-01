@@ -379,6 +379,8 @@ async function planDeDotaciones(companyId: string, hasta: string, db: Transaccio
   }
   const meses = new Map<string, MesPlan>();
   for (const a of activos) {
+    // De baja en un año que llevo la gestoria: su amortizacion, tambien la de los años de antes, la llevo ella.
+    if (a.fechaBaja && externos.has(Number(a.fechaBaja.slice(0, 4)))) continue;
     const calculo = paraCalculo(a);
     const suyos = dotado.get(a.id) ?? new Map<string, number>();
     let acumulado = 0;

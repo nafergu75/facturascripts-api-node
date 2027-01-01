@@ -23,7 +23,7 @@ import { miles, type AjustesCarga, type DatosCarga, type HojaAnalizada, type Tip
 import { cuentasDePygOficial, type ActivoLeido, type PartidaLeida } from './extractores';
 import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './historico';
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
-import { puntosVivos } from './vivas.service';
+import { puntoBienesRepetidos, puntosVivos } from './vivas.service';
 import { analizarRepeticion, cargasAnteriores, clavePartida, type AnalisisRepeticion } from './definitiva';
 import { enlazarCompras, type CompraDeLaApp } from './enlaceCompras';
 import { numeroComparable } from './partidas.service';
@@ -106,27 +106,6 @@ export function cuentasDeAmortizacion(cuentaBien: string): { amortAcum: string; 
   const grupo = cuentaBien.slice(1, 2); // 0 intangible, 1 material, 2 inversiones inmobiliarias
   const sub = grupo === '2' ? '' : cuentaBien.slice(2, 3);
   return { amortAcum: `28${grupo}${sub}`.padEnd(largo, '0'), dotacion: `68${grupo}`.padEnd(largo, '0') };
-}
-
-/**
- * Bienes dados de alta a mano que parecen estar tambien en el fichero: el mismo coste y la misma
- * cuenta de tres cifras (el nombre no suele coincidir). No cuentan los comprados despues del año de
- * la gestoria ni los que ya estaban de baja al acabarlo. Uno a uno: un bien del fichero, un aviso.
- */
-async function bienesTambienAMano(companyId: string, anio: number, activos: ActivoResuelto[]): Promise<string[]> {
-  const fin = `${anio}-12-31`;
-  const aMano = await prisma.activoFijo.findMany({
-    where: { companyId, cargaId: null, fechaAlta: { lte: fin }, OR: [{ activo: true }, { fechaBaja: { gt: fin } }] },
-    select: { descripcion: true, subcuentaBien: true, coste: true },
-    orderBy: [{ subcuentaBien: 'asc' }, { descripcion: 'asc' }],
-  });
-  const libres = [...activos];
-  return aMano.flatMap((m) => {
-    const i = libres.findIndex((a) => a.cuentaBien.slice(0, 3) === m.subcuentaBien.slice(0, 3) && aCentimos(a.coste) === aCentimos(Number(m.coste)));
-    if (i < 0) return [];
-    const [a] = libres.splice(i, 1);
-    return [`${m.descripcion} (${m.subcuentaBien}, ${importeTexto(Number(m.coste))}): en el fichero, ${a.descripcion}`];
-  });
 }
 
 /** Datos de la empresa que hacen falta para analizar (solo lectura). */
@@ -492,17 +471,13 @@ export async function analizarCarga(
       comprobaciones.mensaje = `Puedes seguir, pero faltan datos: ${comprobaciones.puntos.find((p) => p.nivel === 'FALTA')!.texto}`;
     }
   }
-  const repetidos = inmovilizado && !inmovilizadoFuera ? await bienesTambienAMano(companyId, anioOrigen, inmovilizado.activos) : [];
-  if (repetidos.length) {
-    const uno = repetidos.length === 1;
-    comprobaciones.puntos.push({
-      clave: 'inmovilizado:a-mano',
-      nivel: 'AVISO',
-      texto:
-        `${varios(repetidos.length, 'bien dado de alta a mano parece', 'bienes dados de alta a mano parecen')} estar también en el fichero: ${uno ? 'quedaría' : 'quedarían'} dos veces, con doble amortización. ` +
-        `Si ${uno ? 'es el mismo, da' : 'son los mismos, da'} de baja el que apuntaste tú con fecha 31/12/${anioOrigen}, en Contabilidad > Inmovilizado (anula antes su amortización de ${ejercicio}, si la tiene).`,
-      detalle: repetidos.slice(0, 50),
-    });
+  if (inmovilizado && !inmovilizadoFuera) {
+    // La fila de un bien de la carga anterior que ya esta de baja no se crea: no hay nada repetido.
+    const conFila = new Map(repeticion.activosMantenidos.filter((x) => x.fila !== null).map((x) => [x.id, x.fila]));
+    const deBaja = conFila.size ? await prisma.activoFijo.findMany({ where: { companyId, id: { in: [...conFila.keys()] }, fechaBaja: { not: null } }, select: { id: true } }) : [];
+    const noSeCrean = new Set(deBaja.map((x) => conFila.get(x.id)));
+    const repetidos = await puntoBienesRepetidos(companyId, ejercicio, inmovilizado.activos.filter((_, fila) => !noSeCrean.has(fila)));
+    if (repetidos) comprobaciones.puntos.push(repetidos);
   }
   const excluidos = [...new Set<FicheroExcluido>([...comprobaciones.excluidos, ...(diarioFuera ? (['DIARIO'] as const) : []), ...(inmovilizadoFuera ? (['INMOVILIZADO'] as const) : [])])];
   comprobaciones.excluidos = excluidos;
