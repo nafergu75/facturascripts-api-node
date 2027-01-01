@@ -1,0 +1,80 @@
+/**
+ * Que fila del fichero es cada bien al repetir «Traer la contabilidad de 2026»,
+ * cuando hay varios con el mismo nombre y la misma cuenta. Lo que no puede pasar
+ * en silencio: que uno vendido vuelva en uso, o que dos se cambien los datos.
+ */
+import { describe, it, expect } from '@jest/globals';
+import { emparejarActivos } from '../services/arranque/definitiva';
+
+interface Opciones { baja?: string; amortizado?: boolean; coeficiente?: number }
+const bien = (id: string, fechaAlta: string, coste: number, amortAcumuladaInicial: number, o: Opciones = {}) => ({
+  id, descripcion: 'Torno CNC', subcuentaBien: '2130000000', fechaAlta, coste, amortAcumuladaInicial,
+  coeficiente: o.coeficiente ?? 10, valorResidual: 0, fechaBaja: o.baja ?? null, dotaciones: o.amortizado ? [{ id: `d-${id}` }] : [],
+});
+const fila = (fechaAlta: string | undefined, coste: number, amortAcumulada: number) => ({ descripcion: 'Torno CNC', cuentaBien: '2130000000', ...(fechaAlta ? { fechaAlta } : {}), coste, amortAcumulada });
+type Bien = ReturnType<typeof bien>;
+/** «A>0»: el bien A es la fila 0. */
+const resultado = (previos: Bien[], filas: ReturnType<typeof fila>[]) => {
+  const r = emparejarActivos(previos, filas, 2027);
+  const parejas = (xs: Array<{ id: string; fila: number | null }>) => xs.map((x) => `${x.id}>${x.fila}`).sort();
+  return { siguen: parejas(r.siguen), rehechos: parejas(r.rehechos), cambian: r.cambian.map((x) => x.id), deBaja: r.deBaja.map((x) => x.id) };
+};
+/** El resultado no puede depender del orden en que la base devuelva los bienes. */
+const enLosDosOrdenes = (previos: Bien[], filas: ReturnType<typeof fila>[]) => {
+  const r = resultado(previos, filas);
+  expect(resultado([...previos].reverse(), filas)).toEqual(r);
+  return r;
+};
+
+describe('varios bienes con el mismo nombre y la misma cuenta', () => {
+  it('uno vendido al que la gestoría corrige la fecha, y coincide con la del otro: para, no vuelve en uso', () => {
+    const r = enLosDosOrdenes(
+      [bien('A', '2022-01-01', 5000, 2000), bien('C', '2024-01-01', 5000, 1000, { baja: '2027-02-10' })],
+      [fila('2022-01-01', 5000, 2500), fila('2022-01-01', 5000, 1500)],
+    );
+    expect(r).toMatchObject({ siguen: [], deBaja: ['C'] });
+  });
+
+  it('uno vendido no coge la fila de otro si el fichero trae la suya, aunque cambie su amortización', () => {
+    const filas = [fila('2022-01-01', 5000, 2500), fila('2023-01-01', 5000, 2000)];
+    // El de 2023 ya no se llama igual en la app, o no venía antes.
+    expect(resultado([bien('A', '2022-01-01', 5000, 2000, { baja: '2027-02-10' })], filas)).toMatchObject({ siguen: [], deBaja: ['A'] });
+    expect(resultado([bien('A', '2022-01-01', 5000, 2000, { amortizado: true })], filas)).toMatchObject({ siguen: [], cambian: ['A'] });
+  });
+
+  it('si la gestoría corrige la fecha de uno y coincide con la del otro, con los mismos importes, no para', () => {
+    const filas = [fila('2024-01-01', 5000, 2000), fila('2024-01-01', 5000, 1000)];
+    const B = bien('B', '2024-01-01', 5000, 1000, { amortizado: true });
+    expect(enLosDosOrdenes([bien('A', '2022-01-01', 5000, 2000, { amortizado: true }), B], filas)).toEqual({ siguen: ['A>0', 'B>1'], rehechos: [], cambian: [], deBaja: [] });
+    expect(enLosDosOrdenes([bien('A', '2022-01-01', 5000, 2000, { baja: '2027-02-10' }), { ...B, dotaciones: [] }], filas)).toEqual({ siguen: ['A>0'], rehechos: ['B>1'], cambian: [], deBaja: [] });
+  });
+
+  it('uno en uso es la fila con su fecha, aunque otra nueva tenga su coste y su amortización de antes', () => {
+    const A = bien('A', '2022-01-01', 5000, 2000);
+    expect(resultado([A], [fila('2022-01-01', 5000, 2500), fila('2023-01-01', 5000, 2000)]).rehechos).toEqual(['A>0']);
+    expect(resultado([A], [fila('2023-01-01', 5000, 0), fila('2022-01-01', 5200, 2500)]).rehechos).toEqual(['A>1']);
+  });
+
+  it('solo es seguro cuál es cuál si la fecha lo dice, si no cambia nada o si todos tienen los mismos datos', () => {
+    const seguros = (previos: Bien[], filas: ReturnType<typeof fila>[]) => emparejarActivos(previos, filas, 2027).rehechos.map((x) => x.seguro);
+    const dos = (b: Opciones) => [bien('A', '2022-01-01', 5000, 2000), bien('B', '2024-01-01', 5000, 1500, b)];
+    const sinFecha = [fila(undefined, 5000, 2500), fila(undefined, 5000, 2000)];
+    expect(seguros(dos({ coeficiente: 20 }), [fila('2022-01-01', 5000, 2500), fila('2024-01-01', 5000, 2000)])).toEqual([true, true]);
+    expect(seguros(dos({ coeficiente: 20 }), sinFecha)).toEqual([false, false]);
+    expect(seguros(dos({}), sinFecha)).toEqual([true, true]);
+    expect(seguros(dos({ coeficiente: 20 }), [fila(undefined, 5000, 1500), fila(undefined, 5000, 2000)])).toEqual([true, true]);
+    // La gestoría corrige la fecha de uno y queda igual que la del otro: ninguno de los dos está claro.
+    expect(seguros(dos({ coeficiente: 20 }), [fila('2024-01-01', 5000, 2500), fila('2024-01-01', 5000, 2000)])).toEqual([false, false]);
+    // Uno solo de antes y dos en el fichero sin fecha: no se sabe cuál es.
+    expect(seguros([bien('A', '2022-01-01', 5000, 2000)], sinFecha)).toEqual([false]);
+  });
+
+  it('400 con el mismo nombre se emparejan en menos de dos segundos', () => {
+    const fecha = (i: number) => new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10);
+    const n = [...Array(400).keys()];
+    const antes = Date.now();
+    const r = emparejarActivos(n.map((i) => bien(`B${i}`, fecha(i), 1000, 100)), n.map((i) => fila(fecha(i), 1000, 200)), 2027);
+    expect(r.rehechos).toHaveLength(400);
+    expect(Date.now() - antes).toBeLessThan(2000);
+  }, 60_000);
+});
