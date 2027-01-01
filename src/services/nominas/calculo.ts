@@ -137,7 +137,8 @@ export function cuentasNominasPorDefecto(longitudEntrada: number): CuentasNomina
     otrasDeducciones: `465${'9'.repeat(l - 4)}8`,
     dietas: sueldos,
     ssDeudoraIt: relleno('471', l),
-    caja: relleno('570', l),
+    // La de verdad la da cuentaCajaEmpresa: la caja es una para toda la empresa, no solo para nominas.
+    caja: '570',
   };
 }
 

@@ -26,6 +26,8 @@ import { fechaContableGasto, GASTO_VIGENTE } from '../../domain/factura-gasto.mo
 import { CLAVE_IDEMPOTENCIA, CLAVE_IDEMPOTENCIA_NO_VALIDA } from '../../schemas/entradas.schemas';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
+import { cuentaCajaEmpresa } from '../cuentaCaja.service';
+import { asegurarCajaEnPlan } from '../nominas/plan';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, exigirFechaContabilizable, fechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { anuladoSinContar, rectificativasEnPendientes } from '../cobrosGestoria.service';
 import { monedaDeCuenta } from '../perfilEmpresa.service';
@@ -36,7 +38,6 @@ import { explicarDiferencia, gruposUnidos, type Apunte } from './explicarDiferen
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
-const CUENTA_CAJA = '570';
 /**
  * Aislamiento de las transacciones que bloquean la partida y despues releen lo liquidado
  * (B8-TIDB-02): en TiDB una lectura normal ve la foto del inicio de la transaccion y la
@@ -1328,7 +1329,7 @@ function numero(v: unknown, campo: string): number | null {
 }
 
 async function tesoreriaDe(db: Db, companyId: string, d: { cuentaBancariaId?: unknown; caja?: unknown }, tipo: TipoPartida) {
-  if (d.caja === true) return { cuenta: CUENTA_CAJA, bankAccountId: null as string | null, nombre: 'Caja' };
+  if (d.caja === true) return { cuenta: (await cuentaCajaEmpresa(companyId)).codigo, bankAccountId: null as string | null, nombre: 'Caja' };
   const id = typeof d.cuentaBancariaId === 'string' && d.cuentaBancariaId ? d.cuentaBancariaId : null;
   const c = id
     ? await db.bankAccount.findFirst({ where: { id, companyId } })
@@ -1478,6 +1479,7 @@ export async function liquidarPartida(
       }
 
       const tercero = { cuenta: f.subcuenta, nombre: await nombreSubcuenta(tx, companyId, f) };
+      if (!tesoreria.bankAccountId) await asegurarCajaEnPlan(tx, companyId, tesoreria.cuenta);
       const apuntes = apuntesLiquidacion(tipo, importe, comisionSigno, { tesoreria: { cuenta: tesoreria.cuenta, nombre: tesoreria.nombre }, tercero });
       const asiento = await asientoTesoreria(tx, companyId, {
         prefijo: t.prefijo,

@@ -16,6 +16,8 @@ import {
   type ApunteCobro,
 } from '../domain/divisas';
 import { CONTABLE_RULES } from './accounting-engine.service';
+import { cuentaCajaEmpresa } from './cuentaCaja.service';
+import { asegurarCajaEnPlan } from './nominas/plan';
 import { perfilEmpresa } from './perfilEmpresa.service';
 import { referenciaParaComprobar, tipoReferencia } from './tiposCambio.service';
 import { asegurarPlanContableEmpresa } from './chart-of-accounts.service';
@@ -170,7 +172,6 @@ export interface ResumenCobros {
   cobros: CobroResp[];
 }
 
-const CUENTA_CAJA = '570';
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 const hoyISO = (): string => hoyEspana();
@@ -576,7 +577,7 @@ async function resolverTesoreria(
   tipo: TipoDocumento,
   t: { cobro: string } = TXT[tipo],
 ): Promise<{ cuenta: string; bankAccountId: string | null; nombre: string; moneda: string | null; altaEnPlan: string | null }> {
-  if (datos.caja) return { cuenta: CUENTA_CAJA, bankAccountId: null, nombre: 'Caja', moneda: null, altaEnPlan: null };
+  if (datos.caja) return { cuenta: (await cuentaCajaEmpresa(companyId)).codigo, bankAccountId: null, nombre: 'Caja', moneda: null, altaEnPlan: null };
   let c;
   if (datos.cuentaBancariaId) {
     c = await prisma.bankAccount.findFirst({ where: { id: datos.cuentaBancariaId, companyId } });
@@ -1053,6 +1054,7 @@ async function registrarCobroEnBD(
       // La subcuenta del tercero que uso la factura (o la suya, si aun no tiene asiento).
       const tercero = await cuentaTerceroDeFactura(tx, companyId, tipo, invoiceId);
       if (tesoreria.altaEnPlan) await asegurarSubcuentaBancoEnPlan(tx, companyId, tesoreria.cuenta, tesoreria.altaEnPlan);
+      else if (!tesoreria.bankAccountId) await asegurarCajaEnPlan(tx, companyId, tesoreria.cuenta);
       const apuntes = apuntesDeCobro(calculo.apuntes, {
         tesoreria: { cuenta: tesoreria.cuenta, nombre: tesoreria.nombre },
         tercero: { cuenta: tercero.codigo, nombre: tercero.nombre },

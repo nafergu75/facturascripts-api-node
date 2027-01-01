@@ -209,6 +209,20 @@ export function partidaBalance(cuenta: string, saldoDeudor: number): { partida: 
   return { partida, importe };
 }
 
+/**
+ * Los saldos tal como se clasifican en el balance: todas las cajas en euros (570...) juntas, porque
+ * el efectivo no puede ser negativo; si una sale acreedora es que falta un traspaso con otra, no
+ * una deuda. Los bancos (572) van uno a uno: el descubierto de uno si es deuda.
+ */
+export function saldosParaBalance(saldosDeudores: Map<string, number>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [cuenta, saldo] of saldosDeudores) {
+    const clave = cuenta.startsWith('570') ? '570' : cuenta;
+    out.set(clave, round2((out.get(clave) ?? 0) + saldo));
+  }
+  return out;
+}
+
 export interface ImportePartida {
   codigo: string;
   descripcion: string;
@@ -269,7 +283,7 @@ export function calcularBalanceModelo(
 ): BalanceModelo {
   const suma = new Map<string, number>();
   const sumar = (p: string, n: number) => suma.set(p, round2((suma.get(p) ?? 0) + n));
-  for (const [cuenta, saldo] of saldosDeudores) {
+  for (const [cuenta, saldo] of saldosParaBalance(saldosDeudores)) {
     if (cuenta.startsWith('6') || cuenta.startsWith('7') || saldo === 0) continue;
     const { partida, importe } = partidaBalance(cuenta, saldo);
     sumar(partida, importe);
