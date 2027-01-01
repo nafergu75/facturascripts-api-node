@@ -180,3 +180,35 @@ describe('un bien del fichero que ya se dio de alta a mano', () => {
     expect(r.vista.comprobaciones.puntos.find((p) => p.clave === 'inmovilizado:a-mano')?.detalle).toHaveLength(1);
   }, 120_000);
 });
+
+describe('el porcentaje de amortización escrito a mano', () => {
+  const E = (n: number) => `bienes-pct${n}-${SUFIJO}`;
+  const porcentajes = async (companyId: string) => (await bienes(companyId, 'Torno CNC')).map((t) => [t.fechaAlta, Number(t.coeficiente)]);
+
+  it('sigue al repetir la carga si el fichero no lo trae, y el del fichero manda si lo trae', async () => {
+    const torno = { ...TORNO, coeficiente: SIN_PORCENTAJE };
+    await empresaDePrueba(E(1));
+    await traerCarga(E(1), provisional([torno, MESAS]), AJUSTES_A);
+    await actualizarActivo(E(1), (await bienes(E(1), 'Torno CNC'))[0].id, { coeficiente: 12 }, U);
+    const sin = definitiva([{ ...torno, acumulada: 4000 }, MESAS], 1000);
+    const { pasos } = await traerCarga(E(1), sin.ficheros, sin.ajustes);
+    expect(await porcentajes(E(1))).toEqual([['2024-01-01', 12]]);
+    expect(pasos.map((p) => JSON.stringify(p)).join(' ')).toMatch(/1 bien conserva el porcentaje de amortización que tenía/);
+    const con = definitiva([{ ...TORNO, acumulada: 4000, coeficiente: 15 }, MESAS], 1000);
+    await traerCarga(E(1), con.ficheros, con.ajustes);
+    expect(await porcentajes(E(1))).toEqual([['2024-01-01', 15]]);
+  }, 120_000);
+
+  it('con dos del mismo nombre, cada uno con el suyo', async () => {
+    const a = { ...TORNO, fechaAlta: '2022-01-01', coste: 5000, acumulada: 2000, coeficiente: SIN_PORCENTAJE };
+    const b = { ...a, fechaAlta: '2024-01-01', acumulada: 1000 };
+    await empresaDePrueba(E(2));
+    await traerCarga(E(2), provisional([a, b, MESAS]), AJUSTES_A);
+    const [viejo, nuevo] = await bienes(E(2), 'Torno CNC');
+    await actualizarActivo(E(2), viejo.id, { coeficiente: 10 }, U);
+    await actualizarActivo(E(2), nuevo.id, { coeficiente: 20 }, U);
+    const { ficheros, ajustes } = definitiva([{ ...a, acumulada: 2500 }, { ...b, acumulada: 2000 }, MESAS], 1500);
+    await traerCarga(E(2), ficheros, ajustes);
+    expect(await porcentajes(E(2))).toEqual([['2022-01-01', 10], ['2024-01-01', 20]]);
+  }, 120_000);
+});
