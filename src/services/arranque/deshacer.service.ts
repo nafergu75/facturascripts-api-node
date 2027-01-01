@@ -198,22 +198,24 @@ export async function planDeshacer(c: CargaFila, db: TransaccionBD | typeof pris
         : `${cuales}. Si ${una ? 'vuelve' : 'vuelven'} con otra carga, ${una ? 'dale' : 'dales'} de baja otra vez en Contabilidad > Inmovilizado.`,
     );
   }
-  // Los apuntados a mano que se dieron de baja por estar repetidos con los de esta carga (lo pide su aviso). Uno a uno.
+  // Los apuntados a mano que se dieron de baja por estar repetidos con los de esta carga (lo pide su aviso). Uno a uno:
+  // otro igual en uso cubre a uno, y una compra de este año, a ninguno (tampoco cuenta en el aviso).
   const aMano = borrar
-    ? await db.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: null, OR: [{ activo: true }, { fechaBaja: `${anio}-12-31` }] }, select: { descripcion: true, subcuentaBien: true, coste: true, activo: true }, orderBy: { id: 'asc' } })
+    ? await db.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: null, OR: [{ activo: true, OR: [{ fechaAlta: { lte: `${anio}-12-31` } }, { amortAcumuladaInicial: { gt: 0 } }] }, { fechaBaja: `${anio}-12-31` }] }, select: { descripcion: true, subcuentaBien: true, coste: true, activo: true }, orderBy: { id: 'asc' } })
     : [];
   const mismo = (x: { subcuentaBien: string; coste: unknown }) => (y: { subcuentaBien: string; coste: unknown }) => parecenElMismo({ cuenta: x.subcuentaBien, coste: x.coste }, { cuenta: y.subcuentaBien, coste: y.coste });
   const enUso = [...queVuelven, ...aMano.filter((x) => x.activo)];
   const seBorran = [...propios];
-  const sinNinguna = aMano.filter((m) => {
-    const i = m.activo || enUso.some(mismo(m)) ? -1 : seBorran.findIndex(mismo(m));
-    return i >= 0 && seBorran.splice(i, 1).length > 0;
-  });
+  const gastar = (xs: Array<{ subcuentaBien: string; coste: unknown }>, m: (typeof aMano)[number]) => {
+    const i = xs.findIndex(mismo(m));
+    return i >= 0 && xs.splice(i, 1).length > 0;
+  };
+  const sinNinguna = aMano.filter((m) => !m.activo && !gastar(enUso, m) && gastar(seBorran, m));
   if (sinNinguna.length) {
     const uno = sinNinguna.length === 1;
     acciones.push(
       `Te quedas sin ninguna ficha en uso de ${varios(sinNinguna.length, 'bien', 'bienes')} que apuntaste tú y diste de baja a 31/12/${anio} por estar ${uno ? 'repetido' : 'repetidos'} (${lista(sinNinguna.map((m) => m.descripcion))}). ` +
-        `Si ${uno ? 'lo sigues teniendo, dalo' : 'los sigues teniendo, dalos'} de alta otra vez en Contabilidad > Inmovilizado, con la amortización empezando el 01/01/${c.ejercicio} y lo ya amortizado hasta 31/12/${anio}.`,
+        `Si ${uno ? 'lo sigues teniendo, dalo' : 'los sigues teniendo, dalos'} de alta otra vez en Contabilidad > Inmovilizado, con la amortización empezando el 01/01/${c.ejercicio} y lo ya amortizado hasta 31/12/${anio}. Si no, cambia su fecha de baja a la de verdad.`,
     );
   }
   if (vuelvenBienes) acciones.push(`${vuelvenBienes === 1 ? 'Vuelve' : 'Vuelven'} ${varios(vuelvenBienes, 'bien', 'bienes')} de inmovilizado de la carga anterior.`);

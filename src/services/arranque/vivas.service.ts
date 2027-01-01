@@ -170,17 +170,23 @@ export async function puntoBienesRepetidos(companyId: string, ejercicio: number,
   // Siempre sobra el apuntado a mano: el de la gestoria cuadra con la apertura, y lleva la baja de verdad.
   const si = `${uno ? 'Si es el mismo' : 'Si son los mismos'}, ${delFichero ? 'cuando termine la importación ' : ''}`;
   const enUso = repetidos.filter((m) => !m.fechaBaja);
-  const antes = enUso.some((m) => m.fechaAlta > fin)
-    ? `antes, corrige su fecha de alta, que es de ${ejercicio}, y anula su amortización de ${ejercicio}, si la tiene`
-    : `anula antes su amortización de ${ejercicio}, si la tiene`;
+  const deBaja = repetidos.filter((m) => m.fechaBaja);
+  const antes = (xs: typeof repetidos) =>
+    xs.some((m) => m.fechaAlta > fin)
+      ? `antes, anula su amortización de ${ejercicio}, si la tiene, y corrige su fecha de alta, que es de ${ejercicio}`
+      : `anula antes su amortización de ${ejercicio}, si la tiene`;
   return {
     clave: PUNTO_BIENES_REPETIDOS,
     nivel: 'AVISO',
     texto:
       `${uno ? '1 bien dado de alta a mano parece' : `${repetidos.length} bienes dados de alta a mano parecen`} estar también ${delFichero ? 'en el fichero' : 'entre los de la gestoría'}: ` +
       `${delFichero ? (uno ? 'quedaría' : 'quedarían') : uno ? 'está' : 'están'} dos veces, con doble amortización.` +
-      (enUso.length ? ` ${si}da de baja el que apuntaste tú con fecha ${fecha(fin)}, en Contabilidad > Inmovilizado (${antes}).` : '') +
-      (enUso.length < repetidos.length ? ` ${enUso.length ? 'Si el tuyo ya está de baja, ' : si}cambia a ${fecha(fin)} la fecha de baja del que apuntaste tú, en Contabilidad > Inmovilizado, y pon la fecha de baja de verdad en el de la gestoría, si ya no lo tienes.` : ''),
+      (enUso.length ? ` ${si}da de baja el que apuntaste tú con fecha ${fecha(fin)}, en Contabilidad > Inmovilizado (${antes(enUso)}).` : '') +
+      // Primero el de la gestoria: al cambiar la fecha del otro, este aviso se va.
+      (deBaja.length
+        ? ` ${enUso.length ? `Si el tuyo ya está de baja, ${delFichero ? 'cuando termine la importación ' : ''}` : si}haz dos cosas en Contabilidad > Inmovilizado, con «Ver también los dados de baja» marcado: ` +
+          `primero, si ya no lo tienes, pon en el de la gestoría la fecha de baja del tuyo; después, cambia a ${fecha(fin)} la del que apuntaste tú (${antes(deBaja)}).`
+        : ''),
     detalle: repetidos.slice(0, 50).map((m) => `${m.descripcion} (${m.subcuentaBien}, ${importeTexto(Number(m.coste))}${m.fechaBaja ? `, de baja el ${fecha(m.fechaBaja)}` : ''}): en el fichero, ${pareja.get(m.id)!.descripcion}`),
   };
 }
