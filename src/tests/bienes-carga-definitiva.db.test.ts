@@ -72,3 +72,27 @@ describe('dos bienes con el mismo nombre y distinta fecha de alta', () => {
     expect((await bienes(E(2), 'Torno CNC')).map((t) => t.id)).toEqual([torno.id]);
   }, 120_000);
 });
+
+describe('deshacer una carga con un bien dado de baja después', () => {
+  const E = `bienes-baja-${SUFIJO}`;
+  const avisos = async (cargaId: string) => (await deshacerCarga(E, 2027, cargaId, { simular: true }, U)).acciones.filter((a) => /baja/.test(a));
+
+  it('avisa de la baja que se pierde, con el nombre y la fecha; de la que sigue, no', async () => {
+    await empresaDePrueba(E);
+    const { r } = await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    expect(await avisos(r.carga.id)).toEqual([]);
+    const [torno] = await bienes(E, 'Torno CNC');
+    await darDeBaja(E, torno.id, '2027-01-15', U);
+    expect(await avisos(r.carga.id)).toEqual([
+      'Se pierde la baja de 1 bien (Torno CNC, el 15/01/2027). Si vuelve con otra carga, dale de baja otra vez en Contabilidad > Inmovilizado.',
+    ]);
+    // La siguiente lo trae igual: sigue de baja, pasa a esa carga y, al deshacerla, vuelve a la suya con su baja.
+    const segunda = await traerCarga(E, Object.values(ficherosEmpresaA()), AJUSTES_A);
+    expect(await avisos(segunda.r.carga.id)).toEqual([]);
+    const [mesas] = await bienes(E, 'Mesas y sillas');
+    await darDeBaja(E, mesas.id, '2027-03-01', U);
+    expect(await avisos(segunda.r.carga.id)).toEqual([expect.stringContaining('(Mesas y sillas, el 01/03/2027)')]);
+    await deshacerCarga(E, 2027, segunda.r.carga.id, {}, U);
+    expect((await bienes(E, 'Torno CNC')).map((t) => t.fechaBaja)).toEqual(['2027-01-15']);
+  }, 120_000);
+});

@@ -157,7 +157,7 @@ export async function planDeshacer(c: CargaFila, db: TransaccionBD | typeof pris
       `${varios(conAbonos.n, `factura pendiente de ${anio} ya tiene`, `facturas pendientes de ${anio} ya tienen`)} abonos de ${c.ejercicio} descontados (${conAbonos.texto}). Anula antes su aplicación en la ficha del abono, en Compras («Aplicado a otras facturas»).`,
     );
   }
-  const activos = await db.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: c.id }, select: { id: true, descripcion: true } });
+  const activos = await db.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: c.id }, select: { id: true, descripcion: true, fechaBaja: true } });
   const dotados = activos.length
     ? await db.dotacionAmortizacion.findMany({ where: { companyId: c.companyId, anulada: false, activoFijoId: { in: activos.map((a) => a.id) } }, select: { activoFijoId: true, journalEntryId: true } })
     : [];
@@ -174,11 +174,19 @@ export async function planDeshacer(c: CargaFila, db: TransaccionBD | typeof pris
   // Lo que ya estaba y paso a esta carga no se borra: vuelve a la suya, igual que lo que se retiro.
   const idsDe = (x: unknown) => (x as { ids?: string[] } | undefined)?.ids ?? [];
   const cuantos = (x: unknown) => (Array.isArray(x) ? x.length : 0);
-  const borrar = activos.filter((x) => !idsDe(anterior.activosMovidos).includes(x.id)).length;
+  const propios = activos.filter((x) => !idsDe(anterior.activosMovidos).includes(x.id));
+  const borrar = propios.length;
+  // Dados de baja despues de importar: la ficha se borra con su baja, y la que vuelva estara en uso.
+  const bajas = propios.filter((x) => x.fechaBaja).map((x) => `${x.descripcion}, el ${x.fechaBaja!.split('-').reverse().join('/')}`);
   const vuelvenBienes = cuantos(anterior.activosRetirados);
   const anular = partidas.filter((x) => !idsDe(anterior.partidasMovidas).includes(x.id)).length;
   const vuelvenPartidas = cuantos(anterior.partidasAnuladas);
   if (borrar) acciones.push(`Se borran ${varios(borrar, 'bien', 'bienes')} de inmovilizado de la carga.`);
+  if (bajas.length) {
+    acciones.push(
+      `Se pierde la baja de ${varios(bajas.length, 'bien', 'bienes')} (${bajas.length > 10 ? `${bajas.slice(0, 10).join('; ')} y ${bajas.length - 10} más` : bajas.join('; ')}). Si ${bajas.length === 1 ? 'vuelve' : 'vuelven'} con otra carga, ${bajas.length === 1 ? 'dale' : 'dales'} de baja otra vez en Contabilidad > Inmovilizado.`,
+    );
+  }
   if (vuelvenBienes) acciones.push(`${vuelvenBienes === 1 ? 'Vuelve' : 'Vuelven'} ${varios(vuelvenBienes, 'bien', 'bienes')} de inmovilizado de la carga anterior.`);
   if (anular) acciones.push(`Se anulan ${varios(anular, 'factura pendiente', 'facturas pendientes')} de cobro o pago.`);
   if (vuelvenPartidas) acciones.push(`${vuelvenPartidas === 1 ? 'Vuelve' : 'Vuelven'} ${varios(vuelvenPartidas, 'factura pendiente', 'facturas pendientes')} de la carga anterior.`);
