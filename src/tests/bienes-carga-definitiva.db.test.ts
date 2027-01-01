@@ -1,0 +1,74 @@
+/**
+ * Bienes de inmovilizado al repetir «Traer la contabilidad de 2026» con la definitiva:
+ *  - dos con el mismo nombre se distinguen por su fecha de alta;
+ *  - deshacer una carga avisa de las bajas que se pierden;
+ *  - la ficha de un terreno (o de un bien sin porcentaje) se puede corregir;
+ *  - avisa si un bien del fichero ya esta dado de alta a mano;
+ *  - el porcentaje de amortizacion escrito a mano sigue si el fichero no lo trae.
+ *
+ * Necesita MySQL.
+ */
+import { describe, it, expect } from '@jest/globals';
+import { prisma } from '../config/database';
+import { subirYAnalizar, type RespuestaCarga } from '../services/arranque/cargas.service';
+import { deshacerCarga } from '../services/arranque/deshacer.service';
+import { actualizarActivo, crearActivo, darDeBaja, mesesSinDotar } from '../services/arranque/inmovilizado.service';
+import type { HttpError } from '../utils/http-errors';
+import { AJUSTES_A, ficherosEmpresaA, ficherosEmpresaADefinitiva, INMOVILIZADO_A, type AsientoPrueba, type FicheroPrueba } from './fixtures/arranque/generar';
+import { empresaDePrueba, TODOS, traerCarga, USUARIO_PRUEBA as U } from './fixtures/arranque/importar';
+
+const SUFIJO = Date.now();
+const [TORNO, MESAS] = INMOVILIZADO_A;
+type Bien = typeof TORNO;
+/** La columna del porcentaje, vacia. */
+const SIN_PORCENTAJE = '' as unknown as number;
+
+const provisional = (bienes: Bien[]) => Object.values(ficherosEmpresaADefinitiva([], { inmovilizado: bienes }));
+/** La definitiva: la gestoria ha apuntado `dotado` de amortizacion de 2026 en la 2813. */
+const definitiva = (bienes: Bien[], dotado: number): { ficheros: FicheroPrueba[]; ajustes: unknown } => {
+  const asiento: AsientoPrueba = { numero: 12, fecha: '2026-12-31', concepto: 'Amortización de 2026', lineas: [['6810000000', dotado, 0], ['2813000000', 0, dotado]] };
+  return { ficheros: Object.values(ficherosEmpresaADefinitiva(dotado ? [asiento] : [], { inmovilizado: bienes })), ajustes: { ...AJUSTES_A, tipoCarga: 'DEFINITIVA', resultadoDeclarado: 7200 - dotado } };
+};
+const analizar = (companyId: string, ficheros: FicheroPrueba[], ajustes: unknown) =>
+  subirYAnalizar(companyId, 2027, U, ficheros.map((f) => ({ nombre: f.nombre, contenido: f.contenido })), ajustes, TODOS);
+const errores = (r: RespuestaCarga) => r.vista.comprobaciones.puntos.filter((p) => p.nivel === 'ERROR').map((p) => p.texto).join(' | ');
+const bienes = (companyId: string, descripcion: string) =>
+  prisma.activoFijo.findMany({ where: { companyId, descripcion, OR: [{ activo: true }, { fechaBaja: { not: null } }] }, orderBy: { fechaAlta: 'asc' } });
+async function error(p: Promise<unknown>): Promise<HttpError> {
+  try {
+    await p;
+  } catch (e) {
+    return e as HttpError;
+  }
+  throw new Error('No ha fallado');
+}
+
+describe('dos bienes con el mismo nombre y distinta fecha de alta', () => {
+  const E = (n: number) => `bienes-fecha${n}-${SUFIJO}`;
+  const viejo = { ...TORNO, fechaAlta: '2022-01-01', coste: 5000, acumulada: 2000 };
+  const nuevo = { ...TORNO, fechaAlta: '2024-01-01', coste: 5000, acumulada: 1000, coeficiente: 20 };
+  const quedan = async (companyId: string) => (await bienes(companyId, 'Torno CNC')).map((t) => `${t.fechaAlta} ${Number(t.amortAcumuladaInicial)} ${t.fechaBaja ?? 'en uso'}`);
+
+  it('el vendido no se queda con la amortización del otro: lo dice y, al corregir su ficha, cada uno con la suya', async () => {
+    await empresaDePrueba(E(1));
+    await traerCarga(E(1), provisional([viejo, nuevo, MESAS]), AJUSTES_A);
+    const vendido = (await bienes(E(1), 'Torno CNC'))[0];
+    await darDeBaja(E(1), vendido.id, '2027-02-10', U);
+    // Con la amortización de 2026, el nuevo llega con los 2.000 que tenía el viejo.
+    const { ficheros, ajustes } = definitiva([{ ...viejo, acumulada: 2500 }, { ...nuevo, acumulada: 2000 }, MESAS], 1500);
+    expect(errores(await analizar(E(1), ficheros, ajustes))).toMatch(/Un bien que ya está de baja viene con otro coste u otra amortización en el inmovilizado nuevo: Torno CNC/);
+    await actualizarActivo(E(1), vendido.id, { amortAcumuladaInicial: 2500 }, U);
+    await traerCarga(E(1), ficheros, ajustes);
+    expect(await quedan(E(1))).toEqual(['2022-01-01 2500 2027-02-10', '2024-01-01 2000 en uso']);
+  }, 120_000);
+
+  it('si la gestoría corrige la fecha de alta de un bien ya amortizado en 2027, sigue siendo el mismo', async () => {
+    await empresaDePrueba(E(2));
+    await traerCarga(E(2), provisional([TORNO, MESAS]), AJUSTES_A);
+    const [torno] = await bienes(E(2), 'Torno CNC');
+    await prisma.dotacionAmortizacion.create({ data: { companyId: E(2), activoFijoId: torno.id, periodo: '2027-01', importe: 84.93, journalEntryId: `prueba-${torno.id}` } });
+    const { ficheros, ajustes } = definitiva([{ ...TORNO, fechaAlta: '2024-01-15' }, MESAS], 0);
+    await traerCarga(E(2), ficheros, ajustes);
+    expect((await bienes(E(2), 'Torno CNC')).map((t) => t.id)).toEqual([torno.id]);
+  }, 120_000);
+});

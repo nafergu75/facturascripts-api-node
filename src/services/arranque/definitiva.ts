@@ -62,6 +62,7 @@ export const CAMPOS_ACTIVO_PREVIO = {
   cargaId: true,
   descripcion: true,
   subcuentaBien: true,
+  fechaAlta: true,
   coste: true,
   amortAcumuladaInicial: true,
   fechaBaja: true,
@@ -70,6 +71,8 @@ export const CAMPOS_ACTIVO_PREVIO = {
 interface ActivoNuevo {
   descripcion: string;
   cuentaBien: string;
+  /** Si el fichero la trae. */
+  fechaAlta?: string;
   coste: number;
   amortAcumulada: number;
 }
@@ -77,6 +80,7 @@ interface ActivoPrevio {
   id: string;
   descripcion: string;
   subcuentaBien: string;
+  fechaAlta: string;
   coste: unknown;
   amortAcumuladaInicial: unknown;
   fechaBaja: string | null;
@@ -86,41 +90,57 @@ export const ARREGLAR_BIEN_DE_BAJA = 'En Contabilidad > Inmovilizado, marca «Ve
 
 /**
  * Que fila del fichero es cada bien de antes, uno a uno (puede haber dos con el mismo nombre y la
- * misma cuenta). Primero, los que no se pueden rehacer: con amortizacion de este ejercicio o dados
- * de baja en el (el fichero a 31-12 los trae todavia). Despues, los que estan en uso: se retiran y
- * se crean otra vez, pero su fila es suya. Al final, los dados de baja antes.
- * Uno de baja sin amortizar solo coge fila si el fichero trae mas bienes con su nombre y su cuenta que
- * los que siguen en uso sin fila: si no, es la de uno en uso al que le ha cambiado la amortizacion.
+ * misma cuenta). Una fila con la fecha de alta de uno es de ese, no de otro del mismo nombre; las que
+ * no traen fecha, o traen una que no es de ninguno, pueden ser de cualquiera que no tenga la suya.
+ * Orden: primero, los que no se pueden rehacer, con amortizacion de este ejercicio o dados de baja
+ * en el (el fichero a 31-12 los trae todavia). Despues, los que estan en uso: se retiran y se crean
+ * otra vez, pero su fila es suya. Al final, los dados de baja antes.
+ * Uno de baja sin amortizar solo coge fila si sobra, contando una para cada uno de los que siguen
+ * en uso: si no, es la de uno en uso al que le ha cambiado la amortizacion.
  *  - siguen: se quedan como estan, sin crear su fila;
  *  - cambian: tienen amortizacion y el fichero ya no los trae igual;
- *  - deBaja: de baja, y sobra una fila con su nombre y su cuenta: se crearia otra vez en uso.
+ *  - deBaja: de baja, y sobra una fila que puede ser suya: se crearia otra vez en uso.
  */
 export function emparejarActivos<T extends ActivoPrevio>(previos: T[], filas: ActivoNuevo[] | null, ejercicio: number) {
   const noSeRehace = (a: T) => a.dotaciones.length > 0 || !!a.fechaBaja;
   if (!filas) return { siguen: previos.filter(noSeRehace).map((a) => ({ id: a.id, fila: null as number | null })), cambian: [] as T[], deBaja: [] as T[] };
-  const libres = filas.map((f, fila) => ({ fila, clave: claveActivo(f), coste: aCentimos(f.coste), amortizado: aCentimos(f.amortAcumulada) }));
+  const libres = filas.map((f, fila) => ({ fila, clave: claveActivo(f), alta: f.fechaAlta, coste: aCentimos(f.coste), amortizado: aCentimos(f.amortAcumulada) }));
+  type Fila = (typeof libres)[number];
   const clave = (a: T) => claveActivo({ descripcion: a.descripcion, cuentaBien: a.subcuentaBien });
+  const sinFila = new Set(previos);
+  const conSuFecha = (n: Fila, a: T) => n.clave === clave(a) && n.alta === a.fechaAlta;
+  const suyas = (a: T) => libres.filter((n) => conSuFecha(n, a));
+  /** Las filas que pueden ser de ese bien, las de su fecha primero, y cuantas hacen falta para los que siguen en uso. */
+  const posibles = (a: T) => {
+    const enUso = [...sinFila].filter((x) => !noSeRehace(x) && clave(x) === clave(a));
+    const conFecha = (fecha: string) => enUso.filter((x) => x.fechaAlta === fecha);
+    const sinLaSuya = [...new Set(enUso.map((x) => x.fechaAlta))].reduce((n, fecha) => n + Math.max(0, conFecha(fecha).length - suyas(conFecha(fecha)[0]).length), 0);
+    return [
+      { filas: suyas(a), ocupadas: conFecha(a.fechaAlta).length },
+      { filas: libres.filter((n) => n.clave === clave(a) && ![...sinFila].some((x) => conSuFecha(n, x))), ocupadas: sinLaSuya },
+    ];
+  };
+  const sobra = (g: { filas: Fila[]; ocupadas: number }) => g.filas.length > g.ocupadas;
   const turno = (a: T) => (a.dotaciones.length ? 0 : !a.fechaBaja ? 2 : a.fechaBaja >= `${ejercicio}-01-01` ? 1 : 3);
+  const orden = [0, 1, 2, 3].flatMap((t) => previos.filter((x) => turno(x) === t));
   const siguen: Array<{ id: string; fila: number | null }> = [];
-  const sinPareja: T[] = [];
-  const enUsoSinFila = new Set(previos.filter((a) => !noSeRehace(a)));
-  const sobraFila = (a: T) => libres.filter((n) => n.clave === clave(a)).length > [...enUsoSinFila].filter((x) => clave(x) === clave(a)).length;
-  for (const a of [0, 1, 2, 3].flatMap((t) => previos.filter((x) => turno(x) === t))) {
-    const deBajaSinFila = noSeRehace(a) && !a.dotaciones.length && !sobraFila(a);
-    const i = deBajaSinFila ? -1 : libres.findIndex((n) => n.clave === clave(a) && n.coste === aCentimos(Number(a.coste)) && n.amortizado === aCentimos(Number(a.amortAcumuladaInicial)));
-    const [n] = i < 0 ? [] : libres.splice(i, 1);
-    if (!noSeRehace(a)) {
-      if (n) enUsoSinFila.delete(a);
-      continue;
-    }
-    if (n) siguen.push({ id: a.id, fila: n.fila });
-    else sinPareja.push(a);
+  for (const a of orden) {
+    const deBaja = !!a.fechaBaja && !a.dotaciones.length;
+    const n = posibles(a)
+      .filter((g) => !deBaja || sobra(g))
+      .flatMap((g) => g.filas)
+      .find((x) => x.coste === aCentimos(Number(a.coste)) && x.amortizado === aCentimos(Number(a.amortAcumuladaInicial)));
+    if (!n) continue;
+    libres.splice(libres.indexOf(n), 1);
+    sinFila.delete(a);
+    if (noSeRehace(a)) siguen.push({ id: a.id, fila: n.fila });
   }
+  const sinPareja = orden.filter((a) => sinFila.has(a));
   return {
     siguen,
     cambian: sinPareja.filter((a) => a.dotaciones.length),
     // Si el fichero ya no lo trae, no hay nada que hacer.
-    deBaja: sinPareja.filter((a) => !a.dotaciones.length && sobraFila(a)),
+    deBaja: sinPareja.filter((a) => a.fechaBaja && !a.dotaciones.length && posibles(a).some(sobra)),
   };
 }
 
