@@ -96,3 +96,59 @@ describe('deshacer una carga con un bien dado de baja después', () => {
     expect((await bienes(E, 'Torno CNC')).map((t) => t.fechaBaja)).toEqual(['2027-01-15']);
   }, 120_000);
 });
+
+describe('bienes que no se amortizan', () => {
+  const E = `bienes-terreno-${SUFIJO}`;
+  const terreno: Bien = { descripcion: 'Solar', cuenta: '2100000000', cuentaAmort: '', fechaAlta: '2020-05-01', coste: 20000, acumulada: 0, coeficiente: SIN_PORCENTAJE };
+  const compra: AsientoPrueba = { numero: 12, fecha: '2026-02-01', concepto: 'Solar', lineas: [['2100000000', 20000, 0], ['1120000000', 0, 20000]] };
+  /** Lo que manda la pantalla al guardar: las cuentas vacias no van; el porcentaje borrado, null. */
+  const deLaPantalla = (a: { descripcion: string; subcuentaBien: string; fechaAlta: string; fechaInicioAmortizacion: string; coste: unknown }, cambios: object) => ({
+    descripcion: a.descripcion,
+    subcuentaBien: a.subcuentaBien,
+    fechaAlta: a.fechaAlta,
+    fechaInicioAmortizacion: a.fechaInicioAmortizacion,
+    coste: Number(a.coste),
+    valorResidual: 0,
+    amortAcumuladaInicial: 0,
+    coeficiente: 0,
+    ...cambios,
+  });
+
+  it('la ficha de un terreno traído de la gestoría se puede corregir, sin porcentaje ni cuentas de amortización', async () => {
+    await empresaDePrueba(E);
+    await traerCarga(E, Object.values(ficherosEmpresaADefinitiva([compra], { inmovilizado: [...INMOVILIZADO_A, terreno] })), AJUSTES_A);
+    const [solar] = await bienes(E, 'Solar');
+    expect(solar).toMatchObject({ subcuentaAmortAcum: '', subcuentaDotacion: '' });
+    const a = await actualizarActivo(E, solar.id, deLaPantalla(solar, { descripcion: 'Solar de la nave' }), U);
+    expect(a).toMatchObject({ descripcion: 'Solar de la nave', subcuentaAmortAcum: '', subcuentaDotacion: '' });
+    expect(Number(a.coeficiente)).toBe(0);
+    await actualizarActivo(E, solar.id, deLaPantalla(a, { coeficiente: null }), U);
+    // Si pasa a ser una construccion, hace falta el porcentaje y toma sus cuentas.
+    expect((await error(actualizarActivo(E, solar.id, deLaPantalla(a, { subcuentaBien: '2110000000' }), U))).details).toMatchObject({ campo: 'coeficiente' });
+    const nave = await actualizarActivo(E, solar.id, deLaPantalla(a, { subcuentaBien: '2110000000', coeficiente: 3 }), U);
+    expect(nave).toMatchObject({ subcuentaAmortAcum: '2811000000', subcuentaDotacion: '6810000000' });
+  }, 120_000);
+
+  it('se puede dar de alta un terreno o una obra en curso, y no piden amortización', async () => {
+    const T = `bienes-alta-${SUFIJO}`;
+    await empresaDePrueba(T);
+    for (const subcuentaBien of ['2100000000', '2310000000']) {
+      const a = await crearActivo(T, { descripcion: `Bien ${subcuentaBien}`, subcuentaBien, fechaAlta: '2027-01-01', coste: 1000, coeficiente: null }, U);
+      expect(a).toMatchObject({ subcuentaAmortAcum: '', subcuentaDotacion: '' });
+    }
+    expect(await mesesSinDotar(T, '2027-03')).toEqual([]);
+    // Lo que sí se amortiza sigue pidiendo el porcentaje.
+    for (const coeficiente of [null, 0]) {
+      expect((await error(crearActivo(T, { descripcion: 'Torno', subcuentaBien: '2130000000', fechaAlta: '2027-01-01', coste: 1000, coeficiente }, U))).details).toMatchObject({ campo: 'coeficiente' });
+    }
+  }, 120_000);
+
+  it('un bien que llegó sin porcentaje se puede corregir sin inventarse uno', async () => {
+    const S = `bienes-sinpct-${SUFIJO}`;
+    await empresaDePrueba(S);
+    await traerCarga(S, provisional([{ ...TORNO, coeficiente: SIN_PORCENTAJE }, MESAS]), AJUSTES_A);
+    const [torno] = await bienes(S, 'Torno CNC');
+    const a = await actualizarActivo(S, torno.id, { descripcion: 'Torno grande', coeficiente: 0 }, U);
+    expect(a).toMatchObject({ descripcion: 'Torno grande', subcuentaAmortAcum: '2813000000' });
+  }, 120_000);
+});

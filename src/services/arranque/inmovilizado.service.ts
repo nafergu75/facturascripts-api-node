@@ -20,7 +20,7 @@ import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
-import { cuentasDeAmortizacion } from './analisis.service';
+import { cuentasDeAmortizacion, noSeAmortiza } from './analisis.service';
 import { coeficienteDeVidaUtil, cuotaDelMes, esPeriodo, mesesEntre, primerMes, valorNeto, type ActivoParaAmortizar } from './amortizacion';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -173,11 +173,16 @@ export function validarActivo(raw: unknown, previo?: Partial<DatosActivo>): Dato
   if (!/^2[0-3]\d{1,13}$/.test(subcuentaBien)) {
     throw badRequest('La cuenta del bien tiene que ser de inmovilizado (empieza por 20, 21, 22 o 23).', { campo: 'subcuentaBien' });
   }
-  const propias = cuentasDeAmortizacion(subcuentaBien);
+  const vida = b.vidaUtil;
+  const conVida = vida !== undefined && vida !== null && vida !== '';
+  const porcentaje = val('coeficiente') ?? '';
+  // Un terreno o una obra en curso, sin porcentaje: no lleva cuentas de amortizacion (no existen en el PGC).
+  const noAmortiza = noSeAmortiza(subcuentaBien) && !conVida && Number(porcentaje) === 0;
+  const propias = noAmortiza ? { amortAcum: '', dotacion: '' } : cuentasDeAmortizacion(subcuentaBien);
   const subcuentaAmortAcum = digitos(val('subcuentaAmortAcum')) || propias.amortAcum;
-  if (!/^28\d{1,13}$/.test(subcuentaAmortAcum)) throw badRequest('La cuenta de amortización acumulada empieza por 28.', { campo: 'subcuentaAmortAcum' });
+  if (!(noAmortiza && !subcuentaAmortAcum) && !/^28\d{1,13}$/.test(subcuentaAmortAcum)) throw badRequest('La cuenta de amortización acumulada empieza por 28.', { campo: 'subcuentaAmortAcum' });
   const subcuentaDotacion = digitos(val('subcuentaDotacion')) || propias.dotacion;
-  if (!/^68\d{1,13}$/.test(subcuentaDotacion)) throw badRequest('La cuenta del gasto de amortización empieza por 68.', { campo: 'subcuentaDotacion' });
+  if (!(noAmortiza && !subcuentaDotacion) && !/^68\d{1,13}$/.test(subcuentaDotacion)) throw badRequest('La cuenta del gasto de amortización empieza por 68.', { campo: 'subcuentaDotacion' });
   const fechaAlta = String(val('fechaAlta') ?? '');
   if (!FECHA.test(fechaAlta)) throw badRequest('Escribe la fecha de alta del bien (AAAA-MM-DD).', { campo: 'fechaAlta' });
   const fechaInicioAmortizacion = String(val('fechaInicioAmortizacion') ?? '') || fechaAlta;
@@ -192,15 +197,17 @@ export function validarActivo(raw: unknown, previo?: Partial<DatosActivo>): Dato
     throw badRequest('La amortización acumulada no puede pasar del coste menos el valor residual.', { campo: 'amortAcumuladaInicial' });
   }
   let coeficiente: number;
-  const vida = b.vidaUtil;
-  if (vida !== undefined && vida !== null && vida !== '') {
+  if (conVida) {
     const anios = Number(vida);
     if (!Number.isFinite(anios) || anios <= 0) throw badRequest('Escribe la vida útil en años (por ejemplo, 10).', { campo: 'vidaUtil' });
     coeficiente = coeficienteDeVidaUtil(anios);
   } else {
-    coeficiente = Number(val('coeficiente') ?? NaN);
+    coeficiente = noAmortiza ? 0 : porcentaje === '' ? NaN : Number(porcentaje);
   }
-  if (!Number.isFinite(coeficiente) || coeficiente <= 0 || coeficiente > 100) {
+  // Un bien que llego de la gestoria sin porcentaje se puede corregir sin ponerselo todavia.
+  const sigueSinPorcentaje = previo?.coeficiente === 0 && previo.subcuentaBien === subcuentaBien;
+  const ceroValido = coeficiente === 0 && (noAmortiza || sigueSinPorcentaje);
+  if (!Number.isFinite(coeficiente) || (coeficiente <= 0 && !ceroValido) || coeficiente > 100) {
     throw badRequest('Escribe el porcentaje de amortización anual (entre 0 y 100) o la vida útil en años.', { campo: 'coeficiente' });
   }
   const fechaAmortAcumulada = amortAcumuladaInicial ? String(val('fechaAmortAcumulada') ?? '') || null : null;
