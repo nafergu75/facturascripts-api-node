@@ -200,8 +200,8 @@ export async function analizarCarga(
         sinCuenta++;
         continue;
       }
-      // Terrenos, inmovilizado en curso o coeficiente 0: sin cuentas de amortizacion (no existen en el PGC).
-      if (noSeAmortiza(a.cuentaBien, a.coeficiente) && !a.cuentaAmortAcum) {
+      // Terrenos, inmovilizado en curso o coeficiente 0 sin nada amortizado: sin cuentas de amortizacion (no existen en el PGC).
+      if (noSeAmortiza(a.cuentaBien, a.amortAcumulada ? undefined : a.coeficiente) && !a.cuentaAmortAcum) {
         activos.push({ ...a, cuentaBien: a.cuentaBien, coeficiente: 0, cuentaAmortAcum: '', cuentaDotacion: '' });
         continue;
       }

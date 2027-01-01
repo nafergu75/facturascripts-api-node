@@ -212,3 +212,43 @@ describe('el porcentaje de amortización escrito a mano', () => {
     expect(await porcentajes(E(2))).toEqual([['2022-01-01', 10], ['2024-01-01', 20]]);
   }, 120_000);
 });
+
+describe('lo escrito a mano, cuando no está claro o el fichero dice otra cosa', () => {
+  const E = (n: number) => `bienes-dato${n}-${SUFIJO}`;
+  const sinDato = { ...TORNO, coeficiente: SIN_PORCENTAJE };
+  const inmovilizado = (pasos: Array<{ fase: string; hecho: string }>) => pasos.find((p) => p.fase === 'INMOVILIZADO')!.hecho;
+  const ponerPorcentaje = async (companyId: string, descripcion: string, ...valores: number[]) => {
+    const suyos = await prisma.activoFijo.findMany({ where: { companyId, descripcion, activo: true }, orderBy: { amortAcumuladaInicial: 'desc' } });
+    for (const [i, coeficiente] of valores.entries()) await actualizarActivo(companyId, suyos[i].id, { coeficiente }, U);
+  };
+
+  it('dos iguales sin fecha en el fichero: no se cambian el porcentaje; lo deja sin poner y lo dice', async () => {
+    const a = { ...sinDato, fechaAlta: '', coste: 5000, acumulada: 2000 };
+    const b = { ...a, acumulada: 1000 };
+    await empresaDePrueba(E(1));
+    await traerCarga(E(1), provisional([a, b, MESAS]), AJUSTES_A);
+    await ponerPorcentaje(E(1), 'Torno CNC', 10, 20);
+    const { ficheros, ajustes } = definitiva([{ ...a, acumulada: 2500 }, { ...b, acumulada: 2000 }, MESAS], 1500);
+    const { pasos } = await traerCarga(E(1), ficheros, ajustes);
+    expect((await bienes(E(1), 'Torno CNC')).map((t) => Number(t.coeficiente))).toEqual([0, 0]);
+    expect(inmovilizado(pasos)).toMatch(/Escribe otra vez el porcentaje de Torno CNC en Contabilidad > Inmovilizado: hay varios con ese nombre y el fichero no deja claro cuál es cada uno/);
+  }, 120_000);
+
+  it('un 0 escrito en el fichero manda: deja de amortizarse, y lo dice', async () => {
+    await empresaDePrueba(E(2));
+    await traerCarga(E(2), provisional([TORNO, MESAS]), AJUSTES_A);
+    const { ficheros, ajustes } = definitiva([{ ...TORNO, acumulada: 4000, coeficiente: 0 }, MESAS], 1000);
+    const { pasos } = await traerCarga(E(2), ficheros, ajustes);
+    expect((await bienes(E(2), 'Torno CNC')).map((t) => [Number(t.coeficiente), t.subcuentaAmortAcum])).toEqual([[0, '2813000000']]);
+    expect(inmovilizado(pasos)).toMatch(/Torno CNC deja de amortizarse: el fichero no le pone porcentaje/);
+  }, 120_000);
+
+  it('el valor residual escrito a mano también sigue, si el fichero no lo trae', async () => {
+    await empresaDePrueba(E(3));
+    await traerCarga(E(3), provisional([sinDato, MESAS]), AJUSTES_A);
+    await actualizarActivo(E(3), (await bienes(E(3), 'Torno CNC'))[0].id, { coeficiente: 12, valorResidual: 2000 }, U);
+    const { ficheros, ajustes } = definitiva([{ ...sinDato, acumulada: 4000 }, MESAS], 1000);
+    await traerCarga(E(3), ficheros, ajustes);
+    expect((await bienes(E(3), 'Torno CNC')).map((t) => [Number(t.coeficiente), Number(t.valorResidual)])).toEqual([[12, 2000]]);
+  }, 120_000);
+});
