@@ -14,7 +14,7 @@
  */
 import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
-import { badRequest, conflict, notFound } from '../../utils/http-errors';
+import { badRequest, conflict, HttpError, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
@@ -301,6 +301,15 @@ export async function actualizarActivo(companyId: string, id: string, raw: unkno
   return a;
 }
 
+const mesAbierto = (companyId: string, periodo: string) =>
+  comprobarFechaAbierta(companyId, ultimoDiaDe(periodo), 'apuntar la amortización').then(
+    () => true,
+    (e) => {
+      if (e instanceof HttpError) return false;
+      throw e;
+    },
+  );
+
 /**
  * Baja del bien en una fecha: amortiza hasta ese dia y deja de salir en la lista. Repetirla con otra
  * fecha la corrige; con la misma no cambia nada (ni deja rastro).
@@ -310,11 +319,23 @@ export async function darDeBaja(companyId: string, id: string, fechaRaw: unknown
   const fecha = String(fechaRaw ?? '');
   if (!FECHA.test(fecha)) throw badRequest('Escribe la fecha de baja (AAAA-MM-DD).', { campo: 'fechaBaja' });
   if (fecha < a.fechaAlta) throw badRequest('La baja no puede ser anterior al alta.', { campo: 'fechaBaja' });
-  const despues = (await dotacionesVigentes(prisma, companyId, [id])).filter((d) => d.periodo > fecha.slice(0, 7));
+  const vigentes = (await dotacionesVigentes(prisma, companyId, [id])).sort((x, y) => x.periodo.localeCompare(y.periodo));
+  const despues = vigentes.filter((d) => d.periodo > fecha.slice(0, 7));
   if (despues.length) {
     throw conflict(`Este bien ya tiene amortización apuntada después de la baja (${despues.map((d) => mesES(d.periodo)).join(', ')}). Anula antes esos meses.`);
   }
   if (!a.activo && a.fechaBaja === fecha) return a;
+  // El mes de la baja (y el de la baja de antes, si se corrige) ya apuntado con otros dias: no se recalcula solo.
+  let acumulado = 0;
+  for (const d of vigentes) {
+    const toca = cuotaDelMes({ ...paraCalculo(a), fechaBaja: fecha }, d.periodo, acumulado);
+    acumulado = r2(acumulado + Number(d.importe));
+    const esDeUnaBaja = d.periodo === fecha.slice(0, 7) || d.periodo === a.fechaBaja?.slice(0, 7);
+    // En un mes cerrado o bloqueado no se puede anular: la baja se admite igual.
+    if (esDeUnaBaja && aCentimos(toca) !== aCentimos(Number(d.importe)) && (await mesAbierto(companyId, d.periodo))) {
+      throw conflict(`La amortización de ${mesES(d.periodo)} ya está apuntada, y con esa fecha de baja es otra (${importeTexto(toca)} en vez de ${importeTexto(Number(d.importe))}). Anula antes ese mes y, tras la baja, vuelve a calcularlo.`);
+    }
+  }
   return prisma.$transaction(async (tx) => {
     // ACE-3: solo si el bien sigue como se ha leído. Dos bajas a la vez: la segunda, 409 y sin rastro.
     const { count } = await tx.activoFijo.updateMany({ where: { id, companyId, activo: a.activo, fechaBaja: a.fechaBaja }, data: { fechaBaja: fecha, activo: false } });
@@ -360,9 +381,12 @@ export async function avisoAmortizacionPendiente(companyId: string, hasta: strin
   return `Falta por apuntar la amortización ${cuales}: ${importeTexto(total)}. Calcúlala en Contabilidad > Inmovilizado.`;
 }
 
-/** Bienes de la gestoria en uso que se amortizan y no tienen porcentaje: no se apunta nada de ellos, y hay que decirlo. */
+/**
+ * Bienes de la gestoria en uso que se amortizan y no tienen porcentaje: no se apunta nada de ellos, y hay que
+ * decirlo. Los que llegaron con un 0 escrito y nada amortizado no tienen cuenta 28: ese 0 ya es la respuesta.
+ */
 export async function puntoBienesSinPorcentaje(companyId: string): Promise<PuntoComprobacion | null> {
-  const activos = await prisma.activoFijo.findMany({ where: { companyId, cargaId: { not: null }, activo: true, coeficiente: 0 }, orderBy: [{ descripcion: 'asc' }, { id: 'asc' }] });
+  const activos = await prisma.activoFijo.findMany({ where: { companyId, cargaId: { not: null }, activo: true, coeficiente: 0, subcuentaAmortAcum: { not: '' } }, orderBy: [{ descripcion: 'asc' }, { id: 'asc' }] });
   const sin = activos.filter((a) => !noSeAmortiza(a.subcuentaBien) && aCentimos(Number(a.coste) - Number(a.valorResidual)) > aCentimos(Number(a.amortAcumuladaInicial)));
   if (!sin.length) return null;
   const uno = sin.length === 1;
