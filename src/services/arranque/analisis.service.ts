@@ -108,6 +108,27 @@ export function cuentasDeAmortizacion(cuentaBien: string): { amortAcum: string; 
   return { amortAcum: `28${grupo}${sub}`.padEnd(largo, '0'), dotacion: `68${grupo}`.padEnd(largo, '0') };
 }
 
+/**
+ * Bienes dados de alta a mano que parecen estar tambien en el fichero: el mismo coste y la misma
+ * cuenta de tres cifras (el nombre no suele coincidir). No cuentan los comprados despues del año de
+ * la gestoria ni los que ya estaban de baja al acabarlo. Uno a uno: un bien del fichero, un aviso.
+ */
+async function bienesTambienAMano(companyId: string, anio: number, activos: ActivoResuelto[]): Promise<string[]> {
+  const fin = `${anio}-12-31`;
+  const aMano = await prisma.activoFijo.findMany({
+    where: { companyId, cargaId: null, fechaAlta: { lte: fin }, OR: [{ activo: true }, { fechaBaja: { gt: fin } }] },
+    select: { descripcion: true, subcuentaBien: true, coste: true },
+    orderBy: [{ subcuentaBien: 'asc' }, { descripcion: 'asc' }],
+  });
+  const libres = [...activos];
+  return aMano.flatMap((m) => {
+    const i = libres.findIndex((a) => a.cuentaBien.slice(0, 3) === m.subcuentaBien.slice(0, 3) && aCentimos(a.coste) === aCentimos(Number(m.coste)));
+    if (i < 0) return [];
+    const [a] = libres.splice(i, 1);
+    return [`${m.descripcion} (${m.subcuentaBien}, ${importeTexto(Number(m.coste))}): en el fichero, ${a.descripcion}`];
+  });
+}
+
 /** Datos de la empresa que hacen falta para analizar (solo lectura). */
 async function contexto(companyId: string, ejercicio: number) {
   const [clientes, proveedores, aperturas, eneroPeriodo, vigente, aplicando, fy2027] = await Promise.all([
@@ -470,6 +491,18 @@ export async function analizarCarga(
       comprobaciones.nivel = 'FALTAN_DATOS';
       comprobaciones.mensaje = `Puedes seguir, pero faltan datos: ${comprobaciones.puntos.find((p) => p.nivel === 'FALTA')!.texto}`;
     }
+  }
+  const repetidos = inmovilizado && !inmovilizadoFuera ? await bienesTambienAMano(companyId, anioOrigen, inmovilizado.activos) : [];
+  if (repetidos.length) {
+    const uno = repetidos.length === 1;
+    comprobaciones.puntos.push({
+      clave: 'inmovilizado:a-mano',
+      nivel: 'AVISO',
+      texto:
+        `${varios(repetidos.length, 'bien dado de alta a mano parece', 'bienes dados de alta a mano parecen')} estar también en el fichero: ${uno ? 'quedaría' : 'quedarían'} dos veces, con doble amortización. ` +
+        `Si ${uno ? 'es el mismo, da' : 'son los mismos, da'} de baja el que apuntaste tú con fecha 31/12/${anioOrigen}, en Contabilidad > Inmovilizado (anula antes su amortización de ${ejercicio}, si la tiene).`,
+      detalle: repetidos.slice(0, 50),
+    });
   }
   const excluidos = [...new Set<FicheroExcluido>([...comprobaciones.excluidos, ...(diarioFuera ? (['DIARIO'] as const) : []), ...(inmovilizadoFuera ? (['INMOVILIZADO'] as const) : [])])];
   comprobaciones.excluidos = excluidos;

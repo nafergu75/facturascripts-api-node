@@ -152,3 +152,31 @@ describe('bienes que no se amortizan', () => {
     expect(a).toMatchObject({ descripcion: 'Torno grande', subcuentaAmortAcum: '2813000000' });
   }, 120_000);
 });
+
+describe('un bien del fichero que ya se dio de alta a mano', () => {
+  const E = `bienes-amano-${SUFIJO}`;
+  const aviso = async () => (await analizar(E, Object.values(ficherosEmpresaA()), AJUSTES_A)).vista.comprobaciones.puntos.find((p) => p.clave === 'inmovilizado:a-mano');
+  const aMano = (cambios: object) => crearActivo(E, { descripcion: 'Torno de control numérico', subcuentaBien: '2130000001', fechaAlta: '2024-01-10', coste: 10000, coeficiente: 10, ...cambios }, U);
+
+  it('avisa, sin impedir la carga, y deja de avisar al dar de baja el repetido', async () => {
+    await empresaDePrueba(E);
+    await aMano({ descripcion: 'Otro torno', coste: 9000 });
+    await aMano({ descripcion: 'Torno comprado en 2027', fechaAlta: '2027-01-05' });
+    expect(await aviso()).toBeUndefined();
+    const repetido = await aMano({});
+    const punto = await aviso();
+    expect(punto).toMatchObject({ nivel: 'AVISO', detalle: ['Torno de control numérico (2130000001, 10.000,00 €): en el fichero, Torno CNC'] });
+    expect(punto!.texto).toMatch(/^1 bien dado de alta a mano parece estar también en el fichero: quedaría dos veces/);
+    expect((await analizar(E, Object.values(ficherosEmpresaA()), AJUSTES_A)).vista.puedeConfirmar).toBe(true);
+    await darDeBaja(E, repetido.id, '2026-12-31', U);
+    expect(await aviso()).toBeUndefined();
+  }, 120_000);
+
+  it('dos bienes iguales en el fichero y uno a mano: avisa de uno', async () => {
+    const D = `bienes-amano2-${SUFIJO}`;
+    await empresaDePrueba(D);
+    await crearActivo(D, { descripcion: 'Torno', subcuentaBien: '2130000000', fechaAlta: '2024-01-10', coste: 5000, coeficiente: 10 }, U);
+    const r = await analizar(D, provisional([{ ...TORNO, coste: 5000, acumulada: 1500 }, { ...TORNO, coste: 5000, acumulada: 1500 }, MESAS]), AJUSTES_A);
+    expect(r.vista.comprobaciones.puntos.find((p) => p.clave === 'inmovilizado:a-mano')?.detalle).toHaveLength(1);
+  }, 120_000);
+});
