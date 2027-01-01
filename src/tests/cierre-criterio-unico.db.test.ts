@@ -7,11 +7,12 @@
  * la vista del cierre y al deshacerlo. Y un ejercicio cerrado sin asientos
  * (boton de Registro Mercantil) remite a Configuracion, no a Cierre y traspaso.
  */
-import { describe, it, expect, beforeAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { prisma } from '../config/database';
 import { fiscalYearsService } from '../services/fiscalYears.service';
 import { comprobarFechaAbierta, ejercicioCerrado } from '../services/periodos.service';
 import { deshacerCierreEjercicio, previsualizarCierre } from '../services/cierreEjercicio.service';
+import { relojEn, relojReal } from './reloj-falso';
 
 const SUFIJO = Date.now();
 const EMPRESA = `cierre-criterio-${SUFIJO}`;
@@ -28,6 +29,8 @@ const fy = (label: string, estado: string) =>
 const ids: Record<string, string> = {};
 
 beforeAll(async () => {
+  // listar() crea el ejercicio del año en curso: aquí, 2026.
+  relojEn('2026-12-15T10:00:00Z');
   await prisma.company.create({ data: { id: EMPRESA, name: 'Cierre Criterio SL', fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
   await prisma.companyCierreConfig.create({ data: { companyId: EMPRESA, exigirCuadreBancos: false, toleranciaCuadre: 0.01 } });
   await asiento('2022-05-10', 'FACTURA_INGRESO', 'Factura 2022');
@@ -44,6 +47,8 @@ beforeAll(async () => {
   await fy('2025', 'OPEN');
   await fy('2026', 'CLOSED');
 });
+
+afterAll(relojReal);
 
 describe('cierres antiguos y CIERRE_AUTOMATICO cuentan como cierre', () => {
   it('estado del ejercicio: CERRADO, no «cerrado sin asientos»', async () => {

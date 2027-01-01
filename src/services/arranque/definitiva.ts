@@ -12,17 +12,19 @@
  *  - Los bancos (572) no pueden cambiar: el saldo a 31-12 es un hecho.
  *  - Facturas pendientes con cobros o pagos de 2027, o con abonos del proveedor
  *    ya descontados: siguen si la nueva cartera las trae igual; si desaparecen
- *    o cambian, error con la lista.
- *  - Bienes con amortizacion apuntada en 2027: igual.
+ *    o cambian, error con la lista. Si la carga no trae cartera, siguen (tambien
+ *    las que ya estaban en Ventas o Compras, para no perder el enlace) y el
+ *    «Saldo sin detalle» es solo lo que les falta hasta el saldo de la apertura.
+ *  - Bienes con amortizacion apuntada en 2027, o dados de baja: igual.
  */
-import { prisma } from '../../config/database';
+import { prisma, type TransaccionBD } from '../../config/database';
 import { FILTRO_ASIENTOS_APERTURA } from '../../domain/asientosCierre';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
 import { partidasConMovimientos } from './partidas.service';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-const lista = (xs: string[]) => (xs.length > 10 ? `${xs.slice(0, 10).join(', ')} y ${xs.length - 10} más` : xs.join(', '));
+export const lista = (xs: string[]) => (xs.length > 10 ? `${xs.slice(0, 10).join(', ')} y ${xs.length - 10} más` : xs.join(', '));
 
 export type ModoApertura = 'NUEVA' | 'REEMPLAZAR' | 'COMPLEMENTARIO';
 
@@ -44,14 +46,100 @@ export interface AnalisisRepeticion {
   /** Lineas del asiento complementario (modo COMPLEMENTARIO). */
   ajuste: Array<{ cuenta: string; nombre: string; debe: number; haber: number }>;
   /** Partidas de la carga vigente con cobros o pagos que siguen (la nueva cartera las trae igual). */
-  partidasMantenidas: Array<{ id: string; clave: string }>;
-  /** Bienes de la carga vigente con amortizacion apuntada que siguen igual. */
-  activosMantenidos: Array<{ id: string; clave: string }>;
+  partidasMantenidas: Array<{ id: string; clave: string; subcuenta: string; documento: string; pendiente: number; moneda: string; sinDetalle: boolean }>;
+  /** Bienes de la carga vigente con amortizacion apuntada, o ya dados de baja, que siguen igual. `fila`: cual es de los `activos` nuevos (null si no trae). */
+  activosMantenidos: Array<{ id: string; fila: number | null }>;
   errores: string[];
 }
 
 export const clavePartida = (p: { tipo: string; subcuenta: string; documento: string }) => `${p.tipo}|${p.subcuenta}|${p.documento}`;
-export const claveActivo = (a: { descripcion: string; cuentaBien: string }) => `${a.descripcion.trim().toLowerCase()}|${a.cuentaBien}`;
+const claveActivo = (a: { descripcion: string; cuentaBien: string }) => `${a.descripcion.trim().toLowerCase()}|${a.cuentaBien}`;
+
+/** Bienes de cargas anteriores que cuentan al repetirla: los que estan en uso y los dados de baja (no los que retiro otra carga). */
+export const ACTIVOS_DE_ANTES = { OR: [{ activo: true }, { fechaBaja: { not: null } }] };
+export const CAMPOS_ACTIVO_PREVIO = {
+  id: true,
+  cargaId: true,
+  descripcion: true,
+  subcuentaBien: true,
+  coste: true,
+  amortAcumuladaInicial: true,
+  fechaBaja: true,
+  dotaciones: { where: { anulada: false }, select: { id: true }, take: 1 },
+} as const;
+interface ActivoNuevo {
+  descripcion: string;
+  cuentaBien: string;
+  coste: number;
+  amortAcumulada: number;
+}
+interface ActivoPrevio {
+  id: string;
+  descripcion: string;
+  subcuentaBien: string;
+  coste: unknown;
+  amortAcumuladaInicial: unknown;
+  fechaBaja: string | null;
+  dotaciones: Array<{ id: string }>;
+}
+export const ARREGLAR_BIEN_DE_BAJA = 'En Contabilidad > Inmovilizado, marca «Ver también los dados de baja» y corrige su ficha para que coincida (o cámbiale el nombre, si el del fichero es otro bien)';
+
+/**
+ * Que fila del fichero es cada bien de antes, uno a uno (puede haber dos con el mismo nombre y la
+ * misma cuenta). Primero, los que no se pueden rehacer: con amortizacion de este ejercicio o dados
+ * de baja en el (el fichero a 31-12 los trae todavia). Despues, los que estan en uso: se retiran y
+ * se crean otra vez, pero su fila es suya. Al final, los dados de baja antes.
+ * Uno de baja sin amortizar solo coge fila si el fichero trae mas bienes con su nombre y su cuenta que
+ * los que siguen en uso sin fila: si no, es la de uno en uso al que le ha cambiado la amortizacion.
+ *  - siguen: se quedan como estan, sin crear su fila;
+ *  - cambian: tienen amortizacion y el fichero ya no los trae igual;
+ *  - deBaja: de baja, y sobra una fila con su nombre y su cuenta: se crearia otra vez en uso.
+ */
+export function emparejarActivos<T extends ActivoPrevio>(previos: T[], filas: ActivoNuevo[] | null, ejercicio: number) {
+  const noSeRehace = (a: T) => a.dotaciones.length > 0 || !!a.fechaBaja;
+  if (!filas) return { siguen: previos.filter(noSeRehace).map((a) => ({ id: a.id, fila: null as number | null })), cambian: [] as T[], deBaja: [] as T[] };
+  const libres = filas.map((f, fila) => ({ fila, clave: claveActivo(f), coste: aCentimos(f.coste), amortizado: aCentimos(f.amortAcumulada) }));
+  const clave = (a: T) => claveActivo({ descripcion: a.descripcion, cuentaBien: a.subcuentaBien });
+  const turno = (a: T) => (a.dotaciones.length ? 0 : !a.fechaBaja ? 2 : a.fechaBaja >= `${ejercicio}-01-01` ? 1 : 3);
+  const siguen: Array<{ id: string; fila: number | null }> = [];
+  const sinPareja: T[] = [];
+  const enUsoSinFila = new Set(previos.filter((a) => !noSeRehace(a)));
+  const sobraFila = (a: T) => libres.filter((n) => n.clave === clave(a)).length > [...enUsoSinFila].filter((x) => clave(x) === clave(a)).length;
+  for (const a of [0, 1, 2, 3].flatMap((t) => previos.filter((x) => turno(x) === t))) {
+    const deBajaSinFila = noSeRehace(a) && !a.dotaciones.length && !sobraFila(a);
+    const i = deBajaSinFila ? -1 : libres.findIndex((n) => n.clave === clave(a) && n.coste === aCentimos(Number(a.coste)) && n.amortizado === aCentimos(Number(a.amortAcumuladaInicial)));
+    const [n] = i < 0 ? [] : libres.splice(i, 1);
+    if (!noSeRehace(a)) {
+      if (n) enUsoSinFila.delete(a);
+      continue;
+    }
+    if (n) siguen.push({ id: a.id, fila: n.fila });
+    else sinPareja.push(a);
+  }
+  return {
+    siguen,
+    cambian: sinPareja.filter((a) => a.dotaciones.length),
+    // Si el fichero ya no lo trae, no hay nada que hacer.
+    deBaja: sinPareja.filter((a) => !a.dotaciones.length && sobraFila(a)),
+  };
+}
+
+/**
+ * La carga vigente y las que sustituyo. Una carga sin saldos, sin cartera o sin
+ * inmovilizado deja lo de la anterior como estaba y a su nombre: al repetir otra
+ * vez hay que mirar todas, o esas facturas pendientes y esos bienes se duplican.
+ */
+export async function cargasAnteriores(db: TransaccionBD | typeof prisma, companyId: string, ejercicio: number): Promise<string[]> {
+  const cargas = await db.cargaArranque.findMany({ where: { companyId, ejercicio, estado: { in: ['CONFIRMADA', 'SUSTITUIDA'] } }, select: { id: true } });
+  return cargas.map((c) => c.id);
+}
+
+/** Lo que pasa a la carga nueva y no estaba en la vigente, por la carga en la que estaba (para deshacer). */
+export function deOtrasCargas(filas: Array<{ id: string; cargaId: string | null }>, vigenteId: string): Array<{ cargaId: string; ids: string[] }> {
+  const m = new Map<string, string[]>();
+  for (const f of filas) if (f.cargaId && f.cargaId !== vigenteId) m.set(f.cargaId, [...(m.get(f.cargaId) ?? []), f.id]);
+  return [...m].map(([cargaId, ids]) => ({ cargaId, ids }));
+}
 
 interface Entrada {
   companyId: string;
@@ -66,7 +154,7 @@ interface Entrada {
   /** Partidas nuevas (null si la carga no trae cartera). */
   partidas: Array<{ tipo: string; subcuenta: string; documento: string; pendiente: number }> | null;
   /** Bienes nuevos (null si la carga no trae inmovilizado o se deja fuera). */
-  activos: Array<{ descripcion: string; cuentaBien: string; coste: number; amortAcumulada: number }> | null;
+  activos: ActivoNuevo[] | null;
 }
 
 export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion> {
@@ -136,24 +224,31 @@ export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion
   }
 
   if (e.vigente) {
-    // Facturas pendientes de la carga vigente con cobros o pagos de 2027, o con abonos ya descontados.
+    const cargas = await cargasAnteriores(prisma, e.companyId, e.ejercicio);
+    // Facturas pendientes de la carga vigente (o de una anterior que siguen) con cobros o pagos de 2027, o con abonos ya descontados.
     const partidas = await prisma.partidaPendiente.findMany({
-      where: { companyId: e.companyId, cargaId: e.vigente.id, estado: { not: 'ANULADA' } },
-      select: { id: true, tipo: true, subcuenta: true, numeroDocumento: true, importePendiente: true },
+      where: { companyId: e.companyId, cargaId: { in: cargas }, estado: { not: 'ANULADA' } },
+      select: { id: true, tipo: true, subcuenta: true, numeroDocumento: true, importePendiente: true, moneda: true, sinDetalle: true, incomeInvoiceId: true, expenseInvoiceId: true },
     });
     const movimientos = await partidasConMovimientos(prisma, e.companyId, partidas.map((p) => p.id));
     const nuevas = new Map((e.partidas ?? []).map((p) => [clavePartida(p), p]));
     const problemas: string[] = [];
+    const dobles: string[] = [];
     let conAbonos = false;
-    for (const p of partidas.filter((x) => movimientos.has(x.id))) {
+    // Sin cartera, las que ya estaban en Ventas o Compras siguen si su cuenta tiene saldo: sin el enlace se podrian pagar por los dos sitios.
+    const conSaldo = new Map<string, number>();
+    for (const l of e.apertura ?? []) conSaldo.set(l.cuenta, r2((conSaldo.get(l.cuenta) ?? 0) + l.debe - l.haber));
+    const enlazadas = e.partidas ? [] : partidas.filter((x) => !movimientos.has(x.id) && (x.incomeInvoiceId || x.expenseInvoiceId) && aCentimos(conSaldo.get(x.subcuenta) ?? 0) !== 0);
+    for (const p of [...partidas.filter((x) => movimientos.has(x.id)), ...enlazadas]) {
       const clave = clavePartida({ tipo: p.tipo, subcuenta: p.subcuenta, documento: p.numeroDocumento });
-      if (!e.partidas) {
-        out.partidasMantenidas.push({ id: p.id, clave });
-        continue;
-      }
       const n = nuevas.get(clave);
-      if (n && aCentimos(n.pendiente) === aCentimos(Number(p.importePendiente))) {
-        out.partidasMantenidas.push({ id: p.id, clave });
+      if (!e.partidas || (n && aCentimos(n.pendiente) === aCentimos(Number(p.importePendiente)))) {
+        // Copias de una misma factura en dos cargas (fallo antiguo): solo puede seguir una.
+        if (out.partidasMantenidas.some((x) => x.clave === clave)) {
+          if (movimientos.has(p.id)) dobles.push(`${p.numeroDocumento} (${p.subcuenta})`);
+          continue;
+        }
+        out.partidasMantenidas.push({ id: p.id, clave, subcuenta: p.subcuenta, documento: p.numeroDocumento, pendiente: Number(p.importePendiente), moneda: p.moneda, sinDetalle: p.sinDetalle });
         continue;
       }
       const abonos = movimientos.get(p.id)!.abonos;
@@ -171,22 +266,21 @@ export async function analizarRepeticion(e: Entrada): Promise<AnalisisRepeticion
       );
     }
 
-    // Bienes de la carga vigente con amortizacion apuntada.
-    const activos = await prisma.activoFijo.findMany({
-      where: { companyId: e.companyId, cargaId: e.vigente.id, activo: true, dotaciones: { some: { anulada: false } } },
-      select: { id: true, descripcion: true, subcuentaBien: true, coste: true, amortAcumuladaInicial: true },
-    });
-    const bienes = new Map((e.activos ?? []).map((a) => [claveActivo(a), a]));
-    const cambian: string[] = [];
-    for (const a of activos) {
-      const clave = claveActivo({ descripcion: a.descripcion, cuentaBien: a.subcuentaBien });
-      if (!e.activos) {
-        out.activosMantenidos.push({ id: a.id, clave });
-        continue;
-      }
-      const n = bienes.get(clave);
-      if (n && aCentimos(n.coste) === aCentimos(Number(a.coste)) && aCentimos(n.amortAcumulada) === aCentimos(Number(a.amortAcumuladaInicial))) out.activosMantenidos.push({ id: a.id, clave });
-      else cambian.push(a.descripcion);
+    if (dobles.length) {
+      errores.push(
+        `${lista(dobles)} ${dobles.length === 1 ? 'está' : 'están'} dos veces en las facturas pendientes, con cobros, pagos o abonos en las dos: anula los de una de ellas (Cobros y pagos) antes de repetir la carga.`,
+      );
+    }
+
+    const activos = await prisma.activoFijo.findMany({ where: { companyId: e.companyId, cargaId: { in: cargas }, ...ACTIVOS_DE_ANTES }, select: CAMPOS_ACTIVO_PREVIO });
+    const bienes = emparejarActivos(activos, e.activos, e.ejercicio);
+    out.activosMantenidos.push(...bienes.siguen);
+    const cambian = bienes.cambian.map((a) => a.descripcion);
+    const deBaja = bienes.deBaja.map((a) => a.descripcion);
+    if (deBaja.length) {
+      errores.push(
+        `${deBaja.length === 1 ? `Un bien que ya está de baja viene` : `${deBaja.length} bienes que ya están de baja vienen`} con otro coste u otra amortización en el inmovilizado nuevo: ${lista(deBaja)}. ${ARREGLAR_BIEN_DE_BAJA}, o pide a la gestoría que lo traiga igual.`,
+      );
     }
     if (cambian.length) {
       errores.push(
