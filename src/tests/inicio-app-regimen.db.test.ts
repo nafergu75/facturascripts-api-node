@@ -175,8 +175,8 @@ describe('régimen fiscal por fecha de efecto (B.7)', () => {
   });
 
   it('una empresa que guardó sus ajustes en 2026, antes de las vigencias, conserva su calendario de 2026 al guardar en 2027', async () => {
-    relojEn('2026-03-10T10:00:00Z');
-    await prisma.ajustesFiscales.create({ data: { companyId: ANTIGUA, periodicidadIva: 'MENSUAL', sii: true } });
+    // Prisma pone updatedAt con el reloj de verdad, no con el falso.
+    await prisma.ajustesFiscales.create({ data: { companyId: ANTIGUA, periodicidadIva: 'MENSUAL', sii: true, updatedAt: new Date('2026-03-10T10:00:00Z') } });
     relojEn('2027-01-05T10:00:00Z');
     // Solo cambia la fecha de inicio: el régimen de 2026 se apunta tal como estaba.
     expect((await put(ANTIGUA, '/ajustes-fiscales', { inicioEnApp: '2026-01-01' })).status).toBe(200);

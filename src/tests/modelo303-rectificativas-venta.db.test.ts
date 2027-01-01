@@ -7,18 +7,18 @@
  *
  * Necesita MySQL.
  */
-import { describe, it, expect, beforeAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { prisma } from '../config/database';
 import { incomeInvoicesService, type CrearFacturaIngresoDTO } from '../services/income-invoices.service';
 import { calcularModelo303, obtenerFacturasFiscales } from '../services/impuestosCalculo.service';
 import { periodoFiscal } from '../services/nominas/fiscal';
 import { resumenFiscalPeriodo } from '../services/resumenFiscal.service';
-import { hoyEspana } from '../utils/fechas';
+import { relojEn, relojReal } from './reloj-falso';
 
 const E = `m303-rect-venta-${Date.now()}`;
 let cliente = '';
-// Hoy en España, como fecha el servidor las facturas (en UTC, entre las 00:00 y las 02:00 de Madrid podía caer en otro trimestre).
-const HOY = hoyEspana();
+// Un día del 4T: con la fecha de verdad, de enero a marzo las originales serían futuras y las rectificativas caerían en su mismo trimestre.
+const HOY = '2026-11-16';
 const trimestreDe = (f: string) => `${Math.ceil(Number(f.slice(5, 7)) / 3)}T`;
 
 const linea = (precio: number) => ({ descripcion: 'Servicio', cantidad: 1, precioUnitario: precio, tipoIva: 21 });
@@ -37,6 +37,7 @@ let originalS = '';
 let sustituta = '';
 
 beforeAll(async () => {
+  relojEn(`${HOY}T10:00:00Z`);
   await prisma.company.create({ data: { id: E, name: '303 Rectificativas Venta SL', fsBaseUrl: 'http://localhost', fsApiKeyEnc: 'k' } });
   await prisma.legalConfig.create({ data: { companyId: E, denominacion: '303 Rectificativas Venta SL', nif: 'B40000002' } });
   await prisma.ajustesFiscales.create({ data: { companyId: E, inicioEnApp: `${HOY.slice(0, 4)}-01-01` } });
@@ -52,6 +53,8 @@ beforeAll(async () => {
   // R4 que sube el IVA: va al 1T, el de la original.
   await rect({ motivo: 'ERROR', explicacion: 'Faltaba un servicio', originales: [{ id: c.id }] }, 10);
 });
+
+afterAll(relojReal);
 
 describe('303 con rectificativas de venta', () => {
   it('la sustitución aporta la diferencia por tipo de IVA, no la factura entera', async () => {

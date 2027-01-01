@@ -15,7 +15,7 @@
  *
  * Pasa tambien con connection_limit=1 (como en produccion).
  */
-import { describe, it, expect, beforeAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
 import { prisma } from '../config/database';
 import { incomeInvoicesService, type CrearLineaIngresoDTO } from '../services/income-invoices.service';
 import { AccountingEngineController } from '../controllers/accounting-engine.controller';
@@ -27,6 +27,7 @@ import { resumenFiscalPeriodo } from '../services/resumenFiscal.service';
 import { ingresosPorClientePanel, periodoPanel, porMesPanel, resumenPanel } from '../services/panel.service';
 import { aCentimos } from '../utils/money';
 import { LINEAS_NZ004, TOTALES_NZ004 } from './muestra-nz004';
+import { relojEn, relojReal } from './reloj-falso';
 
 const SUFIJO = Date.now();
 const ES = `plantilla-a-conta-${SUFIJO}`;
@@ -77,6 +78,8 @@ async function asiento(companyId: string, invoiceId: string) {
 let ventaId = '';
 
 beforeAll(async () => {
+  // Las rectificativas llevan la fecha de hoy y los informes son de 2026.
+  relojEn('2026-12-15T10:00:00Z');
   await empresa(ES, '00000000T');
   await empresa(EC, '00000000T');
   await empresa(EI, 'FR12345678901', 'FR');
@@ -87,6 +90,8 @@ beforeAll(async () => {
   await prisma.chartOfAccounts.create({ data: { companyId: EF, codigo: '4758', nombre: 'HP acreedora por IEEPNR', grupo: 4, nivel: 4, naturaleza: 'PASIVO', tipoUso: 'BALANCE' } });
   ventaId = (await emitir(ES)).id;
 });
+
+afterAll(relojReal);
 
 describe('asiento', () => {
   it('430 al Debe 8.654,68; 70x al Haber 7.152,63 (una linea a la 701); 477 al Haber 1.502,05', async () => {
