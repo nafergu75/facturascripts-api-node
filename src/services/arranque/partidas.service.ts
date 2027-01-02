@@ -863,7 +863,9 @@ export async function partidasConMovimientos(db: Db, companyId: string, ids: str
     soloCompensado(db, companyId, ids),
   ]);
   for (const p of pagos) out.set(p.invoiceId, { cobros: p._count._all, abonos: 0 });
-  for (const [id, euros] of compensado) out.set(id, { cobros: out.get(id)?.cobros ?? 0, abonos: euros });
+  // El reparto de abonos mira tambien las hermanas (la misma factura en otra subcuenta o en otra carga): aqui, solo las pedidas.
+  const pedidas = new Set(ids);
+  for (const [id, euros] of compensado) if (pedidas.has(id)) out.set(id, { cobros: out.get(id)?.cobros ?? 0, abonos: euros });
   return out;
 }
 

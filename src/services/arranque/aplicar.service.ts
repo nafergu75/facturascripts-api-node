@@ -18,7 +18,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { FILTRO_ASIENTOS_APERTURA } from '../../domain/asientosCierre';
 import { badRequest, conflict } from '../../utils/http-errors';
-import { importeTexto } from '../../utils/money';
+import { aCentimos, importeTexto } from '../../utils/money';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { grabarAsientos, rangoEjercicio, type AsientoNuevo } from '../puestaEnMarcha/asientosEnBloque';
@@ -29,7 +29,7 @@ import { conReintentoSubcuenta } from '../terceros/subcuentas';
 import { CONCEPTO_APERTURA_ARRANQUE, type AnalisisCarga } from './analisis.service';
 import { analizarCargaGuardada, cargaDeEmpresa, firmaEntrada, validarEjercicio, type CargaFila } from './cargas.service';
 import { aplicarBancos, saldos572 } from './bancos.service';
-import { claveActivo, clavePartida } from './definitiva';
+import { ACTIVOS_DE_ANTES, ARREGLAR_BIEN_DE_BAJA, CAMPOS_ACTIVO_PREVIO, cargasAnteriores, clavePartida, deOtrasCargas, emparejarActivos, lista } from './definitiva';
 import { comprobacionesDeCarga, type ComprobacionesArranque } from './seguimiento.service';
 import { origenHistorico, saldosDesdeDiario } from './historico';
 import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
@@ -475,9 +475,10 @@ async function faseApertura({ tx, c, a, estado, anterior, creado }: ContextoFase
 /**
  * Las partidas que siguen de la carga anterior, con la factura de la app que les toca segun este analisis: la de
  * antes pudo enlazarse a otra. La que no tenia factura y ya lleva un abono «de fuera de la app» se queda sin ella,
- * que es como cuenta ese abono. Devuelve los enlaces que tenian las que cambian.
+ * que es como cuenta ese abono. Sin fichero de cartera no cambian. Devuelve los enlaces que tenian las que cambian.
  */
 async function enlazarMantenidas(tx: TransaccionBD, companyId: string, a: AnalisisCarga): Promise<EnlaceDePartida[]> {
+  if (!a.datos.cartera) return [];
   const enCartera = new Set(a.cartera!.partidas.map(clavePartida));
   const toca = new Map(a.repeticion.partidasMantenidas.filter((p) => enCartera.has(p.clave)).map((p) => [p.id, a.cartera!.facturas.get(p.clave)]));
   const previas = await tx.partidaPendiente.findMany({ where: { companyId, id: { in: [...toca.keys()] } }, select: { id: true, incomeInvoiceId: true, expenseInvoiceId: true } });
@@ -494,9 +495,11 @@ async function enlazarMantenidas(tx: TransaccionBD, companyId: string, a: Analis
 
 /** 5. Cartera pendiente: partidas por subcuenta, sin asientos ni IVA (D3: «Saldo sin detalle» por la diferencia). */
 async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase): Promise<string> {
-  if (!a.cartera || !(a.cartera.partidas.length + a.cartera.sinDetalle.length)) {
+  if (!a.cartera) {
     estado.estado = 'OMITIDA';
-    return 'No hay facturas pendientes de cobro ni de pago.';
+    return a.cargaVigente
+      ? 'La carga no trae saldos ni cartera: las facturas pendientes de la carga anterior siguen como estaban.'
+      : 'No hay facturas pendientes de cobro ni de pago.';
   }
   await bloquearEjercicio(tx, c.companyId, c.ejercicio);
   // Repetir la carga: las partidas de la version anterior se anulan, salvo las que ya tienen
@@ -505,11 +508,25 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
   const siguen = new Set(a.repeticion.partidasMantenidas.map((p) => p.clave));
   if (vigente) {
     const mantenidas = a.repeticion.partidasMantenidas.map((p) => p.id);
-    const anular = await tx.partidaPendiente.findMany({ where: { companyId: c.companyId, cargaId: vigente.id, estado: { not: 'ANULADA' }, id: { notIn: mantenidas } }, select: { id: true } });
+    const previas = await tx.partidaPendiente.findMany({ where: { companyId: c.companyId, cargaId: { in: await cargasAnteriores(tx, c.companyId, c.ejercicio) }, estado: { not: 'ANULADA' } }, select: { id: true, cargaId: true, numeroDocumento: true } });
+    const anular = previas.filter((p) => !mantenidas.includes(p.id));
+    // Alguien ha cobrado o pagado despues de confirmar: el cobro no se puede quedar sobre una factura anulada.
+    const conMovimientos = await partidasConMovimientos(tx, c.companyId, anular.map((p) => p.id));
+    if (conMovimientos.size) {
+      const docs = anular.filter((p) => conMovimientos.has(p.id)).map((p) => p.numeroDocumento);
+      throw conflict(`${lista(docs)} ${docs.length === 1 ? 'tiene' : 'tienen'} cobros o pagos de ${c.ejercicio} (o abonos descontados) apuntados después de confirmar la carga. Continúa la importación y, si vuelve a salir este aviso, anúlalos antes en Cobros y pagos.`);
+    }
     if (anular.length) await tx.partidaPendiente.updateMany({ where: { id: { in: anular.map((p) => p.id) } }, data: { estado: 'ANULADA' } });
     if (mantenidas.length) await tx.partidaPendiente.updateMany({ where: { id: { in: mantenidas } }, data: { cargaId: c.id } });
     anterior.partidasAnuladas = anular.map((p) => p.id);
-    anterior.partidasMovidas = { cargaId: vigente.id, ids: mantenidas, enlaces: await enlazarMantenidas(tx, c.companyId, a) };
+    anterior.partidasMovidas = { cargaId: vigente.id, ids: mantenidas, deOtras: deOtrasCargas(previas.filter((p) => mantenidas.includes(p.id)), vigente.id), enlaces: await enlazarMantenidas(tx, c.companyId, a) };
+  }
+  if (!(a.cartera.partidas.length + a.cartera.sinDetalle.length + siguen.size)) {
+    // COM9: la carga nueva dice que no queda nada pendiente; lo de la anterior ya no cuenta (arriba).
+    const anuladas = ((anterior.partidasAnuladas as string[] | undefined) ?? []).length;
+    creado.partidas = 0;
+    if (!anuladas) estado.estado = 'OMITIDA';
+    return `No hay facturas pendientes de cobro ni de pago${anuladas ? `: ${anuladas === 1 ? 'la' : `las ${anuladas}`} de la carga anterior ${anuladas === 1 ? 'deja' : 'dejan'} de contar` : ''}.`;
   }
   const subcuentas = [...new Set([...a.cartera.partidas, ...a.cartera.sinDetalle].map((p) => p.subcuenta))];
   const [clientes, proveedores] = await Promise.all([
@@ -543,7 +560,7 @@ async function faseCartera({ tx, c, a, estado, anterior, creado }: ContextoFase)
   const yaMovidas = (await recalcularEstadoPartidas(tx, c.companyId, conFactura.map((p) => p.id))).size;
   creado.partidas = filas.length;
   const cobros = filas.filter((f) => f.tipo === 'COBRO').length;
-  const textoSiguen = siguen.size ? `; ${varios(siguen.size, 'factura con cobros o pagos sigue', 'facturas con cobros o pagos siguen')} como estaban` : '';
+  const textoSiguen = siguen.size ? `; ${varios(siguen.size, 'factura de la carga anterior sigue como estaba', 'facturas de la carga anterior siguen como estaban')}` : '';
   return `${varios(cobros, 'factura pendiente de cobro', 'facturas pendientes de cobro')} y ${varios(filas.length - cobros, 'de pago', 'de pago')}${a.cartera.sinDetalle.length ? ` (${varios(a.cartera.sinDetalle.length, 'saldo sin detalle', 'saldos sin detalle')})` : ''}${textoSiguen}.${yaMovidas ? ` ${varios(yaMovidas, `ya tenía cobros o pagos de ${c.ejercicio} en la app y se han descontado`, `ya tenían cobros o pagos de ${c.ejercicio} en la app y se han descontado`)}.` : ''}`;
 }
 
@@ -553,23 +570,52 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
     estado.estado = 'OMITIDA';
     return a.inmovilizado ? 'Las fichas de inmovilizado no se importan: no cuadran con sus cuentas (queda en «Faltan datos»).' : 'La carga no trae inmovilizado.';
   }
-  // Repetir la carga: las fichas de la version anterior se dan de baja, salvo las que ya tienen
-  // amortizacion apuntada y el fichero nuevo trae igual: esas siguen (pasan a esta carga).
+  // Repetir la carga: las fichas de la version anterior se retiran, salvo las que ya tienen amortizacion
+  // apuntada, o estan de baja, y el fichero nuevo trae igual: esas siguen (pasan a esta carga).
   const vigente = await tx.cargaArranque.findFirst({ where: { companyId: c.companyId, ejercicio: c.ejercicio, estado: 'CONFIRMADA' }, select: { id: true } });
-  const siguen = new Set(a.repeticion.activosMantenidos.map((x) => x.clave));
+  let siguen = new Set<number | null>();
+  /** Lo que tenia el bien de cada fila: el porcentaje y el valor residual escritos a mano no se pierden si el fichero no los trae. */
+  const datosDeAntes = new Map<number, { coeficiente: number; valorResidual: number; seguro: boolean; perdidos: { coeficiente: boolean; valorResidual: boolean } }>();
   if (vigente) {
-    const mantenidos = a.repeticion.activosMantenidos.map((x) => x.id);
-    const previos = await tx.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: vigente.id, activo: true, id: { notIn: mantenidos } }, select: { id: true } });
+    // El mismo bloqueo que toma una amortizacion: la que llegue mientras cambian los bienes espera, y los ve.
+    await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE companyId = ${c.companyId} FOR UPDATE`;
+    const deAntes = await tx.activoFijo.findMany({
+      where: { companyId: c.companyId, cargaId: { in: await cargasAnteriores(tx, c.companyId, c.ejercicio) }, ...ACTIVOS_DE_ANTES },
+      select: CAMPOS_ACTIVO_PREVIO,
+      orderBy: { id: 'asc' },
+    });
+    // Se emparejan otra vez aqui, con el bloqueo puesto: vale lo que haya ahora, no lo que habia al analizar.
+    const bienes = emparejarActivos(deAntes, a.inmovilizado.activos, c.ejercicio);
+    const cambian = bienes.cambian.map((x) => x.descripcion);
+    if (cambian.length) {
+      throw conflict(`${lista(cambian)} ${cambian.length === 1 ? 'tiene' : 'tienen'} amortización de ${c.ejercicio} apuntada después de confirmar la carga. Anúlala antes en Contabilidad > Inmovilizado y continúa la importación.`);
+    }
+    const deBaja = bienes.deBaja.map((x) => x.descripcion);
+    if (deBaja.length) {
+      throw conflict(`${lista(deBaja)} ${deBaja.length === 1 ? 'está de baja y el fichero lo trae' : 'están de baja y el fichero los trae'} con otro coste u otra amortización. ${ARREGLAR_BIEN_DE_BAJA} y continúa la importación.`);
+    }
+    siguen = new Set(bienes.siguen.map((x) => x.fila));
+    const porId = new Map(deAntes.map((x) => [x.id, x]));
+    for (const { id, fila, seguro, perdidos } of bienes.rehechos) datosDeAntes.set(fila, { seguro, perdidos, coeficiente: Number(porId.get(id)!.coeficiente), valorResidual: Number(porId.get(id)!.valorResidual) });
+    const mantenidos = bienes.siguen.map((x) => x.id);
+    // Los de baja que el fichero ya no trae se quedan en su carga.
+    const previos = deAntes.filter((x) => !x.fechaBaja && !mantenidos.includes(x.id));
     if (previos.length) await tx.activoFijo.updateMany({ where: { id: { in: previos.map((p) => p.id) } }, data: { activo: false } });
     if (mantenidos.length) await tx.activoFijo.updateMany({ where: { id: { in: mantenidos } }, data: { cargaId: c.id } });
     anterior.activosRetirados = previos.map((p) => p.id);
-    anterior.activosMovidos = { cargaId: vigente.id, ids: mantenidos };
+    anterior.activosMovidos = { cargaId: vigente.id, ids: mantenidos, deOtras: deOtrasCargas(deAntes.filter((x) => mantenidos.includes(x.id)), vigente.id) };
   }
   const inicio = `${c.ejercicio}-01-01`;
   const fin = `${c.ejercicio - 1}-12-31`;
-  const nuevos = a.inmovilizado.activos.filter((x) => !siguen.has(claveActivo({ descripcion: x.descripcion, cuentaBien: x.cuentaBien })));
+  const nuevos = a.inmovilizado.activos.flatMap((x, fila) => {
+    if (siguen.has(fila)) return [];
+    const suyo = datosDeAntes.get(fila);
+    const antes = suyo?.seguro ? suyo : { coeficiente: 0, valorResidual: 0 };
+    const cabeElResidual = x.sinValorResidual && aCentimos(x.amortAcumulada) <= aCentimos(x.coste - antes.valorResidual);
+    return [{ x, suyo, coeficiente: x.coeficiente ?? antes.coeficiente, valorResidual: cabeElResidual ? antes.valorResidual : x.valorResidual }];
+  });
   await tx.activoFijo.createMany({
-    data: nuevos.map((x) => ({
+    data: nuevos.map(({ x, coeficiente, valorResidual }) => ({
       companyId: c.companyId,
       cargaId: c.id,
       descripcion: x.descripcion,
@@ -579,14 +625,25 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
       fechaAlta: x.fechaAlta ?? fin,
       fechaInicioAmortizacion: inicio,
       coste: x.coste,
-      valorResidual: x.valorResidual,
+      valorResidual,
       amortAcumuladaInicial: x.amortAcumulada,
       fechaAmortAcumulada: fin,
-      coeficiente: x.coeficiente ?? 0,
+      coeficiente,
     })),
   });
   creado.activos = nuevos.length;
-  return `${varios(nuevos.length, 'bien', 'bienes')} de inmovilizado${siguen.size ? `; ${varios(siguen.size, 'bien con amortización apuntada sigue', 'bienes con amortización apuntada siguen')} como estaban` : ''}.`;
+  const nombres = (xs: typeof nuevos) => [...new Set(xs.map((n) => n.x.descripcion))];
+  const conservan = nuevos.filter((n) => n.x.coeficiente === undefined && n.coeficiente > 0).length;
+  const sinAclarar = nombres(nuevos.filter((n) => n.x.coeficiente === undefined && n.suyo && !n.suyo.seguro && n.suyo.perdidos.coeficiente));
+  const sinResidual = nombres(nuevos.filter((n) => n.x.sinValorResidual && n.suyo && (n.suyo.seguro ? n.suyo.valorResidual !== n.valorResidual : n.suyo.perdidos.valorResidual)));
+  const paran = nombres(nuevos.filter((n) => n.x.coeficiente === 0 && n.suyo && n.suyo.coeficiente > 0));
+  return (
+    `${varios(nuevos.length, 'bien', 'bienes')} de inmovilizado${siguen.size ? `; ${varios(siguen.size, 'bien de la carga anterior sigue como estaba', 'bienes de la carga anterior siguen como estaban')}` : ''}` +
+    `${conservan ? `; ${varios(conservan, 'bien conserva', 'bienes conservan')} el porcentaje de amortización que ${conservan === 1 ? 'tenía' : 'tenían'}` : ''}.` +
+    (sinAclarar.length ? ` Escribe otra vez el porcentaje de ${lista(sinAclarar)} en Contabilidad > Inmovilizado: hay varios con ese nombre y el fichero no deja claro cuál es cada uno.` : '') +
+    (sinResidual.length ? ` Revisa el valor residual de ${lista(sinResidual)} en Contabilidad > Inmovilizado: el que ${sinResidual.length === 1 ? 'tenía' : 'tenían'} no se ha podido conservar.` : '') +
+    (paran.length ? ` ${lista(paran)} ${paran.length === 1 ? 'deja de amortizarse: el fichero no le pone porcentaje' : 'dejan de amortizarse: el fichero no les pone porcentaje'}.` : '')
+  );
 }
 
 /** 7. Bancos y datos fiscales: saldo de los extractos a 31-12 (escrito en el resumen) y lo que se arrastra de 2026. */

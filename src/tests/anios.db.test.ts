@@ -31,7 +31,8 @@ const token = () => authService.generateToken({ huellaContrasena: huellaContrase
 
 beforeAll(async () => {
   for (const id of [CON_DATOS, VACIA, AJENA, GESTORIA]) {
-    await prisma.company.create({ data: { id, name: `Empresa ${id}`, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k' } });
+    // Sin datos, el primer año en la app es el del alta. Prisma la fecha con el reloj de verdad.
+    await prisma.company.create({ data: { id, name: `Empresa ${id}`, fsBaseUrl: 'http://localhost:8080', fsApiKeyEnc: 'k', createdAt: new Date('2026-10-01T10:00:00Z') } });
   }
   // Datos de 2023 (asiento), 2024 (ejercicio) y 2025 (banco).
   await prisma.fiscalYear.create({ data: { companyId: CON_DATOS, label: '2024', fechaInicio: '2024-01-01', fechaFin: '2024-12-31', estado: 'CLOSED' } });
