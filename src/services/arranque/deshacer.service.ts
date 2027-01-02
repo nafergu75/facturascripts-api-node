@@ -204,12 +204,14 @@ export async function planDeshacer(c: CargaFila, db: TransaccionBD | typeof pris
     ? await db.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: null, OR: [{ activo: true, OR: [{ fechaAlta: { lte: `${anio}-12-31` } }, { amortAcumuladaInicial: { gt: 0 } }] }, { fechaBaja: `${anio}-12-31` }] }, select: { descripcion: true, subcuentaBien: true, coste: true, activo: true }, orderBy: { id: 'asc' } })
     : [];
   const mismo = (x: { subcuentaBien: string; coste: unknown }) => (y: { subcuentaBien: string; coste: unknown }) => parecenElMismo({ cuenta: x.subcuentaBien, coste: x.coste }, { cuenta: y.subcuentaBien, coste: y.coste });
-  const enUso = [...queVuelven, ...aMano.filter((x) => x.activo)];
+  const enUso = aMano.filter((x) => x.activo);
   const seBorran = [...propios];
-  const gastar = (xs: Array<{ subcuentaBien: string; coste: unknown }>, m: (typeof aMano)[number]) => {
+  const gastar = (xs: Array<{ subcuentaBien: string; coste: unknown }>, m: { subcuentaBien: string; coste: unknown }) => {
     const i = xs.findIndex(mismo(m));
     return i >= 0 && xs.splice(i, 1).length > 0;
   };
+  // El que vuelve con la version anterior no se pierde.
+  for (const x of queVuelven) gastar(seBorran, x);
   const sinNinguna = aMano.filter((m) => !m.activo && !gastar(enUso, m) && gastar(seBorran, m));
   if (sinNinguna.length) {
     const uno = sinNinguna.length === 1;

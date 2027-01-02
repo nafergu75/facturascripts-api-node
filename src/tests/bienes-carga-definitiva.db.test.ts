@@ -305,6 +305,18 @@ describe('el aviso de un bien repetido dice la verdad en cada caso', () => {
     expect((await delResumen(E('6')))!.texto).toMatch(/da de baja el que apuntaste tú con fecha 31\/12\/2026/);
   }, 120_000);
 
+  it('al deshacer la definitiva, el que vuelve con la versión anterior no se pierde, aunque haya dos a mano de baja', async () => {
+    await empresaDePrueba(E('11'));
+    const mios = [await crearActivo(E('11'), A_MANO, U), await crearActivo(E('11'), { ...A_MANO, descripcion: 'Torno repetido' }, U)];
+    await traerCarga(E('11'), Object.values(ficherosEmpresaA()), AJUSTES_A);
+    for (const m of mios) await darDeBaja(E('11'), m.id, '2026-12-31', U);
+    const { ficheros, ajustes } = definitiva([{ ...TORNO, acumulada: 4000 }, MESAS], 1000);
+    const { r } = await traerCarga(E('11'), ficheros, ajustes);
+    const { acciones } = await deshacerCarga(E('11'), 2027, r.carga.id, { simular: true }, U);
+    expect(acciones).toContain('Vuelven 2 bienes de inmovilizado de la carga anterior.');
+    expect(acciones.filter((a) => /^Te quedas sin/.test(a))).toEqual([]);
+  }, 120_000);
+
   it('deshacer dos veces el mismo bien: cuenta uno, no dos', async () => {
     await empresaDePrueba(E('7'));
     for (const vez of [1, 2]) {
@@ -446,6 +458,17 @@ describe('la fecha de baja y el mes ya apuntado', () => {
     await darDeBaja(E(2), t.id, '2027-02-10', U);
     await calcularDotaciones(E(2), '2027-02', U);
     expect(await apuntado(E(2))).toEqual([['2027-01', 84.93], ['2027-02', 27.4]]);
+  }, 120_000);
+
+  it('con un mes anterior anulado y sin recalcular, no pide anular el último, que está bien', async () => {
+    await empresaDePrueba(E(4));
+    // Con 9.800 de 10.000 ya amortizados, marzo llega al tope: 38,36.
+    const t = await crearActivo(E(4), { descripcion: 'Torno', subcuentaBien: '2130000000', fechaAlta: '2017-01-01', fechaInicioAmortizacion: '2027-01-01', coste: 10000, amortAcumuladaInicial: 9800, coeficiente: 10 }, U);
+    await calcularDotaciones(E(4), '2027-03', U);
+    await anularDotacionMes(E(4), '2027-02', U);
+    await darDeBaja(E(4), t.id, '2027-03-31', U);
+    await calcularDotaciones(E(4), '2027-03', U);
+    expect(await apuntado(E(4))).toEqual([['2027-01', 84.93], ['2027-02', 76.71], ['2027-03', 38.36]]);
   }, 120_000);
 
   it('con el mes bloqueado no se puede anular: la baja se admite', async () => {

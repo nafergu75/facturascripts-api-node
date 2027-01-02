@@ -319,21 +319,27 @@ export async function darDeBaja(companyId: string, id: string, fechaRaw: unknown
   const fecha = String(fechaRaw ?? '');
   if (!FECHA.test(fecha)) throw badRequest('Escribe la fecha de baja (AAAA-MM-DD).', { campo: 'fechaBaja' });
   if (fecha < a.fechaAlta) throw badRequest('La baja no puede ser anterior al alta.', { campo: 'fechaBaja' });
-  const vigentes = (await dotacionesVigentes(prisma, companyId, [id])).sort((x, y) => x.periodo.localeCompare(y.periodo));
+  const vigentes = await dotacionesVigentes(prisma, companyId, [id]);
   const despues = vigentes.filter((d) => d.periodo > fecha.slice(0, 7));
   if (despues.length) {
     throw conflict(`Este bien ya tiene amortización apuntada después de la baja (${despues.map((d) => mesES(d.periodo)).join(', ')}). Anula antes esos meses.`);
   }
   if (!a.activo && a.fechaBaja === fecha) return a;
   // El mes de la baja (y el de la baja de antes, si se corrige) ya apuntado con otros dias: no se recalcula solo.
+  // El acumulado, como al calcular: los meses de antes sin apuntar cuentan con lo que les toca.
+  const calculo = { ...paraCalculo(a), fechaBaja: fecha };
+  const externos = vigentes.length ? await aniosExternos(companyId) : new Set<number>();
   let acumulado = 0;
-  for (const d of vigentes) {
-    const toca = cuotaDelMes({ ...paraCalculo(a), fechaBaja: fecha }, d.periodo, acumulado);
-    acumulado = r2(acumulado + Number(d.importe));
-    const esDeUnaBaja = d.periodo === fecha.slice(0, 7) || d.periodo === a.fechaBaja?.slice(0, 7);
+  for (const periodo of vigentes.length ? mesesEntre(primerMes(calculo), fecha.slice(0, 7)) : []) {
+    if (externos.has(Number(periodo.slice(0, 4)))) continue;
+    const toca = cuotaDelMes(calculo, periodo, acumulado);
+    const apuntado = vigentes.find((d) => d.periodo === periodo);
+    const importe = apuntado ? Number(apuntado.importe) : toca;
+    acumulado = r2(acumulado + importe);
+    const esDeUnaBaja = periodo === fecha.slice(0, 7) || periodo === a.fechaBaja?.slice(0, 7);
     // En un mes cerrado o bloqueado no se puede anular: la baja se admite igual.
-    if (esDeUnaBaja && aCentimos(toca) !== aCentimos(Number(d.importe)) && (await mesAbierto(companyId, d.periodo))) {
-      throw conflict(`La amortización de ${mesES(d.periodo)} ya está apuntada, y con esa fecha de baja es otra (${importeTexto(toca)} en vez de ${importeTexto(Number(d.importe))}). Anula antes ese mes y, tras la baja, vuelve a calcularlo.`);
+    if (esDeUnaBaja && aCentimos(toca) !== aCentimos(importe) && (await mesAbierto(companyId, periodo))) {
+      throw conflict(`La amortización de ${mesES(periodo)} ya está apuntada, y con esa fecha de baja es otra (${importeTexto(toca)} en vez de ${importeTexto(importe)}). Anula antes ese mes y, tras la baja, vuelve a calcularlo.`);
     }
   }
   return prisma.$transaction(async (tx) => {
