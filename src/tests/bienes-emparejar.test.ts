@@ -129,6 +129,22 @@ describe('varios bienes con el mismo nombre y la misma cuenta', () => {
     expect(seguros([bien('A', '2022-01-10', 5000, 2000, { baja: '2027-02-10' }), E], [fila('2022-01-10', 5000, 2000), fila('2022-01-10', 5000, 1500)])).toEqual(['E>1 false']);
   });
 
+  it('uno de baja en 2026 que el fichero trae igual tampoco para la carga si al otro, de otro coste, le corrigen la fecha', () => {
+    for (const amortizado of [2000, 5000]) {
+      for (const fecha of ['2022-01-15', undefined]) {
+        expect(enLosDosOrdenes([bien('V', '2022-01-10', 5000, amortizado, { baja: '2026-12-15' }), bien('E', '2022-01-10', 8000, 3000)], [fila('2022-01-10', 5000, amortizado), fila(fecha, 8000, 3800)])).toEqual({ siguen: ['V>0'], rehechos: ['E>1'], cambian: [], deBaja: [] });
+      }
+    }
+  });
+
+  it('si la única fila es la de uno de baja en 2026 en todo, el otro no le pone su porcentaje', () => {
+    const V = bien('V', '2022-01-10', 5000, 2000, { baja: '2026-12-15' });
+    for (const [alta, fecha] of [['2022-01-10', '2022-01-10'], ['2023-05-05', undefined]] as const) {
+      const r = emparejarActivos([V, bien('E', alta, 8000, 3000, { coeficiente: 25 })], [fila(fecha, 5000, 2000)], 2027);
+      expect(r.rehechos.filter((x) => x.seguro)).toEqual([]);
+    }
+  });
+
   it('400 con el mismo nombre se emparejan en menos de dos segundos', () => {
     const fecha = (i: number) => new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10);
     const n = [...Array(400).keys()];

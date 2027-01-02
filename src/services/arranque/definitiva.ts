@@ -176,17 +176,18 @@ function emparejarIguales<T extends ActivoPrevio>(previos: T[], filas: FilaActiv
   };
   const sobra = (g: { filas: FilaActivo[]; ocupadas: number }) => g.filas.length > g.ocupadas;
 
+  /** Los que siguen en uso, aun sin fila, con su mismo coste. */
+  const enUsoDeSuCoste = (a: T) => [...sinFila].filter((x) => !noSeRehace(x) && aCentimos(Number(x.coste)) === aCentimos(Number(a.coste))).length;
   /** De las filas que pueden ser suyas, hay mas con su coste que bienes en uso con ese coste: una es la suya, aunque falte la de otro. */
-  const sobraDeSuCoste = (a: T, grupos = posibles(a)) =>
-    delEjercicio(a) &&
-    grupos.flatMap((g) => g.filas).filter((n) => mismoCoste(a, n)).length > [...sinFila].filter((x) => !noSeRehace(x) && aCentimos(Number(x.coste)) === aCentimos(Number(a.coste))).length;
+  const sobraDeSuCoste = (a: T, grupos = posibles(a)) => delEjercicio(a) && grupos.flatMap((g) => g.filas).filter((n) => mismoCoste(a, n)).length > enUsoDeSuCoste(a);
 
   // Las que coinciden en todo, tambien en la fecha, antes que las de otra fecha.
   for (const grupos of [1, 2]) {
     for (const a of bienes.filter((x) => sinFila.has(x))) {
       const soloSiSobra = !!a.fechaBaja && !a.dotaciones.length;
       const suyas = posibles(a);
-      const vale = !soloSiSobra || sobraDeSuCoste(a, suyas);
+      // Si a nadie mas le falta una con su coste, basta con que sobre alguna, aunque sea de otra fecha.
+      const vale = !soloSiSobra || sobraDeSuCoste(a, suyas) || (suyas.some(sobra) && !enUsoDeSuCoste(a));
       const n = suyas.slice(0, grupos).filter((g) => vale || sobra(g)).flatMap((g) => g.filas).find((x) => exacta(a, x));
       if (n) coger(a, n);
     }
@@ -209,12 +210,13 @@ function emparejarIguales<T extends ActivoPrevio>(previos: T[], filas: FilaActiv
   const seguros = new Set<T>();
   const datos = (x: T) => `${Number(x.coeficiente)}|${Number(x.valorResidual)}`;
   const parecidos: Array<(fecha: string | undefined, coste: number) => string> = [(f, c) => `${f}|${c}`, (_, c) => `${c}`, (f) => `${f}`, () => ''];
-  for (const clase of parecidos) {
+  for (const [i, clase] of parecidos.entries()) {
     const deFila = (n: FilaActivo) => clase(n.alta, n.coste);
     const delGrupo = new Map<string, { bienes: T[]; filas: number }>();
     const deBien = (x: T) => clase(x.fechaAlta, aCentimos(Number(x.coste)));
-    // Los de baja sin fila no cuentan (el fichero ya no los trae), salvo uno de este ejercicio que es igual a una de ellas.
-    const cuenta = (x: T) => suFila.has(x) || !x.fechaBaja || (delEjercicio(x) && filas.some((n) => exacta(x, n) && deFila(n) === deBien(x)));
+    // Los de baja sin fila no cuentan (el fichero ya no los trae), salvo que uno sea igual a una de ellas. Los de baja
+    // antes de este ejercicio, solo si esa fila la ha cogido uno de otro coste (las dos ultimas clases).
+    const cuenta = (x: T) => suFila.has(x) || !x.fechaBaja || ((delEjercicio(x) || i >= 2) && filas.some((n) => exacta(x, n) && deFila(n) === deBien(x)));
     for (const x of bienes.filter((b) => !seguros.has(b) && cuenta(b))) {
       const c = deBien(x);
       if (!delGrupo.has(c)) delGrupo.set(c, { bienes: [], filas: 0 });
