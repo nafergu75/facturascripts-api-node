@@ -36,7 +36,7 @@ export const PANTALLAS: PantallaApp[] = [
   { ruta: 'Tesorería → Cuentas bancarias', href: '/dashboard/tesoreria/cuentas', descripcion: 'Cuentas bancarias de la empresa y su saldo.' },
   { ruta: 'Tesorería → Cobros y pagos', href: '/dashboard/tesoreria/movimientos', descripcion: 'Movimientos del banco con su categoría.' },
   { ruta: 'Tesorería → Categorías', href: '/dashboard/tesoreria/categorias', descripcion: 'Categorías de cobros y pagos.' },
-  { ruta: 'Tesorería → Extractos', href: '/dashboard/tesoreria/extractos', descripcion: 'Importar extractos bancarios (CSV, Norma 43).' },
+  { ruta: 'Tesorería → Extractos', href: '/dashboard/tesoreria/extractos', descripcion: 'Importar extractos bancarios (Excel o CSV).' },
   { ruta: 'Tesorería → Conciliación', href: '/dashboard/tesoreria/conciliacion', descripcion: 'Cruzar movimientos del banco con facturas.' },
   { ruta: 'Fiscalidad → Modelos Fiscales', href: '/dashboard/fiscal', descripcion: 'Declaraciones de IVA, retenciones e Impuesto sobre Sociedades.' },
   { ruta: 'Fiscalidad → Modelos Fiscales → Estado Fiscal', href: '/dashboard/fiscal/estado', descripcion: 'Modelos y próximos vencimientos.' },

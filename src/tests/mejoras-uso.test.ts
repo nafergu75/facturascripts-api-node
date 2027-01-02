@@ -112,4 +112,12 @@ describe('Feature 4 - Buscador de clientes (Prisma)', () => {
     expect(arg.take).toBe(1);
     expect(arg.where.OR).toBeUndefined();
   });
+
+  it('con soloActivos deja fuera a los desactivados; sin él, salen todos', async () => {
+    mockCustomerFindMany.mockResolvedValue([]);
+    await buscarClientes('co', 'pepe', 10, true);
+    expect(mockCustomerFindMany.mock.calls[0][0].where).toMatchObject({ companyId: 'co', activo: true });
+    await buscarClientes('co', 'pepe', 10);
+    expect(mockCustomerFindMany.mock.calls[1][0].where).not.toHaveProperty('activo');
+  });
 });

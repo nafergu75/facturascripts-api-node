@@ -24,15 +24,15 @@ import type { Request } from 'express';
  * Lo que ve del panel quien pregunta. El coste de las nominas sale con permiso de
  * Nominas o, desde D26, con Contabilidad en lectura: el total sin nombres es un dato
  * contable (Perdidas y ganancias ya lo da) y asi el resultado del panel coincide con el
- * del informe. Quien entra por Contabilidad sin Nominas lleva `nominasSoloTotal`: si en algun
- * mes del periodo solo hay nominas de un trabajador, el servicio se lo sigue ocultando (seria
- * su sueldo). Con solo Tesoreria, los gastos van sin nominas y `nominasIncluidas` lo dice
- * para que la pantalla avise.
+ * del informe. D22 (28-12-2026): sale siempre, tambien si en el mes solo hay un trabajador.
+ * Sin Nominas, una anulada con un contraasiento cuenta en los mismos meses que en los informes.
+ * Con solo Tesoreria, los gastos van sin nominas y `nominasIncluidas` lo dice para que la
+ * pantalla avise.
  */
 const puede = (req: Request, companyId: string, permisos: string[]) => !!req.user && autorizado(req.user, companyId, permisos);
 const opcionesPanel = (req: Request, companyId: string): OpcionesPanel => ({
   incluirNominas: puede(req, companyId, ['nominas:read', 'contabilidad:read']),
-  nominasSoloTotal: !puede(req, companyId, ['nominas:read']),
+  nominasComoEnInformes: !puede(req, companyId, ['nominas:read']),
   // AUTZB-04: el detalle por proveedor es de Compras; con solo Tesoreria no sale.
   incluirProveedores: puede(req, companyId, ['compras:read', 'contabilidad:read']),
 });
@@ -69,7 +69,8 @@ export const movementsController = {
       where,
       take: limit,
       skip,
-      orderBy: { date: 'desc' },
+      // El id deshace los empates del mismo dia: la pantalla los pide por paginas.
+      orderBy: [{ date: 'desc' }, { id: 'desc' }],
     });
 
     sendOk(res, movements);

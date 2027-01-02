@@ -341,7 +341,7 @@ export function longitudDelPlan(codigos: string[], esTercero: (c: string) => boo
 /** Tiene forma de NIF español (DNI, NIE, K/L/M o CIF): esos se validan con su letra o su digito de control. */
 const pareceNifEspanol = (n: string) => /^(\d{8}|[KLMXYZ]\d{7})[A-Z]$|^[ABCDEFGHJNPQRSUVW]\d{7}[0-9A-J]$/.test(n);
 /** NIF que vale para crear o enlazar una ficha: los españoles, con su control; los extranjeros (VAT), por la forma. */
-const nifValido = (n: string | null | undefined): n is string => !!n && /^[A-Z0-9]{5,15}$/.test(n) && (!pareceNifEspanol(n) || esNifEspanolValido(n));
+export const nifValido = (n: string | null | undefined): n is string => !!n && /^[A-Z0-9]{5,15}$/.test(n) && (!pareceNifEspanol(n) || esNifEspanolValido(n));
 
 /** Elige el texto en singular o en plural segun el numero: segun(1, 'trae', 'traen'). */
 const segun = (n: number, singular: string, plural: string) => (n === 1 ? singular : plural);

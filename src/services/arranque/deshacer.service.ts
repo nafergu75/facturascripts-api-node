@@ -25,15 +25,17 @@
 import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import type { CreadoPorPlan } from '../puestaEnMarcha/planAnterior';
 import { rangoEjercicio } from '../puestaEnMarcha/asientosEnBloque';
 import { AISLAMIENTO_CARGA } from './aislamiento';
 import { longitudSubcuentasGuardada } from '../terceros/subcuentas';
-import { NOTA_CUENTA_DESHECHA, numeroDe } from './aplicar.service';
+import { bloquearEjercicio, NOTA_CUENTA_DESHECHA, numeroDe, type EnlaceDePartida } from './aplicar.service';
 import { deshacerBancos } from './bancos.service';
-import { partidasConMovimientos } from './partidas.service';
+import { partidasConMovimientos, recalcularEstadoPartidas } from './partidas.service';
 import { cargaDeEmpresa, validarEjercicio, type CargaFila } from './cargas.service';
+import { claveActivo, lista } from './definitiva';
+import { parecenElMismo } from './vivas.service';
 
 const objeto = (v: Prisma.JsonValue | null | undefined): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const varios = (n: number, uno: string, muchos: string) => `${n.toLocaleString('es-ES')} ${n === 1 ? uno : muchos}`;
@@ -125,6 +127,12 @@ async function fichasCreadas(db: TransaccionBD | typeof prisma, companyId: strin
   return out;
 }
 
+/** De lo que paso a la carga, lo que era de la vigente. Lo de otras va directo a la suya: en la vigente puede haber una copia con la misma clave. */
+function deLaVigente(m: { ids: string[]; deOtras?: Array<{ ids: string[] }> }): string[] {
+  const deOtras = new Set((m.deOtras ?? []).flatMap((o) => o.ids));
+  return m.ids.filter((id) => !deOtras.has(id));
+}
+
 /** Lo que haria deshacer la carga, sin cambiar nada. */
 export async function planDeshacer(c: CargaFila, db: TransaccionBD | typeof prisma = prisma): Promise<PlanDeshacer> {
   const creado = objeto(c.creado);
@@ -151,7 +159,7 @@ export async function planDeshacer(c: CargaFila, db: TransaccionBD | typeof pris
       `${varios(conAbonos.n, `factura pendiente de ${anio} ya tiene`, `facturas pendientes de ${anio} ya tienen`)} abonos de ${c.ejercicio} descontados (${conAbonos.texto}). Anula antes su aplicación en la ficha del abono, en Compras («Aplicado a otras facturas»).`,
     );
   }
-  const activos = await db.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: c.id }, select: { id: true, descripcion: true } });
+  const activos = await db.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: c.id }, select: { id: true, descripcion: true, subcuentaBien: true, coste: true, fechaBaja: true } });
   const dotados = activos.length
     ? await db.dotacionAmortizacion.findMany({ where: { companyId: c.companyId, anulada: false, activoFijoId: { in: activos.map((a) => a.id) } }, select: { activoFijoId: true, journalEntryId: true } })
     : [];
@@ -165,8 +173,56 @@ export async function planDeshacer(c: CargaFila, db: TransaccionBD | typeof pris
   if (creado.comparativo) acciones.push(anterior.comparativo ? `El comparativo de ${anio} vuelve a ser el de antes.` : `Se borra el comparativo de ${anio}.`);
   const bancos = ((anterior.bancos as unknown[]) ?? []).length + ((creado.bancos as unknown[]) ?? []).length;
   if (bancos) acciones.push(`${varios(bancos, 'cuenta bancaria vuelve', 'cuentas bancarias vuelven')} a su saldo inicial de antes (las nuevas sin movimientos se borran).`);
-  if (activos.length) acciones.push(`Se borran ${varios(activos.length, 'bien', 'bienes')} de inmovilizado de la carga.`);
-  if (partidas.length) acciones.push(`Se anulan ${varios(partidas.length, 'factura pendiente', 'facturas pendientes')} de cobro o pago.`);
+  // Lo que ya estaba y paso a esta carga no se borra: vuelve a la suya, igual que lo que se retiro.
+  const idsDe = (x: unknown) => (x as { ids?: string[] } | undefined)?.ids ?? [];
+  const cuantos = (x: unknown) => (Array.isArray(x) ? x.length : 0);
+  const propios = activos.filter((x) => !idsDe(anterior.activosMovidos).includes(x.id));
+  const borrar = propios.length;
+  // Dados de baja despues de importar: la ficha se borra con su baja, y la que vuelva estara en uso.
+  const queVuelven = await db.activoFijo.findMany({ where: { companyId: c.companyId, id: { in: (anterior.activosRetirados as string[] | undefined) ?? [] } }, select: { descripcion: true, subcuentaBien: true, coste: true } });
+  const conBaja = propios.filter((x) => x.fechaBaja);
+  const vuelveEnUso = (x: (typeof propios)[number]) => queVuelven.some((v) => claveActivo({ descripcion: v.descripcion, cuentaBien: v.subcuentaBien }) === claveActivo({ descripcion: x.descripcion, cuentaBien: x.subcuentaBien }));
+  const seDioDeBaja = (x: (typeof propios)[number]) => `${x.descripcion}, el ${x.fechaBaja!.split('-').reverse().join('/')}`;
+  const vuelvenBienes = cuantos(anterior.activosRetirados);
+  const anular = partidas.filter((x) => !idsDe(anterior.partidasMovidas).includes(x.id)).length;
+  const vuelvenPartidas = cuantos(anterior.partidasAnuladas);
+  if (borrar) acciones.push(`Se borran ${varios(borrar, 'bien', 'bienes')} de inmovilizado de la carga.`);
+  for (const vuelven of [true, false]) {
+    const bajas = conBaja.filter((x) => vuelveEnUso(x) === vuelven).map(seDioDeBaja);
+    if (!bajas.length) continue;
+    const una = bajas.length === 1;
+    const cuales = `Se pierde la baja de ${varios(bajas.length, 'bien', 'bienes')} (${bajas.length > 10 ? `${bajas.slice(0, 10).join('; ')} y ${bajas.length - 10} más` : bajas.join('; ')})`;
+    acciones.push(
+      vuelven
+        ? `${cuales}, que ${una ? 'vuelve' : 'vuelven'} en uso con la versión anterior: ${una ? 'dale' : 'dales'} de baja otra vez en Contabilidad > Inmovilizado.`
+        : `${cuales}. Si ${una ? 'vuelve' : 'vuelven'} con otra carga, ${una ? 'dale' : 'dales'} de baja otra vez en Contabilidad > Inmovilizado.`,
+    );
+  }
+  // Los apuntados a mano que se dieron de baja por estar repetidos con los de esta carga (lo pide su aviso). Uno a uno:
+  // otro igual en uso cubre a uno, y una compra de este año, a ninguno (tampoco cuenta en el aviso).
+  const aMano = borrar
+    ? await db.activoFijo.findMany({ where: { companyId: c.companyId, cargaId: null, OR: [{ activo: true, OR: [{ fechaAlta: { lte: `${anio}-12-31` } }, { amortAcumuladaInicial: { gt: 0 } }] }, { fechaBaja: `${anio}-12-31` }] }, select: { descripcion: true, subcuentaBien: true, coste: true, activo: true }, orderBy: { id: 'asc' } })
+    : [];
+  const mismo = (x: { subcuentaBien: string; coste: unknown }) => (y: { subcuentaBien: string; coste: unknown }) => parecenElMismo({ cuenta: x.subcuentaBien, coste: x.coste }, { cuenta: y.subcuentaBien, coste: y.coste });
+  const enUso = aMano.filter((x) => x.activo);
+  const seBorran = [...propios];
+  const gastar = (xs: Array<{ subcuentaBien: string; coste: unknown }>, m: { subcuentaBien: string; coste: unknown }) => {
+    const i = xs.findIndex(mismo(m));
+    return i >= 0 && xs.splice(i, 1).length > 0;
+  };
+  // El que vuelve con la version anterior no se pierde.
+  for (const x of queVuelven) gastar(seBorran, x);
+  const sinNinguna = aMano.filter((m) => !m.activo && !gastar(enUso, m) && gastar(seBorran, m));
+  if (sinNinguna.length) {
+    const uno = sinNinguna.length === 1;
+    acciones.push(
+      `Te quedas sin ninguna ficha en uso de ${varios(sinNinguna.length, 'bien', 'bienes')} que apuntaste tú y diste de baja a 31/12/${anio} por estar ${uno ? 'repetido' : 'repetidos'} (${lista(sinNinguna.map((m) => m.descripcion))}). ` +
+        `Si ${uno ? 'lo sigues teniendo, dalo' : 'los sigues teniendo, dalos'} de alta otra vez en Contabilidad > Inmovilizado, con la amortización empezando el 01/01/${c.ejercicio} y lo ya amortizado hasta 31/12/${anio}. Si no, cambia su fecha de baja a la de verdad.`,
+    );
+  }
+  if (vuelvenBienes) acciones.push(`${vuelvenBienes === 1 ? 'Vuelve' : 'Vuelven'} ${varios(vuelvenBienes, 'bien', 'bienes')} de inmovilizado de la carga anterior.`);
+  if (anular) acciones.push(`Se anulan ${varios(anular, 'factura pendiente', 'facturas pendientes')} de cobro o pago.`);
+  if (vuelvenPartidas) acciones.push(`${vuelvenPartidas === 1 ? 'Vuelve' : 'Vuelven'} ${varios(vuelvenPartidas, 'factura pendiente', 'facturas pendientes')} de la carga anterior.`);
   if (creado.apertura || creado.ajuste) acciones.push(`Se anula la apertura del 1-1-${c.ejercicio}${creado.ajuste ? ' y su asiento de ajuste' : ''}.`);
   if (((anterior.aperturas as string[]) ?? []).length) acciones.push('Vuelve la apertura que había antes.');
   const tramo = tramoCarga(creado);
@@ -222,10 +278,11 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
   }
 
   const hecho = await prisma.$transaction(async (tx) => {
-    // Se bloquean la carga (para no cruzarse con un /aplicar), sus facturas pendientes (el mismo
+    // Se bloquean la carga (para no cruzarse con un /aplicar), el ejercicio, sus facturas pendientes (el mismo
     // bloqueo que toma un cobro) y sus bienes (el de una amortizacion), y se vuelven a mirar
     // los cobros y la amortizacion: si alguien ha cobrado o amortizado entre medias, 409.
     await tx.$queryRaw`SELECT id FROM CargaArranque WHERE id = ${c0.id} FOR UPDATE`;
+    await bloquearEjercicio(tx, companyId, c0.ejercicio);
     await tx.$queryRaw`SELECT id FROM PartidaPendiente WHERE cargaId = ${c0.id} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE cargaId = ${c0.id} FOR UPDATE`;
     const c = await tx.cargaArranque.findUniqueOrThrow({ where: { id: c0.id } });
@@ -246,21 +303,27 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
     await deshacerBancos(tx, companyId, anterior, creado);
     // Inmovilizado.
     const activos = await tx.activoFijo.findMany({ where: { companyId, cargaId: c.id }, select: { id: true } });
-    const movidos = anterior.activosMovidos as { cargaId: string; ids: string[] } | undefined;
+    const movidos = anterior.activosMovidos as { cargaId: string; ids: string[]; deOtras?: Array<{ cargaId: string; ids: string[] }> } | undefined;
     const propios = activos.map((a) => a.id).filter((id) => !(movidos?.ids ?? []).includes(id));
     if (propios.length) {
       await tx.dotacionAmortizacion.deleteMany({ where: { companyId, activoFijoId: { in: propios } } });
       await tx.activoFijo.deleteMany({ where: { companyId, id: { in: propios } } });
     }
-    if (movidos?.ids.length) await tx.activoFijo.updateMany({ where: { companyId, id: { in: movidos.ids } }, data: { cargaId: movidos.cargaId } });
+    if (movidos?.ids.length) await tx.activoFijo.updateMany({ where: { companyId, id: { in: deLaVigente(movidos) } }, data: { cargaId: movidos.cargaId } });
+    // Los que ya venian de una carga anterior a la vigente, a la suya.
+    for (const o of movidos?.deOtras ?? []) await tx.activoFijo.updateMany({ where: { companyId, id: { in: o.ids } }, data: { cargaId: o.cargaId } });
     const retirados = (anterior.activosRetirados as string[] | undefined) ?? [];
     if (retirados.length) await tx.activoFijo.updateMany({ where: { companyId, id: { in: retirados } }, data: { activo: true } });
     // Facturas pendientes.
-    const partidasMovidas = anterior.partidasMovidas as { cargaId: string; ids: string[] } | undefined;
+    const partidasMovidas = anterior.partidasMovidas as { cargaId: string; ids: string[]; deOtras?: Array<{ cargaId: string; ids: string[] }>; enlaces?: EnlaceDePartida[] } | undefined;
     await tx.partidaPendiente.updateMany({ where: { companyId, cargaId: c.id, estado: { not: 'ANULADA' }, id: { notIn: partidasMovidas?.ids ?? [] } }, data: { estado: 'ANULADA' } });
-    if (partidasMovidas?.ids.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: partidasMovidas.ids } }, data: { cargaId: partidasMovidas.cargaId } });
+    if (partidasMovidas?.ids.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: deLaVigente(partidasMovidas) } }, data: { cargaId: partidasMovidas.cargaId } });
+    for (const o of partidasMovidas?.deOtras ?? []) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: o.ids } }, data: { cargaId: o.cargaId } });
+    for (const { id, ...enlace } of partidasMovidas?.enlaces ?? []) await tx.partidaPendiente.updateMany({ where: { companyId, id }, data: enlace });
     const anuladas = anterior.partidasAnuladas;
     if (Array.isArray(anuladas) && anuladas.length) await tx.partidaPendiente.updateMany({ where: { companyId, id: { in: anuladas as string[] }, estado: 'ANULADA' }, data: { estado: 'PENDIENTE' } });
+    // Las que vuelven y las que se habian mantenido: comparten los abonos de una misma factura.
+    await recalcularEstadoPartidas(tx, companyId, [...(Array.isArray(anuladas) ? (anuladas as string[]) : []), ...(partidasMovidas?.ids ?? [])]);
     // Apertura, ajuste y la apertura de antes.
     const propiasApertura = [creado.apertura, creado.ajuste].map((x) => (x as { id?: string } | undefined)?.id).filter((x): x is string => !!x);
     if (propiasApertura.length) await tx.journalEntry.updateMany({ where: { companyId, id: { in: propiasApertura } }, data: { estado: 'REVERSED' } });
@@ -363,17 +426,18 @@ export async function deshacerCarga(companyId: string, ejercicioRaw: unknown, ca
     // La carga queda deshecha y la que sustituyo vuelve.
     await tx.cargaArranque.update({ where: { id: c.id }, data: { estado: 'DESHECHA' } });
     if (creado.sustituyeA) await tx.cargaArranque.updateMany({ where: { id: String(creado.sustituyeA), estado: 'SUSTITUIDA' }, data: { estado: 'CONFIRMADA' } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, la carga sigue como estaba.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId,
+      companyId,
+      action: 'ARRANQUE_DESHECHA',
+      resourceType: 'CargaArranque',
+      resourceId: c0.id,
+      meta: { version: c0.version, estado: c0.estado, acciones: plan0.acciones, fichasBorradas, devolverAsientos2026: !!opciones.devolverAsientos2026 },
+    });
     return { fichasBorradas };
   }, AISLAMIENTO_CARGA);
 
-  await registrarAuditoria({
-    userId,
-    companyId,
-    action: 'ARRANQUE_DESHECHA',
-    resourceType: 'CargaArranque',
-    resourceId: c0.id,
-    meta: { version: c0.version, estado: c0.estado, acciones: plan0.acciones, fichasBorradas: hecho.fichasBorradas, devolverAsientos2026: !!opciones.devolverAsientos2026 },
-  });
   return {
     ...plan0,
     hecho: `Carga ${c0.version} deshecha${plan0.vuelveVersion ? `: vuelve a estar vigente la versión ${plan0.vuelveVersion}` : ''}.${hecho.fichasBorradas ? ` ${varios(hecho.fichasBorradas, 'ficha borrada', 'fichas borradas')}.` : ''}`,

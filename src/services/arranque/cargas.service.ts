@@ -13,11 +13,12 @@
 import { bancosTapados } from './vivas.service';
 import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
-import { prisma } from '../../config/database';
+import { prisma, type TransaccionBD } from '../../config/database';
 import { badRequest, conflict, notFound } from '../../utils/http-errors';
 import { deleteObjects, getObjectByKey, putObject } from '../../utils/storage';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { esEmpresaEspanola } from '../perfilEmpresa.service';
+import { OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import type { PermisosAlta } from '../puestaEnMarcha/planAnterior';
 import { analizarCarga, EJERCICIO_ARRANQUE, vistaDe, type AnalisisCarga, type VistaCarga } from './analisis.service';
 import { limpiarMapeoCampos } from './campos';
@@ -66,10 +67,10 @@ const TEXTO_YA_CONFIRMADA = 'Esta carga se ha confirmado o ha cambiado mientras 
  * (estado BORRADOR y sin cambios desde entonces): si otra persona lo ha
  * confirmado o ha subido otro fichero entre medias, 409 y no se pisa nada.
  */
-async function escribirBorrador(c: CargaFila, data: Prisma.CargaArranqueUpdateManyMutationInput): Promise<CargaFila> {
-  const r = await prisma.cargaArranque.updateMany({ where: { id: c.id, estado: 'BORRADOR', updatedAt: c.updatedAt }, data });
+async function escribirBorrador(c: CargaFila, data: Prisma.CargaArranqueUpdateManyMutationInput, db: TransaccionBD | typeof prisma = prisma): Promise<CargaFila> {
+  const r = await db.cargaArranque.updateMany({ where: { id: c.id, estado: 'BORRADOR', updatedAt: c.updatedAt }, data });
   if (r.count !== 1) throw conflict(TEXTO_YA_CONFIRMADA, { codigo: 'CARGA_CAMBIADA' });
-  return prisma.cargaArranque.findUniqueOrThrow({ where: { id: c.id } });
+  return db.cargaArranque.findUniqueOrThrow({ where: { id: c.id } });
 }
 
 /** Importe escrito a mano (admite coma decimal); null si viene vacio. */
@@ -251,19 +252,25 @@ async function guardarAnalisis(c: CargaFila, a: AnalisisCarga, userId: string): 
   const vista = vistaDe(a);
   // Solo si sigue siendo el borrador analizado; se mezcla con el resumen que tenga (no se pisa).
   const resumen = c.resumen && typeof c.resumen === 'object' && !Array.isArray(c.resumen) ? (c.resumen as Record<string, unknown>) : {};
-  const carga = await escribirBorrador(c, {
+  const datos = {
     huella: a.huella,
     tipo: a.tipoCarga,
     resumen: { ...resumen, vista, analizadaEn: new Date().toISOString() } as unknown as Prisma.InputJsonValue,
-  });
-  await registrarAuditoria({
-    userId,
-    companyId: c.companyId,
-    action: 'ARRANQUE_ANALISIS',
-    resourceType: 'CargaArranque',
-    resourceId: c.id,
-    meta: { version: c.version, nivel: a.comprobaciones.nivel, ficheros: ficherosDe(c).length, huella: a.huella },
-  });
+  };
+  const carga = await prisma.$transaction(async (tx) => {
+    const escrita = await escribirBorrador(c, datos, tx);
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, no se guarda el análisis
+    // (los ficheros ya estaban en el borrador: se puede volver a analizar).
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId,
+      companyId: c.companyId,
+      action: 'ARRANQUE_ANALISIS',
+      resourceType: 'CargaArranque',
+      resourceId: c.id,
+      meta: { version: c.version, nivel: a.comprobaciones.nivel, ficheros: ficherosDe(c).length, huella: a.huella },
+    });
+    return escrita;
+  }, OPCIONES_TX);
   return { carga, vista };
 }
 

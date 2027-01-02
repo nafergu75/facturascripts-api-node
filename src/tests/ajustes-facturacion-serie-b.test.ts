@@ -7,8 +7,9 @@
 jest.mock('../config/database', () => {
   const ajustes = new Map<string, Record<string, unknown>>();
   const pais = new Map<string, string>();
-  return {
-    prisma: {
+  const prisma: Record<string, unknown> = {
+      // D37: los ajustes se guardan en una transacción (con su rastro).
+      $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
       __ajustes: ajustes,
       __pais: pais,
       ajustesFacturacion: {
@@ -25,7 +26,9 @@ jest.mock('../config/database', () => {
       legalConfig: {
         findUnique: jest.fn(async ({ where }: { where: { companyId: string } }) => (pais.has(where.companyId) ? { pais: pais.get(where.companyId), monedaCuenta: 'USD' } : null)),
       },
-    },
+  };
+  return {
+    prisma,
     connectDatabase: jest.fn(),
     disconnectDatabase: jest.fn(),
   };

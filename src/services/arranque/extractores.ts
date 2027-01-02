@@ -99,6 +99,8 @@ export interface ActivoLeido {
   /** % anual. */
   coeficiente?: number;
   valorResidual: number;
+  /** El fichero no lo dice (no es lo mismo que escribir 0). */
+  sinValorResidual?: true;
 }
 
 export interface TotalesOficiales {
@@ -592,9 +594,11 @@ function extraerInmovilizado(filas: unknown[][], m: Partial<Record<Campo, number
     let coeficiente: number | undefined;
     if (m.coeficiente !== undefined) {
       const raw = textoCelda(f, m.coeficiente).replace('%', '').trim();
-      const n = parsearImporte(raw, raw.includes(',') ? ',' : '.');
-      // 0,10 es el 10 %; 10 es el 10 %.
-      if (Number.isFinite(n) && n > 0) coeficiente = n < 1 ? round2(n * 100) : n;
+      // Con sus decimales: una celda con formato de porcentaje trae el 2,5 % como 0,025, y como importe seria 0,03.
+      const celda = f[m.coeficiente];
+      const n = typeof celda === 'number' ? celda : /^\d+([.,]\d+)?$/.test(raw) ? Number(raw.replace(',', '.')) : parsearImporte(raw, raw.includes(',') ? ',' : '.');
+      // 0,10 es el 10 %; 10 es el 10 %. Un cero escrito no es una celda vacia: ese bien no se amortiza.
+      if (Number.isFinite(n) && (n > 0 || (n === 0 && /\d/.test(raw)))) coeficiente = Math.round((n < 1 ? n * 100 : n) * 1000) / 1000;
     } else if (m.vidaUtil !== undefined) {
       const anios = parsearImporte(f[m.vidaUtil], '.');
       if (Number.isFinite(anios) && anios > 0) coeficiente = coeficienteDeVidaUtil(anios);
@@ -613,6 +617,7 @@ function extraerInmovilizado(filas: unknown[][], m: Partial<Record<Campo, number
       amortAcumulada: round2(Math.abs(acum)),
       ...(coeficiente !== undefined ? { coeficiente } : {}),
       valorResidual: round2(residual),
+      ...(m.valorResidual !== undefined && /\d/.test(textoCelda(f, m.valorResidual)) ? {} : { sinValorResidual: true as const }),
     });
   });
   if (ilegibles.length) {

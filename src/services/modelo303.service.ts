@@ -324,7 +324,7 @@ export function montarBorrador303(
   if (d.bloqueo) errores.push(d.bloqueo);
   const errorNif = errorNifDeclarante(ctx.nif);
   if (errorNif) errores.push(errorNif);
-  if (!razonSocial) errores.push('Falta la razón social de la empresa. Rellénala en Registro Mercantil > Datos para la memoria y vuelve a descargar el fichero.');
+  if (!razonSocial) errores.push('Falta la razón social de la empresa. Rellénala en Más > Datos de la empresa y vuelve a descargar el fichero.');
   const { sinFila } = filasRegimenGeneral303(datos.ivaDevengado ?? []);
   if (sinFila.length) {
     errores.push(

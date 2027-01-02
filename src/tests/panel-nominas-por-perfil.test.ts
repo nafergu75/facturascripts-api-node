@@ -3,10 +3,9 @@
 // Solo lectura. Es un dato de personal: ahora solo con el permiso de Nominas.
 //
 // D26: el propietario decide devolver el TOTAL (sin nombres) a quien tiene Contabilidad en
-// lectura, para que el resultado del panel coincida con Perdidas y ganancias. Quien entra
-// por Contabilidad sin Nominas lleva `nominasSoloTotal`: el servicio se lo oculta si en el
-// periodo solo hay nominas de un trabajador (el total seria su sueldo). Con solo Tesoreria
-// sigue sin verlo.
+// lectura, para que el resultado del panel coincida con Perdidas y ganancias. D22
+// (28-12-2026): tambien si en el mes solo hay un trabajador («enséñalo, y que el panel y
+// Carmen hagan lo mismo»). Con solo Tesoreria sigue sin verlo.
 import request from 'supertest';
 
 const visto: Record<string, unknown> = {};
@@ -42,10 +41,10 @@ async function nominasEnElPanel(permisos: string[]) {
   for (const [ruta] of RUTAS) estados.push((await request(a).get(`/movements${ruta}?anio=2026`)).status);
   return { estados, incluye: RUTAS.map(([, k]) => (visto[k] as { incluirNominas?: boolean } | undefined)?.incluirNominas) };
 }
-/** Como nominasEnElPanel, y si las cuatro tarjetas llevan la marca de «solo el total» (D26). */
-async function nominasYSoloTotal(permisos: string[]) {
-  const r = await nominasEnElPanel(permisos);
-  return { ...r, soloTotal: RUTAS.map(([, k]) => (visto[k] as { nominasSoloTotal?: boolean } | undefined)?.nominasSoloTotal === true) };
+/** Lo que las cuatro tarjetas le piden al servicio con esos permisos. */
+async function opcionesDelPanel(permisos: string[]) {
+  await nominasEnElPanel(permisos);
+  return { ...visto };
 }
 
 describe('tarjetas del panel con coste de personal, por perfil', () => {
@@ -55,15 +54,21 @@ describe('tarjetas del panel con coste de personal, por perfil', () => {
     ['a medida: Contabilidad y Nominas', ['contabilidad:read', 'nominas:read']],
     ['a medida: Tesoreria y Nominas', ['tesoreria:read', 'nominas:read']],
   ])('%s: con nominas', async (_n, permisos) => {
-    expect(await nominasYSoloTotal(permisos)).toEqual({ estados: [200, 200, 200, 200], incluye: [true, true, true, true], soloTotal: [false, false, false, false] });
+    expect(await nominasEnElPanel(permisos)).toEqual({ estados: [200, 200, 200, 200], incluye: [true, true, true, true] });
   });
 
   it.each([
     ['solo_lectura', permisosDeRoles(['solo_lectura'])],
     ['a medida: solo Contabilidad', ['contabilidad:read']],
     ['a medida: Contabilidad y Tesoreria', ['contabilidad:read', 'tesoreria:read']],
-  ])('%s: con el total de las nominas, marcado como «solo el total» (D26)', async (_n, permisos) => {
-    expect(await nominasYSoloTotal(permisos)).toEqual({ estados: [200, 200, 200, 200], incluye: [true, true, true, true], soloTotal: [true, true, true, true] });
+  ])('%s: con el total de las nominas, sin ninguna excepcion (D26 y D22)', async (_n, permisos) => {
+    expect(await nominasEnElPanel(permisos)).toEqual({ estados: [200, 200, 200, 200], incluye: [true, true, true, true] });
+    // El servicio recibe lo mismo que con el permiso de Nominas, salvo que las anuladas con un
+    // contraasiento cuentan en los mismos meses que en los informes (R2-FUGA-2).
+    const conNominas = await opcionesDelPanel(permisosDeRoles(['contable']));
+    for (const [, k] of RUTAS) expect(conNominas[k]).toMatchObject({ nominasComoEnInformes: false });
+    const esperado = Object.fromEntries(RUTAS.map(([, k]) => [k, { ...(conNominas[k] as object), nominasComoEnInformes: true }]));
+    expect(await opcionesDelPanel(permisos)).toEqual(esperado);
   });
 
   it.each([

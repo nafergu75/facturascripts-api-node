@@ -351,7 +351,7 @@ export async function fijarExclusion(
     }
     const sii = ajustes?.sii === true;
     if (pedido === 'SII' && !sii) {
-      throw badRequest('Para excluirla por el SII, antes marca en Impuestos > Ajustes fiscales que la empresa lleva los libros por el SII.', {
+      throw badRequest('Para excluirla por el SII, antes marca en Más > Configuración > Impuestos que la empresa lleva los libros por el SII.', {
         campo: 'motivoExclusion',
       });
     }

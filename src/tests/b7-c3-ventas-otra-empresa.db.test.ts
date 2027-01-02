@@ -479,6 +479,7 @@ const EN_LA_RUTA: Fila[] = [
   { nombre: 'DELETE /archivo/:id', ajena: () => pide('delete', `/archivo/${ids.archivoB}`), estado: 404, mensaje: 'Documento no encontrado' },
   // Clientes
   { nombre: 'GET /clientes/:id', ajena: () => pide('get', `/clientes/${ids.clienteB}`), estado: 404, mensaje: 'Cliente no encontrado.', control: () => pide('get', `/clientes/${ids.clienteA}`) },
+  { nombre: 'GET /clientes/:id/cobros', ajena: () => pide('get', `/clientes/${ids.clienteB}/cobros`), estado: 404, mensaje: 'Cliente no encontrado.', control: () => pide('get', `/clientes/${ids.clienteA}/cobros`) },
   { nombre: 'PUT /clientes/:id', ajena: () => pide('put', `/clientes/${ids.clienteB}`, { nombreFiscal: 'Cambiado desde A' }), estado: 404, mensaje: 'Cliente no encontrado.', control: () => pide('put', `/clientes/${ids.clienteA}`, { nombreFiscal: 'Propio Cliente SL' }) },
   { nombre: 'DELETE /clientes/:id', ajena: () => pide('delete', `/clientes/${ids.clienteB}`), estado: 404, mensaje: 'Cliente no encontrado.' },
   // Productos y familias

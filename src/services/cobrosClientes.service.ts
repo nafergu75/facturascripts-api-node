@@ -1,8 +1,10 @@
 import { prisma } from '../config/database';
 import { aCentimos } from '../utils/money';
 import { hoyEspana } from '../utils/fechas';
-import { calcularPendiente, cobradoPorFactura, totalCobradoEntre } from './cobrosPagos.service';
+import { cobradoPorFactura, totalCobradoEntre } from './cobrosPagos.service';
+import { cobradoSegunGestoria, partesDeVenta, sinCobradasAMano } from './cobrosGestoria.service';
 import { perfilEmpresa } from './perfilEmpresa.service';
+import { abonosPorVenta, repartoDeCobros } from './repartoCobrosVenta';
 
 /**
  * Resumen de cobros de clientes para el panel: lo que queda por cobrar (y lo
@@ -12,8 +14,8 @@ import { perfilEmpresa } from './perfilEmpresa.service';
  * estado 'DRAFT', porque antes del 06-10-2026 un borrador era estado 'DRAFT' y
  * al crear estadoDocumento quedó como FINAL (igual que en los movimientos y los
  * impuestos). Los borradores y las proformas no son facturas. Lo pendiente de
- * cada factura sale de calcularPendiente (cobrosPagos), igual que en la ficha
- * de la factura y en el mayor de clientes: total menos cobros activos, y una
+ * cada factura es su total menos los cobros activos, igual que en la ficha de
+ * la factura y en el mayor de clientes (calcularPendiente, cobrosPagos), y una
  * factura marcada como cobrada a mano sin cobros registrados cuenta como
  * cobrada entera. Todo a fecha de hoy (hora peninsular): un cobro con fecha
  * posterior todavía no ha entrado.
@@ -102,15 +104,14 @@ function diasEntre(desde: string, hasta: string): number {
   return Math.round((Date.parse(`${hasta}T00:00:00Z`) - Date.parse(`${desde}T00:00:00Z`)) / DIA_MS);
 }
 
-function sumarEn(mapa: Map<string, number>, id: string, centimos: number): void {
-  mapa.set(id, (mapa.get(id) ?? 0) + centimos);
-}
-
 /** Cómo está de cobro una venta con total positivo, en céntimos, con las reglas de la cartera. */
 export interface CobroDeVenta {
   /** La ha sustituido una rectificativa por sustitución (S): ya no se cobra esta, sino la sustituta. */
   sustituida: boolean;
-  /** Cobrado hasta hoy, más lo que se cobró a la factura que sustituye (si es una S). */
+  /**
+   * Cobrado hasta hoy (entera, si se marcó cobrada a mano), más lo que se cobró a la factura que
+   * sustituye (si es una S). En un abono, lo devuelto al cliente, en negativo.
+   */
   cobrado: number;
   /** Lo que le restan sus rectificativas en negativo (0 o negativo). */
   abono: number;
@@ -125,68 +126,17 @@ export interface CobroDeVenta {
  * en negativo no salen: ya restan de sus originales). Es el cálculo de la
  * cartera de cobros (resumirCobrosClientes), para que el panel diga lo mismo.
  * Puro: sin BD ni reloj. `hastaHoy`: los cobros con fecha hasta hoy (opciones.cobradoHastaHoy de resumirCobrosClientes).
+ * `conAbonos`: salen también las de total negativo o cero, sin nada pendiente (la ficha del cliente las suma).
  */
 export function cobrosDeVentas(
   facturas: FacturaVentaCobro[],
   cobradoPorId: Map<string, number>,
   hastaHoy: Map<string, number> = cobradoPorId,
+  conAbonos = false,
 ): Map<string, CobroDeVenta> {
-  /** Pendiente propio en céntimos (sin contar rectificativas), con la regla de cobrosPagos. */
-  const pendientePropio = (f: FacturaVentaCobro) =>
-    aCentimos(calcularPendiente('INGRESO', f.totalFactura, f.estado, cobradoPorId.get(f.id) ?? 0, hastaHoy.get(f.id) ?? 0));
-
-  // Rectificativas por sustitución: la original deja de contar y cuenta la
-  // sustituta. Si una original tiene varias, la última emitida.
-  const existe = new Set(facturas.map((f) => f.id));
-  const sustituta = new Map<string, string>();
-  const emisionSustituta = new Map<string, string>();
-  for (const f of facturas) {
-    const original = f.facturaOriginalId;
-    if (f.tipoRectificativa !== 'S' || !original || original === f.id || !existe.has(original)) continue;
-    const previa = emisionSustituta.get(original);
-    if (previa === undefined || previa <= f.fechaEmision) {
-      sustituta.set(original, f.id);
-      emisionSustituta.set(original, f.fechaEmision);
-    }
-  }
-  /** La factura que cuenta en lugar de `id`: la última de su cadena de sustituciones. */
-  const vigente = (id: string): string => {
-    const vistas = new Set<string>();
-    let actual = id;
-    while (sustituta.has(actual) && !vistas.has(actual)) {
-      vistas.add(actual);
-      actual = sustituta.get(actual)!;
-    }
-    return actual;
-  };
-
-  // Lo cobrado a una factura sustituida (también lo cobrado a mano) se
-  // descuenta de la que la sustituye.
-  const traspasado = new Map<string, number>();
-  for (const f of facturas) {
-    if (!sustituta.has(f.id)) continue;
-    const cobrado = aCentimos(f.totalFactura) - pendientePropio(f);
-    if (cobrado > 0) sumarEn(traspasado, vigente(f.id), cobrado);
-  }
-
-  // Rectificativas en negativo por diferencias: lo que les queda (en céntimos,
-  // negativo; lo devuelto al cliente ya no) se descuenta de la factura que
-  // rectifican. Con varias originales, a cada una su parte; las filas de fuera
-  // de la app o de un periodo no restan de ninguna.
-  const abonos = new Map<string, number>();
-  for (const f of facturas) {
-    if (aCentimos(f.totalFactura) >= 0 || f.tipoRectificativa === 'S' || sustituta.has(f.id)) continue;
-    const abono = pendientePropio(f);
-    if (abono >= 0) continue;
-    if (f.partes?.length) {
-      const total = aCentimos(f.totalFactura);
-      for (const p of f.partes) {
-        if (!p.originalId) continue;
-        const parte = Math.round((aCentimos(p.total) * abono) / total);
-        if (parte < 0) sumarEn(abonos, vigente(p.originalId), parte);
-      }
-    } else if (f.facturaOriginalId) sumarEn(abonos, vigente(f.facturaOriginalId), abono);
-  }
+  const reparto = repartoDeCobros(facturas, cobradoPorId);
+  const { sustituta, propio, heredado } = reparto;
+  const abonos = abonosPorVenta(facturas, reparto, hastaHoy);
 
   const out = new Map<string, CobroDeVenta>();
   for (const f of facturas) {
@@ -195,19 +145,42 @@ export function cobrosDeVentas(
       continue;
     }
     const total = aCentimos(f.totalFactura);
+    const cobrado = propio(f, hastaHoy) + heredado(f.id, hastaHoy);
     // Fuera: rectificativas en negativo (ya aplicadas) y facturas a cero.
-    if (total <= 0) continue;
-    const traspaso = traspasado.get(f.id) ?? 0;
+    if (total <= 0) {
+      if (conAbonos) out.set(f.id, { sustituida: false, cobrado, abono: 0, neto: total, pendiente: 0 });
+      continue;
+    }
     const abono = abonos.get(f.id) ?? 0;
-    out.set(f.id, {
-      sustituida: false,
-      cobrado: aCentimos(hastaHoy.get(f.id) ?? 0) + traspaso,
-      abono,
-      neto: total + abono,
-      pendiente: Math.max(0, pendientePropio(f) - traspaso + abono),
-    });
+    const neto = total + abono;
+    out.set(f.id, { sustituida: false, cobrado, abono, neto, pendiente: Math.max(0, neto - cobrado) });
   }
   return out;
+}
+
+/**
+ * Estado de cobro de una venta emitida, en texto (panel y ficha del cliente).
+ * Las rectificativas en positivo (la de sustitución, que es la que se cobra, y
+ * la que sube) tienen el estado de sus cobros, como cualquier venta.
+ * `restante`: lo que queda de la original después de sus rectificativas (restantePorOriginal). Puro.
+ */
+export function estadoCobroVenta(
+  f: { totalFactura: unknown; esRectificativa: boolean; estado: string; fechaVencimiento: string },
+  c: CobroDeVenta | undefined,
+  restante: number | undefined,
+  hoy: string,
+): string {
+  const total = aCentimos(Number(f.totalFactura));
+  // Un abono (o una rectificativa a cero) no se cobra: resta de lo que rectifica.
+  if (total < 0 || (f.esRectificativa && total === 0)) return 'Rectificativa';
+  // La ocupa la rectificativa que la sustituye: ya no se cobra esta.
+  if (c?.sustituida) return 'Sustituida';
+  // Sus rectificativas la dejan a cero (como «anuladaPorCompleto» en la ficha).
+  if ((restante !== undefined && aCentimos(restante) === 0) || (c && c.neto <= 0)) return 'Anulada';
+  // Nada pendiente (por sus cobros, a mano o por lo que restan sus abonos), o una venta a cero.
+  if (!c || c.pendiente === 0) return 'Cobrada';
+  if (f.estado === 'OVERDUE' || f.fechaVencimiento < hoy) return 'Vencida';
+  return c.cobrado > 0 ? 'Cobrada en parte' : 'Pendiente de cobro';
 }
 
 /**
@@ -307,15 +280,25 @@ async function facturasEmitidas(companyId: string): Promise<FacturaVentaCobro[]>
     ...f,
     totalFactura: Number(f.totalFactura),
     cliente: customer.nombreFiscal,
-    ...(enlacesRectifica.length
-      ? {
-          partes: enlacesRectifica.map((e) => ({
-            originalId: e.originalId,
-            total: (aCentimos(Number(e.baseRectificada ?? 0)) + aCentimos(Number(e.cuotaRectificada ?? 0)) - aCentimos(Number(e.retencionRectificada ?? 0))) / 100,
-          })),
-        }
-      : {}),
+    partes: partesDeVenta(enlacesRectifica),
   }));
+}
+
+/**
+ * Las ventas emitidas con todo lo cobrado y lo cobrado hasta `hoy`, para cobrosDeVentas. En las que
+ * la gestoría trajo como pendientes cuenta también lo cobrado fuera de la app y en su pendiente.
+ */
+async function ventasYCobros(companyId: string, hoy: string) {
+  const [facturas, cobrado, cobradoHastaHoy, gestoria, gestoriaHastaHoy] = await Promise.all([
+    facturasEmitidas(companyId),
+    cobradoPorFactura(companyId, 'INGRESO'),
+    cobradoPorFactura(companyId, 'INGRESO', hoy),
+    cobradoSegunGestoria(prisma, companyId),
+    cobradoSegunGestoria(prisma, companyId, { hasta: hoy }),
+  ]);
+  for (const [id, cent] of gestoria) cobrado.set(id, (cobrado.get(id) ?? 0) + cent / 100);
+  for (const [id, cent] of gestoriaHastaHoy) cobradoHastaHoy.set(id, (cobradoHastaHoy.get(id) ?? 0) + cent / 100);
+  return { facturas: sinCobradasAMano(facturas, gestoria), cobrado, cobradoHastaHoy };
 }
 
 /** El resumen del panel, con la moneda en que van sus importes. */
@@ -327,10 +310,8 @@ export interface ResumenCobrosPanel extends ResumenCobrosClientes {
 /** Resumen de cobros de clientes de la empresa para el año indicado, a fecha de `hoy`. */
 export async function resumenCobrosClientes(companyId: string, anio: number, hoy: string = hoyEspana()): Promise<ResumenCobrosPanel> {
   const finAnio = `${anio}-12-31`;
-  const [facturas, cobrado, cobradoHastaHoy, cobradoEnElAnio, perfil] = await Promise.all([
-    facturasEmitidas(companyId),
-    cobradoPorFactura(companyId, 'INGRESO'),
-    cobradoPorFactura(companyId, 'INGRESO', hoy),
+  const [{ facturas, cobrado, cobradoHastaHoy }, cobradoEnElAnio, perfil] = await Promise.all([
+    ventasYCobros(companyId, hoy),
     totalCobradoEntre(companyId, 'INGRESO', `${anio}-01-01`, finAnio < hoy ? finAnio : hoy),
     perfilEmpresa(companyId),
   ]);
@@ -353,11 +334,7 @@ export interface FacturasPorCobrar {
  * futura, cobradas a mano). Solo lectura. La usa Carmen.
  */
 export async function facturasPorCobrar(companyId: string, hoy: string = hoyEspana()): Promise<FacturasPorCobrar> {
-  const [facturas, cobrado, cobradoHastaHoy] = await Promise.all([
-    facturasEmitidas(companyId),
-    cobradoPorFactura(companyId, 'INGRESO'),
-    cobradoPorFactura(companyId, 'INGRESO', hoy),
-  ]);
+  const { facturas, cobrado, cobradoHastaHoy } = await ventasYCobros(companyId, hoy);
   const r = resumirCobrosClientes(facturas, cobrado, {
     anio: Number(hoy.slice(0, 4)),
     hoy,
@@ -371,13 +348,9 @@ export async function facturasPorCobrar(companyId: string, hoy: string = hoyEspa
 /**
  * Cómo está de cobro cada venta emitida de la empresa a fecha de `hoy`, con las
  * mismas reglas que la cartera (rectificativas, sustituciones, cobros con fecha
- * futura y cobradas a mano). Solo lectura. La usa el panel («Últimas facturas»).
+ * futura y cobradas a mano). Solo lectura. La usan el panel («Últimas facturas») y la ficha del cliente.
  */
-export async function cobrosDeVentasEmitidas(companyId: string, hoy: string = hoyEspana()): Promise<Map<string, CobroDeVenta>> {
-  const [facturas, cobrado, cobradoHastaHoy] = await Promise.all([
-    facturasEmitidas(companyId),
-    cobradoPorFactura(companyId, 'INGRESO'),
-    cobradoPorFactura(companyId, 'INGRESO', hoy),
-  ]);
-  return cobrosDeVentas(facturas, cobrado, cobradoHastaHoy);
+export async function cobrosDeVentasEmitidas(companyId: string, hoy: string = hoyEspana(), conAbonos = false): Promise<Map<string, CobroDeVenta>> {
+  const { facturas, cobrado, cobradoHastaHoy } = await ventasYCobros(companyId, hoy);
+  return cobrosDeVentas(facturas, cobrado, cobradoHastaHoy, conAbonos);
 }

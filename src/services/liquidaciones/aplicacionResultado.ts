@@ -18,7 +18,7 @@
  */
 import { prisma } from '../../config/database';
 import { badRequest, conflict, HttpError } from '../../utils/http-errors';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { opcionesCalendarioEmpresa } from '../impuestosModulo.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, estadoCierreAnio, fechaAbierta, llevanzaExterna, prepararBloqueoFecha } from '../periodos.service';
 import { prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
@@ -206,7 +206,7 @@ export async function aplicarResultado(
       if (await asientoVinculado(tx, companyId, TIPO_APLICACION_RESULTADO, [clave(ejercicio)])) {
         throw conflict(`El resultado de ${ejercicio} ya está aplicado.`, { motivo: 'ya_aplicado' });
       }
-      return grabarAsientoFiscal(tx, companyId, {
+      const creado = await grabarAsientoFiscal(tx, companyId, {
         fecha,
         concepto: conceptoAplicacionResultado(ejercicio),
         lineas,
@@ -214,16 +214,18 @@ export async function aplicarResultado(
         invoiceId: clave(ejercicio),
         referencia: `Resultado ${ejercicio}`,
       });
+      // D37: el rastro, en la misma transacción: o quedan el asiento y su fila, o ninguno de los dos.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: opciones.userId ?? 'SYSTEM',
+        companyId,
+        action: 'APLICACION_RESULTADO',
+        resourceType: 'JournalEntry',
+        resourceId: creado.asientoId,
+        meta: { ejercicio, resultado: euros(c.resultado), destino: Object.fromEntries(CAMPOS.map((k) => [k, euros(destino[k])])), confirmado: avisos },
+      });
+      return creado;
     }, OPCIONES_TX),
   );
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: 'APLICACION_RESULTADO',
-    resourceType: 'JournalEntry',
-    resourceId: asiento.asientoId,
-    meta: { ejercicio, resultado: euros(c.resultado), destino: Object.fromEntries(CAMPOS.map((k) => [k, euros(destino[k])])), confirmado: avisos },
-  });
   return { ejercicio, fecha, resultado: euros(c.resultado), lineas: lineasEnEuros(lineas), asiento: { ...asiento, fecha } };
 }
 
@@ -244,14 +246,15 @@ export async function anularAplicacionResultado(companyId: string, ejercicio: nu
     // Condicionado: si otra anulación llegó antes (B9-2-11), esta no anula nada ni deja auditoría.
     const { count } = await tx.journalEntry.updateMany({ where: { id: a.asientoId, companyId, estado: { not: 'REVERSED' } }, data: { estado: 'REVERSED' } });
     if (count === 0) throw conflict(`El resultado de ${ejercicio} no está aplicado.`, { motivo: 'sin_aplicar' });
-  });
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: 'ANULAR_APLICACION_RESULTADO',
-    resourceType: 'JournalEntry',
-    resourceId: a.asientoId,
-    meta: { ejercicio },
+    // D37: el rastro, en la misma transacción: o quedan la anulación y su fila, o ninguna de las dos.
+    await registrarAuditoriaEnTransaccion(tx, {
+      userId: opciones.userId ?? 'SYSTEM',
+      companyId,
+      action: 'ANULAR_APLICACION_RESULTADO',
+      resourceType: 'JournalEntry',
+      resourceId: a.asientoId,
+      meta: { ejercicio },
+    });
   });
   return { revertido: a.asientoId, contraasiento: null };
 }

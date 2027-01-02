@@ -129,3 +129,15 @@ export function crearZip(entries: ZipEntry[], opciones: OpcionesZip = {}): Buffe
 
   return Buffer.concat([localBuf, centralBuf, end]);
 }
+
+/** Nombres de los ficheros de un ZIP hecho con crearZip, en su orden. */
+export function nombresZip(zip: Buffer): string[] {
+  const nombres: string[] = [];
+  let i = 0;
+  while (i + 30 <= zip.length && zip.readUInt32LE(i) === 0x04034b50) {
+    const [datos, nombre, extra] = [zip.readUInt32LE(i + 18), zip.readUInt16LE(i + 26), zip.readUInt16LE(i + 28)];
+    nombres.push(zip.toString('utf8', i + 30, i + 30 + nombre));
+    i += 30 + nombre + extra + datos;
+  }
+  return nombres;
+}

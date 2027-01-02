@@ -52,7 +52,7 @@ const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const tablaLista = (nombre: string, metodo = 'findUnique') =>
   typeof (prisma as unknown as Record<string, Record<string, unknown> | undefined>)[nombre]?.[metodo] === 'function';
 
-/** Datos de la sociedad que guarda la app (Registro Mercantil > Datos para la memoria). */
+/** Datos de la sociedad que guarda la app (Más > Datos de la empresa). */
 async function datosSociedad(companyId: string) {
   const legal = tablaLista('legalConfig') ? await prisma.legalConfig.findUnique({ where: { companyId } }) : null;
   return {

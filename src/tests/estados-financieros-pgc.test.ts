@@ -11,7 +11,7 @@
 import { AsientoSimple, saldosDelEjercicio, tipoAsiento } from '../services/contabilidadDatos.service';
 import { calcularEstadosDesdeSaldos } from '../services/impuestoSociedadesCalculo.service';
 import { calcularEFEDesdeAsientos, proponerAplicacion } from '../services/cuentasAnuales.service';
-import { partidaBalance, partidaPyG } from '../domain/modelos-cuentas-anuales';
+import { calcularBalanceModelo, partidaBalance, partidaPyG } from '../domain/modelos-cuentas-anuales';
 
 let n = 0;
 function asiento(fecha: string, lineas: Array<[string, number, number]>, tipo: AsientoSimple['tipo'] = 'NORMAL'): AsientoSimple {
@@ -165,5 +165,18 @@ describe('formato de importes del PDF', () => {
     expect(importe(1234567.891)).toBe('1.234.567,89');
     expect(importe(-75)).toBe('(75,00)');
     expect(importe(-0.001)).toBe('0,00');
+  });
+});
+
+describe('la caja partida en dos cuentas es un solo efectivo', () => {
+  const partidas = (saldos: Array<[string, number]>) =>
+    Object.fromEntries(calcularBalanceModelo(new Map(saldos), 0, 0).partidas.filter((p) => p.importe !== 0).map((p) => [p.codigo, p.importe]));
+
+  it('3.000 en la 570 y -2.137,50 en la 570000: 862,50 de efectivo y ninguna deuda', () => {
+    expect(partidas([['570', 3000], ['570000', -2137.5], ['100', -862.5]])).toEqual({ 'B.VII': 862.5, 'A1.I': 862.5 });
+  });
+
+  it('los bancos no: uno en descubierto es deuda aunque otro tenga saldo', () => {
+    expect(partidas([['5720001', 1000], ['5720002', -400], ['570', 50], ['100', -650]])).toEqual({ 'B.VII': 1050, 'D.II': 400, 'A1.I': 650 });
   });
 });

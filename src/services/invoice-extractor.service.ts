@@ -26,14 +26,13 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { registrarFalloAnthropic } from '../utils/falloAnthropic';
-import { randomUUID as uuid } from 'crypto';
 import { prisma } from '../config/database';
 import { config } from '../config/env';
 import { putObject, getObject } from '../utils/storage';
 import { badRequest, notFound } from '../utils/http-errors';
 import { direccionDeIa, PROPIEDADES_DIRECCION } from './lectura/direccion-ia';
 import type { DireccionLeida } from './lectura/tipos';
-import { nombreSeguro } from '../utils/nombre-seguro';
+import { marcaSubida, nombreSeguro, recortarNombre } from '../utils/nombre-seguro';
 
 // ---------------------------------------------------------------------------
 // Esquema de salida (contrato con los consumidores)
@@ -635,7 +634,7 @@ export const invoiceExtractorService = {
     const extraccion = construirExtraccion(lectura, opts);
 
     const seguro = archivo.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storagePath = await putObject(`extractor-ia/${uuid()}-${seguro}`, archivo.buffer, archivo.mimetype);
+    const storagePath = await putObject(`extractor-ia/${marcaSubida()}-${recortarNombre(seguro, 80)}`, archivo.buffer, archivo.mimetype);
 
     const documento = await prisma.incomeReaderDocument.create({
       data: {
@@ -776,7 +775,8 @@ export const invoiceExtractorService = {
     const buffer = await getObject(doc.storagePath);
     // El id del documento va en la clave: dos facturas con la misma fecha, numero y
     // contraparte (o sin ellos) no comparten ruta y ninguna pisa el original de la otra (SEG-03).
-    const keyFinal = `facturas/${companyId}/${carpeta}/${nombreSeguro(id)}_${nombreSugerido}`;
+    // Recortado: la ruta entera tiene que caber en storagePath, VARCHAR(191); así llega a 190.
+    const keyFinal = `facturas/${companyId}/${carpeta}/${nombreSeguro(id)}_${recortarNombre(nombreSugerido, 56)}`;
     const rutaFinal = await putObject(keyFinal, buffer, doc.mimeType);
 
     await prisma.incomeReaderDocument.update({

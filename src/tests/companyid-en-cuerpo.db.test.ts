@@ -46,7 +46,8 @@ jest.mock('../services/archivoFacturas.service', () => ({
   archivarVentaSinRomper: jest.fn(),
   archivarGastoSinRomper: jest.fn(),
 }));
-jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn() }));
+// Con la de dentro de la transaccion (D37): la usa la confirmacion del primer cliente o proveedor.
+jest.mock('../services/auditoria.service', () => ({ registrarAuditoria: jest.fn(), registrarAuditoriaEnTransaccion: jest.fn() }));
 
 import request from 'supertest';
 import { app } from '../app';

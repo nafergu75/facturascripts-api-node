@@ -69,7 +69,7 @@ export interface EntradaComprobaciones {
   longitud: { delPlan: number | null; motivo: string | null };
   /** Subcuentas 430/400/410 con saldo que no quedaran enlazadas a una ficha con NIF valido. */
   tercerosConSaldoSinFicha: Array<{ codigo: string; nombre: string; motivo?: string }>;
-  cartera: ResultadoCartera | null;
+  cartera: (ResultadoCartera & { comprasSinEnlazar?: string[] }) | null;
   inmovilizado: { diferencias: Array<{ codigo: string; fichas: number; saldo: number; diferencia: number }> } | null;
   /** Asientos de 2026 hechos en la app que se retiran (por origen). */
   retirados: Record<string, number>;
@@ -342,6 +342,16 @@ export function comprobarCarga(e: EntradaComprobaciones): ResultadoComprobacione
         detalle: lista(diferencias.map((c: CuadreSubcuenta) => `${c.subcuenta}: saldo ${eur(c.saldoApertura)}, facturas ${eur(c.sumaPartidas)}, diferencia ${eur(c.diferencia)}`)),
       });
     }
+  }
+
+  if (e.cartera?.comprasSinEnlazar?.length) {
+    const n = e.cartera.comprasSinEnlazar.length;
+    p({
+      clave: 'cartera:compras-sin-enlazar',
+      nivel: 'AVISO',
+      texto: `${varios(n, 'factura pendiente de pago tiene', 'facturas pendientes de pago tienen')} el mismo número que una compra que ya está en la app, pero con los datos de la gestoría no se sabe si es la misma. Si lo es, no la pagues en los dos sitios: pide a la gestoría el NIF de ese proveedor y repite la carga.`,
+      detalle: lista(e.cartera.comprasSinEnlazar),
+    });
   }
 
   // 8. Inmovilizado (D2).

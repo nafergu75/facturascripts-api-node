@@ -104,9 +104,9 @@ export function erroresContactoAeat(d: { personaContacto?: string | null; telefo
 /** Error del NIF de la empresa que declara, con el NIF y dónde se corrige; null si vale. */
 export function errorNifDeclarante(valor: unknown): string | null {
   const nif = normalizarNif(valor);
-  if (!nif) return 'Falta el NIF de la empresa. Rellénalo en Registro Mercantil > Datos para la memoria y vuelve a descargar el fichero.';
+  if (!nif) return 'Falta el NIF de la empresa. Rellénalo en Más > Datos de la empresa y vuelve a descargar el fichero.';
   const motivo = motivoNifNoValido(nif);
-  return motivo ? `El NIF de la empresa (${nif}) no es válido: ${motivo}. Corrígelo en Registro Mercantil > Datos para la memoria.` : null;
+  return motivo ? `El NIF de la empresa (${nif}) no es válido: ${motivo}. Corrígelo en Más > Datos de la empresa.` : null;
 }
 
 /** NIF de 9 posiciones a la derecha y con ceros a la izquierda (vacío si no hay). */

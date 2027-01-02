@@ -23,8 +23,11 @@ import { miles, type AjustesCarga, type DatosCarga, type HojaAnalizada, type Tip
 import { cuentasDePygOficial, type ActivoLeido, type PartidaLeida } from './extractores';
 import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './historico';
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
-import { puntosVivos } from './vivas.service';
-import { analizarRepeticion, type AnalisisRepeticion } from './definitiva';
+import { puntoBienesRepetidos, puntosVivos } from './vivas.service';
+import { analizarRepeticion, cargasAnteriores, clavePartida, type AnalisisRepeticion } from './definitiva';
+import { enlazarCompras, type CompraDeLaApp } from './enlaceCompras';
+import { numeroComparable } from './partidas.service';
+import { trabajadoresDe } from './paraLector';
 
 /** Ejercicio de destino de la carga (por ahora solo 2027) y el que se trae. */
 export const EJERCICIO_ARRANQUE = 2027;
@@ -64,7 +67,8 @@ export interface AnalisisCarga {
   listado: TerceroDelListado[];
   plan: VistaPlan;
   apertura: { fecha: string; lineas: Array<LineaApertura & { nombre: string }>; sustituye: Array<{ id: string; numero: string }>; eneroNoAbierto: boolean } | null;
-  cartera: (ResultadoCartera & { facturas: Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }> }) | null;
+  /** `facturas`: por clavePartida, la factura de la app que ya estaba registrada. */
+  cartera: (ResultadoCartera & { facturas: Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }>; comprasSinEnlazar: string[] }) | null;
   inmovilizado: { activos: ActivoResuelto[]; diferencias: Array<{ codigo: string; fichas: number; saldo: number; diferencia: number }>; sinCuenta: number } | null;
   /** D1: la carga trae sumas y saldos o diario de 2026, asi que 2026 pasa a llevado fuera. */
   marcaLlevanzaExterna: boolean;
@@ -156,7 +160,9 @@ export async function analizarCarga(
   let saldos: AnalisisCarga['saldos'] = null;
   if (sys) saldos = { analisis: sys, origen: 'SUMAS_Y_SALDOS' };
   else if (diario && !diarioMalo) saldos = { analisis: analizarSaldos(saldosDesdeDiario(diario.asientos), nombres), origen: 'DIARIO' };
-  const saldosApertura = saldos && saldos.analisis.tipo !== 'CON_CIERRE' ? saldosDeLineas(saldos.analisis.lineas) : new Map<string, number>();
+  // Con el cierre dentro todo sale a cero: no son los saldos a 31-12, es como no traerlos.
+  const traeSaldos = !!saldos && saldos.analisis.tipo !== 'CON_CIERRE';
+  const saldosApertura = saldos && traeSaldos ? saldosDeLineas(saldos.analisis.lineas) : new Map<string, number>();
   // Regularizado y sin diario: los gastos e ingresos del comparativo salen de la PyG oficial
   // (si trae sus partidas y suman lo mismo que la 129).
   const sinGastosNiIngresos = !!sys && sys.tipo === 'REGULARIZADO' && !usarDiario;
@@ -173,8 +179,8 @@ export async function analizarCarga(
         sinCuenta++;
         continue;
       }
-      // Terrenos, inmovilizado en curso o coeficiente 0: sin cuentas de amortizacion (no existen en el PGC).
-      if (noSeAmortiza(a.cuentaBien, a.coeficiente) && !a.cuentaAmortAcum) {
+      // Terrenos, inmovilizado en curso o coeficiente 0 sin nada amortizado: sin cuentas de amortizacion (no existen en el PGC).
+      if (noSeAmortiza(a.cuentaBien, a.amortAcumulada ? undefined : a.coeficiente) && !a.cuentaAmortAcum) {
         activos.push({ ...a, cuentaBien: a.cuentaBien, coeficiente: 0, cuentaAmortAcum: '', cuentaDotacion: '' });
         continue;
       }
@@ -300,7 +306,11 @@ export async function analizarCarga(
 
   // 7. Cartera: cada partida a su subcuenta (por subcuenta, NIF o nombre) y cuadre (D3).
   let cartera: AnalisisCarga['cartera'] = null;
-  if (saldos || datos.cartera) {
+  // Una carga sin saldos no cambia la apertura: su cartera se cuadra con la que ya hay (sin ninguna, no se cuadra).
+  const saldosCartera = traeSaldos ? saldosApertura : await saldosDeAsientos(companyId, ctx.aperturas.map((a) => a.id));
+  // Sin fichero de cartera, lo que ya habia pendiente en otras cuentas (431, 438...) tampoco se pierde.
+  const otras = !datos.cartera && ctx.vigente ? await subcuentasConPendiente(companyId, ejercicio) : [];
+  if (traeSaldos || datos.cartera) {
     const porNif = new Map<string, { cliente?: string; proveedor?: string }>();
     const apuntar = (nif: string | undefined | null, codigo: string | null | undefined) => {
       const n = normalizarNif(nif);
@@ -339,22 +349,27 @@ export async function analizarCarga(
       }
       return null;
     };
-    const r = cuadrarCartera(datos.cartera ?? [], saldosApertura, resolver, nombres);
+    const r = cuadrarCartera(datos.cartera ?? [], saldosCartera, resolver, nombres, { otras });
     // Facturas de 2026 emitidas o registradas en la app con el mismo numero: la partida se enlaza a ellas.
     const docsCobro = [...new Set(r.partidas.filter((p) => p.tipo === 'COBRO').map((p) => p.documento))];
-    const docsPago = [...new Set(r.partidas.filter((p) => p.tipo === 'PAGO').map((p) => p.documento))];
+    const pagos = r.partidas.filter((p) => p.tipo === 'PAGO');
     const [ventas, compras] = await Promise.all([
       docsCobro.length
         ? prisma.incomeInvoice.findMany({ where: { companyId, numeroCompleto: { in: docsCobro }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroCompleto: true, customerId: true } })
         : [],
-      docsPago.length
-        ? prisma.expenseInvoice.findMany({ where: { companyId, numeroFacturaProveedor: { in: docsPago }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroFacturaProveedor: true, supplierId: true } })
+      pagos.length
+        ? prisma.expenseInvoice.findMany({ where: { companyId, estado: { not: 'ANULADA' }, fechaEmision: { startsWith: String(anioOrigen) } }, select: { id: true, numeroFacturaProveedor: true, supplierId: true, totalFactura: true } })
         : [],
     ]);
     const facturas = new Map<string, { incomeInvoiceId?: string; expenseInvoiceId?: string }>();
-    for (const v of ventas) if (v.numeroCompleto) facturas.set(`COBRO|${v.numeroCompleto}`, { incomeInvoiceId: v.id });
-    for (const c of compras) if (c.numeroFacturaProveedor) facturas.set(`PAGO|${c.numeroFacturaProveedor}`, { expenseInvoiceId: c.id });
-    cartera = { ...r, facturas };
+    const ventaDe = new Map(ventas.map((v) => [v.numeroCompleto, v.id]));
+    for (const p of r.partidas) {
+      const venta = p.tipo === 'COBRO' && ventaDe.get(p.documento);
+      if (venta) facturas.set(clavePartida(p), { incomeInvoiceId: venta });
+    }
+    const { enlaces, sinEnlazar } = enlazarCompras(pagos, plan.terceros, ctx.proveedores, await conLoPagadoAntes(companyId, compras, pagos, `${anioOrigen}-12-31`), ctx.vigente ? await comprasDeLaVigente(companyId, ejercicio) : new Map());
+    for (const [clave, expenseInvoiceId] of enlaces) facturas.set(clave, { expenseInvoiceId });
+    cartera = { ...r, facturas, comprasSinEnlazar: sinEnlazar };
   }
 
   // 8. Apertura del 1-1: lineas con su nombre; la que ya hubiera se sustituye.
@@ -395,6 +410,12 @@ export async function analizarCarga(
     activos: inmovilizado && !inmovilizadoFuera ? inmovilizado.activos : null,
   });
   erroresEstado.push(...repeticion.errores);
+  // Sin fichero de cartera, las que siguen de la carga anterior ya son parte del saldo de su cliente o proveedor.
+  if (cartera && !datos.cartera && repeticion.partidasMantenidas.length) {
+    const siguen = repeticion.partidasMantenidas;
+    const facturas = siguen.filter((p) => !p.sinDetalle).map(({ subcuenta, documento, pendiente, moneda }) => ({ fila: 0, subcuenta, documento, pendiente, moneda }));
+    cartera = { ...cartera, ...cuadrarCartera(facturas, saldosCartera, () => null, nombres, { otras, sinDetallePrevias: siguen.filter((p) => p.sinDetalle) }) };
+  }
 
   // Cuentas de Tesoreria elegidas a mano para cada 572: tienen que ser de la empresa y de esa subcuenta.
   const elegidas = Object.entries(ajustes.bancos ?? {}).filter(([, b]) => b.bankAccountId);
@@ -450,6 +471,14 @@ export async function analizarCarga(
       comprobaciones.mensaje = `Puedes seguir, pero faltan datos: ${comprobaciones.puntos.find((p) => p.nivel === 'FALTA')!.texto}`;
     }
   }
+  if (inmovilizado && !inmovilizadoFuera) {
+    // La fila de un bien de la carga anterior que ya estaba de baja al acabar el año no se crea: no hay nada repetido.
+    const conFila = new Map(repeticion.activosMantenidos.filter((x) => x.fila !== null).map((x) => [x.id, x.fila]));
+    const deBaja = conFila.size ? await prisma.activoFijo.findMany({ where: { companyId, id: { in: [...conFila.keys()] }, fechaBaja: { lte: `${anioOrigen}-12-31` } }, select: { id: true } }) : [];
+    const noSeCrean = new Set(deBaja.map((x) => conFila.get(x.id)));
+    const repetidos = await puntoBienesRepetidos(companyId, ejercicio, inmovilizado.activos.filter((_, fila) => !noSeCrean.has(fila)));
+    if (repetidos) comprobaciones.puntos.push(repetidos);
+  }
   const excluidos = [...new Set<FicheroExcluido>([...comprobaciones.excluidos, ...(diarioFuera ? (['DIARIO'] as const) : []), ...(inmovilizadoFuera ? (['INMOVILIZADO'] as const) : [])])];
   comprobaciones.excluidos = excluidos;
 
@@ -485,6 +514,44 @@ export async function analizarCarga(
   const huella = huellaDe(analisis, ajustes);
   const juntas = juntarComprobaciones(comprobaciones, vivos.puntos, anioOrigen, [], () => false);
   return { ...analisis, comprobaciones: { nivel: juntas.nivel, mensaje: juntas.mensaje, puntos: juntas.puntos, excluidos: juntas.excluidos }, huella };
+}
+
+/** Las compras con el numero de algun pendiente, con lo que se habia pagado de ellas en la app hasta `corte`. */
+async function conLoPagadoAntes(companyId: string, compras: CompraDeLaApp[], pagos: Array<{ documento: string }>, corte: string): Promise<CompraDeLaApp[]> {
+  const numeros = new Set(pagos.map((p) => numeroComparable(p.documento)));
+  const mismas = compras.filter((c) => numeros.has(numeroComparable(c.numeroFacturaProveedor)));
+  if (!mismas.length) return [];
+  const ids = mismas.map((c) => c.id);
+  const [pagado, compensado] = await Promise.all([
+    prisma.invoicePayment.groupBy({ by: ['invoiceId'], where: { companyId, invoiceType: 'GASTO', estado: 'ACTIVO', invoiceId: { in: ids }, fecha: { lte: corte } }, _sum: { importe: true } }),
+    prisma.compensacionGasto.groupBy({ by: ['facturaId'], where: { companyId, estado: 'ACTIVO', facturaId: { in: ids }, fecha: { lte: corte } }, _sum: { importe: true } }),
+  ]);
+  const antes = new Map<string, number>();
+  for (const [id, x] of [...pagado.map((p) => [p.invoiceId, p._sum.importe] as const), ...compensado.map((c) => [c.facturaId!, c._sum.importe] as const)]) antes.set(id, (antes.get(id) ?? 0) + Number(x ?? 0));
+  return mismas.map((c) => ({ ...c, pagadoAntes: antes.get(c.id) ?? 0 }));
+}
+
+/** Saldo de cada cuenta en unos asientos (deudor positivo); null sin ninguno. */
+async function saldosDeAsientos(companyId: string, ids: string[]): Promise<Map<string, number> | null> {
+  if (!ids.length) return null;
+  const lineas = await prisma.journalEntryLine.findMany({ where: { companyId, entry: { id: { in: ids } } }, select: { accountCode: true, debe: true, haber: true } });
+  const m = new Map<string, number>();
+  for (const l of lineas) m.set(l.accountCode, round2((m.get(l.accountCode) ?? 0) + Number(l.debe) - Number(l.haber)));
+  return m;
+}
+
+/** Subcuentas con algo pendiente de las cargas anteriores. */
+async function subcuentasConPendiente(companyId: string, ejercicio: number): Promise<string[]> {
+  const cargas = await cargasAnteriores(prisma, companyId, ejercicio);
+  const ps = await prisma.partidaPendiente.findMany({ where: { companyId, cargaId: { in: cargas }, estado: { not: 'ANULADA' } }, select: { subcuenta: true }, distinct: ['subcuenta'] });
+  return ps.map((p) => p.subcuenta);
+}
+
+/** Por clavePartida, la compra a la que enlazo cada pago pendiente la carga que se repite. */
+async function comprasDeLaVigente(companyId: string, ejercicio: number): Promise<Map<string, string>> {
+  const cargas = await cargasAnteriores(prisma, companyId, ejercicio);
+  const ps = await prisma.partidaPendiente.findMany({ where: { companyId, cargaId: { in: cargas }, tipo: 'PAGO', estado: { not: 'ANULADA' }, expenseInvoiceId: { not: null } }, select: { tipo: true, subcuenta: true, numeroDocumento: true, expenseInvoiceId: true } });
+  return new Map(ps.map((p) => [clavePartida({ ...p, documento: p.numeroDocumento }), p.expenseInvoiceId!]));
 }
 
 /** SHA-256 de lo que haria la importacion: si cambia entre el resumen y la confirmacion, 409. */
@@ -576,6 +643,8 @@ export interface VistaCarga {
     /** Subcuentas que cambian (como mucho 500), con el filtro «solo diferencias» ya hecho. */
     diferencias: AnalisisRepeticion['comparacion'];
     totalDiferencias: number;
+    /** D22: las 465 y 460 de todas las diferencias, fundidas. No sale a la pantalla: lo usa vistaParaLector. */
+    trabajadores?: { filas: AnalisisRepeticion['comparacion']; cuantas: number };
     partidasQueSiguen: number;
     activosQueSiguen: number;
   } | null;
@@ -594,13 +663,17 @@ export function vistaDe(a: AnalisisCarga): VistaCarga {
   const haber = round2(a.apertura?.lineas.reduce((s, l) => s + l.haber, 0) ?? 0);
   const fichas = a.plan.resumen.crear + a.plan.resumen.enlazar;
   const historico = a.diario && !a.excluidos.includes('DIARIO') ? a.diario.resumen.asientos : 0;
+  // Las que siguen de la carga anterior no se crean.
+  const siguen = new Set(a.repeticion.partidasMantenidas.map((x) => x.clave));
+  const pendientes = a.cartera ? [...a.cartera.partidas, ...a.cartera.sinDetalle].filter((p) => !siguen.has(clavePartida(p))).length : 0;
+  const bienes = a.inmovilizado && !a.excluidos.includes('INMOVILIZADO') ? a.inmovilizado.activos.length - a.repeticion.activosMantenidos.filter((x) => x.fila !== null).length : 0;
   const partes = [
     a.plan.cuentasNuevas.length ? varios(a.plan.cuentasNuevas.length, 'cuenta', 'cuentas') : '',
     fichas ? varios(fichas, 'cliente o proveedor', 'clientes y proveedores') : '',
     historico ? varios(historico, `asiento de ${a.ejercicio - 1}`, `asientos de ${a.ejercicio - 1}`) : '',
     a.apertura ? `la apertura del 1-1-${a.ejercicio}` : '',
-    a.cartera && a.cartera.partidas.length + a.cartera.sinDetalle.length ? varios(a.cartera.partidas.length + a.cartera.sinDetalle.length, 'factura pendiente', 'facturas pendientes') : '',
-    a.inmovilizado && a.inmovilizado.activos.length && !a.excluidos.includes('INMOVILIZADO') ? varios(a.inmovilizado.activos.length, 'bien de inmovilizado', 'bienes de inmovilizado') : '',
+    pendientes ? varios(pendientes, 'factura pendiente', 'facturas pendientes') : '',
+    bienes ? varios(bienes, 'bien de inmovilizado', 'bienes de inmovilizado') : '',
   ].filter(Boolean);
   const lista = partes.length > 1 ? `${partes.slice(0, -1).join(', ')} y ${partes[partes.length - 1]}` : (partes[0] ?? 'nada nuevo');
   // Lo que mas importa a quien no sabe de contabilidad: desde ahora no se apunta nada de ese año.
@@ -689,6 +762,7 @@ export function vistaDe(a: AnalisisCarga): VistaCarga {
                 : `Se pone la apertura del 1-1-${a.ejercicio}.`,
           diferencias: a.repeticion.comparacion.slice(0, 500),
           totalDiferencias: a.repeticion.comparacion.length,
+          trabajadores: trabajadoresDe(a.repeticion.comparacion),
           partidasQueSiguen: a.repeticion.partidasMantenidas.length,
           activosQueSiguen: a.repeticion.activosMantenidos.length,
         }

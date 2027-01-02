@@ -49,6 +49,7 @@ import gastosRoutes from '../routes/gastos-extractor.routes';
 import ingresosRoutes from '../routes/ingresos-extractor.routes';
 import { _reiniciarPausa } from '../services/lectura/azure-di.client';
 import { purgarLecturas } from '../services/lectura/lectura.service';
+import * as auditoria from '../services/auditoria.service';
 import { clientesService } from '../services/clientes.service';
 import { aceptado, CLAVE, ENDPOINT, error, NIF_EMISOR, NIF_EMPRESA, respuesta, resultado } from './fixtures/azure-di';
 
@@ -169,6 +170,31 @@ describe('una lectura que falla guarda el archivo para rellenarla a mano', () =>
     const m = await manual('gastos-extractor', fila.id);
     expect(m.status).toBe(409);
     expect(m.body.details).toMatchObject({ codigo: 'ARCHIVO_YA_BORRADO' });
+  });
+});
+
+describe('D37: el rastro de rellenarla a mano va en su transacción', () => {
+  it.each(['gastos-extractor', 'ingresos-extractor'] as const)('%s: si no se puede grabar, la lectura sigue como estaba; si se puede, una fila', async (lector) => {
+    const id = await fallida(lector);
+    const foto = async () => ({
+      lectura: await prisma.lecturaDocumento.findUniqueOrThrow({ where: { id } }),
+      documentos: await prisma.incomeReaderDocument.count({ where: { companyId: E } }),
+    });
+    const antes = await foto();
+    const espias = [
+      jest.spyOn(auditoria, 'registrarAuditoriaEnTransaccion').mockRejectedValue(new Error('rastro caído')),
+      jest.spyOn(auditoria, 'registrarAuditoria').mockResolvedValue(undefined),
+    ];
+    const roto = await manual(lector, id);
+    espias.forEach((s) => s.mockRestore());
+    expect(roto.status).toBe(500);
+    expect(await foto()).toEqual(antes);
+
+    expect((await manual(lector, id)).body.data).toMatchObject({ estado: 'LISTA', lectura: { origen: 'MANUAL' } });
+    const filas = await prisma.auditLog.findMany({ where: { companyId: E, action: 'LECTURA_A_MANO', resourceId: id } });
+    expect(filas).toHaveLength(1);
+    expect(filas[0]).toMatchObject({ userId: 'u-manual', resourceType: 'LECTURA_DOCUMENTO' });
+    expect(filas[0].meta).toEqual({ lecturaId: id, lector: lector === 'gastos-extractor' ? 'GASTO' : 'VENTA', estadoAnterior: 'ERROR', errorCodigo: 'CLAUDE_ERROR' });
   });
 });
 

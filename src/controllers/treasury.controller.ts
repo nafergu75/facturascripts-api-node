@@ -5,28 +5,8 @@ import { importarExtractoArchivo } from '../services/bancos.service';
 import { badRequest } from '../utils/http-errors';
 import { parseSkipTake, TOPE_MOVIMIENTOS } from '../utils/skipTake';
 import { autorizado } from '../services/rbac.service';
-import { enmascararIban, enmascararIbanEnNombre } from '../utils/iban';
-import { registrarAuditoria } from '../services/auditoria.service';
+import { enmascararIban } from '../utils/iban';
 import type { Request } from 'express';
-
-/**
- * B9-5-10: rastro de una importacion de movimientos del banco (CSV pegado o fichero) ya
- * guardada: quien, en que cuenta y cuantos entraron. La vista previa no pasa por aqui.
- */
-export async function auditarImportacionExtracto(
-  req: { user?: { userId: string }; companyId?: string },
-  cuentaId: string,
-  meta: Record<string, unknown>,
-): Promise<void> {
-  await registrarAuditoria({
-    userId: req.user?.userId || 'unknown',
-    companyId: req.companyId,
-    action: 'IMPORTAR_EXTRACTO',
-    resourceType: 'BankAccount',
-    resourceId: cuentaId,
-    meta,
-  });
-}
 
 /** D23: sin permiso de Nominas, el texto de los movimientos que son pago de nominas sale tapado. */
 const puedeNominas = (req: Request) => !!req.user && autorizado(req.user, req.companyId, ['nominas:read']);
@@ -69,8 +49,8 @@ export const treasuryController = {
   }),
 
   subirExtracto: asyncHandler(async (req, res) => {
-    const r = await treasuryService.subirExtracto(req.companyId!, req.params.accountId, req.body?.contenidoCSV);
-    await auditarImportacionExtracto(req, req.params.accountId, { via: 'csv', importados: r.movimientosCreados });
+    // D37: el rastro lo graba el servicio en la misma transaccion que los movimientos.
+    const r = await treasuryService.subirExtracto(req.companyId!, req.params.accountId, req.body?.contenidoCSV, { userId: req.user?.userId || 'unknown' });
     sendOk(res, r, undefined, 201);
   }),
 
@@ -78,22 +58,8 @@ export const treasuryController = {
     const archivo = (req as unknown as { file?: { buffer: Buffer; originalname: string } }).file;
     if (!archivo) throw badRequest('Adjunta el extracto en el campo "archivo".');
     const vistaPrevia = ['1', 'true', 'si'].includes(String(req.query.vistaPrevia ?? ''));
-    const r = await importarExtractoArchivo(req.companyId!, req.params.accountId, archivo.buffer, archivo.originalname, { vistaPrevia });
-    if (!vistaPrevia) {
-      const { formato, total, desde, hasta, repetidos, anteriores } = r;
-      const importados = 'importados' in r ? r.importados : undefined;
-      await auditarImportacionExtracto(req, req.params.accountId, {
-        via: 'archivo',
-        archivo: enmascararIbanEnNombre(archivo.originalname).slice(0, 200),
-        formato,
-        total,
-        importados,
-        repetidos,
-        anteriores,
-        desde: desde ?? null,
-        hasta: hasta ?? null,
-      });
-    }
+    const actor = { userId: req.user?.userId || 'unknown' };
+    const r = await importarExtractoArchivo(req.companyId!, req.params.accountId, archivo.buffer, archivo.originalname, { vistaPrevia }, actor);
     sendOk(res, r, undefined, vistaPrevia ? 200 : 201);
   }),
 

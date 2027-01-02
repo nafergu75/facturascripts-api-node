@@ -19,7 +19,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { conflict } from '../../utils/http-errors';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { ENLACE_ARRANQUE } from '../periodos.service';
 import { esEmpresaEspanola } from '../perfilEmpresa.service';
 
@@ -58,6 +58,9 @@ export async function exigirPlanAnteriorAntesDeAlta(companyId: string, confirmad
   const marca = { userId, fecha: new Date().toISOString() };
   const reglas = await prisma.reglasContables.findUnique({ where: { companyId }, select: { data: true } });
   const data = { ...((reglas?.data ?? {}) as Record<string, unknown>), altaSinPlanAnterior: marca } as Prisma.InputJsonValue;
-  await prisma.reglasContables.upsert({ where: { companyId }, update: { data }, create: { companyId, data } });
-  await registrarAuditoria({ userId, companyId, action: 'ALTA_SIN_PLAN_ANTERIOR', resourceType: 'ReglasContables', resourceId: companyId, meta: marca });
+  await prisma.$transaction(async (tx) => {
+    await tx.reglasContables.upsert({ where: { companyId }, update: { data }, create: { companyId, data } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, no queda la marca.
+    await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'ALTA_SIN_PLAN_ANTERIOR', resourceType: 'ReglasContables', resourceId: companyId, meta: marca });
+  });
 }

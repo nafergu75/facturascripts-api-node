@@ -322,7 +322,7 @@ describe('fichero del 190 (diseno de registro del ejercicio 2025)', () => {
   it('faltan datos: 400 con la lista (provincia, ano de nacimiento, NIF de la empresa)', () => {
     const sinDatos = { ...perceptorA, provincia: null, anioNacimiento: null };
     expect(erroresFichero190({ nif: '', nombre: 'X' }, [sinDatos])).toEqual([
-      'Falta el NIF de la empresa. Rellénalo en Registro Mercantil > Datos para la memoria y vuelve a descargar el fichero.',
+      'Falta el NIF de la empresa. Rellénalo en Más > Datos de la empresa y vuelve a descargar el fichero.',
       'Falta la persona de contacto con Hacienda (apellidos y nombre). Rellénala en Datos de la empresa, apartado Contacto.',
       'Falta el teléfono de contacto con Hacienda (9 cifras). Rellénalo en Datos de la empresa, apartado Contacto.',
       'Prueba Uno Ana: falta el código de provincia.',
@@ -338,9 +338,9 @@ describe('fichero del 190 (diseno de registro del ejercicio 2025)', () => {
 });
 
 describe('cuentas de pago', () => {
-  it('caja (570) y la 471 de la IT con la longitud del plan', () => {
-    expect(cuentasNominasPorDefecto(6)).toMatchObject({ caja: '570000', ssDeudoraIt: '471000' });
-    expect(cuentasNominasPorDefecto(10)).toMatchObject({ caja: '5700000000', ssDeudoraIt: '4710000000' });
+  it('la 471 de la IT con la longitud del plan; la caja, la 570 de toda la app', () => {
+    expect(cuentasNominasPorDefecto(6)).toMatchObject({ caja: '570', ssDeudoraIt: '471000' });
+    expect(cuentasNominasPorDefecto(10)).toMatchObject({ caja: '570', ssDeudoraIt: '4710000000' });
   });
 });
 

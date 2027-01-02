@@ -28,7 +28,7 @@ import { aplicarCeramica, exigirCabeceraCeramica, leerCabeceraCeramica, leerCera
 import type { TipoDocumentoSerie } from '../domain/series.model';
 import { MENSAJE_IVA_5, devengoMasAntiguo, tipoIvaVigente } from '../domain/tipos-iva-vigentes';
 import { listarCobros, recalcularEstadoCobroVenta, registrarCobroFactura, tieneCobrosActivos, type DatosCobro } from './cobrosPagos.service';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from './auditoria.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { comprobarFechaAbierta } from './periodos.service';
 import { clientePorNif } from './lectura/terceros-lector';
 import {
@@ -75,6 +75,7 @@ import { leerDescripcionOperacion, problemaDestinatario } from './verifactu/alta
 import {
   aFavorDeAbonos,
   AISLAMIENTO_RECTIFICATIVAS,
+  partidasDeEnlaces,
   cerrarPlan,
   enlacesDeVentas,
   exigirLimites,
@@ -1538,8 +1539,8 @@ async function exigirDatosEmisor(companyId: string): Promise<PerfilEmpresa> {
   if (!emisor?.nif?.trim() || !emisor?.denominacion?.trim()) {
     throw badRequest(
       perfil.espanola
-        ? 'Antes de emitir facturas rellena la denominación y el NIF de tu empresa en Registro Mercantil > Datos para la memoria.'
-        : 'Antes de emitir facturas rellena la denominación y la identificación fiscal de tu empresa en Registro Mercantil > Datos para la memoria.',
+        ? 'Antes de emitir facturas rellena la denominación y el NIF de tu empresa en Más > Datos de la empresa.'
+        : 'Antes de emitir facturas rellena la denominación y la identificación fiscal de tu empresa en Más > Datos de la empresa.',
     );
   }
   return perfil;
@@ -1827,6 +1828,8 @@ interface RastroAlta {
   meta?: (f: IncomeInvoiceResp) => Record<string, unknown>;
   /** Otras filas sobre la misma factura que van en la misma transaccion que el alta (las del lector). */
   adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
+  /** Lo que tiene que quedar guardado a la vez que el alta (el documento del lector y su rastro). Solo con `tx`. */
+  enTransaccion?: (tx: Tx, f: { id: string }) => Promise<void>;
 }
 
 /** Una fila mas del rastro de una venta: su accion y su detalle. */
@@ -1843,6 +1846,7 @@ export interface FilaRastroVenta {
 export interface RastroDelLector {
   meta?: Record<string, unknown>;
   adicionales?: (f: IncomeInvoiceResp) => FilaRastroVenta[];
+  enTransaccion?: RastroAlta['enTransaccion'];
 }
 
 /** Con mas lineas que estas, el rastro guarda solo cuantas hay (el JSON no crece sin tope), como en gastos. */
@@ -1963,6 +1967,7 @@ async function rastroAlta(tx: Tx, rastro: RastroAlta | undefined, f: FacturaConL
   for (const fila of rastro.adicionales?.(resp) ?? []) {
     await rastroVenta(tx, rastro.actor, { companyId: f.companyId, accion: fila.accion, resourceId: f.id, meta: fila.meta });
   }
+  await rastro.enTransaccion?.(tx, f);
 }
 
 /**
@@ -2062,9 +2067,6 @@ interface AltaPreparada {
   /** Rectificativa: forma y enlaces (con la parte de cada original), o null. */
   rect: { forma: 'I' | 'S'; enlaces: EnlaceVenta[] } | null;
 }
-
-/** Partidas de cobro de 2026 que rebajan los enlaces de una rectificativa. */
-const partidasDe = (enlaces: EnlaceVenta[]) => [...new Set(enlaces.map((e) => e.partidaPendienteId).filter((x): x is string => !!x))];
 
 /** Partes de las originales de la app para comprobar sus limites. */
 const partesDe = (enlaces: EnlaceVenta[]) =>
@@ -2516,7 +2518,7 @@ async function crear(dto: CrearFacturaIngresoDTO, opciones: OpcionesAlta, intern
   const enlazar = async (tx: Tx, id: string, emitida = false) => {
     if (!rect) return;
     await guardarEnlacesVenta(tx, dto.companyId, id, rect.enlaces);
-    if (emitida) await recalcularEstadoPartidas(tx, dto.companyId, partidasDe(rect.enlaces));
+    if (emitida) await recalcularEstadoPartidas(tx, dto.companyId, await partidasDeEnlaces(tx, dto.companyId, rect.enlaces));
     // Por sustitucion, lo cobrado a la original cuenta: si ya estaba cobrada, la S nace cobrada.
     if (emitida && rect.forma === 'S') await recalcularEstadoCobroVenta(tx, dto.companyId, id);
   };
@@ -2774,6 +2776,7 @@ export const incomeInvoicesService = {
             actor,
             ...(delLector?.meta ? { meta: (f: IncomeInvoiceResp) => ({ ...metaAlta(f), ...delLector.meta }) } : {}),
             ...(delLector?.adicionales ? { adicionales: delLector.adicionales } : {}),
+            ...(delLector?.enTransaccion ? { enTransaccion: delLector.enTransaccion } : {}),
           }
         : undefined,
     );
@@ -3414,7 +3417,7 @@ export const incomeInvoicesService = {
       }
       if (rect) {
         await guardarEnlacesVenta(tx, companyId, id, rect.enlaces);
-        await recalcularEstadoPartidas(tx, companyId, partidasDe(rect.enlaces));
+        await recalcularEstadoPartidas(tx, companyId, await partidasDeEnlaces(tx, companyId, rect.enlaces));
         if (rect.forma === 'S') await recalcularEstadoCobroVenta(tx, companyId, id);
       }
       // Registro de VERI*FACTU encadenado, con los importes y los enlaces ya definitivos.
@@ -3534,8 +3537,9 @@ export const incomeInvoicesService = {
       prisma.incomeInvoice.findMany({
         where,
         include: { customer: true },
-        // Los borradores primero (no tienen numero), luego por fecha y numero.
-        orderBy: [{ estadoDocumento: 'asc' }, { fechaEmision: 'desc' }, { numero: 'desc' }],
+        // Los borradores primero (no tienen numero), luego por fecha y numero. El id deshace los
+        // empates (A-5 y B-5 del mismo dia): sin el, una factura podia faltar al pasar de pagina.
+        orderBy: [{ estadoDocumento: 'asc' }, { fechaEmision: 'desc' }, { numero: 'desc' }, { id: 'desc' }],
         skip,
         take,
       }),
@@ -3642,21 +3646,11 @@ export const incomeInvoicesService = {
     const ctx = { monedaCuenta: (await perfilEmpresa(companyId)).monedaCuenta };
     if (nuevoEstado === 'PAID') {
       const { importePendiente } = await listarCobros(companyId, 'INGRESO', id);
-      if (importePendiente > 0) {
-        await registrarCobroFactura(companyId, 'INGRESO', id, { ...datosCobro, importe: undefined });
-      }
-      // El cobro deja su propio rastro dentro de su transaccion (REGISTRAR_COBRO_FACTURA). Esta
-      // fila del cambio de estado se sigue escribiendo despues y aparte, como hasta ahora.
-      if (actor) {
-        await registrarAuditoria({
-          userId: actor.userId,
-          companyId,
-          action: 'CAMBIAR_ESTADO_FACTURA_INGRESO',
-          resourceType: 'INCOME_INVOICE',
-          resourceId: id,
-          meta: { nuevoEstado, numeroCompleto: factura.numeroCompleto },
-        });
-      }
+      const rastro = (tx: Tx) => rastroVenta(tx, actor, { companyId, accion: 'CAMBIAR_ESTADO_FACTURA_INGRESO', resourceId: id, meta: { nuevoEstado, numeroCompleto: factura.numeroCompleto } });
+      // D37: la fila del cambio de estado va en la transaccion del cobro, con la suya (REGISTRAR_COBRO_FACTURA).
+      if (importePendiente > 0) await registrarCobroFactura(companyId, 'INGRESO', id, { ...datosCobro, importe: undefined }, rastro);
+      // Sin nada pendiente no hay cobro: queda la fila de que se marco, como siempre (A-3).
+      else if (actor) await transaccion(rastro);
       return aRespuesta(await cargar(companyId, id), ctx);
     }
     if (await tieneCobrosActivos(companyId, 'INGRESO', id)) {

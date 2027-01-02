@@ -11,12 +11,23 @@
  */
 import { describe, it, expect, beforeAll } from '@jest/globals';
 import { prisma } from '../config/database';
-import { confirmarCarga } from '../services/arranque/aplicar.service';
+import { confirmarCarga, corteDeSaldos } from '../services/arranque/aplicar.service';
 import { quitarFichero, reanalizar, subirYAnalizar, type RespuestaCarga } from '../services/arranque/cargas.service';
 import { AJUSTES_A, CARTERA_A, ficherosEmpresaA, ficherosEmpresaADefinitiva, INMOVILIZADO_A, type AsientoPrueba } from './fixtures/arranque/generar';
 import { aplicarTodo, empresaDePrueba, TODOS, traerCarga, USUARIO_PRUEBA } from './fixtures/arranque/importar';
 
 const SUFIJO = Date.now();
+
+it('hasta qué día llegan los saldos de la gestoría', () => {
+  const corte = (origen: 'SUMAS_Y_SALDOS' | 'DIARIO' | null, dia: string | null, tipoCarga = 'PROVISIONAL') =>
+    corteDeSaldos({ ejercicio: 2027, tipoCarga, saldos: origen && { origen }, datos: { sumasSaldos: { fechaCorte: dia } }, diario: { resumen: { hasta: dia ?? '' } } } as unknown as Parameters<typeof corteDeSaldos>[0]);
+  expect(corte('SUMAS_Y_SALDOS', '2026-09-30')).toBe('2026-09-30');
+  expect(corte('SUMAS_Y_SALDOS', null)).toBe('2026-12-31'); // se toma como 31-12, y se avisa
+  expect(corte('DIARIO', '2026-12-31')).toBe('2026-12-31');
+  expect(corte('DIARIO', '2026-12-03')).toBe('2026-12-03');
+  expect(corte('DIARIO', '2026-12-03', 'DEFINITIVA')).toBe('2026-12-31');
+  expect(corte(null, '2026-12-31')).toBeNull();
+});
 
 /** La gestoria apunta 100 € mas de amortizacion de la maquinaria: el resultado baja a 7.100. */
 const AMORT_EXTRA: AsientoPrueba = { numero: 12, fecha: '2026-12-31', concepto: 'Amortización complementaria', lineas: [['6810000000', 100, 0], ['2813000000', 0, 100]] };
@@ -79,6 +90,7 @@ describe('definitiva con enero abierto: se sustituye la apertura', () => {
       [1, 'PROVISIONAL', 'SUSTITUIDA'],
       [2, 'DEFINITIVA', 'CONFIRMADA'],
     ]);
+    expect(cargas.map((c) => (c.resumen as { confirmacion: { corte: string } }).confirmacion.corte)).toEqual(['2026-12-31', '2026-12-31']);
     // El histórico de 2026 es el definitivo (12 asientos) y el torno trae la amortización nueva.
     expect(await prisma.journalEntry.count({ where: { companyId: E, estado: 'POSTED', origen: { startsWith: 'HISTORICO' } } })).toBe(12);
     expect(Number((await prisma.activoFijo.findFirstOrThrow({ where: { companyId: E, activo: true, descripcion: 'Torno CNC' } })).amortAcumuladaInicial)).toBe(3100);

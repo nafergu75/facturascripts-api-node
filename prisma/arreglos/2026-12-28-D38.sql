@@ -1,7 +1,7 @@
 -- D38 / B9-5-04 (28-12-2026, rama fix/decisiones-resto): el historial de
 -- proveedores (SupplierAudit) guarda la empresa, para poder consultarlo aunque
--- el proveedor se haya borrado. NO APLICADO en produccion (TiDB, base `conta`).
--- Anotar aqui la fecha al aplicarlo. Aplicarlo ANTES de desplegar el backend
+-- el proveedor se haya borrado. APLICADO en produccion (TiDB, base `conta`) el
+-- 28-12-2026 por el propietario. Habia que aplicarlo ANTES de desplegar el backend
 -- que lo usa: el codigo nuevo escribe la columna.
 --
 -- Riesgo: bajo. ANADE una columna NULL y un indice normal (no unico): no puede

@@ -14,8 +14,8 @@ export const annualAccountsController = {
     const fy = await fiscalYearsService.obtener(req.params.fyId);
     assertAccesoEmpresa(req.user, fy.companyId);
     const modelo = (((req.body ?? {}) as { modelo?: ModeloCuentas }).modelo ?? 'PYME') as ModeloCuentas;
-    const cuenta = await annualAccountsService.generar(fy.id, modelo);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: fy.companyId, action: 'GENERATE_ANNUAL_ACCOUNTS', resourceType: 'ANNUAL_ACCOUNTS', resourceId: cuenta.accountId, meta: { modelo, status: cuenta.status, bloqueos: cuenta.bloqueos.length } });
+    // D37: el rastro (GENERATE_ANNUAL_ACCOUNTS) lo graba el servicio, en la misma transacción que el cambio.
+    const cuenta = await annualAccountsService.generar(fy.id, modelo, req.user!.userId);
     sendOk(res, cuenta, undefined, 201);
   }),
 
@@ -30,8 +30,8 @@ export const annualAccountsController = {
   guardarMemoria: asyncHandler(async (req, res) => {
     const fy = await fiscalYearsService.obtener(req.params.fyId);
     assertAccesoEmpresa(req.user, fy.companyId);
-    const r = await annualAccountsService.guardarNotasMemoria(fy.id, (req.body ?? {}) as Record<string, unknown>);
-    await registrarAuditoria({ userId: req.user!.userId, companyId: fy.companyId, action: 'UPDATE_MEMORIA_NOTES', resourceType: 'FISCAL_YEAR', resourceId: fy.id });
+    // D37: el rastro (UPDATE_MEMORIA_NOTES) lo graba el servicio, en la misma transacción que el cambio.
+    const r = await annualAccountsService.guardarNotasMemoria(fy.id, (req.body ?? {}) as Record<string, unknown>, req.user!.userId);
     sendOk(res, r);
   }),
 

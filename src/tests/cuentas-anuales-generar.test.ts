@@ -238,6 +238,8 @@ describe('generar cuentas anuales: borrador o lista para presentar', () => {
     // B8-X-03: forzar mira ademas si hay asientos de cierre grabados DESPUES de la version (createdAt): aqui ninguno.
     count.mockImplementation(async (q: { where: { createdAt?: unknown } }) => (q.where.createdAt ? 0 : 2));
     pdf.mockClear();
+    const rastro = (prisma as unknown as { auditLog: { create: jest.Mock } }).auditLog.create;
+    rastro.mockClear(); // D37: generar tambien deja su rastro en la transaccion; aqui se mira el de forzar.
     await annualAccountsService.forzarLista('aa1', 'u-admin');
     expect(pdf).toHaveBeenCalledTimes(1);
     expect(pdf.mock.calls[0][1][0].texto).not.toBe('BORRADOR: NO PRESENTAR');
@@ -245,7 +247,6 @@ describe('generar cuentas anuales: borrador o lista para presentar', () => {
     expect(upd.where).toEqual({ id: 'aa1', status: 'DRAFT' });
     expect(upd.data).toMatchObject({ status: 'READY', filePath: 'c1/fy1/x.pdf', dataJson: { forzadaLista: { userId: 'u-admin' } } });
     // D37: el rastro se graba con el cambio, una sola vez y con quien la marca.
-    const rastro = (prisma as unknown as { auditLog: { create: jest.Mock } }).auditLog.create;
     expect(rastro).toHaveBeenCalledTimes(1);
     expect(rastro.mock.calls[0][0].data).toMatchObject({ userId: 'u-admin', companyId: 'c1', action: 'FORCE_READY_ANNUAL_ACCOUNTS', resourceId: 'aa1' });
   });

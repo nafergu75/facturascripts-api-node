@@ -1,6 +1,9 @@
 import { asyncHandler } from '../utils/async-handler';
 import { clientesService, buscarClientes, clientePorNifFicha } from '../services/clientes.service';
+import { cobrosDelCliente } from '../services/fichaCliente.service';
 import { registrarAuditoria } from '../services/auditoria.service';
+import { esFechaReal } from '../schemas/factura-gasto.schemas';
+import { badRequest } from '../utils/http-errors';
 import { sendMessage, sendOk } from '../utils/response';
 
 // B9-5-03: campos de la ficha que se comparan para dejar en la auditoria el antes y el despues.
@@ -18,16 +21,23 @@ function cambiosDeFicha(antes: Record<string, unknown>, despues: Record<string, 
   return camposSinDetalle.length ? { cambios, camposSinDetalle } : { cambios };
 }
 
+/** Fecha AAAA-MM-DD que exista (2026-02-30 no), o nada si no viene. */
+function fechaDeConsulta(v: unknown, campo: string): string | undefined {
+  if (v === undefined || v === '') return undefined;
+  if (typeof v !== 'string' || !esFechaReal(v)) throw badRequest(`La fecha «${campo}» no es válida (AAAA-MM-DD).`, { campo });
+  return v;
+}
+
 export const clientesController = {
   list: asyncHandler(async (req, res) => {
     const data = await clientesService.list(req.companyId!, req.query as Record<string, unknown>);
     sendOk(res, data);
   }),
-  // Buscador de clientes para seleccionar al facturar (Feature 4).
+  // Buscador de clientes para seleccionar al facturar (Feature 4). ?activos=true: solo los activos.
   buscar: asyncHandler(async (req, res) => {
     const q = String(req.query.q ?? '');
     const limit = Math.min(Math.max(1, Number(req.query.limit ?? 20) || 20), 100);
-    sendOk(res, await buscarClientes(req.companyId!, q, limit));
+    sendOk(res, await buscarClientes(req.companyId!, q, limit, req.query.activos === 'true'));
   }),
   // Por NIF (el lector de ventas y el alta), como GET /proveedores/por-nif/:nif.
   porNif: asyncHandler(async (req, res) => {
@@ -36,6 +46,13 @@ export const clientesController = {
   getById: asyncHandler(async (req, res) => {
     const data = await clientesService.getById(req.companyId!, req.params.id);
     sendOk(res, data);
+  }),
+  // Sus facturas emitidas del periodo (?desde=&hasta=), con lo cobrado y lo pendiente, y los totales de su ficha.
+  cobros: asyncHandler(async (req, res) => {
+    const desde = fechaDeConsulta(req.query.desde, 'desde');
+    const hasta = fechaDeConsulta(req.query.hasta, 'hasta');
+    if (desde && hasta && desde > hasta) throw badRequest('La fecha «desde» es posterior a «hasta».', { campo: 'desde' });
+    sendOk(res, await cobrosDelCliente(req.companyId!, req.params.id, { desde, hasta }));
   }),
   create: asyncHandler(async (req, res) => {
     const data = await clientesService.create(req.companyId!, req.body);

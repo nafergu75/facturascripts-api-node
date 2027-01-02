@@ -20,6 +20,9 @@ import { accountingEngineService, desgloseIvaPorTipo } from '../services/account
 import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { nombresDeCuentas } from '../services/cuentasLinea.service';
 import { conNumeroOrden } from '../services/numeroAsiento.service';
+import { aAsientoInforme } from '../services/informesContables.calculo';
+import { asientosDeNominaAgrupados, detalleAgrupado, lineasSinTrabajador, type AsientoAgrupado } from '../services/nominas/asientosAgrupados';
+import { esAsientoDeNomina, whereNoAsientoDeNomina, type LectorContable } from '../services/nominas/lecturaAgrupada';
 import { repartoIngresos } from '../domain/ieepnr';
 import { aCentimos, cuadraEnCentimos } from '../utils/money';
 import { asegurarPlanContableEmpresa } from '../services/chart-of-accounts.service';
@@ -134,6 +137,23 @@ function whereListado(companyId: string, filtros: FiltrosListarAsientos): Prisma
   }
   if (Object.keys(fecha).length) where.fecha = fecha;
   return where;
+}
+
+/**
+ * D22: el listado para quien no tiene Nóminas: los asientos que no son de nómina
+ * (condición para la base) y, aparte, los de nómina agrupados por mes.
+ */
+async function listadoSinNominas(companyId: string, filtros: FiltrosListarAsientos): Promise<{ where: Prisma.JournalEntryWhereInput; agrupados: AsientoAgrupado[] }> {
+  const where = whereListado(companyId, filtros);
+  const { gte, lt, lte } = (where.fecha ?? {}) as { gte?: Date; lt?: Date; lte?: Date };
+  const estados = filtros.estados?.length ? filtros.estados : filtros.estado ? [filtros.estado] : undefined;
+  const agrupados = await asientosDeNominaAgrupados(companyId, {
+    desde: gte,
+    hastaExcl: lt ?? (lte && new Date(lte.getTime() + 1)),
+    estados,
+    origen: filtros.origen,
+  });
+  return { where: { AND: [where, whereNoAsientoDeNomina()] }, agrupados };
 }
 
 /** Mismo cliente o proveedor. */
@@ -782,7 +802,8 @@ export class AccountingEngineController {
           // Un abono del lector resta de lo pendiente de su original al aprobarlo.
           if (asiento.invoiceId) await crearCompensacionesAuto(tx, companyId, asiento.invoiceId, { userId });
         }
-        // D37: el rastro, en la misma transacción. Si no se puede grabar, el asiento sigue sin aprobar.
+        // D37: el rastro (y la marca del 303 que hay que rectificar), en la misma transacción. Si no se
+        // puede grabar, el asiento sigue sin aprobar.
         await registrarAuditoriaEnTransaccion(tx, {
           userId,
           companyId,
@@ -791,9 +812,8 @@ export class AccountingEngineController {
           resourceId: journalEntryId,
           meta: { observaciones },
         });
+        if (confirmado303 && gasto && asiento.invoiceId) await marcarRectificar303(companyId, asiento.invoiceId, confirmado303, Number(gasto.ivaTotal), userId, tx);
       }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-
-      if (confirmado303 && gasto && asiento.invoiceId) await marcarRectificar303(companyId, asiento.invoiceId, confirmado303, Number(gasto.ivaTotal), userId);
 
       return {
         journalEntryId,
@@ -819,10 +839,15 @@ export class AccountingEngineController {
    * - Factura asociada
    * - Validaciones (debe=haber, cuentas, etc.)
    * - Permisos (permitidoAprobar, permitidoAjustar)
+   *
+   * D22: con un `lector` sin Nóminas, un asiento de nómina responde como si no
+   * existiera y el id de uno agrupado («nominas-...») da el del mes. Sin lector
+   * (usos internos) no se tapa nada: la RUTA lo pasa siempre.
    */
   async obtenerAsientoDetallado(
     companyId: string,
     journalEntryId: string,
+    lector?: LectorContable,
   ): Promise<{
     asiento: any;
     lineas: any[];
@@ -841,14 +866,20 @@ export class AccountingEngineController {
     anuladoPor?: { id: string; numeroAsiento: string } | null;
   }> {
     try {
-      const asiento = await prisma.journalEntry.findFirst({
+      const sinNominas = lector?.verNominas === false;
+      const agrupado = sinNominas ? await detalleAgrupado(companyId, journalEntryId) : null;
+      if (agrupado) return agrupado;
+
+      const leido = await prisma.journalEntry.findFirst({
         where: { id: journalEntryId, companyId },
         include: { lineas: true },
       });
 
-      if (!asiento) {
+      if (!leido || (sinNominas && esAsientoDeNomina(aAsientoInforme(leido)))) {
         throw notFound(`Asiento ${journalEntryId} no encontrado.`);
       }
+      const { lineas, fundidas } = sinNominas ? lineasSinTrabajador(leido) : { lineas: leido.lineas, fundidas: false };
+      const asiento = { ...leido, lineas };
 
       // Obtener factura asociada buscando en la tabla correcta según invoiceType
       let factura: any = null;
@@ -903,13 +934,14 @@ export class AccountingEngineController {
           advertencias: [],
         },
         esManual,
-        permitidoEditar: esManual && ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
+        // Con las líneas de los trabajadores fundidas (D22) no se edita: se perdería el detalle de cada uno.
+        permitidoEditar: esManual && !fundidas && ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
         // D13: también el borrador de amortización suelto, que no tiene otra salida.
         permitidoAnular: esManual ? enBorrador || asiento.estado === 'POSTED' : amortizacionSuelta,
         ...(anuladoPor !== undefined ? { anuladoPor } : {}),
         // Lo mismo que acepta aprobarAsiento.
         permitidoAprobar: enBorrador && !amortizacionSuelta,
-        permitidoAjustar: ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
+        permitidoAjustar: !fundidas && ['DRAFT', 'PENDING_REVIEW'].includes(asiento.estado),
         ...(asiento.estado === 'SUSTITUIDO' ? { estadoTexto: ESTADO_SUSTITUIDO } : {}),
       };
     } catch (err) {
@@ -941,20 +973,28 @@ export class AccountingEngineController {
   /**
    * El listado sin paginar y si se ha recortado: pide un asiento mas del tope
    * para saberlo sin contar (con justo `max` asientos no esta recortado).
+   * D22: con un `lector` sin Nóminas, las nóminas van agrupadas por mes, en su fecha.
    */
   async listarAsientosConTope(
     companyId: string,
     filtros: FiltrosListarAsientos,
     max: number = MAX_LISTADO_SIN_PAGINAR,
+    lector?: LectorContable,
   ): Promise<{ asientos: any[]; recortado: boolean }> {
     try {
+      const sinNominas = lector?.verNominas === false ? await listadoSinNominas(companyId, filtros) : null;
       // Con await: si no, un fallo de la consulta no pasaba por este catch.
       const asientos = await prisma.journalEntry.findMany({
-        where: whereListado(companyId, filtros),
+        where: sinNominas?.where ?? whereListado(companyId, filtros),
         include: { lineas: true },
         orderBy: [{ fecha: 'desc' }, { id: 'desc' }],
         take: max + 1,
       });
+      if (sinNominas) {
+        const reales = (await conNumeroOrden(companyId, asientos)).map((a) => ({ ...a, lineas: lineasSinTrabajador(a).lineas }));
+        const todos = [...sinNominas.agrupados, ...reales].sort((a, b) => b.fecha.getTime() - a.fecha.getTime());
+        return { asientos: todos.slice(0, max), recortado: todos.length > max };
+      }
       const recortado = asientos.length > max;
       // MC-06: Nº correlativo del ejercicio en los contabilizados.
       return { asientos: await conNumeroOrden(companyId, recortado ? asientos.slice(0, max) : asientos), recortado };
@@ -972,9 +1012,33 @@ export class AccountingEngineController {
    * estado (DRAFT < PENDING_REVIEW < POSTED < REVERSED...) y, dentro, de mas
    * nuevo a mas antiguo; el id desempata para que las paginas no se solapen.
    * Las lineas llevan solo debe y haber: es lo unico que suma la pantalla.
+   *
+   * D22: con un `lector` sin Nóminas, las nóminas agrupadas por mes van al final,
+   * detrás de los demás asientos: así las páginas y el total son exactos.
    */
-  async listarAsientosPagina(companyId: string, filtros: FiltrosListarAsientos, pagina: PaginationParams) {
+  async listarAsientosPagina(companyId: string, filtros: FiltrosListarAsientos, pagina: PaginationParams, lector?: LectorContable) {
     try {
+      if (lector?.verNominas === false) {
+        const { where, agrupados } = await listadoSinNominas(companyId, filtros);
+        const [reales, numReales] = await Promise.all([
+          prisma.journalEntry.findMany({
+            where,
+            orderBy: [{ estado: 'asc' }, { fecha: 'desc' }, { id: 'desc' }],
+            skip: pagina.offset,
+            take: pagina.limit,
+            include: { lineas: true },
+          }),
+          prisma.journalEntry.count({ where }),
+        ]);
+        const soloImportes = (lineas: Array<{ debe: unknown; haber: unknown }>) => lineas.map(({ debe, haber }) => ({ debe, haber }));
+        const items = [
+          ...(await conNumeroOrden(companyId, reales)).map((a) => ({ ...a, lineas: soloImportes(lineasSinTrabajador(a).lineas) })),
+          ...agrupados
+            .slice(Math.max(0, pagina.offset - numReales), Math.max(0, pagina.offset + pagina.limit - numReales))
+            .map((a) => ({ ...a, lineas: soloImportes(a.lineas) })),
+        ];
+        return { items, total: numReales + agrupados.length, limit: pagina.limit, offset: pagina.offset, page: pagina.page };
+      }
       const where = whereListado(companyId, filtros);
       const [items, total] = await Promise.all([
         prisma.journalEntry.findMany({

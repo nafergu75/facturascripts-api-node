@@ -21,7 +21,7 @@ import { badRequest, conflict } from '../../utils/http-errors';
 import { aCentimos } from '../../utils/money';
 import { crearAsientoConApuntes } from '../asientos.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
-import { registrarAuditoria } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { declaracionRetenciones } from '../impuestosModulo.service';
 import { periodoFiscal } from '../nominas/fiscal';
 import { asegurarCuentas, prepararPlanEmpresa } from '../nominas/plan';
@@ -175,17 +175,19 @@ export async function traspasarExcesoA4709(
         referencia: `${codigo} ${periodo}/${ejercicio}`,
         exigirCuadre: true,
       });
-      return { asientoId: String(creado.asiento.idasiento), numero: String(creado.asiento.numero), fecha, importe };
+      const asientoId = String(creado.asiento.idasiento);
+      // D37: el rastro, en la misma transacción: o quedan el asiento y su fila, o ninguno de los dos.
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId: opciones.userId ?? 'SYSTEM',
+        companyId,
+        action: 'TRASPASO_4709',
+        resourceType: 'JournalEntry',
+        resourceId: asientoId,
+        meta: { modelo: codigo, ejercicio, periodo, importe, cuenta4751 },
+      });
+      return { asientoId, numero: String(creado.asiento.numero), fecha, importe };
     }, OPCIONES_TX),
   );
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: 'TRASPASO_4709',
-    resourceType: 'JournalEntry',
-    resourceId: asiento.asientoId,
-    meta: { modelo: codigo, ejercicio, periodo, importe, cuenta4751 },
-  });
   return { codigo, ejercicio, periodo, importe, cuenta4751, asiento };
 }
 
@@ -201,7 +203,7 @@ export async function anularTraspaso4709(
   const t = await traspaso4709De(companyId, codigo, ejercicio, periodo);
   if (!t) throw conflict(`La retención de abonos del ${codigo} ${delPeriodo(ejercicio, periodo)} no está pasada a la 4709.`, { motivo: 'sin_traspaso' });
   const { abiertos, fechaAnulacion } = await fechaAnulacionPara(companyId, [t.fecha], opciones.fecha ?? undefined);
-  const r = await conReintento(() =>
+  return conReintento(() =>
     prisma.$transaction(async (tx) => {
       await bloquearFechasDeAnulacion(tx, companyId, abiertos, fechaAnulacion);
       const rev = await revertirAsiento(tx, companyId, t.asientoId, {
@@ -215,18 +217,21 @@ export async function anularTraspaso4709(
       });
       // Con contraasiento el original sigue POSTED: deja de contar como traspaso del periodo.
       if (rev.contraasiento) await tx.journalEntry.update({ where: { id: t.asientoId }, data: { invoiceType: TIPO_ANULADO } });
+      // D37: el rastro, en la misma transacción: o quedan la anulación y su fila, o ninguna de las dos.
+      // Si otra anulación llegó antes, revertirAsiento no ha tocado nada: sin cambio, no hay fila.
+      if (rev.revertido || rev.contraasiento) {
+        await registrarAuditoriaEnTransaccion(tx, {
+          userId: opciones.userId ?? 'SYSTEM',
+          companyId,
+          action: 'ANULAR_TRASPASO_4709',
+          resourceType: 'JournalEntry',
+          resourceId: t.asientoId,
+          meta: { modelo: codigo, ejercicio, periodo, importe: t.importe },
+        });
+      }
       return rev;
     }, OPCIONES_TX),
   );
-  await registrarAuditoria({
-    userId: opciones.userId ?? 'SYSTEM',
-    companyId,
-    action: 'ANULAR_TRASPASO_4709',
-    resourceType: 'JournalEntry',
-    resourceId: t.asientoId,
-    meta: { modelo: codigo, ejercicio, periodo, importe: t.importe },
-  });
-  return r;
 }
 
 /** Texto de la pantalla del 111/115 con el exceso: qué hacer y si ya está hecho. */

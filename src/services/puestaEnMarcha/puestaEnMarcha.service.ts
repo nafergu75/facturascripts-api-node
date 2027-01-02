@@ -10,7 +10,7 @@
  */
 import { prisma } from '../../config/database';
 import { badRequest, conflict } from '../../utils/http-errors';
-import { registrarAuditoria, registrarAuditoriaEnTransaccion } from '../auditoria.service';
+import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { aCentimos } from '../../utils/money';
 import type { SaldosEjercicio } from '../contabilidadDatos.service';
 import { anularAsientos, grabarAsientos, OPCIONES_TX, rangoEjercicio, type AsientoNuevo, type Tx } from './asientosEnBloque';
@@ -601,7 +601,7 @@ interface DatosComparativo {
   cuentas: CuentaSaldo[];
 }
 
-function leerDatosComparativo(json: string | null | undefined): DatosComparativo | null {
+export function leerDatosComparativo(json: string | null | undefined): DatosComparativo | null {
   if (!json) return null;
   try {
     const d = JSON.parse(json) as DatosComparativo;
@@ -690,15 +690,29 @@ export async function guardarSaldosComparativo(companyId: string, ejercicio: num
   return db.priorYearData.create({ data: { companyId, ejercicio, ...datos } });
 }
 
+/** Guarda los saldos de un ejercicio anterior. D37: con `userId`, su rastro (IMPORTAR_COMPARATIVO) va en la misma transacción. */
 export async function confirmarComparativo(
   companyId: string,
   entrada: { lectura?: LecturaBalance; cuentas?: CuentaSaldo[] },
   opciones: { ejercicio?: unknown; parte?: ParteComparativo },
+  userId?: string,
 ): Promise<VistaComparativo> {
   const vista = await previsualizarComparativo(companyId, entrada, opciones);
   if (vista.errores.length) throw badRequest(vista.errores[0], { errores: vista.errores });
   if (await comparativoDeCarga(companyId, vista.ejercicio)) throw conflict(textoComparativoDeCarga(vista.ejercicio), { enlace: ENLACE_ARRANQUE });
-  await guardarSaldosComparativo(companyId, vista.ejercicio, vista.cuentas, vista.parte, 'Importado');
+  await prisma.$transaction(async (tx) => {
+    await guardarSaldosComparativo(companyId, vista.ejercicio, vista.cuentas, vista.parte, 'Importado', tx);
+    if (userId) {
+      await registrarAuditoriaEnTransaccion(tx, {
+        userId,
+        companyId,
+        action: 'IMPORTAR_COMPARATIVO',
+        resourceType: 'PriorYearData',
+        resourceId: String(vista.ejercicio),
+        meta: { ejercicio: vista.ejercicio, parte: vista.parte, cuentas: vista.cuentas.length },
+      });
+    }
+  }, OPCIONES_TX);
   return vista;
 }
 
@@ -706,11 +720,15 @@ export async function confirmarComparativo(
 export async function borrarComparativo(companyId: string, ejercicio: number, userId = 'desconocido'): Promise<{ borrado: boolean }> {
   if (await comparativoDeCarga(companyId, ejercicio)) throw conflict(textoComparativoDeCarga(ejercicio), { enlace: ENLACE_ARRANQUE });
   const previo = await prisma.priorYearData.findFirst({ where: { companyId, ejercicio }, select: { id: true, observaciones: true } });
-  const r = await prisma.priorYearData.deleteMany({ where: { companyId, ejercicio } });
-  if (r.count) {
-    await registrarAuditoria({ userId, companyId, action: 'BORRAR_COMPARATIVO', resourceType: 'PriorYearData', resourceId: previo?.id, meta: { ejercicio, observaciones: previo?.observaciones ?? null } });
-  }
-  return { borrado: r.count > 0 };
+  const borradas = await prisma.$transaction(async (tx) => {
+    const r = await tx.priorYearData.deleteMany({ where: { companyId, ejercicio } });
+    // D37: el rastro, en la misma transacción. Si no se puede grabar, el comparativo no se borra.
+    if (r.count) {
+      await registrarAuditoriaEnTransaccion(tx, { userId, companyId, action: 'BORRAR_COMPARATIVO', resourceType: 'PriorYearData', resourceId: previo?.id, meta: { ejercicio, observaciones: previo?.observaciones ?? null } });
+    }
+    return r.count;
+  }, OPCIONES_TX);
+  return { borrado: borradas > 0 };
 }
 
 /**

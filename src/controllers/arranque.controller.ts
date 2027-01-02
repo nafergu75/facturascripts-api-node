@@ -11,6 +11,8 @@ import { reensamblarSubida, borrarSubida } from '../services/puestaEnMarcha/subi
 import { aplicarFase, confirmarCarga, NOMBRE_FASE } from '../services/arranque/aplicar.service';
 import { avisoArranque } from '../services/arranque/aviso.service';
 import { deshacerCarga } from '../services/arranque/deshacer.service';
+import { lectorDe } from '../services/nominas/lectorDe';
+import { comprobacionesParaLector, vistaParaLector } from '../services/arranque/paraLector';
 import { estadoArranque, quitarFichero, reanalizar, subirYAnalizar, validarEjercicio } from '../services/arranque/cargas.service';
 import {
   aceptarAviso,
@@ -59,7 +61,9 @@ export const arranqueController = {
 
   /** GET /:ejercicio — carga vigente, borrador, la que se importa y versiones. */
   estado: asyncHandler(async (req, res) => {
-    sendOk(res, { ...(await estadoArranque(req.companyId!, req.params.ejercicio)), fases: NOMBRE_FASE });
+    const estado = await estadoArranque(req.companyId!, req.params.ejercicio);
+    const borrador = estado.borrador && { ...estado.borrador, vista: vistaParaLector(estado.borrador.vista, lectorDe(req)) };
+    sendOk(res, { ...estado, borrador, fases: NOMBRE_FASE });
   }),
 
   /** POST /:ejercicio/cargas — sube ficheros (multipart «archivos» o «subidaIds») al borrador y lo analiza. */
@@ -74,13 +78,14 @@ export const arranqueController = {
     const r = await subirYAnalizar(req.companyId!, req.params.ejercicio, req.user!.userId, nuevos, json(body.ajustes, 'ajustes'), permisosAlta(req));
     // Los ficheros ya estan guardados en la carpeta de la carga: los trozos sobran.
     for (const id of subidas) await borrarSubida(req.companyId!, id);
-    sendOk(res, r, undefined, 201);
+    sendOk(res, { ...r, vista: vistaParaLector(r.vista, lectorDe(req)) }, undefined, 201);
   }),
 
   /** POST /:ejercicio/cargas/:cargaId/analizar — repite el analisis con ajustes. */
   analizar: asyncHandler(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    sendOk(res, await reanalizar(req.companyId!, req.params.ejercicio, req.params.cargaId, req.user!.userId, json(body.ajustes, 'ajustes'), permisosAlta(req)));
+    const r = await reanalizar(req.companyId!, req.params.ejercicio, req.params.cargaId, req.user!.userId, json(body.ajustes, 'ajustes'), permisosAlta(req));
+    sendOk(res, { ...r, vista: vistaParaLector(r.vista, lectorDe(req)) });
   }),
 
   /** DELETE /:ejercicio/cargas/:cargaId/ficheros/:sha — quita un fichero del borrador. */
@@ -119,12 +124,12 @@ export const arranqueController = {
 
   /** GET /:ejercicio/comprobaciones — A4 en vivo (o las del borrador; null si no hay nada). */
   comprobaciones: asyncHandler(async (req, res) => {
-    sendOk(res, await comprobacionesArranque(req.companyId!, validarEjercicio(req.params.ejercicio)));
+    sendOk(res, comprobacionesParaLector(await comprobacionesArranque(req.companyId!, validarEjercicio(req.params.ejercicio)), lectorDe(req)));
   }),
 
   /** POST /:ejercicio/avisos/:clave/aceptar — { motivo }. */
   aceptarAviso: asyncHandler(async (req, res) => {
-    sendOk(res, await aceptarAviso(req.companyId!, req.params.ejercicio, req.params.clave, (req.body ?? {}).motivo, req.user!.userId));
+    sendOk(res, comprobacionesParaLector(await aceptarAviso(req.companyId!, req.params.ejercicio, req.params.clave, (req.body ?? {}).motivo, req.user!.userId), lectorDe(req)));
   }),
 
   /** PUT /:ejercicio/bancos — { bancos: { '5720000001': { saldoExtracto, bankAccountId?, nueva?, aceptarDiferencia? } } }. */
@@ -132,12 +137,12 @@ export const arranqueController = {
     const body = (req.body ?? {}) as Record<string, unknown>;
     // Con Contabilidad o Tesoreria se escribe el saldo; dar de alta o cambiar la cuenta bancaria es del administrador.
     const puedeCuentas = autorizado(req.user!, req.companyId, ['admin:empresa']);
-    sendOk(res, await guardarBancos(req.companyId!, req.params.ejercicio, body.bancos ?? body, req.user!.userId, puedeCuentas));
+    sendOk(res, comprobacionesParaLector(await guardarBancos(req.companyId!, req.params.ejercicio, body.bancos ?? body, req.user!.userId, puedeCuentas), lectorDe(req)));
   }),
 
   /** PUT /:ejercicio/datos-fiscales — { resultado303T4, cuotasIvaACompensar, basesNegativas, deducciones, resultadoDeclarado }. */
   datosFiscales: asyncHandler(async (req, res) => {
-    sendOk(res, await guardarDatosFiscales(req.companyId!, req.params.ejercicio, req.body ?? {}, req.user!.userId));
+    sendOk(res, comprobacionesParaLector(await guardarDatosFiscales(req.companyId!, req.params.ejercicio, req.body ?? {}, req.user!.userId), lectorDe(req)));
   }),
 
   /** POST /:ejercicio/series — crea F2027 y R2027 predeterminadas. */

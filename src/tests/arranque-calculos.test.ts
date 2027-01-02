@@ -10,6 +10,7 @@ import { cuadrarCartera, DOCUMENTO_SIN_DETALLE } from '../services/arranque/cart
 import { comprobarCarga, type EntradaComprobaciones } from '../services/arranque/comprobaciones';
 import type { PartidaLeida } from '../services/arranque/extractores';
 import { analizarDiario, origenHistorico, saldosDesdeDiario } from '../services/arranque/historico';
+import { comprobacionesParaLector } from '../services/arranque/paraLector';
 import { analizarSaldos, saldosDeLineas } from '../services/arranque/saldos';
 import type { ApunteLeido, CuentaSaldo } from '../services/puestaEnMarcha/lectorContable';
 import { CARTERA_A, DIARIO_A, SALDOS_A, SALDOS_B, type AsientoPrueba } from './fixtures/arranque/generar';
@@ -187,6 +188,23 @@ describe('comprobaciones (A4)', () => {
     e.saldosDesdeDiario = true;
     e.diario = { ...e.diario!, descuadrados: [{ clave: '3', fecha: '2026-02-20', debe: 6050, haber: 6000, diferencia: 50 }], comparacion: null };
     expect(comprobarCarga(e).nivel).toBe('ERRORES');
+  });
+
+  // R2-LEVE-1: el número de un asiento que empieza por 465 o 640 no es la subcuenta de un trabajador.
+  it('D22: sin Nóminas se sigue viendo qué asientos no cuadran, sea cual sea su número', () => {
+    const e = base();
+    const linea = (asiento: string, fecha: string, cuenta: string, debe: number, haber: number): ApunteLeido => ({ fila: 1, fecha, asiento, cuenta, nombre: '', concepto: 'Apunte', debe, haber });
+    const apuntes = [
+      linea('46512', '2026-01-31', '4300000001', 112, 0), linea('46512', '2026-01-31', '7000000000', 0, 100),
+      linea('64077', '2026-02-01', '4300000001', 53, 0), linea('64077', '2026-02-01', '7000000000', 0, 50),
+    ];
+    e.diario = analizarDiario(apuntes, 2026, { cuentas: [{ codigo: '4650001', nombre: 'Fulano Uno', saldo: -1500.11 }], tipo: 'SIN_REGULARIZAR', fechaCorte: '2026-12-31' });
+    const detalle = (clave: string, verNominas: boolean) => comprobacionesParaLector(comprobarCarga(e), { verNominas }).puntos.find((p) => p.clave === clave)?.detalle;
+    expect(detalle('diario:descuadre', true)).toHaveLength(2);
+    expect(detalle('diario:descuadre', false)).toEqual(['46512 del 31/01/2026: diferencia 12,00 €', '64077 del 01/02/2026: diferencia 3,00 €']);
+    // Lo de los trabajadores sigue tapado en el punto de al lado.
+    expect(JSON.stringify(detalle('diario:sumas-saldos', true))).toContain('4650001');
+    expect(JSON.stringify(detalle('diario:sumas-saldos', false))).not.toMatch(/4650001|1[.]?500/);
   });
 
   it('D3: cartera que no cuadra = faltan datos', () => {

@@ -15,6 +15,13 @@
  * del diario de la gestoria) no salen salvo que se pidan (incluirCierre), como
  * en el diario: dejan las cuentas a cero el 31-12 y, con ellos, la diferencia
  * de una cuenta o de un cliente ya no seria su saldo.
+ *
+ * D22: a quien no tiene el permiso de Nominas (verNominas = false) los asientos
+ * de nomina no le salen: van al final del listado, agrupados por mes, y las
+ * cuentas de sueldos (640, 641, 642, 465 y 460) de la apertura, la regularizacion y
+ * el cierre, en una sola linea cada una. Los filtros se aplican
+ * sobre lo agrupado, para que buscando un importe o un texto no se encuentre la
+ * nomina de una persona.
  */
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/database';
@@ -23,6 +30,8 @@ import { validarEjercicio } from '../utils/anios';
 import { tipoAsiento, type TipoAsiento } from './contabilidadDatos.service';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { datosEmpresa, terceroParaMayor, type TerceroDelMayor } from './informesContables.service';
+import { aAsientoInforme } from './informesContables.calculo';
+import { agruparNominasParaLector, leerIdAgrupado, mesesCompletos, notaDeCuentasCortadas, NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, sqlAsientoDeNomina, sqlEsCuentaDeSueldos, sqlNombreDeSueldos, whereAsientoMixto, whereParaAgrupar } from './nominas/lecturaAgrupada';
 import { MAX_DESCARGA, miles, type FormatoDescarga } from './topesDescarga';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -61,6 +70,8 @@ export interface FiltroApuntes {
   importeMax?: number;
   /** Con la regularizacion y el cierre del ejercicio (por defecto no salen, como en el diario). */
   incluirCierre: boolean;
+  /** D22: quien lee tiene el permiso de Nominas (lo rellena la ruta). Con false, las nominas van agrupadas por mes. */
+  verNominas?: boolean;
 }
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
@@ -230,6 +241,7 @@ function condiciones(companyId: string, f: FiltroApuntes, opts: { todosLosTipos?
     Prisma.sql`e.fecha < ${diaSiguiente(f.periodo.hasta)}`,
     Prisma.sql`e.estado IN (${Prisma.join(ESTADOS[f.estado])})`,
   ];
+  if (f.verNominas === false) partes.push(Prisma.sql`NOT ${sqlAsientoDeNomina()}`);
   if (!f.incluirCierre && !opts.todosLosTipos) partes.push(Prisma.sql`NOT ${ES_CIERRE}`);
   if (f.cuenta) partes.push(Prisma.sql`l.accountCode LIKE ${`${f.cuenta}%`}`);
   if (f.tercero) partes.push(condicionTercero(companyId, f.tercero));
@@ -286,11 +298,33 @@ const aNumero = (v: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+/**
+ * Las lineas de los asientos (alias `l`). D22: sin el permiso de Nominas, las
+ * 640, 641, 642, 465 y 460 de cada asiento van sumadas en una linea por cuenta (Debe y Haber
+ * por separado), con el nombre oficial y sin la referencia: los del apunte
+ * pueden ser de una persona.
+ * Al hacerlo en el origen, los filtros, los totales y la pagina solo ven la suma.
+ */
+function lineasSql(companyId: string, f: FiltroApuntes): Prisma.Sql {
+  if (f.verNominas !== false) return Prisma.sql`JournalEntryLine l`;
+  const deSueldos = sqlEsCuentaDeSueldos();
+  // Solo las del periodo: la union se calcula entera antes de filtrar.
+  const delPeriodo = Prisma.sql`l.companyId = ${companyId} AND l.entryId IN (
+    SELECT p.id FROM JournalEntry p WHERE p.companyId = ${companyId} AND p.fecha >= ${inicioDia(f.periodo.desde)} AND p.fecha < ${diaSiguiente(f.periodo.hasta)})`;
+  return Prisma.sql`(
+    SELECT l.id, l.entryId, l.companyId, l.accountCode, l.accountName, l.debe, l.haber, l.referencia, l.createdAt
+    FROM JournalEntryLine l WHERE ${delPeriodo} AND NOT ${deSueldos}
+    UNION ALL
+    SELECT MIN(l.id), l.entryId, l.companyId, LEFT(l.accountCode, 3), MIN(${sqlNombreDeSueldos()}), SUM(l.debe), SUM(l.haber), NULL, MIN(l.createdAt)
+    FROM JournalEntryLine l WHERE ${delPeriodo} AND ${deSueldos}
+    GROUP BY l.entryId, l.companyId, LEFT(l.accountCode, 3)) l`;
+}
+
 async function filasSql(companyId: string, f: FiltroApuntes, limite: number, saltar: number): Promise<FilaSql[]> {
   return prisma.$queryRaw<FilaSql[]>`
     SELECT l.id, l.accountCode AS cuenta, l.accountName AS nombreApunte, l.debe, l.haber, l.referencia,
            e.id AS asientoId, e.fecha, e.numeroAsiento, e.descripcion, e.estado, e.origen, e.invoiceId, e.invoiceType
-    FROM JournalEntryLine l
+    FROM ${lineasSql(companyId, f)}
     JOIN JournalEntry e ON e.id = l.entryId
     WHERE ${condiciones(companyId, f)}
     ${ORDEN}
@@ -323,7 +357,7 @@ async function totalesSql(companyId: string, f: FiltroApuntes): Promise<TotalesA
            COALESCE(SUM(CASE WHEN ${sale} THEN l.haber ELSE 0 END), 0) AS haber,
            COALESCE(SUM(CASE WHEN ${sale} AND e.estado <> 'POSTED' THEN 1 ELSE 0 END), 0) AS borradores,
            COALESCE(SUM(CASE WHEN ${ES_CIERRE} THEN 1 ELSE 0 END), 0) AS deCierre
-    FROM JournalEntryLine l
+    FROM ${lineasSql(companyId, f)}
     JOIN JournalEntry e ON e.id = l.entryId
     WHERE ${condiciones(companyId, f, { todosLosTipos: true })}`;
   const debe = round2(aNumero(r?.debe));
@@ -398,6 +432,12 @@ export interface Apunte {
   haber: number;
   documento: DocumentoApunte | null;
   tercero: TerceroApunte | null;
+}
+
+/** Los apuntes de las nominas agrupadas; `compensado`, si en las cuentas del filtro se ha restado un contraasiento (para la nota de la descarga). */
+interface ApuntesDeNominas {
+  apuntes: Apunte[];
+  compensado: boolean;
 }
 
 /** «2026-03» -> «marzo de 2026». */
@@ -562,6 +602,79 @@ async function completar(companyId: string, filas: FilaSql[]): Promise<Apunte[]>
 }
 
 // ---------------------------------------------------------------------------
+// Nominas agrupadas por mes (D22)
+// ---------------------------------------------------------------------------
+
+/** Sin mayusculas ni tildes: «nominas» encuentra «Nóminas 03/2026 (agrupadas)». */
+const paraBuscar = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/**
+ * Los apuntes de las nominas y sus pagos para quien no tiene el permiso de
+ * Nominas: uno por mes, estado y cuenta, por fecha. El filtro se aplica DESPUES
+ * de agrupar. Un mes sale entero o no sale (mesesCompletos), empiece donde
+ * empiece el periodo.
+ */
+async function apuntesDeNominas(companyId: string, f: FiltroApuntes): Promise<ApuntesDeNominas> {
+  const meses = f.verNominas === false ? mesesCompletos(f.periodo.desde, f.periodo.hasta) : null;
+  if (!meses) return { apuntes: [], compensado: false };
+  const asientos = await prisma.journalEntry.findMany({
+    where: {
+      AND: [{ companyId, fecha: { gte: inicioDia(meses.desde), lt: diaSiguiente(meses.hasta) } }, whereParaAgrupar(ESTADOS[f.estado])],
+    },
+    include: { lineas: true },
+  });
+  const buscado = f.texto && paraBuscar(f.texto);
+  const entra = (l: { cuenta: string; debe: number; haber: number }): boolean => {
+    const importe = Math.max(Math.abs(l.debe), Math.abs(l.haber));
+    return (!f.cuenta || l.cuenta.startsWith(f.cuenta))
+      && (!f.tercero || f.tercero.subcuentas.includes(l.cuenta))
+      && (f.importeMin === undefined || importe >= f.importeMin)
+      && (f.importeMax === undefined || importe <= f.importeMax);
+  };
+  const grupos = agruparNominasParaLector(asientos.map((e) => ({ ...aAsientoInforme(e), estado: e.estado })), { hasta: f.periodo.hasta })
+    .filter((a) => leerIdAgrupado(a.id) && (!buscado || paraBuscar(`${a.concepto}\n${a.numero}`).includes(buscado)));
+  return {
+    // Una cuenta que ha quedado a cero no lleva apunte, pero cuenta para la nota.
+    compensado: grupos.some((a) => a.compensadas?.some((cuenta) => entra(a.lineas.find((l) => l.cuenta === cuenta) ?? { cuenta, debe: 0, haber: 0 }))),
+    apuntes: grupos.flatMap((a) =>
+      a.lineas.filter(entra).map((l): Apunte => ({
+        id: `${a.id}:${l.cuenta}`,
+        fecha: a.fecha,
+        asientoId: a.id,
+        asiento: a.numero,
+        estado: a.estado === 'POSTED' ? 'APROBADO' : 'BORRADOR',
+        tipoAsiento: a.tipo,
+        enlaceAsiento: `/dashboard/motor-contable/${a.id}`,
+        cuenta: l.cuenta,
+        nombreCuenta: l.nombre,
+        concepto: a.concepto,
+        referencia: null,
+        debe: l.debe,
+        haber: l.haber,
+        documento: a.invoiceType === 'NOMINA_PAGO'
+          ? { tipo: 'PAGO_NOMINAS', texto: 'Pago de nóminas del mes (agrupado)', enlace: null }
+          : { tipo: 'NOMINA', texto: 'Nóminas del mes (agrupadas)', enlace: null },
+        tercero: null,
+      })),
+    ),
+  };
+}
+
+/** Los totales de la base mas los de las nominas agrupadas. */
+function sumarNominas(t: TotalesApuntes, nominas: Apunte[]): TotalesApuntes {
+  const debe = round2(nominas.reduce((s, a) => s + a.debe, t.debe));
+  const haber = round2(nominas.reduce((s, a) => s + a.haber, t.haber));
+  return {
+    ...t,
+    apuntes: t.apuntes + nominas.length,
+    debe,
+    haber,
+    diferencia: round2(debe - haber),
+    enBorrador: t.enBorrador + nominas.filter((a) => a.estado === 'BORRADOR').length,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Listado paginado
 // ---------------------------------------------------------------------------
 
@@ -586,12 +699,17 @@ export function paginaDeConsulta(q: Record<string, unknown>): Required<OpcionesP
 export async function listarApuntes(companyId: string, f: FiltroApuntes, opciones: OpcionesPagina = {}) {
   const porPagina = Math.min(Math.max(1, opciones.porPagina ?? POR_PAGINA), MAX_POR_PAGINA);
   const pagina = Math.max(1, opciones.pagina ?? 1);
-  const [totales, filas, movimientosAntiguos] = await Promise.all([
+  const saltar = (pagina - 1) * porPagina;
+  const [enBase, filas, { apuntes: nominas }, movimientosAntiguos] = await Promise.all([
     totalesSql(companyId, f),
-    filasSql(companyId, f, porPagina, (pagina - 1) * porPagina),
+    filasSql(companyId, f, porPagina, saltar),
+    apuntesDeNominas(companyId, f),
     // Si la empresa tiene movimientos anotados a mano (tabla Movement), la pantalla enseña el enlace a «Movimientos antiguos».
     prisma.movement.count({ where: { companyId } }),
   ]);
+  const totales = sumarNominas(enBase, nominas);
+  // Las nominas agrupadas van detras del ultimo apunte de la base: completan la pagina en la que se acaban.
+  const deNominas = nominas.slice(Math.max(0, saltar - enBase.apuntes), Math.max(0, saltar + porPagina - enBase.apuntes));
   return {
     periodo: f.periodo,
     filtro: {
@@ -607,7 +725,7 @@ export async function listarApuntes(companyId: string, f: FiltroApuntes, opcione
     porPagina,
     paginas: Math.max(1, Math.ceil(totales.apuntes / porPagina)),
     totales,
-    apuntes: await completar(companyId, filas),
+    apuntes: [...(await completar(companyId, filas)), ...deNominas],
     movimientosAntiguos,
   };
 }
@@ -672,11 +790,19 @@ async function simboloCuenta(companyId: string): Promise<string> {
   return moneda === 'EUR' ? '€' : moneda;
 }
 
+/** D22: ¿hay en el periodo algun asiento que junte nominas con otros movimientos? (tambien en un mes que no sale). */
+async function hayAsientosMixtos(companyId: string, f: FiltroApuntes): Promise<boolean> {
+  const { desde, hasta } = f.periodo;
+  const where = { AND: [{ companyId, estado: { in: ESTADOS[f.estado] }, fecha: { gte: inicioDia(desde), lt: diaSiguiente(hasta) } }, whereAsientoMixto()] };
+  return !!(await prisma.journalEntry.findFirst({ where, select: { id: true } }));
+}
+
 /** Todos los apuntes del filtro como TablaInforme (Fecha, Asiento, Cuenta, Nombre de la cuenta, Concepto, Debe y Haber, y el total). */
 export async function informeApuntes(companyId: string, f: FiltroApuntes, formato: FormatoDescarga = 'xlsx') {
-  const totales = await totalesSql(companyId, f);
+  const [enBase, { apuntes: nominas, compensado }] = await Promise.all([totalesSql(companyId, f), apuntesDeNominas(companyId, f)]);
+  const totales = sumarNominas(enBase, nominas);
   if (totales.apuntes > MAX_DESCARGA[formato]) throw demasiados(totales.apuntes, formato);
-  const apuntes = await completar(companyId, totales.apuntes ? await filasSql(companyId, f, MAX_DESCARGA[formato], 0) : []);
+  const apuntes = [...(await completar(companyId, enBase.apuntes ? await filasSql(companyId, f, MAX_DESCARGA[formato], 0) : [])), ...nominas];
   const simbolo = await simboloCuenta(companyId);
 
   const filas: FilaInforme[] = apuntes.map((a) => ({
@@ -694,6 +820,7 @@ export async function informeApuntes(companyId: string, f: FiltroApuntes, format
     : `${p.nombre.charAt(0).toUpperCase()}${p.nombre.slice(1)} (del ${fechaES(p.desde)} al ${fechaES(p.hasta)})`;
   const filtro = textoFiltro(f, simbolo);
   const d = totales.diferencia;
+  const notaCortadas = f.verNominas === false ? notaDeCuentasCortadas({ cuenta: f.cuenta }) : null;
   const notas = [
     `Diferencia (Debe − Haber): ${num(Math.abs(d))}\u00a0${simbolo}${d > 0 ? ' de saldo deudor' : d < 0 ? ' de saldo acreedor' : ''}.`,
     `${QUE_ASIENTOS[f.estado]}, por fecha de asiento. Los asientos anulados no salen.`,
@@ -703,6 +830,10 @@ export async function informeApuntes(companyId: string, f: FiltroApuntes, format
     ...(totales.enBorrador
       ? [`${totales.enBorrador === 1 ? 'Un apunte es' : `${totales.enBorrador} apuntes son`} de asientos en borrador, marcados con «(borrador)»: todavía no cuentan en el mayor ni en los informes hasta aprobarlos en el Motor contable.`]
       : []),
+    ...(f.verNominas === false ? [`${NOTA_NOMINAS_AGRUPADAS} Van al final de la lista.`] : []),
+    ...(f.verNominas === false && (await hayAsientosMixtos(companyId, f)) ? [NOTA_ASIENTOS_MIXTOS] : []),
+    ...(notaCortadas ? [notaCortadas] : []),
+    ...(compensado ? [NOTA_NOMINAS_ANULADAS] : []),
     ...(f.tercero ? [`De ${f.tercero.nombre} salen los apuntes de su cuenta${f.tercero.subcuentas.length ? ` (${f.tercero.subcuentas.join(' y ')})` : ''}: sus facturas y lo cobrado o pagado. Las líneas de ventas, compras o IVA de sus facturas no salen.`] : []),
     ...(!apuntes.length ? ['No hay apuntes con este filtro.'] : []),
   ];

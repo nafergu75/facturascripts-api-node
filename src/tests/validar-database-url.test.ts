@@ -39,6 +39,11 @@ describe('CFG-VPROD validar-database-url.sh', () => {
     ['repetida con connection_limit en medio', `${BUENA}&connection_limit=1${BUENA}&connection_limit=1`],
     ['sin sslaccept=strict', `mysql://u:${CONTRASENA}@h:4000/db`],
     ['con sslaccept distinto de strict', `mysql://u:${CONTRASENA}@h:4000/db?sslaccept=accept_invalid_certs`],
+    // La API tampoco arranca con estas (D49).
+    ['con sslaccept repetido, el ultimo sin verificar', `${BUENA}&sslaccept=accept_invalid_certs`],
+    ['con sslaccept repetido, el primero sin verificar', `mysql://u:${CONTRASENA}@h:4000/db?sslaccept=accept_invalid_certs&sslaccept=strict`],
+    ['con # sin codificar en la contrasena', `mysql://u:p#${CONTRASENA}@h:4000/db?sslaccept=strict`],
+    ['con dos signos ?', `mysql://u:${CONTRASENA}@h:4000/db?connection_limit=1?sslaccept=strict`],
     ['con espacio final', `${BUENA} `],
     ['con salto de linea final', `${BUENA}\n`],
     ['con retorno de carro final (fichero CRLF)', `${BUENA}\r`],

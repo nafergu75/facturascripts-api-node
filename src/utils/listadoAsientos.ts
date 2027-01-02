@@ -7,7 +7,7 @@
  *    en la base se graba tal cual ('SUSTITUIDO'). ESTADO_SUSTITUIDO es solo la
  *    etiqueta que se enseña, no se usa para filtrar.
  *  - desde / hasta: AAAA-MM-DD, de dia completo: hasta entra entero (se filtra
- *    por < el dia siguiente, como cargarAsientos de los informes).
+ *    por < el dia siguiente, como leerAsientosPosted de los informes).
  *  - page / limit: si llega alguno, el listado va paginado ({ items, total });
  *    si no, el modo antiguo (un array, con tope).
  */

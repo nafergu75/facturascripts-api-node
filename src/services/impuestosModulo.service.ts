@@ -1,13 +1,15 @@
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database';
+import { prisma, type ClienteBD, type TransaccionBD } from '../config/database';
 import { logger } from '../config/logger';
 import { listarCuentasBancarias } from './bancos.service';
 import { fichaModelo } from './impuestosTextos';
 import { generarPdfA } from '../utils/pdf-a';
 import { getObject, putObject } from '../utils/storage';
 import { nombreSeguro } from '../utils/nombre-seguro';
-import { casillasParaPantalla, enmascararIban, esIbanTapado } from '../utils/iban';
+import { casillasParaPantalla, enmascararIban, enmascararIbanEnTexto, esIbanTapado } from '../utils/iban';
+import { borrarFicheroSuelto } from '../utils/fichero-suelto';
+import { conReintento, conReintentoConflicto } from '../utils/reintento';
 import {
   EstadoModeloImpuesto,
   ModeloImpuestoDetalle,
@@ -70,11 +72,12 @@ import {
   type VigenciaRegimen,
 } from '../domain/calendarioFiscal';
 import { ajustesFiscalesDeFila, type AjustesFiscales } from '../domain/ajustes.model';
-import { contextoDeclaracion } from './declaracionesAeat/declaraciones.service';
+import { contextoDeclaracion, type Justificante } from './declaracionesAeat/declaraciones.service';
 import { anioEspana, hoyEspana } from '../utils/fechas';
 import { inicioDeducido, inicioLlevanzaApp } from '../utils/anios';
 import { plazoAeat, plazoDomiciliacion, ultimoDiaFebrero } from '../domain/plazosAeat';
 import { llevanzaExterna } from './periodos.service';
+import { registrarAuditoriaEnTransaccion } from './auditoria.service';
 import { datosFiscalesArrastrados } from './arranque/seguimiento.service';
 import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.service';
 
@@ -101,6 +104,10 @@ import { listaNumeros, ventasEmitidasSinAsiento } from './ventasSinAsiento.servi
  *  - "Guardar" = conserva la edicion manual (origen 'manual-mixto'); los totales
  *    dependientes NO se recalculan (el usuario los ajusta a mano, como en el video).
  * Persistencia Prisma (tabla ModeloImpuesto). Sin almacen en memoria (CAL-14).
+ *
+ * D37: las operaciones que cambian un modelo reciben al final `actor` (la persona que lo pide) y
+ * graban su rastro en la misma transaccion, tambien con la fila que se crea al vuelo: o queda todo
+ * o nada. Sin `actor` (procesos internos), el mismo cambio sin rastro. Si no cambia nada, no hay fila.
  */
 
 type Casillas = Record<string, number | string | null>;
@@ -282,12 +289,17 @@ export async function inicioImplicito(companyId: string): Promise<string | null>
   }
 }
 
-export async function datosCalendarioEmpresa(companyId: string, opciones: { sinInicio?: boolean } = {}): Promise<DatosCalendarioEmpresa> {
+export async function datosCalendarioEmpresa(
+  companyId: string,
+  opciones: { sinInicio?: boolean } = {},
+  /** Dentro de una transaccion, su `tx`, y siempre con sinInicio: el inicio deducido lee con el cliente global. */
+  db: ClienteBD | TransaccionBD = prisma,
+): Promise<DatosCalendarioEmpresa> {
   const [fila, cfg, guardadas] = await Promise.all([
-    prisma.ajustesFiscales.findUnique({ where: { companyId } }),
-    prisma.legalConfig.findUnique({ where: { companyId }, select: { tipoSociedad: true } }),
+    db.ajustesFiscales.findUnique({ where: { companyId } }),
+    db.legalConfig.findUnique({ where: { companyId }, select: { tipoSociedad: true } }),
     // Sin la tabla de vigencias (esquema sin aplicar): la vigencia implicita de antes.
-    prisma.ajustesFiscalesVigencia.findMany({ where: { companyId }, orderBy: { desde: 'asc' } }).catch(sinTablaComo(companyId, [])),
+    db.ajustesFiscalesVigencia.findMany({ where: { companyId }, orderBy: { desde: 'asc' } }).catch(sinTablaComo(companyId, [])),
   ]);
   const ajustes = ajustesFiscalesDeFila(fila);
   const vigencias: VigenciaRegimen[] = guardadas.length
@@ -305,10 +317,10 @@ export async function datosCalendarioEmpresa(companyId: string, opciones: { sinI
  * Lo que decide el calendario de la empresa: sus ajustes fiscales y si es
  * autonomo. Sin `ejercicio`, los ajustes guardados ahora; con `ejercicio`, el
  * regimen vigente el 1 de enero de ese año (un cambio de regimen no reescribe
- * años pasados).
+ * años pasados). Dentro de una transaccion, con su `tx`.
  */
-export async function opcionesCalendarioEmpresa(companyId: string, ejercicio?: number): Promise<OpcionesCalendario> {
-  const d = await datosCalendarioEmpresa(companyId, { sinInicio: true });
+export async function opcionesCalendarioEmpresa(companyId: string, ejercicio?: number, tx?: TransaccionBD): Promise<OpcionesCalendario> {
+  const d = await datosCalendarioEmpresa(companyId, { sinInicio: true }, tx);
   if (ejercicio === undefined) return { ajustes: d.ajustes, autonomo: d.autonomo };
   return { ajustes: { ...d.ajustes, ...regimenEn(d.vigencias, `${ejercicio}-01-01`) }, autonomo: d.autonomo };
 }
@@ -464,15 +476,17 @@ export async function calendarioResultante(
  * el año en curso); el cambio empieza en el primer trimestre libre
  * (domain/calendarioFiscal, planCambioCalendario). Los años pasados no cambian.
  * Devuelve el cambio del año en curso y de los siguientes que tengan filas.
+ * Con `tx`, todo va en esa transaccion; sin el, cada ejercicio en la suya.
  */
 export async function aplicarCambioCalendario(
   companyId: string,
   opciones: OpcionesCalendario,
   hoy: string,
   aplicarDesde?: string,
+  tx?: TransaccionBD,
 ): Promise<CambioCalendario[]> {
   const anio = Number(hoy.slice(0, 4));
-  const filas = await prisma.modeloImpuesto.findMany({
+  const filas = await (tx ?? prisma).modeloImpuesto.findMany({
     where: { companyId, ejercicio: { gte: anio } },
     select: { id: true, codigo: true, ejercicio: true, periodo: true, estado: true, origen: true },
   });
@@ -487,16 +501,20 @@ export async function aplicarCambioCalendario(
     }
     const plan = planDelEjercicio(ejercicio, existentes, opciones, hoy, aplicarDesde);
     if (plan.borrar.length || plan.crear.length) {
-      await prisma.$transaction([
-        // Solo las que siguen sin presentar, sin omitir y sin editar a mano.
-        prisma.modeloImpuesto.deleteMany({
-          where: { companyId, id: { in: plan.borrar }, estado: 'vigente', OR: [{ origen: null }, { origen: { not: 'manual-mixto' } }] },
-        }),
-        prisma.modeloImpuesto.createMany({
-          data: plan.crear.map(({ codigo, periodo }: EntradaCalendario) => ({ companyId, codigo, ejercicio, periodo, estado: 'vigente' })),
-          skipDuplicates: true,
-        }),
-      ]);
+      // Solo las que siguen sin presentar, sin omitir y sin editar a mano.
+      const borrar = {
+        where: { companyId, id: { in: plan.borrar }, estado: 'vigente', OR: [{ origen: null }, { origen: { not: 'manual-mixto' } }] },
+      };
+      const crear = {
+        data: plan.crear.map(({ codigo, periodo }: EntradaCalendario) => ({ companyId, codigo, ejercicio, periodo, estado: 'vigente' })),
+        skipDuplicates: true,
+      };
+      if (tx) {
+        await tx.modeloImpuesto.deleteMany(borrar);
+        await tx.modeloImpuesto.createMany(crear);
+      } else {
+        await prisma.$transaction([prisma.modeloImpuesto.deleteMany(borrar), prisma.modeloImpuesto.createMany(crear)]);
+      }
     }
     out.push({
       ejercicio,
@@ -530,32 +548,44 @@ async function deIdVirtual(companyId: string, modeloId: string): Promise<{ codig
   return deseado.some((d) => d.codigo === codigo && d.periodo === periodo) ? { codigo, ejercicio, periodo } : null;
 }
 
-/**
- * Fila de un modelo por su id. Un id virtual se lee sin crear la fila; con
- * `crear` (operaciones de escritura) se crea vigente si aun no existe.
- */
-async function cargarFila(companyId: string, modeloId: string, opts: { crear?: boolean } = {}): Promise<FilaModelo> {
+const filaDeBD = <T extends { casillas: unknown; datos: unknown }>(f: T) => ({ ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null });
+
+/** Fila de un modelo por su id. Solo lee: un id virtual sin fila se devuelve vacio, sin crearla. */
+async function cargarFila(companyId: string, modeloId: string): Promise<FilaModelo> {
   if (modeloId.startsWith(PREFIJO_VIRTUAL)) {
     const v = await deIdVirtual(companyId, modeloId);
     if (!v) throw notFound('Modelo de impuesto no encontrado.');
-    const clavePrisma = { companyId_codigo_ejercicio_periodo: { companyId, ...v } };
-    let f = await prisma.modeloImpuesto.findUnique({ where: clavePrisma });
-    if (!f && opts.crear) {
-      try {
-        f = await prisma.modeloImpuesto.create({ data: { companyId, ...v, estado: 'vigente' } });
-      } catch {
-        f = await prisma.modeloImpuesto.findUniqueOrThrow({ where: clavePrisma });
-      }
-    }
-    return f ? { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null } : filaVirtual(companyId, v.codigo, v.ejercicio, v.periodo);
+    const f = await prisma.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, ...v } } });
+    return f ? filaDeBD(f) : filaVirtual(companyId, v.codigo, v.ejercicio, v.periodo);
   }
   const f = await prisma.modeloImpuesto.findUnique({ where: { id: modeloId } });
   if (!f || f.companyId !== companyId) throw notFound('Modelo de impuesto no encontrado.');
-  return { ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null };
+  return filaDeBD(f);
 }
 
-async function guardarFila(fila: FilaModelo): Promise<void> {
-  await prisma.modeloImpuesto.update({
+/**
+ * Transaccion que cambia filas de ModeloImpuesto (tambien la de los ajustes fiscales). READ COMMITTED: tras esperar el bloqueo de la
+ * fila se relee lo ultimo confirmado (en TiDB una lectura normal veria la foto del inicio). Se repite
+ * entera si otra peticion a la vez ha creado la misma fila o la base la aborta para dejar pasar a otra.
+ */
+export const enTransaccion = <T>(fn: (tx: TransaccionBD) => Promise<T>): Promise<T> =>
+  conReintentoConflicto(() => conReintento(() => prisma.$transaction(fn, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })));
+
+/**
+ * La fila leida antes con cargarFila, bloqueada y releida para cambiarla; si aun no existia (id
+ * virtual), se crea vigente aqui, en la misma transaccion que el cambio.
+ */
+async function filaParaCambiar(tx: TransaccionBD, leida: FilaModelo): Promise<FilaModelo> {
+  const { companyId, codigo, ejercicio, periodo } = leida;
+  await tx.$queryRaw`SELECT id FROM ModeloImpuesto WHERE companyId = ${companyId} AND codigo = ${codigo} AND ejercicio = ${ejercicio} AND periodo = ${periodo} FOR UPDATE`;
+  const f = await tx.modeloImpuesto.findUnique({ where: { companyId_codigo_ejercicio_periodo: { companyId, codigo, ejercicio, periodo } } });
+  if (f) return filaDeBD(f);
+  if (!leida.id.startsWith(PREFIJO_VIRTUAL)) throw notFound('Modelo de impuesto no encontrado.');
+  return filaDeBD(await tx.modeloImpuesto.create({ data: { companyId, codigo, ejercicio, periodo, estado: 'vigente' } }));
+}
+
+async function guardarFila(tx: TransaccionBD, fila: FilaModelo): Promise<void> {
+  await tx.modeloImpuesto.update({
     where: { id: fila.id },
     data: {
       estado: fila.estado,
@@ -568,6 +598,34 @@ async function guardarFila(fila: FilaModelo): Promise<void> {
     },
   });
 }
+
+/** D37: el rastro de un cambio en un modelo, en su misma transaccion (sin `actor`, un proceso interno, no se deja). */
+async function rastroModelo(tx: TransaccionBD, actor: string | undefined, companyId: string, action: string, resourceId: string, meta: Record<string, unknown>): Promise<void> {
+  if (!actor) return;
+  await registrarAuditoriaEnTransaccion(tx, { userId: actor, companyId, action, resourceType: 'MODELO_IMPUESTO', resourceId, meta });
+}
+
+/** B9-5-08: valor de una casilla para la auditoria (un IBAN escrito en una casilla va tapado). */
+const valorDeRastro = (v: unknown): unknown => (typeof v === 'string' ? enmascararIbanEnTexto(v) : v ?? null);
+
+/**
+ * B9-5-08: casillas de `claves` que no valen lo mismo antes que despues, con los dos valores.
+ * D20: se comparan las guardadas (con el IBAN entero: dos cuentas pueden verse igual tapadas)
+ * y se tapan solo al escribirlas.
+ */
+function casillasCambiadas(claves: string[], antes: Record<string, unknown>, despues: Record<string, unknown>): Record<string, { antes: unknown; despues: unknown }> {
+  const cambios: Record<string, { antes: unknown; despues: unknown }> = {};
+  const a = casillasParaPantalla(antes);
+  const d = casillasParaPantalla(despues);
+  for (const k of claves) {
+    if ((antes[k] ?? null) !== (despues[k] ?? null)) cambios[k] = { antes: valorDeRastro(a[k]), despues: valorDeRastro(d[k]) };
+  }
+  return cambios;
+}
+
+/** Las casillas de una fila tal como han quedado guardadas, para el rastro. */
+const casillasEnBD = async (tx: TransaccionBD, id: string): Promise<Casillas> =>
+  ((await tx.modeloImpuesto.findUniqueOrThrow({ where: { id }, select: { casillas: true } })).casillas as Casillas | null) ?? {};
 
 /** Fila sin presentar ni omitir de un periodo que acaba antes del inicio en la app. */
 function pendienteAntesDelInicio(f: Pick<FilaModelo, 'ejercicio' | 'periodo' | 'estado'>, inicioEnApp: string | null): boolean {
@@ -631,29 +689,55 @@ export async function listarModelosImpuesto(
   return resumenes.filter(filtro[tab]).sort((a, b) => a.fechaVencimiento.localeCompare(b.fechaVencimiento) || a.codigo.localeCompare(b.codigo));
 }
 
-async function cambiarEstado(companyId: string, modeloId: string, estado: EstadoModeloImpuesto): Promise<ModeloImpuestoResumen> {
-  const fila = await cargarFila(companyId, modeloId, { crear: true });
-  fila.estado = estado;
-  // Deshacer «presentado fuera de la app» lo deja como estaba: sin origen ni
-  // justificante (ARI-11). El fichero no se borra del almacenamiento.
-  if (estado === 'vigente' && fila.origen === ORIGEN_FUERA_APP) {
-    fila.origen = null;
-    fila.justificanteRef = null;
-    fila.justificanteNombre = null;
-  }
-  await guardarFila(fila);
-  return aResumen(fila, hoyEspana());
+/** Graba (o no) el rastro de un cambio de estado en su transaccion, segun lo que habia antes. */
+type RastroEstado = (tx: TransaccionBD, r: ModeloImpuestoResumen, antes: Pick<FilaModelo, 'estado' | 'origen'>) => Promise<void>;
+
+async function cambiarEstado(
+  companyId: string,
+  modeloId: string,
+  estado: EstadoModeloImpuesto,
+  rastro: RastroEstado,
+): Promise<ModeloImpuestoResumen> {
+  const leida = await cargarFila(companyId, modeloId);
+  return enTransaccion(async (tx) => {
+    const fila = await filaParaCambiar(tx, leida);
+    const antes = { estado: fila.estado, origen: fila.origen };
+    fila.estado = estado;
+    // Deshacer «presentado fuera de la app» lo deja como estaba: sin origen ni
+    // justificante (ARI-11). El fichero no se borra del almacenamiento.
+    if (estado === 'vigente' && fila.origen === ORIGEN_FUERA_APP) {
+      fila.origen = null;
+      fila.justificanteRef = null;
+      fila.justificanteNombre = null;
+    }
+    await guardarFila(tx, fila);
+    const r = aResumen(fila, hoyEspana());
+    await rastro(tx, r, antes);
+    return r;
+  });
 }
 
-export const omitirModelo = (companyId: string, modeloId: string) => cambiarEstado(companyId, modeloId, 'omitido');
+/** Rastro de omitir o recuperar: solo si el estado cambia (repetirlo no deja otra fila). */
+const rastroSiCambia = (action: string, estado: EstadoModeloImpuesto, actor?: string): RastroEstado => async (tx, r, antes) => {
+  if (antes.estado === estado) return;
+  await rastroModelo(tx, actor, r.companyId, action, r.id, { codigo: r.codigo, ejercicio: r.ejercicio, periodo: r.periodo, estadoAntes: antes.estado });
+};
+
+export const omitirModelo = (companyId: string, modeloId: string, actor?: string) =>
+  cambiarEstado(companyId, modeloId, 'omitido', rastroSiCambia('MODELO_OMITIR', 'omitido', actor));
 /** Recupera un omitido: vuelve a vigente/expirado (se deriva por fecha). */
-export const recuperarModeloOmitido = (companyId: string, modeloId: string) => cambiarEstado(companyId, modeloId, 'vigente');
+export const recuperarModeloOmitido = (companyId: string, modeloId: string, actor?: string) =>
+  cambiarEstado(companyId, modeloId, 'vigente', rastroSiCambia('MODELO_RECUPERAR', 'vigente', actor));
 /**
  * Marca como presentado sin historial: solo para los modelos que no lo tienen
  * (130) o sin la tabla de declaraciones (tests). Los demas pasan por
- * declaracionesAeat/presentar (congelan su instantanea).
+ * declaracionesAeat/presentar (congelan su instantanea). El justificante solo queda
+ * en el rastro: por eso repetirlo (p. ej. con el numero corregido) deja otra fila.
  */
-export const marcarModeloListoParaPresentar = (companyId: string, modeloId: string) => cambiarEstado(companyId, modeloId, 'presentado');
+export const marcarModeloListoParaPresentar = (companyId: string, modeloId: string, justificante?: Justificante, actor?: string) =>
+  cambiarEstado(companyId, modeloId, 'presentado', (tx, r) =>
+    rastroModelo(tx, actor, companyId, 'MODELO_LISTO_PRESENTAR', modeloId, { codigo: r.codigo, periodo: r.periodoEtiqueta, justificante }),
+  );
 
 /** Modelo, ejercicio, periodo, estado y origen de una fila por su id (tambien virtual). Solo lee. */
 export async function filaPorId(
@@ -662,15 +746,6 @@ export async function filaPorId(
 ): Promise<Pick<FilaModelo, 'id' | 'codigo' | 'ejercicio' | 'periodo' | 'estado' | 'origen'>> {
   const f = await cargarFila(companyId, modeloId);
   return { id: f.id, codigo: f.codigo, ejercicio: f.ejercicio, periodo: f.periodo, estado: f.estado, origen: f.origen };
-}
-
-/**
- * Origen y casillas de una fila tal como estan guardadas, con el IBAN ENTERO: solo para comparar
- * antes y despues en el rastro (D20). Nunca para una respuesta: eso es obtenerDetalleModelo.
- */
-export async function casillasGuardadas(companyId: string, modeloId: string): Promise<{ origen: string | null; casillas: Casillas }> {
-  const f = await cargarFila(companyId, modeloId);
-  return { origen: f.origen ?? null, casillas: { ...(f.casillas ?? {}) } };
 }
 
 // --- Presentado fuera de la app (spec arranque-2027, B.8) ---
@@ -703,29 +778,49 @@ function comprobarJustificantePdf(buf: Buffer): void {
  * siguiente, al no tener lo presentado, lo calculan como siempre. Se puede
  * adjuntar, de forma opcional, el justificante en PDF (ARI-11); se comprueba
  * antes de cambiar nada. «No presentado» lo deshace. 409 si ya está presentado.
+ * El fichero se sube antes de la transacción, con nombre propio de esta petición:
+ * si el cambio no se guarda (D37: tampoco si falla su rastro), se borra.
  */
 export async function marcarPresentadoFueraApp(
   companyId: string,
   modeloId: string,
   justificante?: JustificanteFueraApp,
+  actor?: string,
 ): Promise<ModeloImpuestoResumen> {
   if (justificante) comprobarJustificantePdf(justificante.buffer);
-  const fila = await cargarFila(companyId, modeloId, { crear: true });
-  const r = aResumen(fila, hoyEspana());
-  if (fila.estado === 'presentado') throw conflict(`El ${fila.codigo} de ${r.periodoEtiqueta} ya está marcado como presentado.`);
+  const leida = await cargarFila(companyId, modeloId);
+  const exigirSinPresentar = (f: FilaModelo) => {
+    if (f.estado === 'presentado') throw conflict(`El ${f.codigo} de ${aResumen(f, hoyEspana()).periodoEtiqueta} ya está marcado como presentado.`);
+  };
+  exigirSinPresentar(leida);
+  let ref: string | null = null;
+  let nombre: string | null = null;
   if (justificante) {
-    const nombre = nombreSeguro(justificante.nombre);
-    const key = `impuestos/justificantes/${nombreSeguro(companyId)}/${fila.ejercicio}/${fila.codigo}-${fila.periodo}/${randomUUID()}-${nombre}`;
-    fila.justificanteRef = await putObject(key, justificante.buffer, 'application/pdf');
-    fila.justificanteNombre = nombre;
-  } else {
-    fila.justificanteRef = null;
-    fila.justificanteNombre = null;
+    nombre = nombreSeguro(justificante.nombre);
+    const key = `impuestos/justificantes/${nombreSeguro(companyId)}/${leida.ejercicio}/${leida.codigo}-${leida.periodo}/${randomUUID()}-${nombre}`;
+    ref = await putObject(key, justificante.buffer, 'application/pdf');
   }
-  fila.estado = 'presentado';
-  fila.origen = ORIGEN_FUERA_APP;
-  await guardarFila(fila);
-  return aResumen(fila, hoyEspana());
+  try {
+    return await enTransaccion(async (tx) => {
+      const fila = await filaParaCambiar(tx, leida);
+      // Dos a la vez: se vuelve a mirar con la fila bloqueada.
+      exigirSinPresentar(fila);
+      fila.justificanteRef = ref;
+      fila.justificanteNombre = nombre;
+      fila.estado = 'presentado';
+      fila.origen = ORIGEN_FUERA_APP;
+      await guardarFila(tx, fila);
+      const r = aResumen(fila, hoyEspana());
+      await rastroModelo(tx, actor, companyId, 'MODELO_PRESENTADO_FUERA_APP', r.id, { codigo: r.codigo, periodo: r.periodoEtiqueta, justificante: !!r.tieneJustificante });
+      return r;
+    });
+  } catch (e) {
+    if (ref) {
+      const subido = ref;
+      await borrarFicheroSuelto(subido, () => prisma.modeloImpuesto.count({ where: { companyId, justificanteRef: subido } }));
+    }
+    throw e;
+  }
 }
 
 /**
@@ -743,17 +838,21 @@ export async function descargarJustificanteFueraApp(companyId: string, modeloId:
  * periodo ya ha terminado y siguen sin presentar ni omitir (también los
  * anteriores al inicio en la app). Los que aún no tienen fila se crean ya
  * presentados. Los periodos sin terminar no se tocan: todavía no se pueden
- * presentar. Devuelve los que ha marcado.
+ * presentar. Devuelve los que ha marcado (si no queda ninguno por marcar, no hay
+ * cambio ni rastro).
  */
 export async function marcarEjercicioPresentadoFueraApp(
   companyId: string,
   ejercicio: number,
   hoy: string = hoyEspana(),
+  actor?: string,
 ): Promise<{ ejercicio: number; marcados: ModeloImpuestoResumen[] }> {
   if (!(await esEmpresaEspanolaFiscal(companyId))) throw conflict(MENSAJE_SIN_MODELOS);
   const terminado = (periodo: string) => (rangoPeriodo(ejercicio, periodo)?.fin ?? '9999-12-31') < hoy;
   const deseado = (await calendarioDeEmpresa(companyId, ejercicio, { respetarInicio: false })).filter((e) => terminado(e.periodo));
-  const ids = await prisma.$transaction(async (tx) => {
+  const marcados = await enTransaccion(async (tx) => {
+    // Bloqueadas: dos peticiones a la vez no marcan (ni anotan) dos veces lo mismo.
+    await tx.$queryRaw`SELECT id FROM ModeloImpuesto WHERE companyId = ${companyId} AND ejercicio = ${ejercicio} FOR UPDATE`;
     const existentes = await tx.modeloImpuesto.findMany({ where: { companyId, ejercicio }, select: { id: true, codigo: true, periodo: true, estado: true } });
     const pendientes = existentes.filter((f) => f.estado === 'vigente' && terminado(f.periodo)).map((f) => f.id);
     if (pendientes.length) {
@@ -765,19 +864,29 @@ export async function marcarEjercicioPresentadoFueraApp(
       const f = await tx.modeloImpuesto.create({ data: { companyId, codigo, ejercicio, periodo, estado: 'presentado', origen: ORIGEN_FUERA_APP } });
       creados.push(f.id);
     }
-    return [...pendientes, ...creados];
+    const ids = [...pendientes, ...creados];
+    if (!ids.length) return [];
+    const filas = await tx.modeloImpuesto.findMany({ where: { companyId, id: { in: ids } } });
+    const hechos = filas
+      .map((f) => aResumen(filaDeBD(f), hoy))
+      .sort((a, b) => a.fechaVencimiento.localeCompare(b.fechaVencimiento) || a.codigo.localeCompare(b.codigo));
+    await rastroModelo(tx, actor, companyId, 'EJERCICIO_PRESENTADO_FUERA_APP', String(ejercicio), { ejercicio, modelos: hechos.map((m) => `${m.codigo} ${m.periodoEtiqueta}`) });
+    return hechos;
   });
-  const filas = ids.length ? await prisma.modeloImpuesto.findMany({ where: { companyId, id: { in: ids } } }) : [];
-  const marcados = filas
-    .map((f) => aResumen({ ...f, casillas: (f.casillas as Casillas | null) ?? null, datos: f.datos ?? null }, hoy))
-    .sort((a, b) => a.fechaVencimiento.localeCompare(b.fechaVencimiento) || a.codigo.localeCompare(b.codigo));
   return { ejercicio, marcados };
 }
 
 /** true si la BD tiene la tabla del historial de declaraciones (no en los tests que la simulan). */
 export const hayHistorialDeclaraciones = (): boolean => typeof (prisma as { declaracionAeat?: { findMany?: unknown } }).declaracionAeat?.findMany === 'function';
-/** "No presentado": vuelve a la lista principal (vigente/expirado por fecha). */
-export const marcarModeloNoPresentado = (companyId: string, modeloId: string) => cambiarEstado(companyId, modeloId, 'vigente');
+/**
+ * "No presentado": vuelve a la lista principal (vigente/expirado por fecha). Deja rastro si estaba
+ * marcado como presentado fuera de la app; con historial, lo anula declaraciones.service.
+ */
+export const marcarModeloNoPresentado = (companyId: string, modeloId: string, actor?: string) =>
+  cambiarEstado(companyId, modeloId, 'vigente', async (tx, r, antes) => {
+    if (antes.origen !== ORIGEN_FUERA_APP) return;
+    await rastroModelo(tx, actor, companyId, 'MODELO_NO_PRESENTADO_FUERA_APP', r.id, { codigo: r.codigo, periodo: r.periodoEtiqueta });
+  });
 
 // --- 2) Detalle, autorrelleno y guardado manual ---
 
@@ -812,8 +921,8 @@ export function periodoFiscalDe(fila: Pick<FilaModelo, 'ejercicio' | 'periodo'>)
 /** Configuracion de la empresa para el autorrelleno (NIF, razon social, IBAN). */
 export async function configuracionEmpresa(companyId: string): Promise<Casillas> {
   const out: Casillas = {};
-  // Los datos de la sociedad que guarda la app (Registro Mercantil > Datos para
-  // la memoria). SOB-03: ya no hay respaldo en FacturaScripts.
+  // Los datos de la sociedad que guarda la app (Más > Datos de la
+  // empresa). SOB-03: ya no hay respaldo en FacturaScripts.
   const legal = await prisma.legalConfig.findUnique({ where: { companyId } });
   out.config_nif = legal?.nif ?? null;
   out.config_razon_social = legal?.denominacion ?? null;
@@ -990,25 +1099,42 @@ export async function obtenerDetalleModelo(companyId: string, modeloId: string):
 /**
  * "RECALCULAR IMPORTES" (video): autorrellena las casillas desde la contabilidad
  * + configuracion (NIF/IBAN) y GUARDA AUTOMATICAMENTE. PISA cualquier edicion
- * manual previa (origen vuelve a 'autorrelleno').
+ * manual previa (origen vuelve a 'autorrelleno'): entonces queda en el rastro
+ * que casillas han cambiado (B9-5-08). Se calcula antes de la transaccion.
  */
-export async function autorrellenarModelo(companyId: string, modeloId: string): Promise<ModeloImpuestoDetalle> {
-  const fila = await cargarFila(companyId, modeloId, { crear: true });
+export async function autorrellenarModelo(companyId: string, modeloId: string, actor?: string): Promise<ModeloImpuestoDetalle> {
+  const leida = await cargarFila(companyId, modeloId);
+  const exigirAbierto = (f: FilaModelo) => {
+    if (f.estado === 'presentado' || f.estado === 'omitido') throw forbidden(`No puedes recalcular un modelo ${f.estado}. Contacta administración.`);
+  };
+  exigirAbierto(leida);
 
-  if (fila.estado === 'presentado' || fila.estado === 'omitido') {
-    throw forbidden(`No puedes recalcular un modelo ${fila.estado}. Contacta administración.`);
-  }
-
-  const [{ casillas, datos }, config] = await Promise.all([calcularCasillas(companyId, fila), configuracionEmpresa(companyId)]);
-  // Las opciones del borrador no son importes y se conservan: las del 111, 115
-  // y 190 (opcion_*: forma de pago, complementaria) y las del 349, 180 y 202
-  // (opc_*: complementaria, base a mano...).
-  const opciones = Object.fromEntries(Object.entries(fila.casillas ?? {}).filter(([k]) => esOpcion(k)));
-  fila.casillas = { ...conservarOpciones(fila.casillas), ...casillas, ...config, ...opciones };
-  fila.datos = datos;
-  fila.origen = 'autorrelleno';
-  await guardarFila(fila); // guardado automatico del autorrelleno
-  return obtenerDetalleModelo(companyId, fila.id);
+  const [{ casillas, datos }, config] = await Promise.all([calcularCasillas(companyId, leida), configuracionEmpresa(companyId)]);
+  const id = await enTransaccion(async (tx) => {
+    const fila = await filaParaCambiar(tx, leida);
+    exigirAbierto(fila);
+    const antes = { origen: fila.origen, casillas: fila.casillas ?? {} };
+    // Las opciones del borrador no son importes y se conservan: las del 111, 115
+    // y 190 (opcion_*: forma de pago, complementaria) y las del 349, 180 y 202
+    // (opc_*: complementaria, base a mano...).
+    const opciones = Object.fromEntries(Object.entries(fila.casillas ?? {}).filter(([k]) => esOpcion(k)));
+    fila.casillas = { ...conservarOpciones(fila.casillas), ...casillas, ...config, ...opciones };
+    fila.datos = datos;
+    fila.origen = 'autorrelleno';
+    await guardarFila(tx, fila); // guardado automatico del autorrelleno
+    if (antes.origen === 'manual-mixto') {
+      const despues = await casillasEnBD(tx, fila.id);
+      await rastroModelo(tx, actor, companyId, 'MODELO_RECALCULAR', fila.id, {
+        codigo: fila.codigo,
+        ejercicio: fila.ejercicio,
+        periodo: fila.periodo,
+        origenAntes: antes.origen,
+        casillas: casillasCambiadas([...new Set([...Object.keys(antes.casillas), ...Object.keys(despues)])], antes.casillas, despues),
+      });
+    }
+    return fila.id;
+  });
+  return obtenerDetalleModelo(companyId, id);
 }
 
 /**
@@ -1021,34 +1147,55 @@ export async function guardarModeloManual(
   companyId: string,
   modeloId: string,
   casillasParciales: Casillas,
+  actor?: string,
 ): Promise<ModeloImpuestoDetalle> {
-  const fila = await cargarFila(companyId, modeloId, { crear: true });
+  const leida = await cargarFila(companyId, modeloId);
+  const id = await enTransaccion(async (tx) => {
+    const fila = await filaParaCambiar(tx, leida);
+    await aplicarCasillasManuales(tx, fila, casillasParciales, actor);
+    return fila.id;
+  });
+  return obtenerDetalleModelo(companyId, id);
+}
+
+async function aplicarCasillasManuales(tx: TransaccionBD, fila: FilaModelo, pedidas: Casillas, actor?: string): Promise<void> {
   if (fila.estado === 'presentado') {
     throw forbidden('Este modelo está presentado y sus casillas quedan como se presentaron: para cambiarlo, prepara una complementaria o una sustitutiva.');
   }
+  const antes = { origen: fila.origen, casillas: fila.casillas ?? {} };
+  let nuevas = pedidas;
   // D20: un IBAN tapado (el que enseña la pantalla) nunca se graba. Si es el del guardado
   // (un guardar de ida y vuelta), se conserva el guardado; si es otro, no se sabe cual es.
-  if (esIbanTapado(casillasParciales.config_iban)) {
-    const guardadoIban = (fila.casillas ?? {}).config_iban;
-    if (enmascararIban(String(casillasParciales.config_iban)) !== enmascararIban(guardadoIban ? String(guardadoIban) : '')) {
+  if (esIbanTapado(pedidas.config_iban)) {
+    const guardadoIban = antes.casillas.config_iban;
+    if (enmascararIban(String(pedidas.config_iban)) !== enmascararIban(guardadoIban ? String(guardadoIban) : '')) {
       throw badRequest('El IBAN llega tapado y no es el de la cuenta guardada en el modelo: escribe el IBAN completo o elige la cuenta en Tesorería > Cuentas bancarias.', {
         codigo: 'IBAN_TAPADO',
         campo: 'config_iban',
       });
     }
-    const { config_iban: _tapado, ...sinIban } = casillasParciales;
+    const { config_iban: _tapado, ...sinIban } = pedidas;
     void _tapado;
     // G2-04: si no llega nada más, no hay nada que cambiar: el modelo no pasa a editado a mano.
-    if (!Object.keys(sinIban).length) return obtenerDetalleModelo(companyId, fila.id);
-    casillasParciales = sinIban;
+    if (!Object.keys(sinIban).length) return;
+    nuevas = sinIban;
   }
-  fila.casillas = { ...(fila.casillas ?? {}), ...casillasParciales };
+  fila.casillas = { ...antes.casillas, ...nuevas };
   // Elegir la forma de pago o marcar la complementaria no es editar importes:
   // el modelo se sigue recalculando con la contabilidad.
-  const soloOpciones = Object.keys(casillasParciales).length > 0 && Object.keys(casillasParciales).every(esOpcion);
+  const soloOpciones = Object.keys(nuevas).length > 0 && Object.keys(nuevas).every(esOpcion);
   if (!soloOpciones) fila.origen = 'manual-mixto';
-  await guardarFila(fila);
-  return obtenerDetalleModelo(companyId, fila.id);
+  await guardarFila(tx, fila);
+  // B9-5-08: queda dicho que casillas han cambiado. Guardar lo mismo que ya habia no deja fila.
+  const casillas = casillasCambiadas(Object.keys(pedidas), antes.casillas, await casillasEnBD(tx, fila.id));
+  if (!Object.keys(casillas).length && antes.origen === fila.origen) return;
+  await rastroModelo(tx, actor, fila.companyId, 'MODELO_EDITAR_CASILLAS', fila.id, {
+    codigo: fila.codigo,
+    ejercicio: fila.ejercicio,
+    periodo: fila.periodo,
+    origen: fila.origen ?? 'autorrelleno',
+    casillas,
+  });
 }
 
 // --- 3) TXT (diseno AEAT) y PDF ---
@@ -1671,7 +1818,7 @@ export async function generarTxtModelo(companyId: string, modeloId: string): Pro
     case '130':
       throw badRequest('La app todavía no genera el fichero del modelo 130: preséntalo con el formulario de la sede de la AEAT.');
     case '190':
-      throw badRequest('El fichero del 190 lleva los datos de cada trabajador: descárgalo en Nóminas > Modelo 190 (solo administración y contabilidad).');
+      throw badRequest('El fichero del 190 lleva los datos de cada trabajador: descárgalo en Fiscalidad > Modelo 190 (solo administración y contabilidad).');
     default:
       throw badRequest(`TXT no soportado para el modelo ${refrescada.codigo}.`);
   }

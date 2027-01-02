@@ -15,6 +15,9 @@
  *   GET /terceros/:tipo?soloConSaldo=1&q=   tipo = clientes | proveedores
  *   GET /terceros/:tipo/:terceroId
  *   GET /apuntes                           apuntes de los asientos, paginados, con filtros y totales
+ *
+ * D22: quien no tiene el permiso de Nominas recibe los asientos de nomina
+ * agrupados por mes. Toda ruta que enseñe asientos tiene que pasar lectorDe(req).
  */
 import { Router, type Request, type Response } from 'express';
 import { authorize } from '../middleware/authorize.middleware';
@@ -39,6 +42,8 @@ import {
 import { filtroApuntesDeConsulta, informeApuntes, listarApuntes, paginaDeConsulta } from '../services/apuntesContables.service';
 import { comprobarTopeFilas } from '../services/topesDescarga';
 import { auditarDescarga } from '../services/auditoria.service';
+import { autorizado } from '../services/rbac.service';
+import type { LectorContable } from '../services/nominas/lecturaAgrupada';
 
 export const informesContablesRoutes = Router({ mergeParams: true });
 
@@ -47,6 +52,9 @@ function periodo(query: Record<string, unknown>): Periodo {
   if (typeof p === 'string') throw badRequest(p);
   return p;
 }
+
+/** Quien lee (D22): sin nominas:read, los servicios agrupan los asientos de nomina. */
+const lectorDe = (req: Request): LectorContable => ({ verNominas: !!req.user && autorizado(req.user, req.companyId, ['nominas:read']) });
 
 const si = (v: unknown) => v === '1' || v === 'true' || v === 'si';
 
@@ -127,7 +135,7 @@ informesContablesRoutes.get(
   '/balance',
   authorize('contabilidad:read'),
   asyncHandler(async (req, res) => {
-    await responder(res, req.query.formato, await informeBalance(req.companyId!, periodo(req.query)), req);
+    await responder(res, req.query.formato, await informeBalance(req.companyId!, periodo(req.query), lectorDe(req)), req);
   }),
 );
 
@@ -135,7 +143,7 @@ informesContablesRoutes.get(
   '/perdidas-ganancias',
   authorize('contabilidad:read'),
   asyncHandler(async (req, res) => {
-    await responder(res, req.query.formato, await informePerdidasGanancias(req.companyId!, periodo(req.query)), req);
+    await responder(res, req.query.formato, await informePerdidasGanancias(req.companyId!, periodo(req.query), lectorDe(req)), req);
   }),
 );
 
@@ -152,6 +160,7 @@ informesContablesRoutes.get(
       await informeSumasYSaldos(req.companyId!, periodo(req.query), nivel, {
         filtro: filtroCuentas(req.query),
         ocultarSinMovimiento: ocultar === undefined || ocultar === '' ? true : si(ocultar),
+        lector: lectorDe(req),
       }),
       req,
     );
@@ -167,7 +176,7 @@ informesContablesRoutes.get(
     const tercero = terceroId ? await terceroParaMayor(req.companyId!, tipoFicha(req.query.tipoTercero), terceroId) : undefined;
     const filtro = filtroCuentas(req.query);
     if (!tercero && !filtro) throw badRequest('Indica una cuenta (p. ej. 572), un rango de cuentas o un cliente o proveedor.');
-    const informe = await informeMayor(req.companyId!, periodo(req.query), filtro ?? {}, tercero);
+    const informe = await informeMayor(req.companyId!, periodo(req.query), filtro ?? {}, tercero, lectorDe(req));
     // Tope de filas (ARI-14) solo aqui y en el diario: /apuntes tiene el suyo por apuntes.
     comprobarTopeFilas(informe.tabla, req.query.formato, 'El libro mayor');
     await responder(res, req.query.formato, informe, req);
@@ -189,7 +198,7 @@ informesContablesRoutes.get(
   '/diario',
   authorize('contabilidad:read'),
   asyncHandler(async (req, res) => {
-    const informe = await informeDiario(req.companyId!, periodo(req.query), si(req.query.incluirCierre));
+    const informe = await informeDiario(req.companyId!, periodo(req.query), si(req.query.incluirCierre), lectorDe(req));
     comprobarTopeFilas(informe.tabla, req.query.formato, 'El libro diario');
     await responder(res, req.query.formato, informe, req);
   }),
@@ -202,7 +211,7 @@ informesContablesRoutes.get(
     const informe = await informeMayorTerceros(req.companyId!, tipoTercero(req.params.tipo), periodo(req.query), {
       soloConSaldo: si(req.query.soloConSaldo),
       q: typeof req.query.q === 'string' ? req.query.q : undefined,
-    });
+    }, lectorDe(req));
     await responder(res, req.query.formato, informe, req);
   }),
 );
@@ -211,7 +220,7 @@ informesContablesRoutes.get(
   '/terceros/:tipo/:terceroId',
   authorize('contabilidad:read'),
   asyncHandler(async (req, res) => {
-    const informe = await informeDetalleTercero(req.companyId!, tipoTercero(req.params.tipo), periodo(req.query), req.params.terceroId);
+    const informe = await informeDetalleTercero(req.companyId!, tipoTercero(req.params.tipo), periodo(req.query), req.params.terceroId, lectorDe(req));
     await responder(res, req.query.formato, informe, req);
   }),
 );
@@ -237,7 +246,7 @@ informesContablesRoutes.get(
     if (formato && formato !== 'json' && !descarga) throw badRequest('Formato no válido. Usa json, pdf o xlsx.');
     // La pagina se comprueba antes de consultar nada.
     const pagina = descarga ? undefined : paginaDeConsulta(consulta);
-    const filtro = await filtroApuntesDeConsulta(req.companyId!, consulta);
+    const filtro = { ...(await filtroApuntesDeConsulta(req.companyId!, consulta)), verNominas: lectorDe(req).verNominas };
     if (descarga) return responder(res, formato, await informeApuntes(req.companyId!, filtro, formato === 'pdf' ? 'pdf' : 'xlsx'), req);
     sendOk(res, await listarApuntes(req.companyId!, filtro, pagina));
   }),

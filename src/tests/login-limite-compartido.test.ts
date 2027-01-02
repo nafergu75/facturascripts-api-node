@@ -28,6 +28,8 @@ jest.mock('../config/database', () => ({
   prisma: {
     user: { findUnique: mockFindUnique, updateMany: mockUpdateMany },
     auditLog: { create: mockAuditCreate },
+    // D37: el cambio de la contrasena propia graba su rastro en la misma transaccion.
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn({ user: { updateMany: mockUpdateMany }, auditLog: { create: mockAuditCreate } })),
     revokedToken: {
       findUnique: jest.fn(async ({ where: { jti } }: { where: { jti: string } }) => mockRevocados.get(jti) ?? null),
       create: jest.fn(async ({ data }: { data: { jti: string } }) => {

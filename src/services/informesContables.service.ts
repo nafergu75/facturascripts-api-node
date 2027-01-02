@@ -14,6 +14,9 @@
 import { prisma } from '../config/database';
 import { notFound } from '../utils/http-errors';
 import { anioEspana } from '../utils/fechas';
+import { aCentimos } from '../utils/money';
+import { repartoDeCobros, type VentaParaCobros } from './repartoCobrosVenta';
+import { anuladoSinContar } from './cobrosGestoria.service';
 import { calcularPendiente, cobradoPorFactura } from './cobrosPagos.service';
 import { saldosDelEjercicio, tipoAsiento, type AsientoSimple } from './contabilidadDatos.service';
 import { fuenteEjercicioAnterior } from './fuenteEjercicioAnterior';
@@ -41,8 +44,9 @@ import {
 } from './informesContables.calculo';
 import { fechaES, num, textoPeriodo, type FilaInforme, type TablaInforme } from './informesContables.documentos';
 import { GASTO_VIGENTE, fechaContableGasto } from '../domain/factura-gasto.model';
-import { partidasPendientesA } from './arranque/partidas.service';
+import { descontadoDePartidas, partidasPendientesA } from './arranque/partidas.service';
 import { ordenesDeAsientos } from './numeroAsiento.service';
+import { agruparNominasParaLector, cuentaAgregada, cuentaAgregadaEnFiltro, esAsientoDeNomina, esAsientoMixto, grupoVacio, notaDeAnuladas, notaDeCuentasCortadas, NOTA_ASIENTOS_MIXTOS, NOTA_NOMINAS_AGRUPADAS, NOTA_NOMINAS_ANULADAS, type LectorContable } from './nominas/lecturaAgrupada';
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -73,8 +77,30 @@ async function simboloCuenta(companyId: string): Promise<string> {
  * Asientos POSTED hasta una fecha (incluida), con sus lineas; con `desde`, solo
  * los de ese dia en adelante (ARI-14: los informes cargan desde la ultima
  * apertura que necesitan, ver ultimaAperturaHasta).
+ *
+ * D22: con un `lector` sin permiso de Nominas, los asientos de nomina salen
+ * agrupados por mes (nominas/lecturaAgrupada). El lector es opcional y sin el NO
+ * se agrupa (usos internos): toda RUTA que enseñe un informe tiene que pasarlo.
+ * Si se agrupan, devuelve tambien las notas que lo dicen. `soloTotales`: informes
+ * que no enseñan cuentas (balance y PyG).
  */
-export async function cargarAsientos(companyId: string, hasta: string, desde?: string | null): Promise<AsientoInforme[]> {
+async function cargarParaLector(
+  companyId: string,
+  hasta: string,
+  desde: string | null | undefined,
+  lector: LectorContable | undefined,
+  soloTotales = false,
+): Promise<{ asientos: AsientoInforme[]; notas: string[] }> {
+  const asientos = await leerAsientosPosted(companyId, hasta, desde);
+  if (!lector || lector.verNominas) return { asientos, notas: [] };
+  return {
+    // El estado va en el id del asiento agrupado: el mismo que en el listado de asientos.
+    asientos: agruparNominasParaLector(asientos.map((a) => ({ ...a, estado: 'POSTED' })), { hasta, conservarCuentas: soloTotales }),
+    notas: [...(asientos.some(esAsientoDeNomina) ? [NOTA_NOMINAS_AGRUPADAS] : []), ...(asientos.some(esAsientoMixto) ? [NOTA_ASIENTOS_MIXTOS] : [])],
+  };
+}
+
+async function leerAsientosPosted(companyId: string, hasta: string, desde?: string | null): Promise<AsientoInforme[]> {
   const [y, m, d] = hasta.split('-').map(Number);
   const [y0, m0, d0] = (desde ?? '').split('-').map(Number);
   const entries = await prisma.journalEntry.findMany({
@@ -238,11 +264,12 @@ const NOTA_COMPARATIVO = (anio: number) => `La columna ${anio} sale de los saldo
 
 const suma = (ps: BalancePartida[]) => round2(ps.reduce((s, p) => s + p.importe, 0));
 
-export async function informeBalance(companyId: string, periodo: Periodo) {
+export async function informeBalance(companyId: string, periodo: Periodo, lector?: LectorContable) {
   const hastaAnt = unAnioAntes(periodo.hasta);
   // Desde la apertura que necesita la columna mas antigua (saldosAnt2, al corte de hace dos años).
   const desdeCarga = await ultimaAperturaHasta(companyId, unAnioAntes(hastaAnt));
-  const todos = (await cargarAsientos(companyId, periodo.hasta, desdeCarga)).map(aSimple);
+  const { asientos, notas: notasNominas } = await cargarParaLector(companyId, periodo.hasta, desdeCarga, lector, true);
+  const todos = asientos.map(aSimple);
   const corte = (d: string) => todos.filter((a) => a.fecha <= d);
   const saldos = saldosDelEjercicio(corte(periodo.hasta), periodo.ejercicio);
   const cierreAnual = periodo.hasta.endsWith('-12-31');
@@ -299,6 +326,7 @@ export async function informeBalance(companyId: string, periodo: Periodo) {
   if (balance.descuadre) {
     notas.push(`Atención: el balance no cuadra (diferencia de ${num(balance.descuadre)} ${await simboloCuenta(companyId)}). Revisa los asientos.`);
   }
+  notas.push(...notasNominas);
 
   const tabla: TablaInforme = {
     titulo: 'Balance de situación',
@@ -321,12 +349,13 @@ const PYG_SUBTOTALES: Array<{ despuesDe: string; titulo: string; clave: 'explota
   { despuesDe: '17', titulo: 'B) RESULTADO FINANCIERO (13 a 17)', clave: 'financiero' },
 ];
 
-export async function informePerdidasGanancias(companyId: string, periodo: Periodo) {
+export async function informePerdidasGanancias(companyId: string, periodo: Periodo, lector?: LectorContable) {
   const desdeAnt = unAnioAntes(periodo.desde);
   const hastaAnt = unAnioAntes(periodo.hasta);
   // Desde la apertura que necesita el corte mas antiguo de la columna N-1 (pygHasta y fuenteAnt).
   const desdeCarga = await ultimaAperturaHasta(companyId, periodo.desde.endsWith('-01-01') ? hastaAnt : diaAnterior(desdeAnt));
-  const todos = (await cargarAsientos(companyId, periodo.hasta, desdeCarga)).map(aSimple);
+  const { asientos, notas: notasNominas } = await cargarParaLector(companyId, periodo.hasta, desdeCarga, lector, true);
+  const todos = asientos.map(aSimple);
 
   // Saldos de 6/7 del ejercicio hasta una fecha; un periodo que no empieza el
   // 1 de enero es la diferencia entre dos cortes.
@@ -376,6 +405,7 @@ export async function informePerdidasGanancias(companyId: string, periodo: Perio
     notas: [
       'Modelo de cuenta de pérdidas y ganancias del PGC de PYMES. Ingresos en positivo y gastos en negativo. Sin asientos de regularización ni de cierre.',
       ...(fuenteAnt?.fuente === 'COMPARATIVO' ? [NOTA_COMPARATIVO(periodo.ejercicio - 1)] : []),
+      ...notasNominas,
     ],
     fichero: `perdidas_ganancias_${periodo.desde}_${periodo.hasta}`,
   };
@@ -391,6 +421,8 @@ export interface OpcionesSumasSaldos {
   filtro?: FiltroCuentas;
   /** Por subcuenta: oculta las subcuentas del plan sin movimientos (por defecto, si). */
   ocultarSinMovimiento?: boolean;
+  /** Quien lo lee (D22): sin permiso de Nominas, las nominas salen agrupadas. */
+  lector?: LectorContable;
 }
 
 /** Subcuentas activas del plan de la empresa (mas de 3 digitos), para enseñarlas aunque no tengan movimientos. */
@@ -409,13 +441,18 @@ const textoFiltro = (f: FiltroCuentas | undefined): string | null => {
 
 export async function informeSumasYSaldos(companyId: string, periodo: Periodo, nivel: NivelSumas, opciones: OpcionesSumasSaldos = {}) {
   // movimientosDelPeriodo parte de la apertura mas reciente <= hasta y suma desde `desde`: basta desde la apertura <= desde.
-  const todos = await cargarAsientos(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde));
+  // Las subcuentas de los trabajadores se funden al final (`agregar`): asi los saldos deudores y acreedores suman lo mismo.
+  const { asientos: todos, notas: notasNominas } = await cargarParaLector(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde), opciones.lector, true);
+  const agrupa = opciones.lector?.verNominas === false;
   const nombre = await nombrador(companyId, todos);
   const ocultar = opciones.ocultarSinMovimiento ?? true;
-  const r = calcularSumasYSaldos(movimientosDelPeriodo(todos, periodo), nivel, nombre, {
+  const mov = movimientosDelPeriodo(todos, periodo);
+  const r = calcularSumasYSaldos(mov, nivel, nombre, {
     filtro: opciones.filtro,
     cuentasSinMovimiento: nivel === 'subcuenta' && !ocultar ? await subcuentasDelPlan(companyId) : undefined,
+    ...(agrupa ? { agregar: cuentaAgregada, enFiltro: cuentaAgregadaEnFiltro } : {}),
   });
+  const notaCortadas = agrupa ? notaDeCuentasCortadas(opciones.filtro) : null;
   const t = r.totales;
   // Tras las filas de cada cuenta de 3 digitos, su subtotal.
   const subtotal = new Map(r.subtotales.map((s) => [s.cuenta, s]));
@@ -452,6 +489,9 @@ export async function informeSumasYSaldos(companyId: string, periodo: Periodo, n
       'Saldo inicial: deudor en positivo y acreedor en negativo. Sin asientos de regularización ni de cierre.',
       // Con un filtro el debe y el haber no tienen por que cuadrar: solo se avisa con todas las cuentas.
       ...(r.cuadra || queCuentas ? [] : ['Atención: las sumas no cuadran. Revisa los asientos.']),
+      ...(notaCortadas ? [notaCortadas] : []),
+      ...notasNominas,
+      ...notaDeAnuladas(mov.asientos, (c) => !opciones.filtro || cuentaAgregadaEnFiltro(c, opciones.filtro)),
     ],
     fichero: `sumas_y_saldos_${queCuentas ? `${queCuentas.replace(/\D+/g, '-')}_` : ''}${periodo.desde}_${periodo.hasta}`.replace(/-+_/g, '_'),
   };
@@ -479,12 +519,15 @@ export async function terceroParaMayor(companyId: string, tipo: 'cliente' | 'pro
   return { tipo, id: p.id, nombre: p.nombreFiscal, nif: p.nifCif, subcuentas: [p.subcuenta400, p.subcuenta410].filter((x): x is string => !!x) };
 }
 
-export async function informeMayor(companyId: string, periodo: Periodo, filtroCuentas: FiltroCuentas, tercero?: TerceroDelMayor) {
+export async function informeMayor(companyId: string, periodo: Periodo, filtroCuentas: FiltroCuentas, tercero?: TerceroDelMayor, lector?: LectorContable) {
   // Con un cliente o proveedor: solo sus subcuentas (una ficha sin subcuenta no tiene mayor propio).
   const filtro: FiltroCuentas = tercero ? { lista: tercero.subcuentas } : filtroCuentas;
-  const todos = await cargarAsientos(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde));
+  const { asientos: todos, notas: notasNominas } = await cargarParaLector(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde), lector);
   const nombre = await nombrador(companyId, todos);
-  const cuentas = calcularMayor(movimientosDelPeriodo(todos, periodo), filtro, nombre);
+  const agrupa = lector?.verNominas === false;
+  const mov = movimientosDelPeriodo(todos, periodo);
+  const cuentas = calcularMayor(mov, filtro, nombre, agrupa ? cuentaAgregadaEnFiltro : undefined);
+  const notaCortadas = agrupa ? notaDeCuentasCortadas(filtro) : null;
 
   // Columnas: Fecha, Asiento, Concepto, Referencia, Debe, Haber y Saldo. Cada
   // cifra en la suya: el saldo inicial y el final en Saldo, las sumas en Debe y Haber.
@@ -537,8 +580,11 @@ export async function informeMayor(companyId: string, periodo: Periodo, filtroCu
     filas,
     notas: [
       'Saldo: deudor en positivo y acreedor en negativo; en cada fila, el saldo anterior más el Debe y menos el Haber. Movimientos por fecha de asiento. Sin asientos de regularización ni de cierre.',
-      ...(cuentas.length ? [] : [sinMovimientos]),
+      // Si el filtro corta una cuenta de sueldos (465...), no se sabe si «no hay movimientos»: se dice que no están incluidas.
+      ...(notaCortadas ? [notaCortadas] : cuentas.length ? [] : [sinMovimientos]),
       ...(fueraDelMayor.length ? [notaFueraDelMayor(fueraDelMayor, await simboloCuenta(companyId))] : []),
+      ...notasNominas,
+      ...notaDeAnuladas(mov.asientos, (c) => cuentaAgregadaEnFiltro(c, filtro)),
     ],
     fichero: `libro_mayor_${tercero ? tercero.nombre : (filtro.cuenta ?? `${filtro.desde ?? ''}-${filtro.hasta ?? ''}`)}_${periodo.desde}_${periodo.hasta}`,
   };
@@ -547,12 +593,12 @@ export async function informeMayor(companyId: string, periodo: Periodo, filtroCu
 
 const NOMBRE_TIPO: Record<string, string> = { APERTURA: 'Apertura', REGULARIZACION: 'Regularización', CIERRE: 'Cierre' };
 
-export async function informeDiario(companyId: string, periodo: Periodo, incluirCierre: boolean) {
-  const todos = await cargarAsientos(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde));
+export async function informeDiario(companyId: string, periodo: Periodo, incluirCierre: boolean, lector?: LectorContable) {
+  const { asientos: todos, notas: notasNominas } = await cargarParaLector(companyId, periodo.hasta, await ultimaAperturaHasta(companyId, periodo.desde), lector);
   const nombre = await nombrador(companyId, todos);
   const { asientos } = movimientosDelPeriodo(todos, periodo, { incluirCierre });
   // MC-06: el Nº es el del ejercicio completo, aunque se pida un periodo.
-  const diario = calcularDiario(asientos, nombre, await ordenesDeAsientos(companyId, [periodo.ejercicio]));
+  const diario = calcularDiario(asientos.filter((a) => !grupoVacio(a)), nombre, await ordenesDeAsientos(companyId, [periodo.ejercicio]));
 
   const filas: FilaInforme[] = [];
   for (const a of diario.asientos) {
@@ -580,6 +626,8 @@ export async function informeDiario(companyId: string, periodo: Periodo, incluir
     notas: [
       incluirCierre ? 'Incluye los asientos de regularización y de cierre.' : 'Sin asientos de regularización ni de cierre.',
       'Nº: número correlativo del asiento en el ejercicio, por fecha y orden de creación. Referencia: el identificador del asiento en la aplicación.',
+      ...notasNominas,
+      ...notaDeAnuladas(asientos),
     ],
     fichero: `libro_diario_${periodo.desde}_${periodo.hasta}`,
   };
@@ -611,8 +659,8 @@ async function inicioTercerosTrasGestoria(companyId: string, hasta: string, todo
   return todos.some((a) => a.tipo === 'APERTURA' && a.fecha.startsWith(`${siguiente}-`)) ? inicio : null;
 }
 
-async function calcularTerceros(companyId: string, tipo: TipoTercero, periodo: Periodo) {
-  const todos = await cargarAsientos(companyId, periodo.hasta);
+async function calcularTerceros(companyId: string, tipo: TipoTercero, periodo: Periodo, lector?: LectorContable) {
+  const { asientos: todos, notas } = await cargarParaLector(companyId, periodo.hasta, null, lector);
   const inicio = await inicioTercerosTrasGestoria(companyId, periodo.hasta, todos);
   const nombre = await nombrador(companyId, todos);
   const [facturas, fichas] =
@@ -647,7 +695,11 @@ async function calcularTerceros(companyId: string, tipo: TipoTercero, periodo: P
   );
   // Subcuentas propias de cada ficha (para la columna Subcuenta y las fichas sin movimientos).
   const subcuentas = new Map(fichas.map((f) => [f.id, f.subcuentas]));
-  return terceros.map((t) => ({ ...t, subcuentas: subcuentas.get(t.id) ?? (t.id.startsWith('subcuenta:') ? [t.id.slice('subcuenta:'.length)] : []) }));
+  return {
+    terceros: terceros.map((t) => ({ ...t, subcuentas: subcuentas.get(t.id) ?? (t.id.startsWith('subcuenta:') ? [t.id.slice('subcuenta:'.length)] : []) })),
+    // La de las nominas agrupadas no: en un mayor de clientes o proveedores no salen.
+    notasMixtos: notas.filter((n) => n === NOTA_ASIENTOS_MIXTOS),
+  };
 }
 
 /**
@@ -690,10 +742,10 @@ export async function pendientesSegunFacturas(companyId: string, tipo: TipoTerce
       ? (
           await prisma.incomeInvoice.findMany({
             where: { companyId, estadoDocumento: 'FINAL', fechaEmision: { lte: hasta, ...(finExterna ? { gt: finExterna } : {}) } },
-            select: { id: true, customerId: true, numeroCompleto: true, fechaEmision: true, fechaVencimiento: true, totalFactura: true, estado: true },
+            select: { id: true, customerId: true, numeroCompleto: true, fechaEmision: true, fechaVencimiento: true, totalFactura: true, estado: true, facturaOriginalId: true, tipoRectificativa: true },
             orderBy: { fechaEmision: 'asc' },
           })
-        ).map(({ customerId, ...f }) => ({ ...f, terceroId: customerId }))
+        ).map(({ customerId, ...f }) => ({ ...f, totalFactura: Number(f.totalFactura), terceroId: customerId }))
       : (
           await prisma.expenseInvoice.findMany({
             where: { companyId, ...GASTO_VIGENTE, fechaEmision: { lte: hasta } },
@@ -704,14 +756,113 @@ export async function pendientesSegunFacturas(companyId: string, tipo: TipoTerce
           // Con la gestoria: fuera las que se contabilizaron en un año que llevo ella.
           .filter((f) => !finExterna || fechaContableGasto(f) > finExterna)
           .map(({ supplierId, estadoPago, fechaRegistro: _r, ...f }) => ({ ...f, terceroId: supplierId, estado: estadoPago }));
-  const deFacturas = facturas
-    .map((f) => {
+  const gestoria = tipo === 'clientes' && finExterna ? await conLaGestoria(companyId, facturas as VentaDelMayor[], finExterna, hasta) : undefined;
+  const deFacturas = (tipo === 'clientes' ? ventasConPendiente(facturas as VentaDelMayor[], await cobradoPorFactura(companyId, tipoDoc), cobrado, gestoria) : facturas.map((f) => {
       const total = Number(f.totalFactura);
       return { ...f, totalFactura: total, importePendiente: calcularPendiente(tipoDoc, total, f.estado, cobrado.get(f.id) ?? 0) };
     })
-    .filter((f) => f.importePendiente !== 0);
+  ).filter((f) => f.importePendiente !== 0);
   if (!finExterna) return deFacturas;
-  return [...deFacturas, ...(await partidasComoFacturas(companyId, tipo, hasta))];
+  return [...deFacturas, ...(gestoria?.repuestas ?? []), ...(await partidasComoFacturas(companyId, tipo, hasta))];
+}
+
+type VentaDelMayor = VentaParaCobros & Omit<FacturaPendiente, 'importePendiente'>;
+
+/**
+ * Lo pendiente de cada venta para cruzarlo con el mayor. Una sustituida no sale:
+ * cuenta su sustituta, con lo cobrado a las dos (en negativo si se cobro de mas),
+ * como en los asientos, donde la sustituta lleva solo la diferencia. `cobrado`: hasta la fecha del
+ * mayor; `cobradoTodo` solo sirve para no tomar por cobrada a mano una que se cobró después.
+ */
+function ventasConPendiente(ventas: VentaDelMayor[], cobradoTodo: Map<string, number>, cobrado: Map<string, number>, gestoria?: ConLaGestoria): FacturaPendiente[] {
+  const { sustituta, propio, heredado } = repartoDeCobros(ventas, cobradoTodo);
+  return ventas
+    .filter((f) => !sustituta.has(f.id))
+    .map(({ facturaOriginalId, tipoRectificativa: _t, ...f }) => {
+      const original = gestoria?.originales.get(facturaOriginalId ?? '');
+      // Sustituye a una de un año de la gestoria: como en su asiento, solo la diferencia.
+      const debe =
+        original !== undefined && _t === 'S'
+          ? aCentimos(f.totalFactura) - original - aCentimos(cobrado.get(f.id) ?? 0)
+          : aCentimos(f.totalFactura) - propio(f as VentaDelMayor, cobrado) - heredado(f.id, cobrado);
+      return { ...f, importePendiente: (debe + (gestoria?.rebajado.get(f.id) ?? 0)) / 100 };
+    });
+}
+
+/** Lo que hace falta para no contar dos veces lo que ya esta en las partidas de la gestoria, en centimos. */
+interface ConLaGestoria {
+  /** Total de las originales de años de la gestoria, mas lo que se les cobro en la app despues (rebaja el saldo) y menos los cobros de antes que se anularon despues (lo suben). */
+  originales: Map<string, number>;
+  /** Lo que cada rectificativa ya ha rebajado de una partida: la partida sale sin ello. */
+  rebajado: Map<string, number>;
+  /** Facturas de años de la gestoria con cobros de entonces anulados despues (recibo devuelto): lo que han vuelto a deber y no se ha cobrado otra vez. */
+  repuestas: FacturaPendiente[];
+}
+
+async function conLaGestoria(companyId: string, ventas: VentaDelMayor[], finExterna: string, hasta: string): Promise<ConLaGestoria> {
+  const ids = [...new Set(ventas.filter((f) => f.tipoRectificativa === 'S').map((f) => f.facturaOriginalId).filter((x): x is string => !!x))];
+  const repuesto = await cobrosAnuladosDespues(companyId, finExterna, hasta);
+  // Si ya entonces la sustituyo otra, la cuenta es de la sustituta: con los cobros de las dos (el anulado puede ser de cualquiera).
+  const sustitutas = repuesto.size
+    ? await prisma.incomeInvoice.findMany({
+        where: { companyId, estadoDocumento: 'FINAL', tipoRectificativa: 'S', OR: [{ facturaOriginalId: { in: [...repuesto.keys()] } }, { id: { in: [...repuesto.keys()] } }], fechaEmision: { lte: finExterna } },
+        select: { id: true, facturaOriginalId: true },
+      })
+    : [];
+  const sustituta = new Map(sustitutas.map((x) => [x.facturaOriginalId!, x.id]));
+  const conCobros = [...new Set([...ids, ...repuesto.keys(), ...sustituta.keys(), ...sustituta.values()])];
+  const [originales, cobros, enPartidas, deAntes] = await Promise.all([
+    ids.length ? prisma.incomeInvoice.findMany({ where: { companyId, id: { in: ids }, fechaEmision: { lte: finExterna } }, select: { id: true, totalFactura: true } }) : [],
+    conCobros.length
+      ? prisma.invoicePayment.groupBy({
+          by: ['invoiceId'],
+          where: { companyId, invoiceType: 'INGRESO', estado: 'ACTIVO', invoiceId: { in: conCobros }, fecha: { gt: finExterna, lte: hasta } },
+          _sum: { importe: true },
+        })
+      : [],
+    descontadoDePartidas(companyId, hasta, { conFicha: true }),
+    repuesto.size
+      ? prisma.incomeInvoice.findMany({
+          where: { companyId, id: { in: [...repuesto.keys()].map((id) => sustituta.get(id) ?? id), notIn: ids }, estadoDocumento: 'FINAL', fechaEmision: { lte: finExterna } },
+          select: { id: true, customerId: true, numeroCompleto: true, fechaEmision: true, fechaVencimiento: true, totalFactura: true, estado: true },
+          orderBy: { fechaEmision: 'asc' },
+        })
+      : [],
+  ]);
+  const saldo = new Map<string, number>();
+  const sumar = (id: string, cent: number) => saldo.set(sustituta.get(id) ?? id, (saldo.get(sustituta.get(id) ?? id) ?? 0) + cent);
+  for (const [id, cent] of repuesto) sumar(id, cent);
+  // Lo que la gestoria no habia contado no se debe otra vez.
+  for (const [id, cent] of repuesto.size ? await anuladoSinContar(prisma, companyId) : []) {
+    const x = saldo.get(id) ?? 0;
+    saldo.set(id, x > 0 ? Math.max(0, x - Math.max(0, cent)) : Math.min(0, x - Math.min(0, cent)));
+  }
+  for (const c of cobros) sumar(c.invoiceId, -aCentimos(Number(c._sum.importe ?? 0)));
+  // Lo que ya baja la partida (cobrado en la factura antes de traer la carga) no se resta otra vez aqui.
+  for (const [id, cent] of enPartidas.cobrado) sumar(id, cent);
+  const debe = (id: string) => saldo.get(id) ?? 0;
+  return {
+    originales: new Map(originales.map((o) => [o.id, aCentimos(Number(o.totalFactura)) - debe(o.id)])),
+    rebajado: enPartidas.rebajado,
+    repuestas: deAntes.map(({ customerId, ...f }) => ({ ...f, totalFactura: Number(f.totalFactura), terceroId: customerId, importePendiente: debe(f.id) / 100 })).filter((f) => f.importePendiente !== 0),
+  };
+}
+
+/** Por factura, en centimos, los cobros de ventas hasta `finExterna` anulados con un contraasiento de despues (hasta `hasta`): suben el saldo del cliente. */
+async function cobrosAnuladosDespues(companyId: string, finExterna: string, hasta: string): Promise<Map<string, number>> {
+  const anulados = await prisma.invoicePayment.findMany({
+    where: { companyId, invoiceType: 'INGRESO', estado: 'ANULADO', anulacionEntryId: { not: null }, fecha: { lte: finExterna } },
+    select: { invoiceId: true, importe: true, anulacionEntryId: true },
+  });
+  const out = new Map<string, number>();
+  if (!anulados.length) return out;
+  const contras = await prisma.journalEntry.findMany({
+    where: { companyId, id: { in: anulados.map((p) => p.anulacionEntryId!) }, estado: 'POSTED', fecha: { gt: new Date(`${finExterna}T00:00:00Z`), lte: new Date(`${hasta}T00:00:00Z`) } },
+    select: { id: true },
+  });
+  const vigentes = new Set(contras.map((c) => c.id));
+  for (const p of anulados) if (vigentes.has(p.anulacionEntryId!)) out.set(p.invoiceId, (out.get(p.invoiceId) ?? 0) + aCentimos(Number(p.importe)));
+  return out;
 }
 
 /** Fin del ultimo ejercicio que llevo la gestoria y acabo antes de `hasta` (null si no hay). */
@@ -768,8 +919,9 @@ export interface FiltroTerceros {
   q?: string;
 }
 
-export async function informeMayorTerceros(companyId: string, tipo: TipoTercero, periodo: Periodo, filtro: FiltroTerceros = {}) {
-  let terceros = await calcularTerceros(companyId, tipo, periodo);
+export async function informeMayorTerceros(companyId: string, tipo: TipoTercero, periodo: Periodo, filtro: FiltroTerceros = {}, lector?: LectorContable) {
+  const calculados = await calcularTerceros(companyId, tipo, periodo, lector);
+  let { terceros } = calculados;
   if (filtro.soloConSaldo) terceros = terceros.filter((t) => t.saldoFinal !== 0);
   if (filtro.q?.trim()) {
     const q = sinTildes(filtro.q.trim());
@@ -825,6 +977,8 @@ export async function informeMayorTerceros(companyId: string, tipo: TipoTercero,
       tipo === 'clientes'
         ? 'Pendiente s/ facturas: importe de las facturas emitidas menos sus cobros registrados, para cruzarlo con el saldo contable. De un año que llevó la gestoría cuentan las facturas que dejó pendientes de cobro.'
         : 'Pendiente s/ facturas: importe de las facturas recibidas menos sus pagos y abonos aplicados, para cruzarlo con el saldo contable. De un año que llevó la gestoría cuentan las facturas que dejó pendientes de pago.',
+      ...calculados.notasMixtos,
+      ...(terceros.some((t) => t.compensado) ? [NOTA_NOMINAS_ANULADAS] : []),
     ],
     fichero: `${TITULO_TERCEROS[tipo].toLowerCase()}_${periodo.desde}_${periodo.hasta}`,
   };
@@ -926,8 +1080,8 @@ function notaFueraDelMayor(fuera: FacturaFueraDelMayor[], simbolo: string): stri
   return `${cuantas} en este mayor, que solo cuenta los asientos aprobados. ${partes.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('. ')}.`;
 }
 
-export async function informeDetalleTercero(companyId: string, tipo: TipoTercero, periodo: Periodo, terceroId: string) {
-  const terceros = await calcularTerceros(companyId, tipo, periodo);
+export async function informeDetalleTercero(companyId: string, tipo: TipoTercero, periodo: Periodo, terceroId: string, lector?: LectorContable) {
+  const { terceros, notasMixtos } = await calcularTerceros(companyId, tipo, periodo, lector);
   let t: (SaldoTercero & { subcuentas: string[] }) | undefined = terceros.find((x) => x.id === terceroId);
   if (!t) {
     // Un tercero que existe pero no tiene movimientos: ficha con todo a cero, con sus subcuentas.
@@ -951,6 +1105,8 @@ export async function informeDetalleTercero(companyId: string, tipo: TipoTercero
       ? 'Saldo positivo: lo que nos debe. En cada fila, el saldo anterior más el Debe y menos el Haber.'
       : 'Saldo positivo: lo que le debemos. En cada fila, el saldo anterior más el Haber y menos el Debe.',
     ...(t.cuentas.length ? [`Cuentas: ${t.cuentas.join(', ')}.`] : t.subcuentas.length ? [`Subcuenta: ${t.subcuentas.join(', ')} (sin movimientos).`] : []),
+    ...notasMixtos,
+    ...(t.compensado ? [NOTA_NOMINAS_ANULADAS] : []),
   ];
   if (t.id !== SIN_IDENTIFICAR && !t.id.startsWith('subcuenta:')) {
     const de = tipo === 'clientes' ? 'cobro' : 'pago';

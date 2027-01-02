@@ -3,8 +3,8 @@ import { sendOk, sendMessage } from '../utils/response';
 import { badRequest, conflict } from '../utils/http-errors';
 import { enlaceCierre } from '../services/fiscalYears.service';
 import { accountingClosureService } from '../services/accounting-closure.service';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { validarEjercicio } from '../utils/anios';
+import { lectorDe } from '../services/nominas/lectorDe';
 
 export const MENSAJE_ASIENTO_CIERRE_EN_OTRA_PANTALLA =
   'El asiento de cierre ya no se genera desde aquí. Cierra el ejercicio en Contabilidad > Cierre y traspaso de saldos: allí se hacen la regularización, el cierre y la apertura del año siguiente, y se puede deshacer.';
@@ -46,19 +46,12 @@ export const accountingClosureController = {
   crearCierre: asyncHandler(async (req, res) => {
     const ejercicio = validarEjercicio(req.body?.ejercicio);
 
+    // D37: el rastro (CREAR_CIERRE_PERIODO) lo graba el servicio, en la misma transacción que el cambio.
     const cierre = await accountingClosureService.crearCierrePeriodo(
       req.companyId!,
       ejercicio,
+      req.user!.userId,
     );
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'CREAR_CIERRE_PERIODO',
-      resourceType: 'ACCOUNTING_CLOSURE',
-      resourceId: cierre.id,
-      meta: { ejercicio },
-    });
 
     sendOk(res, { cierre }, undefined, 201);
   }),
@@ -101,21 +94,14 @@ export const accountingClosureController = {
     const { estado, cierreContable, balanceGeneral, cuentaResultados, observaciones } = req.body ?? {};
     if (!estado) throw badRequest('estado requerido.');
 
+    // D37: el rastro (CAMBIAR_ESTADO_CIERRE) lo graba el servicio, en la misma transacción que el cambio.
     const cierre = await accountingClosureService.cambiarEstadoCierre(
       req.companyId!,
       validarEjercicio(req.params.ejercicio),
       estado,
       { cierreContable, balanceGeneral, cuentaResultados, observaciones },
+      req.user!.userId,
     );
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'CAMBIAR_ESTADO_CIERRE',
-      resourceType: 'ACCOUNTING_CLOSURE',
-      resourceId: cierre.id,
-      meta: { estado },
-    });
 
     sendOk(res, { cierre });
   }),
@@ -128,22 +114,14 @@ export const accountingClosureController = {
     const archivo = extraerArchivo(req as never);
     const tipoContenido = req.query.tipoContenido as string || 'BALANCE_GENERAL';
 
+    // D37: el rastro (SUBIR_ARCHIVO_CIERRE) lo graba el servicio, en la misma transacción que el cambio.
     const archivoRegistro = await accountingClosureService.subirArchivoCierre(
       req.companyId!,
       validarEjercicio(req.params.ejercicio),
       archivo,
       tipoContenido,
-      req.user?.userId,
+      req.user!.userId,
     );
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'SUBIR_ARCHIVO_CIERRE',
-      resourceType: 'ACCOUNTING_CLOSURE_FILE',
-      resourceId: archivoRegistro.id,
-      meta: { tipoArchivo: archivoRegistro.tipoArchivo, tipoContenido },
-    });
 
     sendOk(res, { archivo: archivoRegistro }, undefined, 201);
   }),
@@ -170,6 +148,7 @@ export const accountingClosureController = {
       req.companyId!,
       validarEjercicio(req.params.ejercicio),
       req.params.archivoId,
+      lectorDe(req),
     );
     res.setHeader('Content-Type', a.tipo);
     res.setHeader('Content-Disposition', `attachment; filename="${a.nombre}"`);
@@ -184,20 +163,14 @@ export const accountingClosureController = {
     const { ejercicio: ejercicioPedido, ...datos } = req.body ?? {};
     const ejercicio = validarEjercicio(ejercicioPedido);
 
+    // D37: el rastro (GUARDAR_DATOS_EJERCICIO) lo graba el servicio, en la misma transacción que el cambio.
     const registro = await accountingClosureService.guardarDatosEjercicioAnterior(
       req.companyId!,
       ejercicio,
       datos,
+      lectorDe(req),
+      req.user!.userId,
     );
-
-    await registrarAuditoria({
-      userId: req.user?.userId || 'unknown',
-      companyId: req.companyId,
-      action: 'GUARDAR_DATOS_EJERCICIO',
-      resourceType: 'PRIOR_YEAR_DATA',
-      resourceId: registro.id,
-      meta: { ejercicio },
-    });
 
     sendOk(res, { datos: registro }, undefined, 201);
   }),
@@ -210,6 +183,7 @@ export const accountingClosureController = {
     const datos = await accountingClosureService.obtenerDatosEjercicioAnterior(
       req.companyId!,
       validarEjercicio(req.params.ejercicio),
+      lectorDe(req),
     );
 
     sendOk(res, { datos });
@@ -226,6 +200,7 @@ export const accountingClosureController = {
     const ejercicios = await accountingClosureService.listarEjerciciosAnteriores(
       req.companyId!,
       { desde, hasta },
+      lectorDe(req),
     );
 
     sendOk(res, { ejercicios, cantidad: ejercicios.length });
@@ -240,6 +215,7 @@ export const accountingClosureController = {
       req.companyId!,
       Number(req.params.ej1),
       Number(req.params.ej2),
+      lectorDe(req),
     );
 
     sendOk(res, { comparativa });

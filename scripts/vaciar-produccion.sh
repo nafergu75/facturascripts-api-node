@@ -4,9 +4,8 @@
 # administradores globales, y los ficheros guardados de la app. Solo datos:
 # el esquema no se toca.
 #
-# Lo lanza el usuario desde Git Bash, en la carpeta del backend con la version
-# publicada y este script (desde integracion-6: backend-pub, con la rama que se
-# haya publicado; antes de publicarla, backend-ocrz, rama vaciar-produccion):
+# Lo lanza el usuario desde Git Bash, en una carpeta del backend con la version
+# publicada (D:/Escritorio/conta-app/vaciado):
 #   ENV_PROD=../backend/.env.vercel-prod.local bash scripts/vaciar-produccion.sh            (simula)
 #   ENV_PROD=../backend/.env.vercel-prod.local bash scripts/vaciar-produccion.sh --borrar   (borra)
 #   ENV_PROD=... bash scripts/vaciar-produccion.sh --comprobar
@@ -45,9 +44,8 @@ TXT
   echo "Se lanza desde Git Bash, en ESTA carpeta (la del script):"
   echo "  cd \"$CARPETA\""
   echo "Ahora está en la rama ${RAMA:-?} (código $COMMIT). La carpeta tiene que tener el código"
-  echo "publicado más este script: desde que se publica integracion-6, backend-pub con la rama"
-  echo "publicada; antes, backend-ocrz con la rama vaciar-produccion. Si se ha publicado otra"
-  echo "versión después, pide antes que se actualice; si no, el script se parará sin tocar nada."
+  echo "publicado. Si se ha publicado otra versión después, pide antes que se actualice; si cambia"
+  echo "la base de datos, el script se parará sin tocar nada."
   cat <<'TXT'
 
   0. Antes de nada: haz una copia de seguridad en TiDB Cloud (mira
@@ -117,6 +115,11 @@ FICHERO="${ENV_PROD:-.env.vercel-prod.local}"
 valor_de() { grep -m1 "^$1=" "$2" 2>/dev/null | cut -d= -f2- | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' || true; }
 DATABASE_URL="$(valor_de DATABASE_URL "$FICHERO")"
 [ -n "$DATABASE_URL" ] || { echo "Falta DATABASE_URL en $FICHERO. Abortado."; exit 2; }
+# Fuera de este equipo, solo con el certificado de la base verificado (como la app, D49): la copia lleva todos los datos.
+case "${DATABASE_URL##*@}" in
+  127.0.0.1[:/]* | localhost[:/]*) ;;
+  *) printf '%s' "$DATABASE_URL" | bash scripts/validar-database-url.sh || { echo "No se ha tocado nada."; exit 2; } ;;
+esac
 export DATABASE_URL
 
 # 3) Clave de Vercel Blob para los ficheros (tampoco se muestra).
@@ -128,13 +131,21 @@ if [ -z "$BLOB" ] && [ -z "${VACIADO_ALMACEN_DISCO:-}" ]; then
   echo "BLOB_READ_WRITE_TOKEN (mira docs/vaciar-produccion.md para encontrarla)."
   read -rsp "Pégala y pulsa Intro (no se ve al pegarla), o pulsa Intro sin pegar nada para seguir sin los ficheros: " BLOB || true
   echo
-  BLOB="$(printf '%s' "$BLOB" | tr -d '[:space:][:cntrl:]')"
+  # Vercel la da a veces como una linea entera: BLOB_READ_WRITE_TOKEN="...".
+  BLOB="$(printf '%s' "$BLOB" | tr -d '[:space:][:cntrl:]"'"'")"
+  BLOB="${BLOB#BLOB_READ_WRITE_TOKEN=}"
   if [ -n "$BLOB" ] && [[ "$BLOB" != vercel_blob_rw_* ]]; then
+    if [ "$MODO" = borrar ]; then
+      echo "Eso no parece una clave de Vercel Blob (empiezan por vercel_blob_rw_). No se ha borrado nada: vuelve a lanzarlo y pega solo la clave."
+      exit 2
+    fi
     echo "Eso no parece una clave de Vercel Blob (empiezan por vercel_blob_rw_): sigo SIN los ficheros."
     BLOB=""
   fi
 fi
 unset BLOB_READ_WRITE_TOKEN
+CON_FICHEROS=no
+if [ -n "$BLOB" ] || [ -n "${VACIADO_ALMACEN_DISCO:-}" ]; then CON_FICHEROS=si; fi
 [ -z "$BLOB" ] || export BLOB_READ_WRITE_TOKEN="$BLOB"
 unset BLOB
 
@@ -190,7 +201,8 @@ probar_acceso() {
     return 0
   fi
   local codigo=0
-  VACIADO_EMAIL="$email" VACIADO_CLAVE="$clave" orden acceso || codigo=$?
+  # Sin la exclusion, Git Bash cambia una contrasena que empiece por / como si fuera una ruta.
+  MSYS2_ENV_CONV_EXCL=VACIADO_CLAVE VACIADO_EMAIL="$email" VACIADO_CLAVE="$clave" orden acceso || codigo=$?
   clave=""
   return $codigo
 }
@@ -267,7 +279,8 @@ for i in "${!ADMINS_ID[@]}"; do
   echo "  $((i + 1))) ${ADMINS_EMAIL[$i]} ($estado)"
 done
 ELEGIDOS=""
-read -rp "Pulsa Intro para conservarlos todos, o escribe los números de los que se quedan (por ejemplo 1 o 1,2): " ELEGIDOS || true
+echo "Cada uno de los que se queden podrá entrar en todas las empresas que se den de alta después."
+read -rp "Escribe el número del que se queda (o varios, separados por comas). Con Intro se quedan todos: " ELEGIDOS || true
 ELEGIDOS="$(printf '%s' "$ELEGIDOS" | tr -d '[:space:]')"
 CONSERVAR=()
 if [ -z "$ELEGIDOS" ]; then
@@ -295,7 +308,12 @@ COPIA="$DESTINO/conta-copia-$(date +%Y%m%d-%H%M)"
 echo
 echo "================================================================"
 echo "ATENCIÓN: se va a BORRAR TODO lo que ha salido en la simulación,"
-echo "en la base de datos de PRODUCCIÓN y en sus ficheros."
+if [ "$CON_FICHEROS" = si ]; then
+  echo "en la base de datos de PRODUCCIÓN y en sus ficheros."
+else
+  echo "en la base de datos de PRODUCCIÓN."
+  echo "Los ficheros guardados NO se borran ni se copian: no has dado la clave de Vercel Blob."
+fi
 echo "Se quedan solo estos administradores:$SE_QUEDAN"
 echo "Antes se hará una copia completa en:"
 echo "  $(ruta_windows "$COPIA")"

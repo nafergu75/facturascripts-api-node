@@ -2,7 +2,6 @@ import type { Request } from 'express';
 import { asyncHandler } from '../utils/async-handler';
 import { sendOk } from '../utils/response';
 import { badRequest, HttpError } from '../utils/http-errors';
-import { registrarAuditoria } from '../services/auditoria.service';
 import { autorizado } from '../services/rbac.service';
 import {
   leerBalance,
@@ -223,15 +222,7 @@ export const puestaEnMarchaController = {
 
   confirmarComparativo: asyncHandler(async (req, res) => {
     const b = req.body ?? {};
-    const r = await confirmarComparativo(req.companyId!, await entradaSaldos(req as ConFichero), { ejercicio: b.ejercicio, parte: (b.parte || 'todo') as ParteComparativo });
-    await registrarAuditoria({
-      userId: req.user!.userId,
-      companyId: req.companyId,
-      action: 'IMPORTAR_COMPARATIVO',
-      resourceType: 'PriorYearData',
-      resourceId: String(r.ejercicio),
-      meta: { ejercicio: r.ejercicio, parte: r.parte, cuentas: r.cuentas.length },
-    });
+    const r = await confirmarComparativo(req.companyId!, await entradaSaldos(req as ConFichero), { ejercicio: b.ejercicio, parte: (b.parte || 'todo') as ParteComparativo }, req.user!.userId); // D37: el rastro (IMPORTAR_COMPARATIVO) lo graba el servicio, en su transacción.
     await limpiarSubida(req as ConFichero);
     sendOk(res, r, undefined, 201);
   }),
