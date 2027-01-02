@@ -144,11 +144,13 @@ function contar<X>(xs: Iterable<X>, de: (x: X) => string | undefined): Map<strin
  * Orden: primero, los que no se pueden rehacer, con amortizacion de este ejercicio o dados de baja
  * en el (el fichero a 31-12 los trae todavia). Despues, los que estan en uso: se retiran y se crean
  * otra vez, pero su fila es suya. Al final, los dados de baja antes.
- * Uno de baja sin amortizar solo coge fila si sobra, contando una para cada uno de los que siguen
- * en uso con su mismo coste (o con cualquiera, si no coincide): si no, es la de uno en uso al que le ha cambiado la amortizacion.
+ * Uno de baja sin amortizar solo coge fila si sobra, contando una para cada uno de los que siguen en uso: si no, es
+ * la de uno en uso al que le ha cambiado la amortizacion. Al de baja en este ejercicio, que el fichero tiene que
+ * traer, le basta con que sobre entre las de su mismo coste.
  */
 function emparejarIguales<T extends ActivoPrevio>(previos: T[], filas: FilaActivo[], ejercicio: number) {
-  const turno = (a: T) => (a.dotaciones.length ? 0 : !a.fechaBaja ? 2 : a.fechaBaja >= `${ejercicio}-01-01` ? 1 : 3);
+  const delEjercicio = (a: T) => !!a.fechaBaja && a.fechaBaja >= `${ejercicio}-01-01`;
+  const turno = (a: T) => (a.dotaciones.length ? 0 : !a.fechaBaja ? 2 : delEjercicio(a) ? 1 : 3);
   const bienes = [0, 1, 2, 3].flatMap((t) => previos.filter((x) => turno(x) === t));
   const libres = [...filas];
   const sinFila = new Set(bienes);
@@ -174,20 +176,24 @@ function emparejarIguales<T extends ActivoPrevio>(previos: T[], filas: FilaActiv
   };
   const sobra = (g: { filas: FilaActivo[]; ocupadas: number }) => g.filas.length > g.ocupadas;
 
-  /** Ninguno en uso puede confundirse con el: la fila con su coste es la suya, aunque falte la de otro. */
-  const unicoConSuCoste = (a: T) => ![...sinFila].some((x) => !noSeRehace(x) && aCentimos(Number(x.coste)) === aCentimos(Number(a.coste)));
+  /** De las filas que pueden ser suyas, hay mas con su coste que bienes en uso con ese coste: una es la suya, aunque falte la de otro. */
+  const sobraDeSuCoste = (a: T, grupos = posibles(a)) =>
+    delEjercicio(a) &&
+    grupos.flatMap((g) => g.filas).filter((n) => mismoCoste(a, n)).length > [...sinFila].filter((x) => !noSeRehace(x) && aCentimos(Number(x.coste)) === aCentimos(Number(a.coste))).length;
 
   // Las que coinciden en todo, tambien en la fecha, antes que las de otra fecha.
   for (const grupos of [1, 2]) {
     for (const a of bienes.filter((x) => sinFila.has(x))) {
       const soloSiSobra = !!a.fechaBaja && !a.dotaciones.length;
-      const n = posibles(a).slice(0, grupos).filter((g) => !soloSiSobra || sobra(g) || unicoConSuCoste(a)).flatMap((g) => g.filas).find((x) => exacta(a, x));
+      const suyas = posibles(a);
+      const vale = !soloSiSobra || sobraDeSuCoste(a, suyas);
+      const n = suyas.slice(0, grupos).filter((g) => vale || sobra(g)).flatMap((g) => g.filas).find((x) => exacta(a, x));
       if (n) coger(a, n);
     }
   }
   const cambian = bienes.filter((a) => sinFila.has(a) && a.dotaciones.length);
   // Si el fichero ya no lo trae, no hay nada que hacer.
-  const deBaja = bienes.filter((a) => sinFila.has(a) && a.fechaBaja && !a.dotaciones.length && posibles(a).some((g) => sobra(g) || (unicoConSuCoste(a) && g.filas.some((n) => mismoCoste(a, n)))));
+  const deBaja = bienes.filter((a) => sinFila.has(a) && a.fechaBaja && !a.dotaciones.length && (posibles(a).some(sobra) || sobraDeSuCoste(a)));
   // Los que siguen en uso y llegan con otra amortizacion (lo normal en la definitiva). Por vueltas, no bien a
   // bien: el que coincide en fecha y coste elige antes que el que solo coincide en una de las dos cosas.
   const vueltas: Array<(a: T, n: FilaActivo) => boolean> = [(a, n) => n.alta === a.fechaAlta && mismoCoste(a, n), mismoCoste, (a, n) => n.alta === a.fechaAlta, () => true];
@@ -206,9 +212,11 @@ function emparejarIguales<T extends ActivoPrevio>(previos: T[], filas: FilaActiv
   for (const clase of parecidos) {
     const deFila = (n: FilaActivo) => clase(n.alta, n.coste);
     const delGrupo = new Map<string, { bienes: T[]; filas: number }>();
-    // Los de baja sin fila no cuentan: el fichero ya no los trae.
-    for (const x of bienes.filter((b) => !seguros.has(b) && (suFila.has(b) || !b.fechaBaja))) {
-      const c = clase(x.fechaAlta, aCentimos(Number(x.coste)));
+    const deBien = (x: T) => clase(x.fechaAlta, aCentimos(Number(x.coste)));
+    // Los de baja sin fila no cuentan (el fichero ya no los trae), salvo uno de este ejercicio que es igual a una de ellas.
+    const cuenta = (x: T) => suFila.has(x) || !x.fechaBaja || (delEjercicio(x) && filas.some((n) => exacta(x, n) && deFila(n) === deBien(x)));
+    for (const x of bienes.filter((b) => !seguros.has(b) && cuenta(b))) {
+      const c = deBien(x);
       if (!delGrupo.has(c)) delGrupo.set(c, { bienes: [], filas: 0 });
       delGrupo.get(c)!.bienes.push(x);
     }

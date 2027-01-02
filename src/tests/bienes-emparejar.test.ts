@@ -96,6 +96,39 @@ describe('varios bienes con el mismo nombre y la misma cuenta', () => {
     }
   });
 
+  it('uno vendido que el fichero trae igual no para la carga, aunque falte otro o le corrijan la fecha', () => {
+    const baja = { baja: '2027-02-10' };
+    // Sin fechas, y el tercero ya no viene.
+    for (const altas of [['2022-01-10', '2023-01-10', '2021-01-10'], ['2026-12-31', '2026-12-31', '2026-12-31']]) {
+      for (const amortizado of [1500, 1600]) {
+        expect(enLosDosOrdenes([bien('V', altas[0], 5000, 2000, baja), bien('E', altas[1], 5000, 1500), bien('Q', altas[2], 8000, 3000)], [fila(undefined, 5000, 2000), fila(undefined, 5000, amortizado)])).toEqual({ siguen: ['V>0'], rehechos: ['E>1'], cambian: [], deBaja: [] });
+      }
+    }
+    // Con fechas, y la del otro corregida; también si eran idénticos.
+    for (const [antes, ahora] of [[1000, 1500], [2000, 1990]]) {
+      expect(enLosDosOrdenes([bien('V', '2022-01-10', 5000, 2000, baja), bien('E', '2022-01-10', 5000, antes)], [fila('2022-01-10', 5000, 2000), fila('2022-01-15', 5000, ahora)])).toEqual({ siguen: ['V>0'], rehechos: ['E>1'], cambian: [], deBaja: [] });
+    }
+  });
+
+  it('uno en uso no desaparece si le corrigen el coste y queda como el que se dio de baja en 2026, que ya no viene', () => {
+    for (const amortizado of [465.16, 420]) {
+      expect(enLosDosOrdenes([bien('V', '2024-06-01', 900, amortizado, { baja: '2026-11-15' }), bien('E', '2024-06-01', 1089, 562.84)], [fila('2024-06-01', 900, 465.16)])).toEqual({ siguen: [], rehechos: ['E>0'], cambian: [], deBaja: [] });
+    }
+  });
+
+  it('con uno vendido o amortizado de por medio, los datos solo pasan si está claro de quién es la fila', () => {
+    const seguros = (previos: Bien[], filas: ReturnType<typeof fila>[]) => emparejarActivos(previos, filas, 2027).rehechos.map((x) => `${x.id}>${x.fila} ${x.seguro}`);
+    // La única fila es la del vendido en todo: el porcentaje del otro no le vale.
+    const V = bien('V', '2022-01-10', 5000, 2000, { baja: '2027-02-10', coeficiente: 25 });
+    expect(seguros([V, bien('E', '2022-01-10', 5000, 1000)], [fila('2022-01-10', 5000, 2000)])).toEqual(['E>0 false']);
+    expect(seguros([V, bien('E', '2023-01-10', 5000, 1000)], [fila(undefined, 5000, 2000)])).toEqual(['E>0 false']);
+    // El otro sigue con una fila igual en todo, pero si la gestoría ha sumado a los dos la amortización de 2026, esa
+    // es la de este (1.000 + 1.000): mejor preguntar que cambiarles el porcentaje sin decirlo.
+    const E = bien('E', '2022-01-10', 5000, 1000, { coeficiente: 25 });
+    expect(seguros([bien('A', '2022-01-10', 5000, 2000, { amortizado: true }), E], [fila('2022-01-10', 5000, 2000), fila('2022-01-15', 5000, 1500)])).toEqual(['E>1 false']);
+    expect(seguros([bien('A', '2022-01-10', 5000, 2000, { baja: '2027-02-10' }), E], [fila('2022-01-10', 5000, 2000), fila('2022-01-10', 5000, 1500)])).toEqual(['E>1 false']);
+  });
+
   it('400 con el mismo nombre se emparejan en menos de dos segundos', () => {
     const fecha = (i: number) => new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10);
     const n = [...Array(400).keys()];
