@@ -23,7 +23,7 @@ import { miles, type AjustesCarga, type DatosCarga, type HojaAnalizada, type Tip
 import { cuentasDePygOficial, type ActivoLeido, type PartidaLeida } from './extractores';
 import { analizarDiario, saldosDesdeDiario, type AnalisisDiario } from './historico';
 import { analizarSaldos, saldosDeLineas, type AnalisisSaldos, type LineaApertura } from './saldos';
-import { puntosVivos } from './vivas.service';
+import { puntoBienesRepetidos, puntosVivos } from './vivas.service';
 import { analizarRepeticion, cargasAnteriores, clavePartida, type AnalisisRepeticion } from './definitiva';
 import { enlazarCompras, type CompraDeLaApp } from './enlaceCompras';
 import { numeroComparable } from './partidas.service';
@@ -179,8 +179,8 @@ export async function analizarCarga(
         sinCuenta++;
         continue;
       }
-      // Terrenos, inmovilizado en curso o coeficiente 0: sin cuentas de amortizacion (no existen en el PGC).
-      if (noSeAmortiza(a.cuentaBien, a.coeficiente) && !a.cuentaAmortAcum) {
+      // Terrenos, inmovilizado en curso o coeficiente 0 sin nada amortizado: sin cuentas de amortizacion (no existen en el PGC).
+      if (noSeAmortiza(a.cuentaBien, a.amortAcumulada ? undefined : a.coeficiente) && !a.cuentaAmortAcum) {
         activos.push({ ...a, cuentaBien: a.cuentaBien, coeficiente: 0, cuentaAmortAcum: '', cuentaDotacion: '' });
         continue;
       }
@@ -470,6 +470,14 @@ export async function analizarCarga(
       comprobaciones.nivel = 'FALTAN_DATOS';
       comprobaciones.mensaje = `Puedes seguir, pero faltan datos: ${comprobaciones.puntos.find((p) => p.nivel === 'FALTA')!.texto}`;
     }
+  }
+  if (inmovilizado && !inmovilizadoFuera) {
+    // La fila de un bien de la carga anterior que ya estaba de baja al acabar el año no se crea: no hay nada repetido.
+    const conFila = new Map(repeticion.activosMantenidos.filter((x) => x.fila !== null).map((x) => [x.id, x.fila]));
+    const deBaja = conFila.size ? await prisma.activoFijo.findMany({ where: { companyId, id: { in: [...conFila.keys()] }, fechaBaja: { lte: `${anioOrigen}-12-31` } }, select: { id: true } }) : [];
+    const noSeCrean = new Set(deBaja.map((x) => conFila.get(x.id)));
+    const repetidos = await puntoBienesRepetidos(companyId, ejercicio, inmovilizado.activos.filter((_, fila) => !noSeCrean.has(fila)));
+    if (repetidos) comprobaciones.puntos.push(repetidos);
   }
   const excluidos = [...new Set<FicheroExcluido>([...comprobaciones.excluidos, ...(diarioFuera ? (['DIARIO'] as const) : []), ...(inmovilizadoFuera ? (['INMOVILIZADO'] as const) : [])])];
   comprobaciones.excluidos = excluidos;

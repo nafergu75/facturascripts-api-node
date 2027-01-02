@@ -9,6 +9,7 @@
  */
 import { enmascararIban } from '../../utils/iban';
 import { prisma } from '../../config/database';
+import { aCentimos, importeTexto } from '../../utils/money';
 import { esNifEspanolValido, normalizarNif } from '../../utils/nif';
 import { esSubcuentaDeTercero } from '../terceros/numeracion';
 import { comprobarVivas, type BancoComprobar, type EntradaVivas, type PuntoComprobacion } from './comprobaciones';
@@ -117,6 +118,77 @@ async function tercerosSinFicha(companyId: string, apertura: Map<string, { saldo
     if (p.subcuenta410) conFicha.add(p.subcuenta410);
   }
   return codigos.filter((c) => !conFicha.has(c)).map((codigo) => ({ codigo, nombre: apertura.get(codigo)!.nombre }));
+}
+
+export const PUNTO_BIENES_REPETIDOS = 'inmovilizado:a-mano';
+interface BienDeLaGestoria {
+  descripcion: string;
+  cuentaBien: string;
+  fechaAlta?: string;
+  coste: number;
+}
+/** Parecen el mismo bien: mismo coste y mismas tres cifras de la cuenta (el nombre no suele coincidir). */
+export const parecenElMismo = (a: { cuenta: string; coste: unknown }, b: { cuenta: string; coste: unknown }) =>
+  a.cuenta.slice(0, 3) === b.cuenta.slice(0, 3) && aCentimos(Number(a.coste)) === aCentimos(Number(b.coste));
+
+/**
+ * Bienes dados de alta a mano que parecen estar tambien entre los de la gestoria. `delFichero`: los que
+ * va a crear la carga; null con la carga ya importada (los suyos). No cuentan los comprados despues
+ * del año de la gestoria ni, de unos y otros, los que ya estaban de baja al acabarlo. Uno a uno: un bien de
+ * la gestoria, un aviso. Solo avisa: puede haber dos compras iguales.
+ */
+export async function puntoBienesRepetidos(companyId: string, ejercicio: number, delFichero: BienDeLaGestoria[] | null): Promise<PuntoComprobacion | null> {
+  const fin = `${ejercicio - 1}-12-31`;
+  const aMano = await prisma.activoFijo.findMany({
+    // Con algo ya amortizado no es una compra de este año, aunque se escribiera la fecha de hoy.
+    where: { companyId, cargaId: null, AND: [{ OR: [{ fechaAlta: { lte: fin } }, { amortAcumuladaInicial: { gt: 0 } }] }, { OR: [{ activo: true }, { fechaBaja: { gt: fin } }] }] },
+    select: { id: true, descripcion: true, subcuentaBien: true, fechaAlta: true, coste: true, fechaBaja: true },
+    orderBy: [{ subcuentaBien: 'asc' }, { descripcion: 'asc' }],
+  });
+  if (!aMano.length) return null;
+  const libres: BienDeLaGestoria[] = delFichero
+    ? [...delFichero]
+    : (await prisma.activoFijo.findMany({ where: { companyId, cargaId: { not: null }, OR: [{ activo: true }, { fechaBaja: { gt: fin } }] }, select: { descripcion: true, subcuentaBien: true, fechaAlta: true, coste: true }, orderBy: { id: 'asc' } })).map((x) => ({
+        descripcion: x.descripcion,
+        cuentaBien: x.subcuentaBien,
+        fechaAlta: x.fechaAlta,
+        coste: Number(x.coste),
+      }));
+  const nombre = (t: string) => t.trim().toLowerCase();
+  const pareja = new Map<string, BienDeLaGestoria>();
+  // Primero los que se llaman igual, luego los de la misma fecha y al final el resto: asi se nombra el que es.
+  for (const ademas of [(m: (typeof aMano)[number], g: BienDeLaGestoria) => nombre(m.descripcion) === nombre(g.descripcion), (m: (typeof aMano)[number], g: BienDeLaGestoria) => m.fechaAlta === g.fechaAlta, () => true]) {
+    for (const m of aMano.filter((x) => !pareja.has(x.id))) {
+      const i = libres.findIndex((g) => parecenElMismo({ cuenta: m.subcuentaBien, coste: m.coste }, { cuenta: g.cuentaBien, coste: g.coste }) && ademas(m, g));
+      if (i >= 0) pareja.set(m.id, libres.splice(i, 1)[0]);
+    }
+  }
+  const repetidos = aMano.filter((m) => pareja.has(m.id));
+  if (!repetidos.length) return null;
+  const uno = repetidos.length === 1;
+  const fecha = (f: string) => f.split('-').reverse().join('/');
+  // Siempre sobra el apuntado a mano: el de la gestoria cuadra con la apertura, y lleva la baja de verdad.
+  const si = `${uno ? 'Si es el mismo' : 'Si son los mismos'}, ${delFichero ? 'cuando termine la importación ' : ''}`;
+  const enUso = repetidos.filter((m) => !m.fechaBaja);
+  const deBaja = repetidos.filter((m) => m.fechaBaja);
+  const antes = (xs: typeof repetidos) =>
+    xs.some((m) => m.fechaAlta > fin)
+      ? `antes, anula su amortización de ${ejercicio}, si la tiene, y corrige su fecha de alta, que es de ${ejercicio}`
+      : `anula antes su amortización de ${ejercicio}, si la tiene`;
+  return {
+    clave: PUNTO_BIENES_REPETIDOS,
+    nivel: 'AVISO',
+    texto:
+      `${uno ? '1 bien dado de alta a mano parece' : `${repetidos.length} bienes dados de alta a mano parecen`} estar también ${delFichero ? 'en el fichero' : 'entre los de la gestoría'}: ` +
+      `${delFichero ? (uno ? 'quedaría' : 'quedarían') : uno ? 'está' : 'están'} dos veces, con doble amortización.` +
+      (enUso.length ? ` ${si}da de baja el que apuntaste tú con fecha ${fecha(fin)}, en Contabilidad > Inmovilizado (${antes(enUso)}).` : '') +
+      // Primero el de la gestoria: al cambiar la fecha del otro, este aviso se va.
+      (deBaja.length
+        ? ` ${enUso.length ? `Si el tuyo ya está de baja, ${delFichero ? 'cuando termine la importación ' : ''}` : si}haz dos cosas en Contabilidad > Inmovilizado, con «Ver también los dados de baja» marcado: ` +
+          `primero, si ya no lo tienes, pon en el de la gestoría la fecha de baja del tuyo; después, cambia a ${fecha(fin)} la del que apuntaste tú (${antes(deBaja)}).`
+        : ''),
+    detalle: repetidos.slice(0, 50).map((m) => `${m.descripcion} (${m.subcuentaBien}, ${importeTexto(Number(m.coste))}${m.fechaBaja ? `, de baja el ${fecha(m.fechaBaja)}` : ''}): en el fichero, ${pareja.get(m.id)!.descripcion}`),
+  };
 }
 
 export interface FuenteVivas {

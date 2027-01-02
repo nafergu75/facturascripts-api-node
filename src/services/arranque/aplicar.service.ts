@@ -18,7 +18,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
 import { FILTRO_ASIENTOS_APERTURA } from '../../domain/asientosCierre';
 import { badRequest, conflict } from '../../utils/http-errors';
-import { importeTexto } from '../../utils/money';
+import { aCentimos, importeTexto } from '../../utils/money';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { asegurarPlanContableEmpresa } from '../chart-of-accounts.service';
 import { grabarAsientos, rangoEjercicio, type AsientoNuevo } from '../puestaEnMarcha/asientosEnBloque';
@@ -574,12 +574,15 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
   // apuntada, o estan de baja, y el fichero nuevo trae igual: esas siguen (pasan a esta carga).
   const vigente = await tx.cargaArranque.findFirst({ where: { companyId: c.companyId, ejercicio: c.ejercicio, estado: 'CONFIRMADA' }, select: { id: true } });
   let siguen = new Set<number | null>();
+  /** Lo que tenia el bien de cada fila: el porcentaje y el valor residual escritos a mano no se pierden si el fichero no los trae. */
+  const datosDeAntes = new Map<number, { coeficiente: number; valorResidual: number; seguro: boolean; perdidos: { coeficiente: boolean; valorResidual: boolean } }>();
   if (vigente) {
     // El mismo bloqueo que toma una amortizacion: la que llegue mientras cambian los bienes espera, y los ve.
     await tx.$queryRaw`SELECT id FROM ActivoFijo WHERE companyId = ${c.companyId} FOR UPDATE`;
     const deAntes = await tx.activoFijo.findMany({
       where: { companyId: c.companyId, cargaId: { in: await cargasAnteriores(tx, c.companyId, c.ejercicio) }, ...ACTIVOS_DE_ANTES },
       select: CAMPOS_ACTIVO_PREVIO,
+      orderBy: { id: 'asc' },
     });
     // Se emparejan otra vez aqui, con el bloqueo puesto: vale lo que haya ahora, no lo que habia al analizar.
     const bienes = emparejarActivos(deAntes, a.inmovilizado.activos, c.ejercicio);
@@ -592,6 +595,8 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
       throw conflict(`${lista(deBaja)} ${deBaja.length === 1 ? 'está de baja y el fichero lo trae' : 'están de baja y el fichero los trae'} con otro coste u otra amortización. ${ARREGLAR_BIEN_DE_BAJA} y continúa la importación.`);
     }
     siguen = new Set(bienes.siguen.map((x) => x.fila));
+    const porId = new Map(deAntes.map((x) => [x.id, x]));
+    for (const { id, fila, seguro, perdidos } of bienes.rehechos) datosDeAntes.set(fila, { seguro, perdidos, coeficiente: Number(porId.get(id)!.coeficiente), valorResidual: Number(porId.get(id)!.valorResidual) });
     const mantenidos = bienes.siguen.map((x) => x.id);
     // Los de baja que el fichero ya no trae se quedan en su carga.
     const previos = deAntes.filter((x) => !x.fechaBaja && !mantenidos.includes(x.id));
@@ -602,9 +607,15 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
   }
   const inicio = `${c.ejercicio}-01-01`;
   const fin = `${c.ejercicio - 1}-12-31`;
-  const nuevos = a.inmovilizado.activos.filter((_, fila) => !siguen.has(fila));
+  const nuevos = a.inmovilizado.activos.flatMap((x, fila) => {
+    if (siguen.has(fila)) return [];
+    const suyo = datosDeAntes.get(fila);
+    const antes = suyo?.seguro ? suyo : { coeficiente: 0, valorResidual: 0 };
+    const cabeElResidual = x.sinValorResidual && aCentimos(x.amortAcumulada) <= aCentimos(x.coste - antes.valorResidual);
+    return [{ x, suyo, coeficiente: x.coeficiente ?? antes.coeficiente, valorResidual: cabeElResidual ? antes.valorResidual : x.valorResidual }];
+  });
   await tx.activoFijo.createMany({
-    data: nuevos.map((x) => ({
+    data: nuevos.map(({ x, coeficiente, valorResidual }) => ({
       companyId: c.companyId,
       cargaId: c.id,
       descripcion: x.descripcion,
@@ -614,14 +625,25 @@ async function faseInmovilizado({ tx, c, a, estado, anterior, creado }: Contexto
       fechaAlta: x.fechaAlta ?? fin,
       fechaInicioAmortizacion: inicio,
       coste: x.coste,
-      valorResidual: x.valorResidual,
+      valorResidual,
       amortAcumuladaInicial: x.amortAcumulada,
       fechaAmortAcumulada: fin,
-      coeficiente: x.coeficiente ?? 0,
+      coeficiente,
     })),
   });
   creado.activos = nuevos.length;
-  return `${varios(nuevos.length, 'bien', 'bienes')} de inmovilizado${siguen.size ? `; ${varios(siguen.size, 'bien de la carga anterior sigue como estaba', 'bienes de la carga anterior siguen como estaban')}` : ''}.`;
+  const nombres = (xs: typeof nuevos) => [...new Set(xs.map((n) => n.x.descripcion))];
+  const conservan = nuevos.filter((n) => n.x.coeficiente === undefined && n.coeficiente > 0).length;
+  const sinAclarar = nombres(nuevos.filter((n) => n.x.coeficiente === undefined && n.suyo && !n.suyo.seguro && n.suyo.perdidos.coeficiente));
+  const sinResidual = nombres(nuevos.filter((n) => n.x.sinValorResidual && n.suyo && (n.suyo.seguro ? n.suyo.valorResidual !== n.valorResidual : n.suyo.perdidos.valorResidual)));
+  const paran = nombres(nuevos.filter((n) => n.x.coeficiente === 0 && n.suyo && n.suyo.coeficiente > 0));
+  return (
+    `${varios(nuevos.length, 'bien', 'bienes')} de inmovilizado${siguen.size ? `; ${varios(siguen.size, 'bien de la carga anterior sigue como estaba', 'bienes de la carga anterior siguen como estaban')}` : ''}` +
+    `${conservan ? `; ${varios(conservan, 'bien conserva', 'bienes conservan')} el porcentaje de amortización que ${conservan === 1 ? 'tenía' : 'tenían'}` : ''}.` +
+    (sinAclarar.length ? ` Escribe otra vez el porcentaje de ${lista(sinAclarar)} en Contabilidad > Inmovilizado: hay varios con ese nombre y el fichero no deja claro cuál es cada uno.` : '') +
+    (sinResidual.length ? ` Revisa el valor residual de ${lista(sinResidual)} en Contabilidad > Inmovilizado: el que ${sinResidual.length === 1 ? 'tenía' : 'tenían'} no se ha podido conservar.` : '') +
+    (paran.length ? ` ${lista(paran)} ${paran.length === 1 ? 'deja de amortizarse: el fichero no le pone porcentaje' : 'dejan de amortizarse: el fichero no les pone porcentaje'}.` : '')
+  );
 }
 
 /** 7. Bancos y datos fiscales: saldo de los extractos a 31-12 (escrito en el resumen) y lo que se arrastra de 2026. */

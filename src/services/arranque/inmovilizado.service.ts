@@ -14,13 +14,14 @@
  */
 import { Prisma } from '@prisma/client';
 import { prisma, type TransaccionBD } from '../../config/database';
-import { badRequest, conflict, notFound } from '../../utils/http-errors';
+import { badRequest, conflict, HttpError, notFound } from '../../utils/http-errors';
 import { aCentimos, importeTexto } from '../../utils/money';
 import { registrarAuditoriaEnTransaccion } from '../auditoria.service';
 import { bloquearYComprobarFechaAbierta, comprobarFechaAbierta, prepararBloqueoFecha } from '../periodos.service';
 import { grabarAsientos, OPCIONES_TX } from '../puestaEnMarcha/asientosEnBloque';
 import { asegurarCuentasDelPgc, prepararPlanEmpresa } from '../puestaEnMarcha/planCuentas';
-import { cuentasDeAmortizacion } from './analisis.service';
+import { cuentasDeAmortizacion, noSeAmortiza } from './analisis.service';
+import type { PuntoComprobacion } from './comprobaciones';
 import { coeficienteDeVidaUtil, cuotaDelMes, esPeriodo, mesesEntre, primerMes, valorNeto, type ActivoParaAmortizar } from './amortizacion';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -173,11 +174,16 @@ export function validarActivo(raw: unknown, previo?: Partial<DatosActivo>): Dato
   if (!/^2[0-3]\d{1,13}$/.test(subcuentaBien)) {
     throw badRequest('La cuenta del bien tiene que ser de inmovilizado (empieza por 20, 21, 22 o 23).', { campo: 'subcuentaBien' });
   }
-  const propias = cuentasDeAmortizacion(subcuentaBien);
+  const vida = b.vidaUtil;
+  const conVida = vida !== undefined && vida !== null && vida !== '';
+  const porcentaje = val('coeficiente') ?? '';
+  // Un terreno o una obra en curso, sin porcentaje: no lleva cuentas de amortizacion (no existen en el PGC).
+  const noAmortiza = noSeAmortiza(subcuentaBien) && !conVida && Number(porcentaje) === 0;
+  const propias = noAmortiza ? { amortAcum: '', dotacion: '' } : cuentasDeAmortizacion(subcuentaBien);
   const subcuentaAmortAcum = digitos(val('subcuentaAmortAcum')) || propias.amortAcum;
-  if (!/^28\d{1,13}$/.test(subcuentaAmortAcum)) throw badRequest('La cuenta de amortización acumulada empieza por 28.', { campo: 'subcuentaAmortAcum' });
+  if (!(noAmortiza && !subcuentaAmortAcum) && !/^28\d{1,13}$/.test(subcuentaAmortAcum)) throw badRequest('La cuenta de amortización acumulada empieza por 28.', { campo: 'subcuentaAmortAcum' });
   const subcuentaDotacion = digitos(val('subcuentaDotacion')) || propias.dotacion;
-  if (!/^68\d{1,13}$/.test(subcuentaDotacion)) throw badRequest('La cuenta del gasto de amortización empieza por 68.', { campo: 'subcuentaDotacion' });
+  if (!(noAmortiza && !subcuentaDotacion) && !/^68\d{1,13}$/.test(subcuentaDotacion)) throw badRequest('La cuenta del gasto de amortización empieza por 68.', { campo: 'subcuentaDotacion' });
   const fechaAlta = String(val('fechaAlta') ?? '');
   if (!FECHA.test(fechaAlta)) throw badRequest('Escribe la fecha de alta del bien (AAAA-MM-DD).', { campo: 'fechaAlta' });
   const fechaInicioAmortizacion = String(val('fechaInicioAmortizacion') ?? '') || fechaAlta;
@@ -192,15 +198,17 @@ export function validarActivo(raw: unknown, previo?: Partial<DatosActivo>): Dato
     throw badRequest('La amortización acumulada no puede pasar del coste menos el valor residual.', { campo: 'amortAcumuladaInicial' });
   }
   let coeficiente: number;
-  const vida = b.vidaUtil;
-  if (vida !== undefined && vida !== null && vida !== '') {
+  if (conVida) {
     const anios = Number(vida);
     if (!Number.isFinite(anios) || anios <= 0) throw badRequest('Escribe la vida útil en años (por ejemplo, 10).', { campo: 'vidaUtil' });
     coeficiente = coeficienteDeVidaUtil(anios);
   } else {
-    coeficiente = Number(val('coeficiente') ?? NaN);
+    coeficiente = noAmortiza ? 0 : porcentaje === '' ? NaN : Number(porcentaje);
   }
-  if (!Number.isFinite(coeficiente) || coeficiente <= 0 || coeficiente > 100) {
+  // Un bien que llego de la gestoria sin porcentaje se puede corregir sin ponerselo todavia.
+  const sigueSinPorcentaje = previo?.coeficiente === 0 && previo.subcuentaBien === subcuentaBien;
+  const ceroValido = coeficiente === 0 && (noAmortiza || sigueSinPorcentaje);
+  if (!Number.isFinite(coeficiente) || (coeficiente <= 0 && !ceroValido) || coeficiente > 100) {
     throw badRequest('Escribe el porcentaje de amortización anual (entre 0 y 100) o la vida útil en años.', { campo: 'coeficiente' });
   }
   const fechaAmortAcumulada = amortAcumuladaInicial ? String(val('fechaAmortAcumulada') ?? '') || null : null;
@@ -293,6 +301,15 @@ export async function actualizarActivo(companyId: string, id: string, raw: unkno
   return a;
 }
 
+const mesAbierto = (companyId: string, periodo: string) =>
+  comprobarFechaAbierta(companyId, ultimoDiaDe(periodo), 'apuntar la amortización').then(
+    () => true,
+    (e) => {
+      if (e instanceof HttpError) return false;
+      throw e;
+    },
+  );
+
 /**
  * Baja del bien en una fecha: amortiza hasta ese dia y deja de salir en la lista. Repetirla con otra
  * fecha la corrige; con la misma no cambia nada (ni deja rastro).
@@ -302,11 +319,29 @@ export async function darDeBaja(companyId: string, id: string, fechaRaw: unknown
   const fecha = String(fechaRaw ?? '');
   if (!FECHA.test(fecha)) throw badRequest('Escribe la fecha de baja (AAAA-MM-DD).', { campo: 'fechaBaja' });
   if (fecha < a.fechaAlta) throw badRequest('La baja no puede ser anterior al alta.', { campo: 'fechaBaja' });
-  const despues = (await dotacionesVigentes(prisma, companyId, [id])).filter((d) => d.periodo > fecha.slice(0, 7));
+  const vigentes = await dotacionesVigentes(prisma, companyId, [id]);
+  const despues = vigentes.filter((d) => d.periodo > fecha.slice(0, 7));
   if (despues.length) {
     throw conflict(`Este bien ya tiene amortización apuntada después de la baja (${despues.map((d) => mesES(d.periodo)).join(', ')}). Anula antes esos meses.`);
   }
   if (!a.activo && a.fechaBaja === fecha) return a;
+  // El mes de la baja (y el de la baja de antes, si se corrige) ya apuntado con otros dias: no se recalcula solo.
+  // El acumulado, como al calcular: los meses de antes sin apuntar cuentan con lo que les toca.
+  const calculo = { ...paraCalculo(a), fechaBaja: fecha };
+  const externos = vigentes.length ? await aniosExternos(companyId) : new Set<number>();
+  let acumulado = 0;
+  for (const periodo of vigentes.length ? mesesEntre(primerMes(calculo), fecha.slice(0, 7)) : []) {
+    if (externos.has(Number(periodo.slice(0, 4)))) continue;
+    const toca = cuotaDelMes(calculo, periodo, acumulado);
+    const apuntado = vigentes.find((d) => d.periodo === periodo);
+    const importe = apuntado ? Number(apuntado.importe) : toca;
+    acumulado = r2(acumulado + importe);
+    const esDeUnaBaja = periodo === fecha.slice(0, 7) || periodo === a.fechaBaja?.slice(0, 7);
+    // En un mes cerrado o bloqueado no se puede anular: la baja se admite igual.
+    if (esDeUnaBaja && aCentimos(toca) !== aCentimos(importe) && (await mesAbierto(companyId, periodo))) {
+      throw conflict(`La amortización de ${mesES(periodo)} ya está apuntada, y con esa fecha de baja es otra (${importeTexto(toca)} en vez de ${importeTexto(importe)}). Anula antes ese mes y, tras la baja, vuelve a calcularlo.`);
+    }
+  }
   return prisma.$transaction(async (tx) => {
     // ACE-3: solo si el bien sigue como se ha leído. Dos bajas a la vez: la segunda, 409 y sin rastro.
     const { count } = await tx.activoFijo.updateMany({ where: { id, companyId, activo: a.activo, fechaBaja: a.fechaBaja }, data: { fechaBaja: fecha, activo: false } });
@@ -352,6 +387,25 @@ export async function avisoAmortizacionPendiente(companyId: string, hasta: strin
   return `Falta por apuntar la amortización ${cuales}: ${importeTexto(total)}. Calcúlala en Contabilidad > Inmovilizado.`;
 }
 
+/**
+ * Bienes de la gestoria en uso que se amortizan y no tienen porcentaje: no se apunta nada de ellos, y hay que
+ * decirlo. Los que llegaron con un 0 escrito y nada amortizado no tienen cuenta 28: ese 0 ya es la respuesta.
+ */
+export async function puntoBienesSinPorcentaje(companyId: string): Promise<PuntoComprobacion | null> {
+  const activos = await prisma.activoFijo.findMany({ where: { companyId, cargaId: { not: null }, activo: true, coeficiente: 0, subcuentaAmortAcum: { not: '' } }, orderBy: [{ descripcion: 'asc' }, { id: 'asc' }] });
+  const sin = activos.filter((a) => !noSeAmortiza(a.subcuentaBien) && aCentimos(Number(a.coste) - Number(a.valorResidual)) > aCentimos(Number(a.amortAcumuladaInicial)));
+  if (!sin.length) return null;
+  const uno = sin.length === 1;
+  return {
+    clave: 'inmovilizado:sin-porcentaje',
+    nivel: 'AVISO',
+    texto:
+      `${uno ? '1 bien de la gestoría no tiene' : `${sin.length} bienes de la gestoría no tienen`} porcentaje de amortización: no se ${uno ? 'está' : 'están'} amortizando. ` +
+      `Escríbelo en su ficha, en Contabilidad > Inmovilizado. Si ${uno ? '' : 'alguno '}no se amortiza, déjalo así.`,
+    detalle: sin.slice(0, 50).map((a) => `${a.descripcion} (${a.subcuentaBien}, ${importeTexto(Number(a.coste))})`),
+  };
+}
+
 interface MesPlan {
   periodo: string;
   importe: number;
@@ -372,6 +426,8 @@ async function planDeDotaciones(companyId: string, hasta: string, db: Transaccio
   }
   const meses = new Map<string, MesPlan>();
   for (const a of activos) {
+    // De baja en un año que llevo la gestoria: su amortizacion, tambien la de los años de antes, la llevo ella.
+    if (a.fechaBaja && externos.has(Number(a.fechaBaja.slice(0, 4)))) continue;
     const calculo = paraCalculo(a);
     const suyos = dotado.get(a.id) ?? new Map<string, number>();
     let acumulado = 0;
